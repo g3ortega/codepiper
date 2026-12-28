@@ -78,6 +78,9 @@ jobs:
           ./node_modules/.bin/playwright install --with-deps chromium
           bun run --cwd packages/web test:e2e
 
+      - name: Check the built dashboard against a disposable daemon
+        run: bun run test:dashboard-smoke
+
       - name: Test site
         run: bun run --cwd packages/site test
 

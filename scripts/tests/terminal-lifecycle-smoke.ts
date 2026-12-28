@@ -12,17 +12,21 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import type { SessionHandle } from "@codepiper/core";
+import {
+  fixtureTmux,
+  installFixtureTmux,
+  stopFixtureTmux,
+  waitForFixtureExit,
+} from "./fixture-tmux";
 
 const root = realpathSync(mkdtempSync("/tmp/cp-tmux."));
 const bin = join(root, "bin");
 const socket = join(root, "daemon.sock");
 const pidFile = join(root, ".codepiper", "daemon.pid");
-const tmuxSocket = join(root, "tmux.sock");
 const entrypoint = resolve(import.meta.dir, "../../packages/daemon/src/main.ts");
 const providers = ["claude-code", "codex", "opencode"] as const;
 const offlineOpenCode = process.argv.includes("--opencode-offline");
@@ -69,18 +73,7 @@ exec /usr/bin/env -i HOME="${root}" TMPDIR="${root}/" XDG_CONFIG_HOME="${root}/c
 }
 
 function installFixtures() {
-  const tmux = Bun.which("tmux");
-  assert(tmux, "Install tmux before running this smoke test.");
-  mkdirSync(bin);
-  // Pin every tmux client, including daemon startup reconciliation, to this run's socket.
-  symlinkSync(realpathSync(tmux), join(bin, "real-tmux"));
-  writeFileSync(
-    join(bin, "tmux"),
-    `#!/bin/sh
-exec "${bin}/real-tmux" -f /dev/null -S "${tmuxSocket}" "$@"
-`,
-    { mode: 0o700 }
-  );
+  installFixtureTmux(root);
   if (offlineOpenCode) return installOfflineOpenCode();
   for (const provider of providers) {
     const name = provider === "claude-code" ? "claude" : provider;
@@ -106,31 +99,21 @@ done
   }
 }
 
-function runTmux(...args: string[]) {
-  return Bun.spawnSync([join(bin, "tmux"), ...args], {
-    cwd: root,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 5000,
-  });
-}
-
-function assertPanes(sessions: SessionHandle[]) {
-  const result = runTmux("list-panes", "-a", "-F", "#{session_name} #{pane_pid} #{pane_dead}");
-  if (sessions.length === 0) {
-    assert.equal(result.exitCode, 1, "Private tmux server still has sessions");
-    assert.match(
-      result.stderr.toString(),
-      /no server running|No such file or directory|Connection refused/
-    );
-    return;
-  }
+function livePanes(sessions: SessionHandle[]) {
+  const result = fixtureTmux(
+    root,
+    "list-panes",
+    "-a",
+    "-F",
+    "#{session_name} #{pane_pid} #{pane_dead} #{pane_id}"
+  );
   assert.equal(result.exitCode, 0, "Failed to inspect private tmux panes");
+  const panes = result.stdout.toString().trim().split("\n").sort();
   assert.deepEqual(
-    result.stdout.toString().trim().split("\n").sort(),
+    panes.map((pane) => pane.replace(/ %\d+$/, "")),
     sessions.map(({ id, pid }) => `codepiper-${id} ${pid} 0`).sort()
   );
+  return panes;
 }
 
 const interrupted = new AbortController();
@@ -282,21 +265,21 @@ async function smoke() {
     ? [await createSession("opencode", 0)]
     : await together([...providers, ...providers].map(createSession));
   assert.equal(new Set(sessions.map((s) => s.pid)).size, sessions.length);
-  assertPanes(sessions);
+  const panes = livePanes(sessions);
   await together(sessions.map((session) => exchange(session, 1)));
 
   await stopDaemon();
-  assertPanes(sessions);
+  assert.deepEqual(livePanes(sessions), panes);
   await startDaemon();
   // Listing or getting sessions can adopt them on demand. Send first to check startup recovery.
   await together(sessions.map((session) => exchange(session, 2)));
-  assertPanes(sessions);
+  assert.deepEqual(livePanes(sessions), panes);
   await assertSessions(sessions, "RUNNING");
 
   await together(sessions.map(({ id }) => api(`/sessions/${id}/stop`, "POST")));
   await assertSessions(sessions, "STOPPED");
   await stopDaemon();
-  assertPanes([]);
+  await waitForFixtureExit(root);
   return sessions.length;
 }
 
@@ -309,7 +292,7 @@ try {
   try {
     await stopDaemon();
   } finally {
-    if (existsSync(tmuxSocket)) runTmux("kill-server");
+    await stopFixtureTmux(root);
     rmSync(root, { recursive: true, force: true });
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);

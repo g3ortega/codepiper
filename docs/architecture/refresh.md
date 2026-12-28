@@ -58,6 +58,7 @@ bun run check
 bun run test:terminal-smoke
 bun run test:onboarding-smoke
 bun run test:web
+bun run test:dashboard-smoke
 bun run --cwd packages/site test
 bun run check:site
 bun run build:site

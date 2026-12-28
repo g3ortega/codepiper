@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as OTPAuth from "otpauth";
+import { installFixtureTmux, stopFixtureTmux } from "./fixture-tmux";
 
 function fail(message: string): never {
   throw new Error(message);
@@ -63,11 +64,53 @@ function readCookieToken(setCookie: string | null, name: string): string | null 
   return match?.[1] ?? null;
 }
 
+const dashboard = process.argv.includes("--dashboard");
+
+function installBrowserFixtures(home: string) {
+  const bin = installFixtureTmux(home);
+  symlinkSync(process.execPath, path.join(bin, "bun"));
+  writeFileSync(
+    path.join(bin, "opencode"),
+    `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --standalone ] || exit 1
+printf 'Standalone fixture ready\\n'
+while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
+`,
+    { mode: 0o700 }
+  );
+  return `${bin}:/usr/bin:/bin`;
+}
+
+async function checkDashboard(root: string, home: string, baseUrl: string, password: string) {
+  const child = Bun.spawn(["node", "packages/web/e2e/dashboard-smoke.mjs"], {
+    cwd: root,
+    env: {
+      HOME: process.env.HOME,
+      TMPDIR: home,
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+      PATH: process.env.PATH,
+      PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    },
+    stdin: "pipe",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  child.stdin.write(JSON.stringify({ baseUrl, home, password }));
+  child.stdin.end();
+  if ((await child.exited) !== 0) fail("Dashboard smoke failed");
+}
+
 async function run(): Promise<void> {
   const rootDir = path.resolve(import.meta.dir, "../..");
-  const tempDir = mkdtempSync(path.join(tmpdir(), "codepiper-onboarding-smoke-"));
-  const webDir = path.join(tempDir, "web");
-  mkdirSync(webDir);
+  const dist = path.join(rootDir, "packages/web/dist");
+  if (dashboard && !existsSync(path.join(dist, "index.html"))) fail("Run bun run build:web first.");
+  if (dashboard && !(Bun.which("tmux") && Bun.which("node"))) fail("Install tmux and Node first.");
+  const tempDir = mkdtempSync(
+    path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "cp-web-")
+  );
+  const webDir = dashboard ? dist : path.join(tempDir, "web");
+  if (!dashboard) mkdirSync(webDir);
+  const localPath = dashboard ? installBrowserFixtures(tempDir) : process.env.PATH;
   const socketPath = path.join(tempDir, "daemon.sock");
   const dbPath = path.join(tempDir, "codepiper.db");
   const httpPort = await getFreePort();
@@ -90,8 +133,10 @@ async function run(): Promise<void> {
     {
       cwd: rootDir,
       env: {
-        PATH: process.env.PATH,
+        PATH: localPath,
         HOME: tempDir,
+        SHELL: "/bin/sh",
+        TERM: "xterm-256color",
         TMPDIR: tempDir,
         TMUX_TMPDIR: tempDir,
         DO_NOT_TRACK: "1",
@@ -111,6 +156,7 @@ async function run(): Promise<void> {
         await daemon.exited;
       }
     } finally {
+      if (dashboard) await stopFixtureTmux(tempDir);
       rmSync(tempDir, { recursive: true, force: true });
     }
   };
@@ -151,6 +197,11 @@ async function run(): Promise<void> {
     const password = passwordMatch?.[1];
     if (!password) {
       fail(`Could not parse generated password from CLI output`);
+    }
+
+    if (dashboard) {
+      await checkDashboard(rootDir, tempDir, baseUrl, password);
+      return;
     }
 
     const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {

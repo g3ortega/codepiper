@@ -1,0 +1,105 @@
+import { strict as assert } from "node:assert";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, expect } from "@playwright/test";
+import * as OTPAuth from "otpauth";
+
+// The parent owns the temporary account, server and home. Never include sign-in data in a trace.
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const { baseUrl, home, password } = JSON.parse(input);
+assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl));
+const project = join(home, "sample project");
+await mkdir(project);
+const browser = await chromium.launch({
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+});
+let step = "launch";
+try {
+  const context = await browser.newContext({ baseURL: baseUrl, serviceWorkers: "block" });
+  await context.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseUrl ? route.continue() : route.abort()
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.setDefaultTimeout(7000);
+  page.on("pageerror", (error) => errors.push(error.name));
+  const clickButton = (name) => page.getByRole("button", { name, exact: true }).click();
+
+  step = "bootstrap sign-in";
+  await page.goto("/");
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await clickButton("Sign in");
+
+  step = "first-run MFA";
+  await page.locator("details summary").filter({ hasText: "Enter setup key manually" }).click();
+  const key = await page.locator("details[open] code").textContent();
+  const verifier = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(key.trim()) });
+  await page.getByLabel("Authenticator code").fill(verifier.generate());
+  await clickButton("Verify MFA and continue");
+  await clickButton("Enter dashboard");
+  await page.getByRole("main").waitFor();
+
+  step = "launch a stand-in through the production session form";
+  await page.goto("/sessions");
+  await page.getByRole("main").getByRole("button", { name: "New Session" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "OpenCode" }).click();
+  await dialog.getByLabel("Working directory").fill(project);
+  await dialog.getByText("Directory valid").waitFor();
+  await clickButton("Create Session");
+  await page.waitForURL(/\/sessions\/[a-f0-9-]+/);
+  const id = new URL(page.url()).pathname.split("/")[2];
+
+  step = "confirm the live process";
+  await expect
+    .poll(async () => {
+      const output = await context.request.get(`/api/sessions/${id}/output`);
+      return output.ok() && (await output.json()).output.includes("Standalone fixture ready");
+    })
+    .toBe(true);
+
+  step = "edit session tags";
+  await page.goto("/sessions");
+  await page.getByRole("button", { name: /Edit tags for/ }).click();
+  await page.getByLabel("Tags separated by commas").fill("Review, Fast, review");
+  await clickButton("Save tags");
+  const tag = page.getByRole("button", { name: "Filter by tag review" });
+  await tag.waitFor();
+  await page.reload();
+  await tag.waitFor();
+  step = "search after reloading saved tags";
+  const search = page.getByRole("searchbox", { name: "Search sessions" });
+  await search.fill("nonmatching-value");
+  await page.getByText(/No sessions match/).waitFor();
+  await search.fill("review");
+  await tag.waitFor();
+
+  step = "create a global policy and read it back";
+  await page.goto("/policies");
+  await clickButton("New Policy");
+  await dialog.getByLabel("Name *").fill("Check the sample");
+  await clickButton("Add rule");
+  await clickButton("Read");
+  await clickButton("Create Policy");
+  const policy = page.getByRole("button", { name: "Edit policy Check the sample" });
+  await policy.waitFor();
+  await page.reload();
+  await policy.waitFor();
+
+  step = "stop and check aggregate metrics";
+  const stopped = await context.request.post(`/api/sessions/${id}/stop`);
+  assert(stopped.ok());
+  const metrics = await context.request.get("/api/metrics");
+  assert(metrics.ok());
+  assert.match(await metrics.text(), /^codepiper_/m);
+  assert.deepEqual(errors, []);
+  console.log(
+    "[dashboard-smoke] pass: sign-in, MFA, launch, tags, search, policy, stop and metrics"
+  );
+} catch (error) {
+  console.error(`[dashboard-smoke] ${step} failed (${error.name})`);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}
