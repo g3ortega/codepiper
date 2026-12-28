@@ -36,22 +36,31 @@ scrape_configs:
       - targets: ["127.0.0.1:3000"]
 ```
 
-## Schedule cleanup
+## Keep history during an upgrade
 
-**Periodic cleanup is off by default.** The existing startup cleanup still runs on every daemon start. It removes all `STOPPED` and `CRASHED` session records last updated more than 24 hours ago.
-
-Deletion also removes linked records through SQLite foreign keys, including events, token usage, policy decisions and transcript rows. Back up any history you need before starting the daemon. The periodic job never deletes files or sends commands to running sessions.
-
-To check for old sessions once an hour while the daemon runs, start it with the following setting.
+Set `CODEPIPER_RETENTION_HOURS=0` **before starting the development daemon** to disable both startup and scheduled session deletion. Use the setting on each launch that should preserve history. For a service, put it in the service environment. It does not restore previously removed rows or prevent manual deletion.
 
 ```sh
-CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon
+CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web
 ```
 
-- Use a whole number from `1` to `1440` minutes. The setting changes the frequency only. The 24-hour retention period stays fixed.
-- Unset the variable or set it to `0` to disable the schedule on the next launch. Invalid values leave the schedule disabled and produce a warning.
-- The first scheduled pass waits one full interval. Each pass removes at most 25 eligible sessions, oldest first. A large session may have many linked rows in the same transaction. Managed sessions and those linked to steps of pending or running workflows are skipped.
-- A pass skips an interval if a request or its handler is still active, even when the client disconnected during a resume. Sustained traffic can delay cleanup. Idle dashboard WebSockets do not block it.
-- A failed pass logs a warning and retries at the next interval. The daemon cancels the timer before shutdown or restart.
+With no override, the daemon removes eligible `STOPPED` and `CRASHED` sessions last updated **more than 24 hours ago** at startup. To keep a week instead, set `CODEPIPER_RETENTION_HOURS=168`. The value must be a whole number of hours. Empty, negative, fractional or unrepresentable values log a warning and disable automatic deletion. A session exactly at the cutoff survives that pass.
 
-The batch limit and extra checks apply only to scheduled passes. Disabling the schedule leaves startup cleanup unchanged.
+Startup and scheduled cleanup both skip sessions linked to steps of a pending or running workflow. A completed step still needs its history while the rest of the workflow runs. When the execution finishes, the next cleanup can remove its old sessions.
+
+Deleting a session removes associated events, token usage, policy decisions, tags and transcript rows. Links to that session in workflow steps become null. Back up any history you need before changing the retention period. These passes never delete project files or send commands to running sessions. Authentication expiry is independent of session history.
+
+## Schedule cleanup
+
+Periodic cleanup is off by default. To check every hour and retain seven days, start the development daemon with both settings.
+
+```sh
+CODEPIPER_RETENTION_HOURS=168 CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon
+```
+
+- Use a whole interval from `1` to `1440` minutes. Unset it or use `0` to disable only the timer. An invalid interval also disables only the timer and produces a warning.
+- The first scheduled pass waits one full interval. Each pass removes at most 25 eligible sessions, oldest first, and skips managed sessions. Startup has no batch limit. A single session may have many dependent rows.
+- A scheduled pass skips an interval if a request or its handler is still active, even when the client disconnected during a resume. Sustained traffic can delay cleanup. Idle dashboard WebSockets do not block it.
+- A failed scheduled pass logs a warning and retries at the next interval. The daemon cancels the timer before shutdown or restart.
+
+Use `bun run test:retention-smoke` in a development checkout for the [three-start test](../../scripts/README.md#terminal-recovery) with a temporary database.

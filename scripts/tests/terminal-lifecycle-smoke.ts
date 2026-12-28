@@ -22,6 +22,7 @@ import {
   stopFixtureTmux,
   waitForFixtureExit,
 } from "./fixture-tmux";
+import { verifyStartupRetention } from "./retention-fixture";
 
 const root = realpathSync(mkdtempSync("/tmp/cp-tmux."));
 const bin = join(root, "bin");
@@ -29,6 +30,7 @@ const socket = join(root, "daemon.sock");
 const pidFile = join(root, ".codepiper", "daemon.pid");
 const entrypoint = resolve(import.meta.dir, "../../packages/daemon/src/main.ts");
 const providers = ["claude-code", "codex", "opencode"] as const;
+const retentionOnly = process.argv.includes("--retention");
 const offlineOpenCode = process.argv.includes("--opencode-offline");
 const env = {
   PATH: `${bin}:/usr/bin:/bin`,
@@ -148,12 +150,13 @@ async function waitFor(label: string, check: () => boolean | Promise<boolean>) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function launch() {
+function launch(retentionHours?: string) {
   return Bun.spawn(
     [process.execPath, "--no-install", "--no-env-file", entrypoint, "--socket", socket],
     {
       cwd: root,
-      env,
+      env:
+        retentionHours === undefined ? env : { ...env, CODEPIPER_RETENTION_HOURS: retentionHours },
       stdin: "ignore",
       stdout: "ignore",
       stderr: "inherit",
@@ -163,9 +166,9 @@ function launch() {
 
 let daemon: ReturnType<typeof launch> | undefined;
 
-async function startDaemon() {
+async function startDaemon(retentionHours?: string) {
   interrupted.signal.throwIfAborted();
-  const child = launch();
+  const child = launch(retentionHours);
   daemon = child;
   await waitFor("daemon startup", () => {
     assert.equal(child.exitCode, null, "Daemon exited before becoming ready");
@@ -285,9 +288,17 @@ async function smoke() {
 
 process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
-let count: number;
+let count = 0;
 try {
-  count = await smoke();
+  if (retentionOnly) {
+    installFixtureTmux(root);
+    await verifyStartupRetention(env.CODEPIPER_DB_PATH, async (hours) => {
+      await startDaemon(hours);
+      await stopDaemon();
+    });
+  } else {
+    count = await smoke();
+  }
 } finally {
   try {
     await stopDaemon();
@@ -298,7 +309,11 @@ try {
     process.off("SIGTERM", cancel);
   }
 }
-if (offlineOpenCode) {
+if (retentionOnly) {
+  console.log(
+    "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved"
+  );
+} else if (offlineOpenCode) {
   console.log(
     "[opencode-offline] pass: standalone TUI, draft preserved, 1 restart, unchanged PID, no submit, 0 panes left"
   );

@@ -29,7 +29,7 @@ codepiper daemon [--web] [--port <port>] [--detach]
 | `--port` | HTTP port (default: 3000) |
 | `--detach` | Run the daemon in the background |
 
-For the development checkout, `CODEPIPER_CLEANUP_INTERVAL_MINUTES` enables [periodic cleanup](/codepiper/docs/concepts/sessions/#cleanup) when set to an integer from 1 to 1440. The timer is off by default.
+In the development checkout, set `CODEPIPER_RETENTION_HOURS=0` to keep all session history on startup and while the daemon runs. Otherwise the default cutoff is 24 hours. `CODEPIPER_CLEANUP_INTERVAL_MINUTES` enables [periodic cleanup](/codepiper/docs/concepts/sessions/#cleanup) when set to an integer from 1 to 1440. The timer is off by default.
 
 ### `daemon stop`
 

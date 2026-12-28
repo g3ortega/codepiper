@@ -332,6 +332,7 @@ CODEPIPER_SOCKET=/tmp/custom.sock bun run packages/daemon/src/main.ts
 | ------------------------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `CODEPIPER_SOCKET`                   | `/tmp/codepiper.sock`       | Unix socket path                                                                                                           |
 | `CODEPIPER_DB_PATH`                  | `~/.codepiper/codepiper.db` | SQLite database path                                                                                                       |
+| `CODEPIPER_RETENTION_HOURS`          | `24`                        | Age of stopped and crashed sessions eligible for cleanup. Use `0` to keep history.                                         |
 | `CODEPIPER_CLEANUP_INTERVAL_MINUTES` | unset                       | Optional periodic cleanup, 1–1440 minutes                                                                                  |
 | `CODEPIPER_WS_PORT`                  | `9999`                      | WebSocket TCP port                                                                                                         |
 | `CODEPIPER_HTTP_PORT`                | `3000`                      | HTTP port (when `--web`)                                                                                                   |

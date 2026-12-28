@@ -142,7 +142,13 @@ describe("daemon metrics and maintenance", () => {
 
       let tick!: () => void;
       const stop = startSessionCleanup(
-        { db, sessionManager, hasPendingRequests: server.hasPendingRequests, intervalMinutes: "1" },
+        {
+          db,
+          sessionManager,
+          hasPendingRequests: server.hasPendingRequests,
+          intervalMinutes: "1",
+          retentionMs: SESSION_RETENTION_MS,
+        },
         (callback) => {
           tick = callback;
           return () => {};

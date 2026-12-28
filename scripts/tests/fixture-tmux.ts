@@ -35,16 +35,25 @@ export function fixtureTmux(home: string, ...args: string[]) {
 }
 
 export async function waitForFixtureExit(home: string) {
-  // The last pane can exit while list-panes is connecting. Require a later, unambiguous answer.
-  const until = performance.now() + 2500;
+  // A client racing the last pane can lose its connection during shutdown.
+  // Only a fresh client confirming an absent server counts as success.
+  const until = performance.now() + 8_000;
+  let last: string;
+  let delay = 30;
   do {
-    const result = fixtureTmux(home, "list-panes", "-a");
-    const message = result.stderr.toString();
+    const result = fixtureTmux(home, "list-panes", "-a", "-F", "#{pane_id}");
+    const message = result.stderr.toString().trim();
     if (result.exitCode === 1 && absent.test(message)) return;
-    if (result.exitCode !== 0 && !message.includes("server exited unexpectedly")) break;
-    await Bun.sleep(30);
+    last =
+      result.exitCode === 0
+        ? `still running: ${result.stdout.toString().trim().slice(0, 128)}`
+        : `exit ${result.exitCode}: ${message.slice(0, 180)}`;
+    await Bun.sleep(delay);
+    delay = Math.min(250, delay * 2);
   } while (performance.now() < until);
-  throw new Error(`Cannot confirm the private tmux server exited. Check ${home} for cleanup.`);
+  throw new Error(
+    `Cannot confirm the private tmux server exited (${last}). Check ${home} for cleanup.`
+  );
 }
 
 export async function stopFixtureTmux(home: string) {

@@ -104,7 +104,7 @@ For CSV in the development dashboard, select a time range under Analytics and ch
 
 ## Cleanup and metrics in the development checkout
 
-Startup cleanup removes eligible stopped or crashed session records last updated more than 24 hours ago. Periodic cleanup is off by default. Set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440 before starting the daemon. Zero, invalid values and an unset variable disable the timer. This setting controls frequency. The 24-hour age threshold stays the same.
+Startup cleanup removes stopped or crashed sessions last updated more than 24 hours ago unless a pending or running workflow uses them. Set CODEPIPER_RETENTION_HOURS to a whole number of hours to change the cutoff. Zero or an invalid value disables startup and scheduled history deletion. Periodic cleanup is off by default. To schedule batches of up to 25 sessions, set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440. Zero, invalid values and an unset interval disable only the timer.
 
 An authenticated GET /api/metrics returns Prometheus text with process uptime, resident memory and stored session and workflow execution counts by status. HTTP requests require a valid session cookie or bearer session token. Unauthenticated requests return 401. On the daemon host, GET /metrics is also available on the Unix socket.
 

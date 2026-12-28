@@ -525,6 +525,11 @@ export interface DaemonSettingsRecord {
   updatedAt: Date;
 }
 
+interface SessionCleanupOptions {
+  managedIds?: readonly string[];
+  limit?: number;
+}
+
 /**
  * Database interface for session and event management
  */
@@ -540,7 +545,7 @@ export interface IDatabase {
   listSessions(options?: ListSessionsOptions): SessionHandle[];
   listSessionTags(): Map<string, string[]>;
   replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined;
-  cleanupOldSessions(olderThanMs: number): number;
+  cleanupOldSessions(olderThanMs: number, options?: SessionCleanupOptions): number;
 
   // Event operations
   insertEvent(params: InsertEventParams): number;
@@ -876,22 +881,28 @@ export class Database implements IDatabase {
     stmt.run(id);
   }
 
-  /**
-   * Clean up old STOPPED or CRASHED sessions
-   * @param olderThanMs - Delete sessions older than this many milliseconds
-   * @returns Number of sessions deleted
-   */
-  cleanupOldSessions(olderThanMs: number): number {
-    const cutoffTimestamp = Date.now() - olderThanMs;
+  cleanupOldSessions(olderThanMs: number, options: SessionCleanupOptions = {}): number {
+    if (!Number.isSafeInteger(olderThanMs) || olderThanMs <= 0) return 0;
+    const { managedIds = [], limit } = options;
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) return 0;
 
-    const stmt = this.db.prepare(`
-      DELETE FROM sessions
-      WHERE (status = 'STOPPED' OR status = 'CRASHED')
-        AND updated_at < ?
-    `);
-
-    const result = stmt.run(cutoffTimestamp);
-    return result.changes;
+    // Deleting a session clears its workflow step reference. Protect active
+    // executions in the same statement, including at startup before recovery.
+    return this.db
+      .query(
+        `DELETE FROM sessions WHERE id IN (
+          SELECT id FROM sessions
+          WHERE status IN ('STOPPED', 'CRASHED') AND updated_at < ?
+            AND id NOT IN (SELECT value FROM json_each(?))
+            AND id NOT IN (
+              SELECT step.session_id FROM workflow_steps AS step
+              JOIN workflow_executions AS execution ON execution.id = step.execution_id
+              WHERE execution.status IN ('pending', 'running') AND step.session_id IS NOT NULL
+            )
+          ORDER BY updated_at, id LIMIT ?
+        )`
+      )
+      .run(Date.now() - olderThanMs, JSON.stringify(managedIds), limit ?? -1).changes;
   }
 
   /**

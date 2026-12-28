@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { EventBusAdapter, SQLiteEventBus } from "@codepiper/core";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
-import { SESSION_RETENTION_MS, startSessionCleanup } from "./maintenance";
+import { parseSessionRetentionMs, startSessionCleanup } from "./maintenance";
 import { SessionManager } from "./sessions/sessionManager";
 
 const DEFAULT_SOCKET_PATH = "/tmp/codepiper.sock";
@@ -295,8 +295,8 @@ async function main() {
 
   console.log(`Database initialized: ${dbPath === ":memory:" ? "in-memory" : dbPath}`);
 
-  // Clean up old STOPPED/CRASHED sessions on startup (older than 24 hours)
-  const cleaned = db.cleanupOldSessions(SESSION_RETENTION_MS);
+  const retentionMs = parseSessionRetentionMs(process.env.CODEPIPER_RETENTION_HOURS);
+  const cleaned = db.cleanupOldSessions(retentionMs);
   if (cleaned > 0) {
     console.log(`Cleaned up ${cleaned} old session(s) from database`);
   }
@@ -517,6 +517,7 @@ async function main() {
     sessionManager,
     hasPendingRequests: server.hasPendingRequests,
     intervalMinutes: process.env.CODEPIPER_CLEANUP_INTERVAL_MINUTES,
+    retentionMs,
   });
 
   const bannerLines = [

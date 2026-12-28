@@ -22,7 +22,7 @@ From the checkout, with Bun 1.5, Node 24, tmux and the provider installed on thi
 ```sh
 bun install --frozen-lockfile
 bun run build:web
-bun run cli daemon --web
+CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
 ```
 
 In another terminal in the same checkout, point the last command at a project you want to work on.
@@ -35,7 +35,7 @@ bun run cli start -p opencode -d /path/to/project
 
 Open `http://127.0.0.1:3000` for the dashboard. Complete first-run sign-in and MFA, select the new session, then add a tag in **Sessions**. Close the browser and reopen it to return to the running terminal. For OpenCode, choose a model and provide any required approvals in the terminal itself.
 
-Use a separate account or test machine for a disposable demo. On startup CodePiper deletes old stopped and crashed sessions after 24 hours, including associated history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before starting on a machine with saved work.
+Use a separate account or test machine for a disposable demo. This example disables automatic history deletion for this daemon. Without the override, startup removes eligible stopped and crashed sessions older than 24 hours, including their history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before opening an existing database.
 
 ## Verify the replay fix without a provider
 
@@ -415,6 +415,7 @@ Environment Variables:
   CODEPIPER_SOCKET        Unix socket path (default: /tmp/codepiper.sock)
   CODEPIPER_DB_PATH       SQLite database path (default: ~/.codepiper/codepiper.db)
   CODEPIPER_WS_PORT       Separate WebSocket port (default: 9999)
+  CODEPIPER_RETENTION_HOURS           Keep stopped and crashed sessions for this many hours (default 24, 0 disables automatic deletion)
   CODEPIPER_CLEANUP_INTERVAL_MINUTES  Extra cleanup passes every 1–1440 minutes (off by default)
   CODEPIPER_HTTP_PORT     HTTP port (default: 3000, overridden by --port)
   CODEPIPER_ALLOWED_ORIGINS       Comma-separated allowed origin hostnames for WebSocket and CSRF checks.
@@ -467,7 +468,7 @@ codepiper/
 - **Streaming**: WebSocket for real-time PTY output and events
 - **Web**: Serves React SPA when started with `--web`
 - **Analytics**: Token tracking, model distribution, cost estimation
-- **Cleanup** runs on startup. Optional scheduled passes remove up to 25 eligible stopped or crashed sessions older than 24 hours.
+- **Cleanup** protects sessions referenced by pending and running workflows. The default cutoff is 24 hours. Set `CODEPIPER_RETENTION_HOURS=0` to disable startup and scheduled deletion. Optional scheduled passes remove at most 25 eligible sessions at a time.
 
 ### Providers
 

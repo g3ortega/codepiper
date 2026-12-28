@@ -64,6 +64,9 @@ jobs:
       - name: Recover six local terminals through a daemon restart
         run: bun run test:terminal-smoke
 
+      - name: Keep active workflow history through three daemon starts
+        run: bun run test:retention-smoke
+
       - name: Verify onboarding in a disposable home
         run: bun run test:onboarding-smoke
 

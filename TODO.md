@@ -20,6 +20,7 @@ Planned work and known improvements for CodePiper.
 ## Session Management
 
 - [x] Configurable cleanup schedule (periodic, not just on daemon startup)
+- [x] Allow history retention across upgrades and protect active workflow records at startup
 - [ ] Per-session "writable roots" (restrict file access scope)
 - [ ] Denylist patterns for `.env`, secrets, credentials
 - [x] Session tagging and search
@@ -41,7 +42,7 @@ Planned work and known improvements for CodePiper.
 
 - [x] Verify an interrupted transcript before and after commit using a child process and SQLite
 - [ ] E2E tests with a real Claude Code instance (requires API billing)
-- [x] Check an unsent draft in a standalone OpenCode 2.3.0 terminal across a daemon restart on macOS
+- [x] Check an unsent draft in standalone OpenCode 2.3.0 and 2.6.7 terminals across a daemon restart on macOS
 - [ ] Run a signed-in OpenCode session on supported platforms and document the verified CLI versions
 - [x] Run concurrent terminal lifecycle and recovery checks with six local stand-ins
 - [ ] Measure sustained load at target concurrency with a representative workload

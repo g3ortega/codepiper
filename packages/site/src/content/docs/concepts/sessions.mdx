@@ -178,15 +178,21 @@ Use recovery for a surviving tmux runtime. Resume starts a new provider process 
 
 ## Cleanup
 
-At startup, the daemon removes stopped or crashed session records last updated more than 24 hours ago. In the development checkout, periodic cleanup is **off by default**. To check once an hour while the daemon runs, start it with the following environment variable.
+The development daemon deletes eligible stopped or crashed sessions older than 24 hours at startup. Removing a session also removes its recorded events, usage, tags and transcript rows. Back up important history first. To preserve session history during an upgrade, set `CODEPIPER_RETENTION_HOURS=0` each time you start it.
 
 ```bash
-CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon --web
+CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web
 ```
 
-Choose an integer from `1` to `1440` minutes. Leave it unset or set it to `0` to disable the timer. Invalid values leave the timer off. The interval controls how often cleanup runs. The retention threshold stays at 24 hours.
+The retention value is a whole number of hours. If omitted, it defaults to 24. Zero or an invalid value disables both startup and scheduled deletion. Both passes keep sessions used by pending or running workflows. Once a workflow ends, its old sessions become eligible again.
 
-A periodic pass removes at most 25 eligible records. It skips managed sessions and sessions referenced by pending or running workflow executions, and defers cleanup while requests are in flight. Disabling the timer leaves startup cleanup in place.
+Periodic cleanup is **off by default**. The following example keeps seven days of history, with an extra check every hour.
+
+```bash
+CODEPIPER_RETENTION_HOURS=168 CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon --web
+```
+
+Choose an interval from `1` to `1440` minutes. An invalid, zero or unset interval disables only the timer. Each scheduled pass removes at most 25 eligible records, skips managed sessions and defers cleanup while requests are in flight. Startup has no batch limit.
 
 ## Model Switching (Claude Code)
 

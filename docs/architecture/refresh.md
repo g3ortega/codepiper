@@ -51,11 +51,12 @@ The [registry](../../packages/daemon/src/providers/registry.ts) defines launch c
 - [Transcript ingestion](../../packages/daemon/src/sessions/TRANSCRIPT_TAILING.md) includes process interruption on both sides of a commit. Its promise is about the database. Reconnect clients must refresh the durable view.
 - [Provider-specific behavior](../features/provider-capability-matrix.md) is intentionally asymmetric. Check both entry points when adding a feature. Terminal input uses both HTTP and WebSocket routes. An interactive provider does not automatically support workflow waits.
 - [Session tags](../features/session-library.md) use an additive table. The existing numeric transcript offset can still be read from an older database. Test migrations on a copy before opening an older database with a newer daemon.
-- [Retention](../api/metrics-and-maintenance.md) is independent of export and monitoring. The periodic pass defaults off. Existing startup cleanup still applies. Use an isolated data directory when evaluating a new version.
+- [Retention](../api/metrics-and-maintenance.md) is independent of export and monitoring. Both startup and periodic cleanup protect active workflows. The interval defaults off, but startup still applies the 24-hour cutoff. Use `CODEPIPER_RETENTION_HOURS=0` on each launch to preserve session history and an isolated data directory for testing.
 
 ```sh
 bun run check
 bun run test:terminal-smoke
+bun run test:retention-smoke
 bun run test:onboarding-smoke
 bun run test:web
 bun run test:dashboard-smoke

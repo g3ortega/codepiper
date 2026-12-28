@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import type { SessionHandle, SessionStatus } from "@codepiper/core";
 import { Database } from "./db/db";
 import { createWorkflowDb } from "./db/workflowDb";
-import { SESSION_RETENTION_MS, startSessionCleanup } from "./maintenance";
+import { parseSessionRetentionMs, SESSION_RETENTION_MS, startSessionCleanup } from "./maintenance";
 
-describe("scheduled session cleanup", () => {
+describe("session cleanup", () => {
   let db: Database;
   let managed: SessionHandle[];
   const now = 1_800_000_000_000;
@@ -23,11 +23,21 @@ describe("scheduled session cleanup", () => {
     db.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(updatedAt, id);
   }
 
-  function start(intervalMinutes: string | undefined, hasPendingRequests = () => false) {
+  function start(
+    intervalMinutes: string | undefined,
+    hasPendingRequests = () => false,
+    retentionMs = SESSION_RETENTION_MS
+  ) {
     const cancel = mock(() => {});
     const schedule = mock((_tick: () => void, _ms: number) => cancel);
     const stop = startSessionCleanup(
-      { db, sessionManager: { listSessions: () => managed }, intervalMinutes, hasPendingRequests },
+      {
+        db,
+        sessionManager: { listSessions: () => managed },
+        intervalMinutes,
+        hasPendingRequests,
+        retentionMs,
+      },
       schedule
     );
     const tick = () => {
@@ -42,6 +52,96 @@ describe("scheduled session cleanup", () => {
     };
     return { schedule, cancel, tick, stop };
   }
+
+  test("defaults to 24 hours only when retention is absent and never logs an invalid value", () => {
+    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(parseSessionRetentionMs(undefined)).toBe(86_400_000);
+      expect(parseSessionRetentionMs(" 48 ")).toBe(172_800_000);
+      expect(parseSessionRetentionMs("0")).toBe(0);
+      expect(warning).not.toHaveBeenCalled();
+      for (const value of ["", "  ", "-1", "12.5", "1e3", "48private", "999999999999"]) {
+        expect(parseSessionRetentionMs(value)).toBe(0);
+      }
+      expect(warning).toHaveBeenCalledTimes(7);
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("private");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  test("zero retention preserves old history at startup and prevents scheduling", () => {
+    insert("kept", "CRASHED", 1);
+    db.insertEvent({ sessionId: "kept", source: "hook", type: "fixture", payload: {} });
+    const retention = parseSessionRetentionMs("0");
+    expect(db.cleanupOldSessions(retention)).toBe(0);
+    expect(start("5", () => false, retention).schedule).not.toHaveBeenCalled();
+    expect(db.getEventsBySessionId("kept")).toHaveLength(1);
+  });
+
+  test("startup and scheduled passes share a custom cutoff and retain the exact boundary", () => {
+    const retention = parseSessionRetentionMs("48");
+    const boundary = now - retention;
+    insert("old", "STOPPED", boundary - 1);
+    insert("edge", "CRASHED", boundary);
+    insert("one-day", "STOPPED");
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(db.cleanupOldSessions(retention)).toBe(1);
+      expect(db.getSession("old")).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+    insert("expired", "CRASHED", boundary - 1);
+    start("1", () => false, retention).tick();
+    expect(
+      db
+        .listSessions()
+        .map(({ id }) => id)
+        .sort()
+    ).toEqual(["edge", "one-day"]);
+  });
+
+  test("startup retains history and step links for pending and running workflows", () => {
+    const workflow = createWorkflowDb(db);
+    workflow.createWorkflow({ id: "example", name: "example", definition: {} });
+    for (const status of ["pending", "running", "completed"] as const) {
+      insert(status, "STOPPED", 1);
+      db.insertEvent({ sessionId: status, source: "hook", type: "fixture", payload: {} });
+      workflow.createExecution({ id: status, workflowId: "example", status });
+      workflow.createStep({
+        executionId: status,
+        stepName: "step",
+        sessionId: status,
+        status: "completed",
+      });
+    }
+    expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+    expect(
+      db.query("SELECT execution_id, session_id FROM workflow_steps ORDER BY execution_id")
+    ).toEqual([
+      { execution_id: "completed", session_id: null },
+      { execution_id: "pending", session_id: "pending" },
+      { execution_id: "running", session_id: "running" },
+    ]);
+    expect(db.getEventsBySessionId("running")).toHaveLength(1);
+    expect(db.getEventsBySessionId("pending")).toHaveLength(1);
+    expect(db.getEventsBySessionId("completed")).toHaveLength(0);
+    workflow.updateExecution("running", { status: "completed" });
+    expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+    expect(db.getSession("running")).toBeUndefined();
+    expect(db.getSession("pending")).toBeDefined();
+    expect(db.query("PRAGMA foreign_key_check")).toEqual([]);
+  });
+
+  test("invalid cutoffs and nonpositive batch sizes cannot remove every row", () => {
+    insert("kept", "STOPPED", 1);
+    for (const value of [-1, 0, NaN, Infinity]) {
+      expect(db.cleanupOldSessions(value)).toBe(0);
+      expect(db.cleanupOldSessions(SESSION_RETENTION_MS, { limit: value })).toBe(0);
+    }
+    expect(db.getSession("kept")).toBeDefined();
+  });
 
   test("unset, zero, malformed and out-of-range values never schedule a deletion", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});
@@ -86,6 +186,7 @@ describe("scheduled session cleanup", () => {
         db,
         sessionManager: { listSessions: () => managed },
         intervalMinutes: "60",
+        retentionMs: SESSION_RETENTION_MS,
         hasPendingRequests: () => false,
       });
       const timer = install.mock.results[0];

@@ -94,7 +94,9 @@ bash scripts/utils/E2E_PERMISSION_TEST.sh
 
 Use `bun run test:terminal-smoke` for the portable check. Every provider executable in that run is an isolated shell fixture. Each reply must include the pane PID and a counter that survives the daemon restart.
 
-Use `bun run test:opencode-offline` on macOS for a separate, opt-in integration check with the native OpenCode executable. This command was exercised with OpenCode 2.3.0 and tmux 3.8a. It needs `/usr/bin/sandbox-exec`, a directly executable native binary on `PATH` and free space for a temporary copy. An npm shim is insufficient. The test exits if its prerequisites are missing.
+Use `bun run test:retention-smoke` to start and stop the daemon three times with a disposable database. The fixture seeds 36-hour-old sessions, linked events and workflow steps. The first two launches keep everything with cleanup disabled and then a 48-hour cutoff. The last launch uses the 24-hour default. Only the completed workflow loses its old session, while the two active workflows keep their events and links.
+
+Use `bun run test:opencode-offline` on macOS for a separate, opt-in integration check with the native OpenCode executable. This command was exercised with OpenCode 2.3.0 and 2.6.7 on tmux 3.8a. It needs `/usr/bin/sandbox-exec`, a directly executable native binary on `PATH` and free space for a temporary copy. An npm shim is insufficient. The test exits if its prerequisites are missing.
 
 The optional check starts a private tmux server and a CodePiper daemon with temporary storage. It copies the provider into that directory and runs it with an empty environment apart from explicit paths and terminal settings. The macOS sandbox blocks access to `/Users` for the provider and limits outgoing IP connections to localhost so the CLI can reach its private server. These restrictions apply to the test fixture only.
 

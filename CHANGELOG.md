@@ -20,12 +20,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Preserve partial UTF-8 and JSONL records at interruption. Commit events, usage and restart position together. Validate the accepted prefix on reopen, back off failed writes and drain completed records at exit.
 - Reserve the tmux session before starting the real command to handle a server shutting down between launches. Wait for cleanup before exit callbacks.
 - Propagate workflow cancellation into waits, retries and nested work. Prevent new automated Claude Code steps without a configured API key.
+- Protect pending and running workflows from losing session events and step links during startup cleanup. Use the same retention policy for scheduled passes.
 - Keep the onboarding smoke test on its own home, database, ports and socket. Start its HTTP listener explicitly.
 
 ### Development
 
 - Updated Bun, Node, TypeScript, Biome, Vite, React, Tailwind, xterm, charts, workflow parsers, push delivery and the Astro documentation toolchain. Use the frozen lockfile. TypeScript stays on 6.0.3 for Astro checker compatibility.
-- Before upgrading, preserve any history you need. Startup cleanup still removes stopped and crashed sessions older than 24 hours. Scheduled cleanup remains optional.
+- The default retention window remains 24 hours. Use `CODEPIPER_RETENTION_HOURS=0` on each launch to preserve history during an upgrade. Back up important records first.
 
 ## [0.2.1] - 2026-02-21
 
