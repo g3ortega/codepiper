@@ -19,6 +19,8 @@ const work = join(root, "work");
 const made = join(work, "made.txt");
 const reason = "Example rule applied";
 const workflowPrompt = "Return the local workflow receipt";
+const slowPrompt = "Make the file slowly";
+const failingPrompt = "Ask the server that refuses";
 const receipt = { verdict: "accepted", files: 2 };
 const workflowRequests: string[] = [];
 mkdirSync(work);
@@ -35,7 +37,14 @@ const model = Bun.serve({
       ({ content }: { content: unknown }) =>
         Array.isArray(content) && content.some((block: Block) => block.type === "tool_result")
     );
-    const isWorkflow = JSON.stringify(body.messages).includes(workflowPrompt);
+    const said = JSON.stringify(body.messages);
+    if (said.includes(failingPrompt))
+      return Response.json(
+        { type: "error", error: { type: "invalid_request_error", message: "Refused here" } },
+        { status: 400 }
+      );
+    // Claude also asks for a session title. That request has no tools.
+    const isWorkflow = body.tools?.length > 0 && said.includes(workflowPrompt);
     if (isWorkflow) workflowRequests.push(body.model);
     const useTool =
       !(isWorkflow || answered) &&
@@ -43,7 +52,12 @@ const model = Bun.serve({
     const [block, delta] = useTool
       ? [
           { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: "Bash", input: {} },
-          { type: "input_json_delta", partial_json: '{"command":"touch made.txt"}' },
+          {
+            type: "input_json_delta",
+            partial_json: JSON.stringify({
+              command: said.includes(slowPrompt) ? "sleep 6; touch made.txt" : "touch made.txt",
+            }),
+          },
         ]
       : [
           { type: "text", text: "" },
@@ -153,11 +167,11 @@ const alerts = async (): Promise<string[]> =>
     (alert: { eventType: string }) => alert.eventType
   );
 
-async function ask() {
+async function ask(text = "Make the file") {
   id = (await api("/sessions", "POST", { provider: "claude-code", cwd: work })).session.id;
   await waitFor("Claude is ready", () => screen().includes("❯"));
   await Bun.sleep(500);
-  await api(`/sessions/${id}/send`, "POST", { text: "Make the file", newline: true });
+  await api(`/sessions/${id}/send`, "POST", { text, newline: true });
 }
 
 const turnEnds = () =>
@@ -240,11 +254,16 @@ try {
       rmSync(made, { force: true });
     }
 
-    await ask();
+    await ask(slowPrompt);
     await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
-    assert.equal(existsSync(made), false);
+    const next = { text: "1", newline: true };
+    await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
+    await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
+    await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
+    assert.equal(await status(), "NEEDS_PERMISSION");
     await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
     await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
+    assert.equal(existsSync(made), false, "The wait ended only when the command did");
     await turnEnds();
     assert.equal(existsSync(made), true);
     if (process.argv.includes("--idle")) {
@@ -254,6 +273,12 @@ try {
         "session.turn_completed",
       ]);
     }
+    await api(`/sessions/${id}/stop`, "POST");
+
+    await ask(failingPrompt);
+    await waitFor("API error raises an alert", async () =>
+      (await alerts()).includes("session.turn_failed")
+    );
     await api(`/sessions/${id}/stop`, "POST");
     console.log("Claude follows CodePiper policies and reports when it waits.");
   }
