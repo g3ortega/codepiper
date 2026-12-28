@@ -52,7 +52,7 @@ describe("SessionManager WebSocket Integration", () => {
       const response = await handleHookEvent(
         new Request("http://localhost/hooks/claude", {
           method: "POST",
-          body: JSON.stringify({ sessionId: id, event, data: { type } }),
+          body: JSON.stringify({ sessionId: id, event, data: { notification_type: type } }),
         }),
         { sessionManager, db, eventBus }
       );
@@ -63,8 +63,7 @@ describe("SessionManager WebSocket Integration", () => {
       ["Stop", undefined, "RUNNING"],
       ["Notification", "permission_prompt", "NEEDS_PERMISSION"],
       ["Notification", "idle_prompt", "NEEDS_INPUT"],
-      ["Stop", undefined, "NEEDS_INPUT"],
-      ["SessionStart", undefined, "RUNNING"],
+      ["Stop", undefined, "RUNNING"],
     ] as const) {
       await event(name, type);
       expect(db.getSession(id)?.status).toBe(status);

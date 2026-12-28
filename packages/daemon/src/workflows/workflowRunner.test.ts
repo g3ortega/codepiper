@@ -257,7 +257,7 @@ describe("WorkflowRunner", () => {
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "idle_prompt" },
+          payload: { notification_type: "idle_prompt" },
         });
       }, 100);
 

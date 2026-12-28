@@ -10,6 +10,7 @@ import * as path from "node:path";
 import type { EventBus, SessionStatus } from "../../../core";
 import type { Database, UpdateSessionParams } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";
+import { claudePrompt, turnAlreadyAlerted } from "../sessions/claudeWaiting";
 import type { PolicyEngine } from "../sessions/policyEngine";
 import type { PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
@@ -137,8 +138,8 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     case "PermissionRequest":
       return await handlePermissionRequest(body, ctx);
     case "Stop":
-      // A completed turn cannot still require approval. An idle prompt still needs input.
-      if (session.status === "NEEDS_PERMISSION")
+      // Claude reports an idle prompt only after Stop, so an earlier wait is over.
+      if (session.status === "NEEDS_PERMISSION" || session.status === "NEEDS_INPUT")
         updateRuntime(ctx, sessionId, { status: "RUNNING" });
       return handleStop(body, ctx);
     default:
@@ -217,10 +218,10 @@ async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): 
 function handleNotification(payload: HookEventPayload, ctx: HookContext): Response {
   const { sessionId, data } = payload;
 
-  if (data.type === "permission_prompt") {
-    updateRuntime(ctx, sessionId, { status: "NEEDS_PERMISSION" });
-  } else if (data.type === "idle_prompt") {
-    updateRuntime(ctx, sessionId, { status: "NEEDS_INPUT" });
+  const prompt = claudePrompt(data);
+  if (prompt) {
+    const status = prompt === "permission_prompt" ? "NEEDS_PERMISSION" : "NEEDS_INPUT";
+    updateRuntime(ctx, sessionId, { status });
   }
 
   const sourceEventId = recordAndEmit(ctx, sessionId, "Notification", data);
@@ -313,9 +314,9 @@ function maybeCreatePromptNotification(
   sourceEventId: number,
   data: Record<string, any>
 ): void {
-  if (!(data.type === "permission_prompt" || data.type === "idle_prompt")) {
-    return;
-  }
+  const prompt = claudePrompt(data);
+  if (!prompt) return;
+  if (prompt === "idle_prompt" && turnAlreadyAlerted(ctx.db, sessionId, data.prompt_id)) return;
 
   const session = ctx.db.getSession(sessionId);
   if (!session) {
@@ -329,11 +330,11 @@ function maybeCreatePromptNotification(
     sessionLabel,
     provider: session.provider,
     hookEvent: "Notification",
-    notificationType: data.type,
+    notificationType: prompt,
     message: typeof data.message === "string" ? data.message : null,
   };
 
-  if (data.type === "permission_prompt") {
+  if (prompt === "permission_prompt") {
     maybeCreateSessionNotification(ctx, session, sourceEventId, {
       eventType: PERMISSION_NOTIFICATION_EVENT_TYPE,
       title: PERMISSION_NOTIFICATION_TITLE,

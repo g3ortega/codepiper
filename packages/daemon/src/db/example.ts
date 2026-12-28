@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     sessionId: "session-1",
     source: "hook",
     type: "Notification",
-    payload: { type: "idle_prompt" },
+    payload: { notification_type: "idle_prompt" },
   });
 
   db.insertEvent({

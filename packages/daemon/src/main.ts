@@ -16,6 +16,7 @@ import {
   reconcileStartupHistory,
   startSessionCleanup,
 } from "./maintenance";
+import { clearWaitingOnReply } from "./sessions/claudeWaiting";
 import { SessionManager } from "./sessions/sessionManager";
 import { reconcileSessions } from "./sessions/sessionRecovery";
 
@@ -223,6 +224,7 @@ async function main() {
 
   // Create session manager
   const sessionManager = new SessionManager(db, eventBus, socketPath);
+  clearWaitingOnReply({ db, eventBus, sessionManager });
 
   // Reconcile DB sessions against actual tmux sessions (re-adopt live ones)
   await reconcileOrphanedSessions(db, sessionManager);

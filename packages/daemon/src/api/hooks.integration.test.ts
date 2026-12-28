@@ -161,7 +161,7 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission",
           },
         }),
@@ -195,7 +195,7 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission",
           },
         }),
@@ -220,7 +220,7 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "Notification",
           data: {
-            type: "idle_prompt",
+            notification_type: "idle_prompt",
             message: "Waiting for input",
           },
         }),
@@ -531,19 +531,7 @@ describe("Hooks Integration", () => {
         }),
       });
 
-      // 3. Notification
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Notification",
-          data: { type: "idle_prompt" },
-        }),
-      });
-
-      // 4. Stop
+      // 3. Stop
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -555,13 +543,25 @@ describe("Hooks Integration", () => {
         }),
       });
 
+      // 4. Notification
+      await fetch("http://localhost/hooks/claude", {
+        unix: socketPath,
+        method: "POST",
+        headers: hookHeaders(),
+        body: JSON.stringify({
+          sessionId,
+          event: "Notification",
+          data: { notification_type: "idle_prompt" },
+        }),
+      });
+
       // Verify all events stored in order
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(4);
       expect(events[0].type).toBe("SessionStart");
       expect(events[1].type).toBe("PermissionRequest");
-      expect(events[2].type).toBe("Notification");
-      expect(events[3].type).toBe("Stop");
+      expect(events[2].type).toBe("Stop");
+      expect(events[3].type).toBe("Notification");
 
       // Verify final session state
       const session = server.db.getSession(sessionId);

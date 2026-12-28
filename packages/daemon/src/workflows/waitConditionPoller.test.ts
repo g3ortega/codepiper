@@ -84,12 +84,24 @@ describe("WaitConditionPoller", () => {
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "idle_prompt" },
+          payload: { notification_type: "idle_prompt" },
         });
       }, 100);
 
       await poller.wait(sessionId, [condition]);
       // Test passes if it resolves without throwing
+    });
+
+    test("finds an idle prompt after many permission prompts", async () => {
+      for (const notification_type of [...Array(12).fill("permission_prompt"), "idle_prompt"]) {
+        db.insertEvent({
+          sessionId,
+          source: "hook",
+          type: "Notification",
+          payload: { notification_type },
+        });
+      }
+      await poller.wait(sessionId, [{ type: "idle_prompt", timeout: 200 }]);
     });
 
     test("should timeout if idle_prompt never arrives", async () => {
@@ -112,7 +124,7 @@ describe("WaitConditionPoller", () => {
         sessionId,
         source: "hook",
         type: "Notification",
-        payload: { type: "auth_success" },
+        payload: { notification_type: "auth_success" },
       });
 
       await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
@@ -129,7 +141,7 @@ describe("WaitConditionPoller", () => {
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "permission_prompt" },
+          payload: { notification_type: "permission_prompt" },
         });
       }, 100);
 

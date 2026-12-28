@@ -293,7 +293,7 @@ Platform caveats:
 Receives JSON payloads from `codepiper hook-forward` for events:
 
 - `SessionStart` — Captures session_id, transcript_path, cwd, model
-- `Notification` — permission_prompt, idle_prompt, auth_success
+- `Notification` — `notification_type` is permission_prompt, idle_prompt or auth_success. The first two set the session to waiting until the answer reaches the transcript or the turn ends
 - `PermissionRequest` — Returns allow/deny/ask decision JSON
 - `Stop` — Marks turn completed and, when daemon notifications are enabled, creates `session.turn_completed`
 

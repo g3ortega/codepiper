@@ -4,6 +4,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import type { Database } from "../db/db.ts";
+import { claudePrompt } from "../sessions/claudeWaiting.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
 
 export class WaitConditionPoller {
@@ -93,18 +94,11 @@ export class WaitConditionPoller {
   private checkNotification(sessionId: string, notificationType: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: "Notification",
+      order: "desc",
       limit: 10, // Check recent events
     });
 
-    // Check if any event has matching notification type
-    for (const event of events) {
-      const payload = event.payload as any;
-      if (payload?.type === notificationType) {
-        return true;
-      }
-    }
-
-    return false;
+    return events.some((event) => claudePrompt(event.payload) === notificationType);
   }
 
   /**

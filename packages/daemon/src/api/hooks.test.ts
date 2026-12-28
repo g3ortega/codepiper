@@ -29,6 +29,7 @@ describe("Hooks Ingestion", () => {
       })),
       updateSession: mock(() => {}),
       insertEvent: mock(() => 1),
+      getEventsBySessionId: mock(() => []),
       getDaemonSettings: mock(() => ({
         preserveSessions: false,
         defaultPolicyAction: "ask",
@@ -256,7 +257,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission decision",
           },
         }),
@@ -308,7 +309,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission decision",
           },
         }),
@@ -356,7 +357,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "idle_prompt",
+            notification_type: "idle_prompt",
             message: "Waiting for user input",
           },
         }),
@@ -379,7 +380,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "auth_success",
+            notification_type: "auth_success",
             message: "Authentication successful",
           },
         }),
