@@ -6,7 +6,7 @@
  * to understand the value of their subscription).
  */
 
-import type { EventBus } from "@codepiper/core";
+import type { EventBus } from "../../../core";
 import { calculateCost, getPricingForModel } from "../config/pricing";
 import type { Database } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";

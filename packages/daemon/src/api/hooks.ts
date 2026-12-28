@@ -7,7 +7,7 @@
 
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import type { EventBus, SessionStatus } from "@codepiper/core";
+import type { EventBus, SessionStatus } from "../../../core";
 import type { Database, UpdateSessionParams } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";

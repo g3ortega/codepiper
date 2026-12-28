@@ -236,6 +236,8 @@ For deployment, troubleshooting, and FAQ, see:
 
 ### Install from source (development checkout)
 
+For a first look without a global link, run `bun install --frozen-lockfile` in the checkout and then `bun ./bin/codepiper doctor`. Run `bun run build:web` before opening the dashboard. The following steps also make the command available outside the checkout.
+
 ```bash
 # 1. Clone and install
 cd /path/to/codepiper
@@ -588,7 +590,9 @@ bun run build:web
 bun run pack:smoke:full
 ```
 
-The installed test needs npm access, Git, tmux and Chromium. For a browser-free check, use `bun run pack:smoke:parallel`. To save the exact tested tarball, pass a new directory such as `bun run pack:smoke:full --out-dir ../verified-package`. [Packaging checks](scripts/README.md) describe the contents and limits.
+The development package uses the modules included in the archive and needs no postinstall script. To try a local build, use `npm install --global --ignore-scripts /absolute/path/to/codepiper-0.3.0-dev.0.tgz` with the path to your tested archive. The published 0.2.1 package still relies on its installer.
+
+The installed test needs npm access, Git, tmux and Chromium. It checks the same archive under two temporary prefixes using default settings and `--ignore-scripts`. The full terminal and browser exercises use the second install. For a browser-free check, use `bun run pack:smoke:parallel`. To save the exact tested tarball, pass a new directory such as `bun run pack:smoke:full --out-dir ../verified-package`. [Packaging checks](scripts/README.md) describe the contents and limits.
 
 ## References
 

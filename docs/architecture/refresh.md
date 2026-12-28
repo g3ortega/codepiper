@@ -58,6 +58,10 @@ The dashboard starts its live connection after sign-in. Session creation uses on
 
 The [terminal queue](../features/terminal-flow.md) orders complete operations per session. The browser holds keys behind a paste until its acknowledgement. On reconnect the client must reconcile the actual pane. Git review reads file versions separately from terminal state and checks those versions again before copying feedback.
 
+The [npm package](../operations/release-checklist.md) ships TypeScript and the prebuilt dashboard. The CLI, daemon and provider use relative imports for siblings in that archive. This covers direct daemon startup and the hook forwarder as well as the CLI entry point. The TypeScript projects list their shared sources explicitly. Tests and browser builds can still use the development workspace links. The package installs without generating any.
+
+The [package test](../../scripts/README.md) reads the selected archive’s integrity from an offline npm dry run, then installs the file twice outside the checkout. It rejects a temporary directory that could borrow the local core package. The install with scripts disabled runs the full terminal and dashboard checks. The manual npm job verifies the archive from the package job before passing that file to npm.
+
 The build emits one gzip member for each qualifying hashed JavaScript or CSS file. Packaging decompresses every shipped variant and compares the bytes. npm can extract the identity and compressed representations in either order. The daemon uses the [gzip trailer](https://www.rfc-editor.org/rfc/rfc1952.html#section-2.3.1) and [Bun's CRC32](https://bun.com/docs/runtime/hashing) to detect mismatched source files. Sizes and modification times identify cached checks. The process keeps at most 64 checks, with an 8 MiB source limit for compression. Requests for larger files use the original. This check detects stale variants. Distribution integrity still depends on the actual package and its release checksum.
 
 ### Which conversation can be reopened?

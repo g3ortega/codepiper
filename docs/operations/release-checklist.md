@@ -23,7 +23,7 @@ git status --short
 
 ```bash
 bun run check
-bun run --cwd packages/web build
+bun run build:web
 bun run security:check
 bun run pack:check:fast
 bun run pack:smoke:full
@@ -77,14 +77,22 @@ Manual publish flow:
    - `package`
    - `publish-npm`
 
-The workflow installs a temporary copy of the tarball and checks its CLI, parallel worktrees and authenticated dashboard. It uploads that same tarball with its SHA-256 checksum.
+Each workflow run tests a new archive under two temporary npm prefixes. The default and `--ignore-scripts` installs must load the CLI and daemon. The second install runs the parallel, terminal recovery and authenticated dashboard fixtures. A local npm dry run checks the archive name, version and SHA-512 integrity without connecting to the registry.
+
+The package job uploads the tarball and its SHA-256 sidecar. The manual publish job downloads the artifact from that same run and compares its digest with the package job output. A missing or changed archive stops the job before authentication. The publish step passes that exact file to npm with install scripts disabled and [provenance enabled](https://docs.npmjs.com/generating-provenance-statements/). The tag workflow creates a GitHub release separately. Two different workflow runs can produce different archives.
 
 ## 4) Post-Publish Validation
 
 1. Verify published version:
 
 ```bash
-npm view codepiper version
+npm view codepiper@X.Y.Z version dist.integrity
+```
+
+Compare `dist.integrity` with the SHA-512 of the verified archive downloaded from the publish run.
+
+```sh
+node -e 'const hash = require("node:crypto").createHash("sha512"); console.log("sha512-" + hash.update(require("node:fs").readFileSync(process.argv[1])).digest("base64"))' ./codepiper-X.Y.Z.tgz
 ```
 
 2. Validate fresh install from npm:
@@ -125,39 +133,33 @@ git push origin :refs/tags/vX.Y.Z
 
 Repository settings needed for npm publish job:
 
-1. `NPM_TOKEN` secret is configured (repo-level or `npm-publish` environment).
-2. Token has publish permission for `codepiper` (automation/granular write access).
-3. Optional protected environment `npm-publish` for manual approval.
-4. Branch protection on `main` with CI required checks.
+1. Configure `NPM_TOKEN` for the repository or `npm-publish` environment with publish permission for `codepiper`.
+2. Confirm the public repository URL in `package.json` matches the repository running the workflow. Allow `id-token: write` only in the publish job for provenance.
+3. Review approval rules for the `npm-publish` environment and required checks on `main`.
 
 ## 7) Notes
 
-- Bun is required on the host; npm package does not bundle Bun runtime.
+- Install Bun separately on the host.
 - Keep `packages/web/dist` healthy in release checks (packaging guard enforces this).
 - Runtime tarballs intentionally exclude demo/example sources (`*.example.ts`, `**/example.ts`, `**/demo.ts`).
-- Publish job runs `bun publish` from repo root (same flow as local release), with non-interactive token auth.
+- The publish job uses npm and the tested tarball. It authenticates with the existing token. The identity token for provenance serves a different purpose.
 - CI auth preflight uses `npm whoami` against `https://registry.npmjs.org` before publish.
 - `pack:smoke` requires npm registry connectivity to resolve package dependencies.
-- If npm publish fails with `ENEEDAUTH`, rotate `NPM_TOKEN` and verify the secret is available to the `npm-publish` environment.
+- On `ENEEDAUTH`, verify the configured environment, token scope and expiration. Never log its value.
 - If platform support changes, update:
   - `README.md` platform matrix
   - `docs/operations/faq.md`
   - `docs/operations/production-deployment.md`
 
-## 8) Bun Publish Notes (Manual Fallback)
+## 8) Rehearse without publishing
 
-For local/manual publishes, Bun can publish directly to npm:
+From a folder containing just the verified tarball, run the following with the exact filename. The command does not require registry access or credentials.
 
-```bash
-bun publish --access public --tag latest
+```sh
+npm publish ./codepiper-X.Y.Z.tgz --dry-run --ignore-scripts --offline --provenance --registry=http://127.0.0.1:9/ --access=public --tag=local-check --json
 ```
 
-Important:
-
-- Bun publish uses npm registry credentials from your environment (`~/.npmrc`, token, OTP flow).
-- Bun publish does **not** replace CI release controls.
-- Preferred release path remains the GitHub Release workflow (artifact + token auth).
-- `bunx npm login --registry=https://registry.npmjs.org` is interactive and suitable for local setup, not CI jobs.
+Check the reported identity and integrity. Only a hosted release can establish registry permission and attest the build. Bun 1.5.0 rejects this package’s `publishConfig.provenance` setting during its publish dry run. Keep the package setting and use the manual workflow for delivery.
 
 ## 9) GitHub Packages vs npm Registry
 

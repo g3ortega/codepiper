@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { SessionLaunch } from "@codepiper/core/src/sessionLaunch";
+import type { SessionLaunch } from "../../../core/src/sessionLaunch";
 
 interface LaunchRow {
   session_id: string;

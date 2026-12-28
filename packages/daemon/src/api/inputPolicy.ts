@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import type { EventBus, SessionHandle } from "@codepiper/core";
+import type { EventBus, SessionHandle } from "../../../core";
 import type { Database } from "../db/db";
 import { getProviderDefinition } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";

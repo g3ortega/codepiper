@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { type KnownProviderId, SUPPORTED_PROVIDERS } from "@codepiper/core";
+import { type KnownProviderId, SUPPORTED_PROVIDERS } from "../../../core";
 import {
   isParallelLaunchId,
   isRecordedParallelFailure,
@@ -10,7 +10,7 @@ import {
   type ParallelGroup,
   type ParallelLaunch,
   type ParallelPatch,
-} from "@codepiper/core/src/parallel";
+} from "../../../core/src/parallel";
 import {
   daemonFetch,
   daemonJson,

@@ -37,7 +37,7 @@ Planned work and known improvements for CodePiper.
 - [x] Verify the local tarball, installed CLI version, daemon imports and installed four-terminal workflow
 - [ ] Rehearse the next release workflow and validate published artifacts afterward
 - [x] Linux arm64 CI smoke path
-- [x] npm Trusted Publishing (OIDC) migration (remove long-lived NPM token)
+- [ ] Configure npm trusted publishing and retire the publish token. The workflow uses OIDC for provenance and still authenticates with `NPM_TOKEN`.
 - [x] CONTRIBUTING.md
 
 ## Testing

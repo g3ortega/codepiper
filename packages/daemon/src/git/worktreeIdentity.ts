@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
-import type { SessionHandle } from "@codepiper/core";
+import type { SessionHandle } from "../../../core";
 import { GitUtils } from "./gitUtils";
 
 type Registry = Awaited<ReturnType<typeof readWorktreeRegistry>>;

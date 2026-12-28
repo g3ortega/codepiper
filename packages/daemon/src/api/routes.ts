@@ -2,10 +2,10 @@
  * API route handlers
  */
 
-import type { EventBus } from "@codepiper/core";
-import { SessionNotFoundError } from "@codepiper/core";
-import { filterSessions } from "@codepiper/core/src/sessionLibrary";
 import { version } from "../../../../package.json";
+import type { EventBus } from "../../../core";
+import { SessionNotFoundError } from "../../../core";
+import { filterSessions } from "../../../core/src/sessionLibrary";
 import type { Database, EventSource } from "../db/db";
 import { validateGitRef } from "../git/gitUtils";
 import type { PushNotifier } from "../notifications/pushNotifier";

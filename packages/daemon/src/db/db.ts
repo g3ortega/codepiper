@@ -1,8 +1,8 @@
 import { Database as BunDatabase, type SQLQueryBindings } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
-import { normalizeSessionTags } from "@codepiper/core/src/sessionLibrary";
+import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
 import { ParallelHistory } from "./parallelHistory";
 import { SessionLaunches } from "./sessionLaunches";
 

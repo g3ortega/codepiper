@@ -4,8 +4,8 @@ import {
   type ProviderId,
   type SessionHandle,
   SUPPORTED_PROVIDERS,
-} from "@codepiper/core";
-import { isLaunchId, LAUNCH_HEADER } from "@codepiper/core/src/sessionLaunch";
+} from "../../../core";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import { daemonFetch, daemonJson, daemonPost, readErrorJson, readJson } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 

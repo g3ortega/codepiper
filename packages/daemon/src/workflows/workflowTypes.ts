@@ -2,7 +2,7 @@
  * Workflow types and definitions
  */
 
-import type { ProviderId } from "@codepiper/core";
+import type { ProviderId } from "../../../core";
 
 /**
  * Wait condition types

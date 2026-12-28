@@ -3,7 +3,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
-import type { EventBus } from "@codepiper/core";
+import type { EventBus } from "../../../core";
 import type { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import { getProviderDefinition } from "../providers/registry";

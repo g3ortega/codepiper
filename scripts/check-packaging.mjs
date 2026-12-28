@@ -225,6 +225,10 @@ function main() {
     `[pack:check] starting (${fromPrepack ? "prepack mode" : "manual mode"}${skipBuild ? ", skip build" : ""})`
   );
 
+  const manifest = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8"));
+  for (const hook of ["preinstall", "install", "postinstall"]) {
+    if (manifest.scripts?.[hook]) fail(`Package must install without the ${hook} hook`);
+  }
   assertNoStaleTarballs();
   buildWebIfNeeded();
   assertWebDistExists();

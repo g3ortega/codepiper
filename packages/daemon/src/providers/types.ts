@@ -1,4 +1,4 @@
-import type { ProviderInfo } from "@codepiper/core";
+import type { ProviderInfo } from "../../../core";
 
 export type {
   ProviderCapabilities,
@@ -6,7 +6,7 @@ export type {
   ProviderMetricsChannel,
   ProviderPolicyChannel,
   ProviderResumeCommandHints,
-} from "@codepiper/core";
+} from "../../../core";
 
 export interface ProviderPrepareSessionArgs {
   sessionId: string;

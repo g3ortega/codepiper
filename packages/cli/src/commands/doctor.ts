@@ -1,4 +1,4 @@
-import { requiredBun } from "@codepiper/core/src/runtime";
+import { requiredBun } from "../../../core/src/runtime";
 import { readJson } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 

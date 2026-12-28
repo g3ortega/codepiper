@@ -12,8 +12,8 @@ import type {
   ProviderId,
   SessionHandle,
   StartSessionOptions,
-} from "@codepiper/core";
-import { PTYProcess } from "@codepiper/daemon";
+} from "../../../core";
+import { PTYProcess } from "../../../daemon/src/sessions/ptyProcess";
 import { generateOverlaySettings } from "./overlaySettings";
 
 interface ActiveSession {

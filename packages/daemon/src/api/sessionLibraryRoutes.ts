@@ -3,7 +3,7 @@ import {
   normalizeSessionTags,
   type SessionListQuery,
   SessionTagError,
-} from "@codepiper/core/src/sessionLibrary";
+} from "../../../core/src/sessionLibrary";
 import type { RouteContext } from "./routes";
 import type { WebSocketManager } from "./ws";
 

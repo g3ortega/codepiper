@@ -8,7 +8,7 @@ import {
   type ParallelRun,
   type ParallelRunSlot,
   type ParallelSlot,
-} from "@codepiper/core/src/parallel";
+} from "../../../core/src/parallel";
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import { compareGroup, compareText, reviewArchive } from "../git/parallelReview";
 import { isProviderId, providerCommand } from "../providers/registry";

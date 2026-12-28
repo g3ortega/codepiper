@@ -63,6 +63,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       package_file: ${{ steps.pack.outputs.package_file }}
+      package_sha256: ${{ steps.pack.outputs.package_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -104,6 +105,7 @@ jobs:
           mv "${packages[0]}" "./$PACKAGE_FILE"
           echo "package_file=$PACKAGE_FILE" >> "$GITHUB_OUTPUT"
           shasum -a 256 "$PACKAGE_FILE" > "$PACKAGE_FILE.sha256"
+          echo "package_sha256=$(cut -d' ' -f1 "$PACKAGE_FILE.sha256")" >> "$GITHUB_OUTPUT"
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
@@ -146,55 +148,43 @@ jobs:
     environment: npm-publish
     permissions:
       contents: read
+      id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Download tested package
+        uses: actions/download-artifact@v4
         with:
-          bun-version: 1.5.0
+          name: npm-package
+          path: dist
 
-      - name: Setup Node (auth preflight)
+      - name: Verify the tested tarball
+        working-directory: dist
+        shell: bash
+        env:
+          PACKAGE_FILE: ${{ needs.package.outputs.package_file }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PACKAGE_FILE" =~ ^codepiper-[0-9][0-9a-zA-Z.+-]*\.tgz$ || ! "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "The package job did not provide a valid archive name and checksum." >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$PACKAGE_SHA256" "$PACKAGE_FILE" | shasum -a 256 -c -
+
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: "24.22.1"
+          registry-url: "https://registry.npmjs.org"
 
-      - name: Verify publish token presence
+      - name: Publish the verified archive with provenance
         shell: bash
+        working-directory: dist
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PACKAGE_FILE: ${{ needs.package.outputs.package_file }}
+          DIST_TAG: ${{ inputs.npm_dist_tag }}
         run: |
           set -euo pipefail
-          if [[ -z "${NPM_TOKEN:-}" ]]; then
-            echo "NPM_TOKEN is missing. Set it in repository/environment secrets (npm-publish)."
-            exit 1
-          fi
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Prepare npm registry auth
-        shell: bash
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          AUTH_FILE="${RUNNER_TEMP}/npm-auth.npmrc"
-          {
-            echo "registry=https://registry.npmjs.org/"
-            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
-            echo "always-auth=true"
-          } > "${AUTH_FILE}"
-          echo "NPM_CONFIG_USERCONFIG=${AUTH_FILE}" >> "${GITHUB_ENV}"
-
-      - name: Verify npm registry auth
-        run: npm whoami --registry https://registry.npmjs.org
-
-      - name: Publish package
-        shell: bash
-        env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          bun publish --registry https://registry.npmjs.org --access public --tag "${{ inputs.npm_dist_tag }}"
+          : "${NODE_AUTH_TOKEN:?Set NPM_TOKEN in the npm-publish environment}"
+          npm whoami --registry https://registry.npmjs.org
+          npm publish "./$PACKAGE_FILE" --ignore-scripts --provenance --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org

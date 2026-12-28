@@ -1,4 +1,4 @@
-import type { ProviderInfo } from "@codepiper/core";
+import type { ProviderInfo } from "../../../core";
 import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 import { colors, table } from "../lib/format";

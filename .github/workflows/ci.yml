@@ -170,8 +170,8 @@ jobs:
       - name: Build web smoke
         run: bun run build:web
 
-      - name: Package smoke
-        run: bun run pack:check:fast
+      - name: Test default and scriptless package installs
+        run: bun run pack:smoke:fast
 
       - name: CLI help smoke
         run: bun run cli --help

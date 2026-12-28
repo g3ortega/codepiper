@@ -5,8 +5,8 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { EventBus } from "@codepiper/core";
 import type { Server, ServerWebSocket } from "bun";
+import type { EventBus } from "../../../core";
 import { ApiRateLimiter } from "../auth/apiRateLimiter";
 import {
   addSecurityHeaders,

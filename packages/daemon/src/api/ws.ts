@@ -2,8 +2,8 @@
  * WebSocket streaming support for real-time event delivery
  */
 
-import type { ProviderEvent } from "@codepiper/core";
 import type { ServerWebSocket } from "bun";
+import type { ProviderEvent } from "../../../core";
 import type { TerminalCursor } from "../sessions/tmuxSession";
 
 export interface WSMessage {

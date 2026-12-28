@@ -1,4 +1,4 @@
-import type { SessionStatus } from "@codepiper/core";
+import type { SessionStatus } from "../../../core";
 import type { Database } from "../db/db";
 import type { WorkflowExecutionStatus } from "../db/workflowDb";
 

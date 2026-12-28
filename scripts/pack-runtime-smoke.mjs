@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   constants,
   copyFileSync,
@@ -11,7 +12,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -63,6 +64,113 @@ function run(command, commandArgs, options = {}) {
   return result;
 }
 
+function checkPublishInput({ packagePath, version, cacheDir }, cwd) {
+  const result = run(
+    "npm",
+    [
+      "publish",
+      packagePath,
+      "--dry-run",
+      "--ignore-scripts",
+      "--offline",
+      "--provenance",
+      "--registry=http://127.0.0.1:9/",
+      "--access=public",
+      "--tag=local-check",
+      "--cache",
+      cacheDir,
+      "--json",
+    ],
+    { cwd, timeout: 30_000 }
+  );
+  const report = JSON.parse(result.stdout);
+  const entry = report.codepiper ?? report;
+  const integrity = `sha512-${createHash("sha512").update(readFileSync(packagePath)).digest("base64")}`;
+  if (entry.name !== "codepiper" || entry.version !== version || entry.integrity !== integrity) {
+    fail("npm dry run did not select the tested tarball");
+  }
+  console.log(
+    `[pack:smoke] offline npm dry run matched codepiper@${version} and the archive integrity`
+  );
+}
+
+function verifyInstall(
+  { packagePath, cacheDir, version },
+  prefixDir,
+  { ignoreScripts = false } = {}
+) {
+  const mode = ignoreScripts ? "scripts disabled" : "default settings";
+  console.log(`[pack:smoke] installing with ${mode}...`);
+  mkdirSync(prefixDir, { recursive: true });
+  run(
+    "npm",
+    [
+      "install",
+      "--global",
+      "--prefix",
+      prefixDir,
+      "--cache",
+      cacheDir,
+      "--no-audit",
+      "--no-fund",
+      ...(ignoreScripts ? ["--ignore-scripts"] : []),
+      packagePath,
+    ],
+    {
+      cwd: prefixDir,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        npm_config_fetch_retries: "1",
+        npm_config_fetch_retry_mintimeout: "2000",
+        npm_config_fetch_retry_maxtimeout: "5000",
+        npm_config_fetch_timeout: "30000",
+      },
+      timeout: 240_000,
+    }
+  );
+
+  const nodeModules = run("npm", ["root", "-g", "--prefix", prefixDir], {
+    cwd: prefixDir,
+  }).stdout.trim();
+  if (!nodeModules) fail("npm root -g returned an empty path");
+  const installedPackageRoot = join(nodeModules, "codepiper");
+  for (let dir = installedPackageRoot; dir !== dirname(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, "node_modules", "@codepiper", "core"))) {
+      fail(
+        "Installation can resolve a separate CodePiper workspace. Use a clean temporary directory outside the checkout."
+      );
+    }
+  }
+  if (!existsSync(join(installedPackageRoot, "packages/web/dist/index.html"))) {
+    fail("installed package is missing web dist asset");
+  }
+
+  const binDir = process.platform === "win32" ? prefixDir : join(prefixDir, "bin");
+  const cli = join(binDir, process.platform === "win32" ? "codepiper.cmd" : "codepiper");
+  if (!existsSync(cli)) fail(`installed CLI binary not found: ${cli}`);
+  const commandEnv = { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` };
+  const installed = { env: commandEnv, cwd: prefixDir, timeout: 30_000 };
+  if (run(cli, ["--version"], installed).stdout.trim() !== version) {
+    fail("Installed CLI version does not match the package");
+  }
+  run(
+    "bun",
+    ["--no-install", "--no-env-file", "-e", 'await import("./packages/daemon/src/api/server.ts")'],
+    {
+      ...installed,
+      cwd: installedPackageRoot,
+    }
+  );
+  for (const command of [[], ["daemon"], ["providers"], ["parallel"]]) {
+    run(cli, [...command, "--help"], installed);
+  }
+  const help = run(cli, ["parallel", "list", "--help"], installed);
+  if (!help.stdout.includes("list --launch-id")) fail("Missing parallel recovery help");
+  console.log(`[pack:smoke] verified installed CLI and daemon with ${mode}`);
+  return { commandEnv, installedPackageRoot };
+}
+
 function main() {
   const destination = args["out-dir"];
   if (destination !== undefined && (!destination || existsSync(destination))) {
@@ -83,10 +191,9 @@ function main() {
 
   const tempRoot = mkdtempSync(join(tmpdir(), "codepiper-pack-smoke-"));
   const packDir = join(tempRoot, "pack");
-  const prefixDir = join(tempRoot, "prefix");
+  const prefixDir = join(tempRoot, "scripts-disabled");
   const cacheDir = join(tempRoot, "npm-cache");
   mkdirSync(packDir, { recursive: true });
-  mkdirSync(prefixDir, { recursive: true });
   mkdirSync(cacheDir, { recursive: true });
 
   try {
@@ -109,79 +216,14 @@ function main() {
       fail(`npm pack reported package file that does not exist: ${packagePath}`);
     }
 
-    console.log("[pack:smoke] installing tarball in isolated global prefix...");
-    const npmInstallEnv = {
-      ...process.env,
-      npm_config_fetch_retries: "1",
-      npm_config_fetch_retry_mintimeout: "2000",
-      npm_config_fetch_retry_maxtimeout: "5000",
-      npm_config_fetch_timeout: "30000",
-    };
-    run(
-      "npm",
-      [
-        "install",
-        "--global",
-        "--prefix",
-        prefixDir,
-        "--cache",
-        cacheDir,
-        "--no-audit",
-        "--no-fund",
-        packagePath,
-      ],
-      {
-        stdio: "inherit",
-        env: npmInstallEnv,
-        timeout: 240000,
-      }
-    );
-
-    const npmRootResult = run("npm", ["root", "-g", "--prefix", prefixDir]);
-    const nodeModulesRoot = npmRootResult.stdout.trim();
-    if (!nodeModulesRoot) {
-      fail("npm root -g returned an empty path");
-    }
-
-    const installedPackageRoot = join(nodeModulesRoot, "codepiper");
-    const installedWebIndex = join(installedPackageRoot, "packages/web/dist/index.html");
-    if (!existsSync(installedWebIndex)) {
-      fail(`installed package is missing web dist asset: ${installedWebIndex}`);
-    }
-
-    const binDir =
-      process.platform === "win32" ? join(prefixDir, "Scripts") : join(prefixDir, "bin");
-    const cliCommand = process.platform === "win32" ? "codepiper.cmd" : "codepiper";
-    const cliPath = join(binDir, cliCommand);
-    if (!existsSync(cliPath)) {
-      fail(`installed CLI binary not found: ${cliPath}`);
-    }
-
-    const pathDelimiter = process.platform === "win32" ? ";" : ":";
-    const commandEnv = {
-      ...process.env,
-      PATH: `${binDir}${pathDelimiter}${process.env.PATH ?? ""}`,
-    };
-
-    console.log("[pack:smoke] verifying installed CLI entrypoint...");
-    const version = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8")).version;
-    const installedVersion = run(cliCommand, ["--version"], { env: commandEnv, cwd: prefixDir });
-    if (installedVersion.stdout.trim() !== version)
-      fail("Installed CLI version does not match the package");
-    run("bun", ["--no-install", "-e", 'await import("./packages/daemon/src/api/server.ts")'], {
-      cwd: installedPackageRoot,
-      env: commandEnv,
+    const manifest = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8"));
+    const spec = { packagePath, cacheDir, version: manifest.version };
+    checkPublishInput(spec, packDir);
+    verifyInstall(spec, join(tempRoot, "default"));
+    const { commandEnv, installedPackageRoot } = verifyInstall(spec, prefixDir, {
+      ignoreScripts: true,
     });
-    run(cliCommand, ["--help"], { env: commandEnv });
-    run(cliCommand, ["daemon", "--help"], { env: commandEnv });
-    run(cliCommand, ["providers", "--help"], { env: commandEnv });
 
-    run(cliCommand, ["parallel", "--help"], { env: commandEnv, cwd: prefixDir });
-    const lookupHelp = run(cliCommand, ["parallel", "list", "--help"], {
-      env: commandEnv,
-      cwd: prefixDir,
-    });
-    if (!lookupHelp.stdout.includes("list --launch-id")) fail("Missing parallel recovery help");
     const installedFixture = (script, ...modes) =>
       run(
         "bun",

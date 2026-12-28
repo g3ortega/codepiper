@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { basename } from "node:path";
-import type { RetainedWorktree, RetainedWorktrees } from "@codepiper/core/src/retainedWorktrees";
+import type { RetainedWorktree, RetainedWorktrees } from "../../../core/src/retainedWorktrees";
 import { GitUtils } from "./gitUtils";
 import { isManagedWorktreePath, readWorktreeRegistry, verifyWorktree } from "./worktreeIdentity";
 

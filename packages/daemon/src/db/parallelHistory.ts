@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { ParallelRun } from "@codepiper/core/src/parallel";
+import type { ParallelRun } from "../../../core/src/parallel";
 
 interface PlannedRun extends ParallelRun {
   repoRoot: string;

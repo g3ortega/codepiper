@@ -1,5 +1,5 @@
-import type { EventBus } from "@codepiper/core";
 import * as webpush from "web-push";
+import type { EventBus } from "../../../core";
 import type { IDatabase, PushSubscriptionRecord } from "../db/db";
 
 const DEFAULT_PUSH_SUBJECT = "mailto:push@codepiper.dev";

@@ -1,5 +1,5 @@
-import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
-import { isLaunchId, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
+import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
 import { daemonFetch, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 

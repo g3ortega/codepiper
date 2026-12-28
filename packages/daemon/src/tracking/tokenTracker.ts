@@ -1,4 +1,4 @@
-import type { Event } from "@codepiper/core";
+import type { Event } from "../../../core";
 import type { Database, InsertModelSwitchParams, InsertTokenUsageParams } from "../db/db";
 
 /**

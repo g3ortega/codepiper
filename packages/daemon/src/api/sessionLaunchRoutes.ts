@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { isLaunchId, LAUNCH_HEADER } from "@codepiper/core/src/sessionLaunch";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import type { CreateSessionOptions } from "../sessions/sessionManager";
 import type { RouteContext } from "./routes";
 

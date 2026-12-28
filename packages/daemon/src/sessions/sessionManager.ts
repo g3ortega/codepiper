@@ -12,14 +12,10 @@ import type {
   ProviderId,
   SessionHandle,
   SessionStatus,
-} from "@codepiper/core";
-import { SessionNotFoundError } from "@codepiper/core";
-import type { ParallelSlot } from "@codepiper/core/src/parallel";
-import {
-  forkSource,
-  type ProviderSession,
-  resumeTarget,
-} from "@codepiper/core/src/providerSession";
+} from "../../../core";
+import { SessionNotFoundError } from "../../../core";
+import type { ParallelSlot } from "../../../core/src/parallel";
+import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";

@@ -5,7 +5,7 @@ import type {
   ParallelPatch,
   ParallelRetainedCandidate,
   ParallelRunSlot,
-} from "@codepiper/core/src/parallel";
+} from "../../../core/src/parallel";
 import { GitFileError, GitUtils, validateFilePath } from "./gitUtils";
 import { readWorktreeRegistry, verifyWorktree } from "./worktreeIdentity";
 

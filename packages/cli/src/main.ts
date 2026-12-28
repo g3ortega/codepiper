@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 
-import { SUPPORTED_PROVIDERS } from "@codepiper/core";
-import { assertRuntime } from "@codepiper/core/src/runtime";
 import { version } from "../../../package.json";
+import { SUPPORTED_PROVIDERS } from "../../core";
+import { assertRuntime } from "../../core/src/runtime";
 import { runAnalyticsCommand } from "./commands/analytics";
 import { runAttachCommand } from "./commands/attach";
 import { runAuditCommand } from "./commands/audit";

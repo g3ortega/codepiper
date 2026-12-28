@@ -17,16 +17,16 @@ Notes:
 
 - Windows should run through WSL.
 - Bun compatibility follows Bun upstream platform support.
-- CI smoke currently runs on `ubuntu-latest` (Linux x64) and `macos-14` (Apple Silicon).
+- The CI package matrix targets Linux x64, Linux arm64 and Apple Silicon. Each runner checks default installs and installs with scripts disabled.
 - Run the validation checklist in section 11 on additional target architectures before each release.
 
 ## 2) Runtime Dependencies
 
 Required:
 
-- Bun `>=1.5.0`
+- Bun `>=1.5.0` for the development checkout or `>=1.3.5` for npm 0.2.1
 - tmux `>=3.0`
-- At least one provider CLI: `claude` and/or `codex`
+- At least one provider CLI. Version 0.2.1 supports `claude` and `codex`. The development build also supports interactive `opencode` terminals.
 
 Optional:
 
@@ -38,19 +38,19 @@ Optional:
 ### Recommended: npm global install
 
 ```bash
-npm i -g codepiper
+npm i -g codepiper@0.2.1
 codepiper doctor
 ```
 
 Important:
 
-- npm package includes CodePiper files and prebuilt web assets.
+- The package includes the dashboard assets. Release 0.2.1 uses an installation script to create workspace links. The development package can run with npm scripts disabled.
 - Bun runtime is required on host and is not bundled.
 
 ### Source install (contributors/dev)
 
 ```bash
-bun install
+bun install --frozen-lockfile
 bun link
 bun run build:web
 codepiper doctor

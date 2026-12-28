@@ -1,5 +1,5 @@
-import { type KnownProviderId, type ProviderId, SUPPORTED_PROVIDERS } from "@codepiper/core";
-import { generateOverlaySettings } from "@codepiper/provider-claude-code";
+import { type KnownProviderId, type ProviderId, SUPPORTED_PROVIDERS } from "../../../core";
+import { generateOverlaySettings } from "../../../providers/claude-code/src/overlaySettings";
 import { buildCodexCommand } from "./codexAppServerScaffold";
 import type { ProviderDefinition, ProviderResumeTarget } from "./types";
 
