@@ -24,6 +24,21 @@ describe("Database", () => {
     }
   });
 
+  it("opening a database from an older version removes its queued event copies", async () => {
+    db.createSession({ id: "kept", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    db.insertEvent({ sessionId: "kept", source: "hook", type: "Stop", payload: {} });
+    db.db.exec(`CREATE TABLE event_bus_messages (id INTEGER PRIMARY KEY, data TEXT);
+      CREATE TABLE event_bus_consumers (channel TEXT);
+      CREATE TABLE event_bus_pending (
+        message_id INTEGER REFERENCES event_bus_messages(id) ON DELETE CASCADE
+      );
+      INSERT INTO event_bus_messages VALUES (1, 'private conversation');
+      INSERT INTO event_bus_pending VALUES (1)`);
+    await db.init();
+    expect(db.query("SELECT name FROM sqlite_master WHERE name LIKE 'event_bus%'")).toEqual([]);
+    expect(db.getEventsBySessionId("kept")).toHaveLength(1);
+  });
+
   describe("Database Initialization", () => {
     it("should create database file", () => {
       expect(existsSync(testDbPath)).toBe(true);

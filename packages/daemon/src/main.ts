@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EventBusAdapter, SQLiteEventBus } from "../../core";
+import { EventBus } from "../../core";
 import { daemonDatabasePath, parseDaemonStart } from "../../core/src/daemonOptions";
 import { assertRuntime } from "../../core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
@@ -219,17 +219,7 @@ async function main() {
 
   const retentionMs = parseSessionRetentionMs(process.env.CODEPIPER_RETENTION_HOURS);
 
-  // Create SQLite event bus (shares same database file for zero dependencies)
-  const sqliteEventBus = new SQLiteEventBus({
-    dbPath,
-    consumerGroup: "codepiper-daemon",
-    consumerName: "daemon-main",
-    pollingIntervalMs: 100,
-  });
-
-  // Wrap with adapter to provide synchronous emit/on API
-  const eventBus = new EventBusAdapter<Record<string, any>>(sqliteEventBus);
-  console.log(`EventBus initialized: SQLite-based (polling interval: 100ms)`);
+  const eventBus = new EventBus();
 
   // Create session manager
   const sessionManager = new SessionManager(db, eventBus, socketPath);
@@ -346,7 +336,6 @@ async function main() {
       } else {
         await sessionManager.stopAll();
       }
-      await eventBus.close();
       if (server) {
         await server.stop();
       }

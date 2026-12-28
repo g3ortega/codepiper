@@ -12,7 +12,6 @@ This directory contains test scripts and utilities for the CodePiper project.
 
 ### Validation Tests
 
-- `critical-analysis.ts` - Comprehensive critical path testing
 - `input-validation.ts` - API input validation tests
 - `session-cleanup.ts` - Database cleanup verification
 - `stress-test.ts` - Stress testing and resource leak detection
@@ -31,8 +30,6 @@ This directory contains test scripts and utilities for the CodePiper project.
 - `bun run test:dashboard-smoke` opens the production dashboard in Chromium against a disposable daemon and database. Build the dashboard first. It completes first-run MFA, starts a shell stand-in in a private tmux server, reloads tags and a policy, filters the session list, stops the session and checks metrics. It also verifies the compressed entrypoint, launches two independent worktrees, compares a committed and a working change, downloads a ZIP, switches sessions and checks that stale feedback cannot be copied. After a reload it types and pastes into a real terminal, checks paste and Enter acknowledgement order and verifies that the sibling pane received nothing. A second authenticated tab pastes each saved reference at **Sessions → Find launch**. It opens the exact session or parallel comparison without another launch request or a new reminder. The original tab keeps its pending reference. Clipboard writes stay in an isolated page. It uses the browser installed by Playwright or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
 - `e2e-claude-code.ts` - End-to-end Claude Code integration test
-- `e2e.ts` - General end-to-end test
-- `sqlite-eventbus-integration.ts` - SQLite EventBus integration test
 - `onboarding-smoke.ts` - From-scratch auth onboarding smoke (bootstrap password -> login -> MFA setup -> MFA verify)
 
 ### Recovery checks
@@ -74,12 +71,10 @@ bun run test:dashboard-smoke --slow-checkout
 
 ```bash
 # From project root
-bun run scripts/tests/critical-analysis.ts
 bun run scripts/tests/stress-test.ts
 bun run scripts/tests/input-validation.ts
 
 # All tests
-bun run scripts/tests/critical-analysis.ts && \
 bun run scripts/tests/stress-test.ts && \
 bun run scripts/tests/input-validation.ts && \
 bun run scripts/tests/session-cleanup.ts

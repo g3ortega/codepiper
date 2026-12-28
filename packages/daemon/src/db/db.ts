@@ -722,6 +722,11 @@ export class Database implements IDatabase {
     const schema = readFileSync(this.schemaPath, "utf-8");
     this.db.exec(schema);
 
+    // Older versions queued a second copy of every event here, outside retention.
+    this.db.exec(`DROP TABLE IF EXISTS event_bus_pending;
+      DROP TABLE IF EXISTS event_bus_messages;
+      DROP TABLE IF EXISTS event_bus_consumers`);
+
     // Migrate: add default_policy_action column to daemon_settings (for existing databases)
     try {
       this.db.exec(

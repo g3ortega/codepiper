@@ -15,7 +15,7 @@ System architecture, design decisions, and architectural patterns for CodePiper.
 - **Daemon** - Long-running process managing sessions
 - **CLI Client** - Command-line interface for user interaction
 - **Providers** - Pluggable session providers (Claude Code, Codex and interactive OpenCode via tmux)
-- **Event Bus** - SQLite-based event distribution system
+- **Event Bus** - Delivers live events inside the daemon. The `events` and `session_notifications` tables are the saved record
 
 ### Data Flow
 
@@ -40,7 +40,7 @@ Web dashboard ──> HTTP /api ────┘        |                |
 ### Key Design Decisions
 
 - **Tmux-based provider runtime** - real PTY behavior and recovery/adoption semantics
-- **SQLite-backed event bus + persistence** - minimal runtime dependencies
+- **SQLite for everything that must survive a restart** - minimal runtime dependencies
 - **Unix socket first API** - local-first, secure by default
 - **Layered HTTP security** - origin validation, auth/MFA, CSRF, rate limiting for browser paths
 - **Capability-driven provider UX** - provider feature exposure follows `/providers` metadata
@@ -48,7 +48,7 @@ Web dashboard ──> HTTP /api ────┘        |                |
 ## Architecture Principles
 
 1. **Local-first** - Unix socket by default, SSH tunneling or reverse proxy for remote
-2. **Zero dependencies** - SQLite for persistence and pub/sub
+2. **Zero dependencies** - SQLite for persistence
 3. **Provider abstraction** - Pluggable session backends via capability contract
-4. **Event-driven** - Asynchronous event bus for loose coupling
+4. **Event-driven** - Event bus for loose coupling
 5. **Security in depth** - Transport (socket permissions, origin gates), auth (password + MFA), authorization (policy engine), data (encrypted env sets, billing isolation)
