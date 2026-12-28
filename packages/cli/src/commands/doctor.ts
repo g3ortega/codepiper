@@ -1,3 +1,4 @@
+import { requiredBun } from "@codepiper/core/src/runtime";
 import { readJson } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 
@@ -78,23 +79,22 @@ async function checkCommand(
   try {
     const whichProc = Bun.spawn(["which", name], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
+      timeout: 3000,
+      maxBuffer: 4096,
     });
-    await whichProc.exited;
-
-    if ((await whichProc.exitCode) !== 0) {
+    const [found, cmdPath] = await Promise.all([whichProc.exited, readStream(whichProc.stdout)]);
+    if (found !== 0 || !cmdPath)
       return { installed: false, error: `${name} command not found in PATH` };
-    }
 
-    const cmdPath = await readStream(whichProc.stdout);
-
-    const versionProc = Bun.spawn(versionArgs, {
+    const versionProc = Bun.spawn([cmdPath, ...versionArgs.slice(1)], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
+      timeout: 5000,
+      maxBuffer: 65536,
     });
-    await versionProc.exited;
-    const version = await readStream(versionProc.stdout);
-
+    const [exit, version] = await Promise.all([versionProc.exited, readStream(versionProc.stdout)]);
+    if (exit !== 0) return { installed: false, error: `${name} version check failed` };
     return { installed: true, path: cmdPath, version };
   } catch (error: any) {
     return { installed: false, error: error.message };
@@ -114,7 +114,12 @@ export async function checkOpenCodeInstallation() {
   if (!result.installed) return result;
 
   try {
-    const help = Bun.spawn([result.path, "--help"], { stdout: "pipe", stderr: "ignore" });
+    const help = Bun.spawn([result.path, "--help"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 5000,
+      maxBuffer: 1024 * 1024,
+    });
     const output = await readStream(help.stdout);
     if ((await help.exited) === 0 && /(?:^|\s)--standalone(?:\s|$)/.test(output)) {
       return result;
@@ -141,6 +146,7 @@ export async function checkDaemon(socket: string): Promise<DaemonCheckResult> {
   try {
     const response = await fetch("http://localhost/health", {
       unix: socket,
+      signal: AbortSignal.timeout(5000),
       method: "GET",
     });
 
@@ -227,6 +233,8 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   console.log("Running codepiper diagnostics...\n");
 
+  printCheckResult("Bun runtime", "ok", `${Bun.version} (requires ${requiredBun})`);
+
   // Check platform
   console.log("Checking platform...");
   const platformCheck = checkPlatform();
@@ -241,9 +249,15 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check provider installations
   console.log("Checking provider binaries...");
-  const claudeCheck = await checkClaudeInstallation();
-  const codexCheck = await checkCodexInstallation();
-  const openCodeCheck = await checkOpenCodeInstallation();
+  const { claudeCheck, codexCheck, openCodeCheck, tmuxCheck, daemonCheck } = await Promise.allKeyed(
+    {
+      claudeCheck: checkClaudeInstallation(),
+      codexCheck: checkCodexInstallation(),
+      openCodeCheck: checkOpenCodeInstallation(),
+      tmuxCheck: checkTmux(),
+      daemonCheck: checkDaemon(options.socket),
+    }
+  );
   const hasAnyProvider = claudeCheck.installed || codexCheck.installed || openCodeCheck.installed;
 
   if (claudeCheck.installed) {
@@ -288,7 +302,6 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check tmux
   console.log("\nChecking tmux...");
-  const tmuxCheck = await checkTmux();
 
   if (tmuxCheck.installed) {
     printCheckResult("tmux installed", "ok", `Found at ${tmuxCheck.path}`);
@@ -312,7 +325,6 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check daemon
   console.log("\nChecking daemon...");
-  const daemonCheck = await checkDaemon(options.socket);
 
   if (daemonCheck.running) {
     printCheckResult("Daemon status", "ok", "Daemon is running");

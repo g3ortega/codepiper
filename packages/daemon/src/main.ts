@@ -7,6 +7,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBusAdapter, SQLiteEventBus } from "@codepiper/core";
+import { assertRuntime } from "@codepiper/core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
 import { parseSessionRetentionMs, startSessionCleanup } from "./maintenance";
@@ -219,6 +220,7 @@ async function reconcileOrphanedSessions(
 }
 
 async function main() {
+  assertRuntime();
   const cliArgs = parseArgs(process.argv);
 
   // Handle --detach: re-spawn self in background without --detach flag

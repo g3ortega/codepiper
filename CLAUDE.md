@@ -10,7 +10,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ## Project Overview
 
-**CodePiper** is a remote orchestrator for managing multiple live interactive coding-agent sessions. Built with **Bun + TypeScript**.
+**CodePiper** is a remote orchestrator for managing multiple live interactive coding-agent sessions. Built with **Bun 1.5.0+ and TypeScript**. The development CLI and daemon validate the runtime at startup. The npm 0.2.1 release has separate requirements.
 
 > **Meta note:** This project is sometimes developed from within CodePiper itself — Claude Code
 > sessions orchestrated by CodePiper, building CodePiper. Inception-style self-hosting is not
@@ -27,7 +27,14 @@ Key capabilities:
 - Workflow orchestration via YAML/JSON DSL
 - Token usage tracking and cost estimation
 - Single-user authentication with TOTP MFA
-- Git integration per session
+- [Session switching](docs/features/session-switcher.md) and [line-by-line Git review](docs/features/review.md)
+- [Parallel runs](docs/features/parallel-sessions.md) with a common Git base, retained worktrees and file comparisons
+
+### Runtime and integration checks
+
+The CLI and daemon enforce the Bun floor in `packages/core/src/runtime.ts`. Keep `.bun-version`, `packageManager`, `engines.bun`, Bun types and CI in sync. `bun run check` runs the regular and strict TypeScript builds, the daemon and CLI native Bun checks, lint, format and unit tests. `bun run test:integration` needs Git, tmux, Node and Playwright Chromium. `bun run pack:smoke:parallel` checks a built dashboard and exercises the installed CLI and daemon.
+
+A parallel run resolves its base once. The launch records session metadata, including the original slot number and branch, so the daemon can reconstruct run membership after a restart. Stopping or killing a parallel process keeps the checkout. Reads compare independent filesystem snapshots. See [API limits](docs/api/parallel.md) and [ordered WebSocket input](docs/features/terminal-flow.md). Dashboard JS and CSS use build-time Bun gzip compression. Only hashed static bundles may override the default no-store response policy.
 
 ## Architecture
 
@@ -210,6 +217,7 @@ The API is accessed via Unix socket (CLI) or HTTP (web dashboard, prefixed with 
 
 ### Git (9 endpoints, per session)
 
+- `POST /parallel`, `GET /parallel`, `GET /parallel/:id`, `GET /parallel/:id/diff`, `GET /parallel/:id/report.zip`
 - `GET /sessions/:id/git/status`, `/git/branches`, `/git/log`, `/git/diff`, `/git/file`, `/git/file-raw`, `/git/diff-stat`
 - `POST /sessions/:id/git/stage`, `/git/unstage`
 

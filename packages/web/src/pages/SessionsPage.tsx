@@ -2,6 +2,7 @@ import { filterSessions, type SessionListQuery } from "@codepiper/core/src/sessi
 import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useSessionNavigation } from "@/components/layout/SessionNavigation";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { ProviderBadge } from "../components/sessions/ProviderBadge";
@@ -10,9 +11,8 @@ import { SessionRowActions } from "../components/sessions/SessionRowActions";
 import { SessionTagEditor, type TagEdit } from "../components/sessions/SessionTagEditor";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { useSessions } from "../lib/hooks/useSessions";
 import { getProviderPresentation } from "../lib/providerPresentation";
-import { buildSessionDisplayNameMap, getSessionDisplayName } from "../lib/sessionPresentation";
+import { getSessionDisplayName } from "../lib/sessionPresentation";
 import { cn, formatRelativeTime, getStatusColor } from "../lib/utils";
 
 const PAGE_SIZE = 15;
@@ -44,13 +44,20 @@ function getStatusVariant(status: string) {
 }
 
 export function SessionsPage() {
-  const { sessions, loading, error, updateSessionStatus, updateSessionTags } = useSessions();
+  const {
+    sessions,
+    names: sessionDisplayNames,
+    loading,
+    error,
+    refresh,
+    updateSessionStatus,
+    updateSessionTags,
+  } = useSessionNavigation();
   const { counts } = useNotifications();
   const [query, setQuery] = useState<SessionListQuery>({});
   const [edit, setEdit] = useState<TagEdit | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
 
   const filteredSessions = useMemo(
     () =>
@@ -97,6 +104,9 @@ export function SessionsPage() {
           className="rounded-xl border border-red-500/20 bg-red-500/[0.05] p-4 text-red-400 text-sm"
         >
           Error loading sessions: {error}
+          <Button type="button" variant="outline" className="ml-2" onClick={() => void refresh()}>
+            Try again
+          </Button>
         </div>
       </div>
     );

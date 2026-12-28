@@ -75,7 +75,7 @@ Navigate to **Sessions → Create Session** and fill in:
 - **Environment sets**: optional encrypted env vars
 - **Worktree**: toggle for git worktree isolation
 
-{/* TODO: Add screenshot of session creation dialog */}
+To compare two to four independent attempts from one starting commit, see [Parallel sessions](/codepiper/docs/guides/parallel-sessions/).
 
 ## Session Options
 
@@ -85,11 +85,14 @@ Navigate to **Sessions → Create Session** and fill in:
 | Directory | `--dir, -d` | Working directory (default: cwd) |
 | Billing | `--billing` | `subscription` (default) or `api` |
 | Dangerous | `--dangerous` | Bypass CodePiper policy checks on supported providers |
-| Worktree | `--worktree` | Create isolated git worktree |
+| Worktree | `--worktree` | Create an isolated Git worktree on a new branch |
+| Keep | `--keep-worktree` | Preserve even a clean checkout on stop or kill (source only) |
+| Base | `--base` | Start a new branch at a specific revision (source only) |
+| Existing branch | `--branch` | Check out a local branch in a worktree (source only) |
 | Branch | `--create-branch` | New branch name for worktree |
 | Env set | `--env-set` | Encrypted environment set ID (repeatable) |
 | Workspace | `--workspace` | Workspace ID for scoping |
-| Validate | `--validate` | Dry-run without creating |
+| Validate | `--validate` | Check the directory before starting a session |
 | Args | `-- [args]` | Pass-through arguments for Claude Code or Codex |
 
 ## Billing Modes

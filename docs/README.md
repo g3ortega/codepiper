@@ -10,7 +10,11 @@ This directory is the canonical index for publish-facing product, architecture, 
 
 ## Product and Feature Docs
 
-- [Provider Capability Matrix (Codex vs Claude Code)](features/provider-capability-matrix.md)
+- [Parallel sessions and cleanup](features/parallel-sessions.md)
+- [Switch and pin live sessions](features/session-switcher.md)
+- [Review Git changes and collect line notes](features/review.md)
+- [Terminal input and slow connections](features/terminal-flow.md)
+- [Provider Capability Matrix](features/provider-capability-matrix.md)
 - [Daemon Settings](features/daemon-settings.md)
 - [Theme System](features/theme-system.md)
 - [Provider Extensibility](features/provider-extensibility.md)
@@ -25,6 +29,7 @@ This directory is the canonical index for publish-facing product, architecture, 
 ## API Docs
 
 - [API Overview](api/README.md)
+- [Parallel runs and Git review](api/parallel.md)
 
 ## Architecture Docs
 

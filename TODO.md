@@ -5,6 +5,7 @@ Planned work and known improvements for CodePiper.
 ## Web Dashboard
 
 - [x] E2E tests (Playwright)
+- [x] Search and pin live sessions, compare worktrees and collect line-anchored feedback
 - [ ] Virtual scrolling for large session lists (if needed beyond pagination)
 - [x] Cover responsive dashboard navigation, keyboard access and large text with browser tests
 - [ ] Conduct a screen reader audit across settings, terminal, dialogs and workflow editing
@@ -24,6 +25,7 @@ Planned work and known improvements for CodePiper.
 - [ ] Per-session "writable roots" (restrict file access scope)
 - [ ] Denylist patterns for `.env`, secrets, credentials
 - [x] Session tagging and search
+- [x] Parallel launches from a frozen Git revision and retained worktrees for review
 
 ## Infrastructure
 
@@ -32,7 +34,7 @@ Planned work and known improvements for CodePiper.
 - [ ] Docker containerization
 - [x] CI quality + security pipeline (GitHub Actions)
 - [x] Production deployment guide
-- [x] Verify the local tarball, installed CLI version and daemon imports
+- [x] Verify the local tarball, installed CLI version, daemon imports and installed four-terminal workflow
 - [ ] Rehearse the next release workflow and validate published artifacts afterward
 - [x] Linux arm64 CI smoke path
 - [x] npm Trusted Publishing (OIDC) migration (remove long-lived NPM token)

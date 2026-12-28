@@ -54,6 +54,7 @@ import {
   resolveKeyboardInput,
   type TerminalKeyboardDispatch,
 } from "./inputMapping";
+import { OrderedInput } from "./orderedInput";
 import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
 
 interface TerminalViewProps {
@@ -113,6 +114,14 @@ interface TerminalDiagnosticsSnapshot {
     hasPendingPasteQueue: boolean;
   };
 }
+
+function reportUndelivered(sessionId: string) {
+  toast.error(
+    `Check terminal ${sessionId.slice(0, 8)}. Some input could not be confirmed. Verify it before retrying.`,
+    { id: `delivery-${sessionId}` }
+  );
+}
+const orderedInput = new OrderedInput(reportUndelivered);
 
 const TERMINAL_LATENCY_SAMPLE_LIMIT = 120;
 
@@ -1272,62 +1281,6 @@ export function TerminalView({
     completeInputEchoProbe,
   ]);
 
-  const handleSendKey = useCallback(
-    async (key: string) => {
-      if (isEnded) return;
-      try {
-        markInputDispatch("key");
-        const fallbackSend = async () => {
-          await api.sendKeys(sessionId, { keys: [key] });
-        };
-
-        const deliveredViaWs = websocketManager.sendPtyKey(sessionId, key, {
-          onDispatchError: async () => {
-            try {
-              await fallbackSend();
-            } catch (fallbackError) {
-              console.error("Failed to fallback PTY key to HTTP:", fallbackError);
-            }
-          },
-        });
-        if (!deliveredViaWs) {
-          await fallbackSend();
-        }
-      } catch (err) {
-        console.error("Failed to send key:", err);
-      }
-    },
-    [sessionId, isEnded, markInputDispatch]
-  );
-
-  const handleSendTextFragment = useCallback(
-    async (text: string) => {
-      if (isEnded || !text) return;
-      try {
-        markInputDispatch("text");
-        const fallbackSend = async () => {
-          await api.sendText(sessionId, { text, newline: false });
-        };
-
-        const deliveredViaWs = websocketManager.sendPtyInput(sessionId, text, {
-          onDispatchError: async () => {
-            try {
-              await fallbackSend();
-            } catch (fallbackError) {
-              console.error("Failed to fallback PTY input to HTTP:", fallbackError);
-            }
-          },
-        });
-        if (!deliveredViaWs) {
-          await fallbackSend();
-        }
-      } catch (err) {
-        console.error("Failed to send input text:", err);
-      }
-    },
-    [sessionId, isEnded, markInputDispatch]
-  );
-
   // Helper: update terminal mode state + ref together
   const updateMode = useCallback((mode: TerminalMode) => {
     setTerminalMode(mode);
@@ -1364,15 +1317,49 @@ export function TerminalView({
   }, [sessionId, updateMode, resetScrollInputPipeline]);
 
   const sendLiveDispatch = useCallback(
-    async (dispatch: TerminalKeyboardDispatch) => {
-      await ensureInteractiveForLiveInput();
-      if (dispatch.kind === "key") {
-        await handleSendKey(dispatch.key);
-      } else {
-        await handleSendTextFragment(dispatch.text);
-      }
+    (dispatch: TerminalKeyboardDispatch | { kind: "paste"; text: string }) => {
+      if (isEnded) return;
+      const text = dispatch.kind === "key" ? dispatch.key : dispatch.text;
+      if (!text) return;
+      orderedInput.enqueue(sessionId, text, async () => {
+        await ensureInteractiveForLiveInput();
+        const unavailable = () => reportUndelivered(sessionId);
+        const callbacks = { onDispatchError: unavailable, onUnknown: unavailable };
+        if (dispatch.kind === "key") {
+          markInputDispatch("key");
+          if (!websocketManager.sendPtyKey(sessionId, dispatch.key, callbacks)) {
+            await api.sendKeys(sessionId, { keys: [dispatch.key] });
+          }
+          return;
+        }
+        if (dispatch.kind === "paste") {
+          markInputDispatch("paste");
+          if (terminalFeatures.wsPtyPaste.enabled) {
+            const acknowledged = await new Promise<boolean>((resolve, reject) => {
+              const unconfirmed = () => reject(new Error("Paste was not confirmed"));
+              const accepted = websocketManager.sendPtyPaste(sessionId, text, {
+                onAcknowledged: () => resolve(true),
+                onUnknown: unconfirmed,
+                onDispatchError: unconfirmed,
+              });
+              if (!accepted) resolve(false);
+            });
+            if (acknowledged) return;
+          }
+        } else {
+          markInputDispatch("text");
+          if (websocketManager.sendPtyInput(sessionId, text, callbacks)) return;
+        }
+        await api.sendText(sessionId, { text, newline: false });
+      });
     },
-    [ensureInteractiveForLiveInput, handleSendKey, handleSendTextFragment]
+    [
+      isEnded,
+      ensureInteractiveForLiveInput,
+      markInputDispatch,
+      sessionId,
+      terminalFeatures.wsPtyPaste.enabled,
+    ]
   );
 
   const handleShortcutKey = useCallback(
@@ -1991,37 +1978,6 @@ export function TerminalView({
   useEffect(() => {
     if (isEnded || viewMode !== "terminal") return;
 
-    const sendPastedText = async (text: string) => {
-      try {
-        await ensureInteractiveForLiveInput();
-        markInputDispatch("paste");
-
-        const fallbackSend = async () => {
-          await api.sendText(sessionId, { text, newline: false });
-        };
-
-        if (!terminalFeatures.wsPtyPaste.enabled) {
-          await fallbackSend();
-          return;
-        }
-
-        const deliveredViaWs = websocketManager.sendPtyPaste(sessionId, text, {
-          onDispatchError: async () => {
-            try {
-              await fallbackSend();
-            } catch (fallbackError) {
-              console.error("Failed to fallback PTY paste to HTTP:", fallbackError);
-            }
-          },
-        });
-        if (!deliveredViaWs) {
-          await fallbackSend();
-        }
-      } catch (error) {
-        console.error("Failed to send pasted text:", error);
-      }
-    };
-
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       // Preserve native editing behavior for regular form inputs.
       if (isTextEditingTarget(e.target)) {
@@ -2116,7 +2072,7 @@ export function TerminalView({
       if (!text) return;
 
       e.preventDefault();
-      void sendPastedText(text);
+      sendLiveDispatch({ kind: "paste", text });
     };
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
@@ -2132,13 +2088,9 @@ export function TerminalView({
     enqueueImageAttachments,
     handleScroll,
     sendLiveDispatch,
-    ensureInteractiveForLiveInput,
-    markInputDispatch,
-    sessionId,
     handleExitMode,
     startSearchMode,
     handleSearchAction,
-    terminalFeatures.wsPtyPaste.enabled,
     terminalFeatures.diagnosticsPanel.enabled,
   ]);
 

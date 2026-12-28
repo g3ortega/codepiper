@@ -24,7 +24,7 @@ Notes:
 
 Required:
 
-- Bun `>=1.3.5`
+- Bun `>=1.5.0`
 - tmux `>=3.0`
 - At least one provider CLI: `claude` and/or `codex`
 

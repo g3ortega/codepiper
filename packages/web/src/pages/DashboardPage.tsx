@@ -1,11 +1,12 @@
-import { Activity, ArrowUpRight, MessageSquare, Monitor, Zap } from "lucide-react";
+import { Activity, ArrowUpRight, GitFork, MessageSquare, Monitor, Pin, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import { sessionPath, statusLabels } from "@/components/layout/sessionOrder";
 import { Badge } from "@/components/ui/badge";
 import { formatNumber } from "@/lib/formatting";
-import { useSessions } from "@/lib/hooks/useSessions";
-import { buildSessionDisplayNameMap, getSessionDisplayName } from "@/lib/sessionPresentation";
-import { formatRelativeTime, getStatusColor, isActiveSession, truncate } from "@/lib/utils";
+import { getProviderPresentation } from "@/lib/providerPresentation";
+import { formatRelativeTime, getStatusColor, isActiveSession, needsAttention } from "@/lib/utils";
 
 interface OverviewStats {
   sessionsCount: number;
@@ -54,18 +55,8 @@ const statCards = [
   },
 ];
 
-const STATUS_PRIORITY: Record<string, number> = {
-  RUNNING: 0,
-  STARTING: 1,
-  NEEDS_PERMISSION: 2,
-  NEEDS_INPUT: 3,
-  STOPPED: 4,
-  CRASHED: 5,
-};
-
 function DashboardPage() {
-  const navigate = useNavigate();
-  const { sessions } = useSessions();
+  const { sessions, live, names, pins, loading, error, refresh } = useSessionNavigation();
   const [stats, setStats] = useState<OverviewStats | null>(null);
 
   const loadStats = useCallback(async () => {
@@ -83,22 +74,18 @@ function DashboardPage() {
     loadStats();
   }, [loadStats]);
 
-  const activeSessions = sessions.filter(isActiveSession);
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
-
-  const recentSessions = [...sessions]
-    .sort((a, b) => {
-      const ap = STATUS_PRIORITY[a.status] ?? 99;
-      const bp = STATUS_PRIORITY[b.status] ?? 99;
-      if (ap !== bp) return ap - bp;
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    })
-    .slice(0, 5);
+  const recentSessions = useMemo(() => {
+    if (live.length >= 5) return live.slice(0, 5);
+    const saved = sessions
+      .filter((session) => !isActiveSession(session))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    return [...live, ...saved.slice(0, 5 - live.length)];
+  }, [live, sessions]);
 
   const getStatValue = (key: string) => {
     switch (key) {
       case "active":
-        return activeSessions.length.toString();
+        return loading || error ? "—" : live.length.toString();
       case "messages":
         return formatNumber(stats?.totalMessages ?? 0);
       case "tokens":
@@ -117,7 +104,7 @@ function DashboardPage() {
   const getStatSubtitle = (key: string) => {
     switch (key) {
       case "active":
-        return `${sessions.length} total`;
+        return loading || error ? undefined : `${sessions.length} total`;
       case "messages":
         return "User + assistant";
       case "tokens":
@@ -147,11 +134,20 @@ function DashboardPage() {
     <div className="p-4 md:p-8">
       <div className="max-w-7xl mx-auto">
         {/* Header */}
-        <div className="mb-6 md:mb-8">
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Dashboard</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Monitor your active sessions and system metrics
-          </p>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 md:mb-8">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Dashboard</h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              Monitor your active sessions and system metrics
+            </p>
+          </div>
+          <Link
+            to="/parallel"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <GitFork aria-hidden="true" className="size-[18px] shrink-0" />
+            Parallel sessions
+          </Link>
         </div>
 
         {/* Stats Grid — 2 cols on mobile, 4 on desktop */}
@@ -182,64 +178,85 @@ function DashboardPage() {
           })}
         </div>
 
-        {/* Recent Sessions */}
-        <div className="rounded-xl border border-border bg-card backdrop-blur-sm overflow-hidden">
-          <div className="flex items-center justify-between px-4 md:px-6 py-3 md:py-4 border-b border-border">
-            <h2 className="text-sm font-semibold tracking-wide">Recent Sessions</h2>
-            <button
-              type="button"
-              onClick={() => navigate("/sessions")}
-              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-cyan-400 transition-colors"
+        <section className="overflow-hidden rounded-xl border border-border bg-card backdrop-blur-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 md:px-6">
+            <h2 className="text-sm font-semibold tracking-wide">Sessions</h2>
+            <Link
+              to="/sessions"
+              className="flex min-h-[44px] items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
-              View all <ArrowUpRight className="h-3 w-3" />
-            </button>
+              View all <ArrowUpRight aria-hidden="true" className="size-4" />
+            </Link>
           </div>
-          <div>
-            {recentSessions.length === 0 ? (
-              <div className="py-12 md:py-16 text-center">
-                <Monitor className="h-8 w-8 text-muted-foreground/30 mx-auto mb-3" />
-                <p className="text-sm text-muted-foreground">No sessions yet</p>
-                <p className="text-xs text-muted-foreground/60 mt-1">
-                  Create one from the Sessions page
-                </p>
-              </div>
-            ) : (
-              <div>
-                {recentSessions.map((session) => {
-                  const displayName = getSessionDisplayName(session, sessionDisplayNames);
-                  return (
-                    // biome-ignore lint/a11y/useKeyWithClickEvents: row click navigation
-                    // biome-ignore lint/a11y/noStaticElementInteractions: row click navigation
-                    <div
-                      key={session.id}
-                      className="flex items-center justify-between px-4 md:px-6 py-3 md:py-3.5 hover:bg-accent/50 cursor-pointer transition-colors border-b border-border/60 last:border-0 active:bg-accent/70"
-                      onClick={() => navigate(`/sessions/${session.id}`)}
-                    >
-                      <div className="flex items-center gap-2 md:gap-3 min-w-0">
-                        <Badge variant={getStatusVariant(session.status)} className="shrink-0">
-                          {session.status}
-                        </Badge>
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-mono text-sm text-foreground shrink-0">
-                            {truncate(session.id, 8)}
-                          </span>
-                          <span className="text-muted-foreground text-sm truncate hidden sm:inline">
-                            {truncate(displayName, 40)}
-                          </span>
-                        </div>
+          {error ? (
+            <div role="alert" className="p-6 text-center text-sm">
+              Couldn’t load sessions.
+              <button
+                type="button"
+                className="ml-2 min-h-[44px] underline"
+                onClick={() => void refresh()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : loading && !recentSessions.length ? (
+            <p role="status" className="p-6 text-center text-sm text-muted-foreground">
+              Loading sessions…
+            </p>
+          ) : !recentSessions.length ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              <Monitor aria-hidden="true" className="mx-auto mb-3 size-8" />
+              <p>No sessions yet</p>
+              <Link
+                to="/sessions"
+                className="inline-flex min-h-[44px] items-center text-foreground underline"
+              >
+                Go to Sessions to start one
+              </Link>
+            </div>
+          ) : (
+            <ul aria-label="Session overview">
+              {recentSessions.map((session) => (
+                <li key={session.id} className="border-b border-border/60 last:border-0">
+                  <Link
+                    to={sessionPath(session)}
+                    className="flex flex-wrap items-center gap-2 px-4 py-3 hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:px-6 md:py-3.5"
+                  >
+                    <div className="min-w-0 flex-1 basis-32">
+                      <div className="flex items-center gap-2">
+                        {pins.has(session.id) && isActiveSession(session) && (
+                          <Pin
+                            aria-label="Pinned"
+                            className="size-[14px] shrink-0 fill-current text-primary"
+                          />
+                        )}
+                        <bdi className="truncate text-sm font-medium">{names.get(session.id)}</bdi>
                       </div>
-                      <div className="flex items-center gap-3 md:gap-4 shrink-0">
-                        <span className="text-[11px] text-muted-foreground">
-                          {formatRelativeTime(session.createdAt)}
-                        </span>
-                      </div>
+                      <p className="mt-1 truncate text-xs text-muted-foreground">
+                        {getProviderPresentation(session.provider).label} ·{" "}
+                        <span className="font-mono">{session.id.slice(0, 8)}</span>
+                      </p>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
+                    <Badge
+                      variant={
+                        needsAttention(session) ? "warning" : getStatusVariant(session.status)
+                      }
+                    >
+                      {statusLabels[session.status]}
+                    </Badge>
+                    <span className="hidden w-24 text-right text-xs text-muted-foreground sm:inline">
+                      {formatRelativeTime(session.updatedAt)}
+                    </span>
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className="hidden size-4 text-muted-foreground sm:inline"
+                    />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
     </div>
   );

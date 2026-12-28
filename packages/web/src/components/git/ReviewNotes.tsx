@@ -1,0 +1,468 @@
+import { Check, ClipboardCopy, MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  type Anchor,
+  anchorLabel,
+  buildPrompt,
+  comparisonLabel,
+  isValidAnchor,
+  type ReviewFile,
+  type ReviewNote,
+} from "./review";
+import { checkVersions, type FileDiff } from "./reviewData";
+
+interface EditorProps {
+  note: ReviewNote;
+  onSave: (note: ReviewNote) => void;
+  onClose: () => void;
+}
+
+export function NoteEditor({ note, onSave, onClose }: EditorProps) {
+  const [text, setText] = useState(note.text);
+  const [side, setSide] = useState(note.anchor.side);
+  const [from, setFrom] = useState(note.anchor.side === "file" ? "1" : String(note.anchor.start));
+  const [to, setTo] = useState(
+    note.anchor.side === "file" || note.anchor.start === note.anchor.end
+      ? ""
+      : String(note.anchor.end)
+  );
+  const [confirm, setConfirm] = useState(false);
+  const anchor: Anchor =
+    side === "file" ? { side } : { side, start: Number(from), end: Number(to || from) };
+  const valid = isValidAnchor(anchor, note.lines);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const opener = useRef(document.activeElement);
+  const cancel = () => {
+    const moved = JSON.stringify(anchor) !== JSON.stringify(note.anchor);
+    if (text.trim() && (text !== note.text || moved)) setConfirm(true);
+    else onClose();
+  };
+  const save = () => {
+    if (valid && text.trim()) onSave({ ...note, anchor, text: text.trim() });
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) cancel();
+      }}
+    >
+      <DialogContent
+        className="max-h-[95dvh] grid-cols-1 overflow-y-auto p-4 sm:p-6"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          field.current?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (opener.current instanceof HTMLElement && opener.current.isConnected) {
+            event.preventDefault();
+            opener.current.focus();
+          }
+        }}
+      >
+        <div className="min-w-0">
+          <DialogTitle>{note.text ? "Edit review note" : "Add review note"}</DialogTitle>
+          <DialogDescription className="mt-1 break-all">
+            <bdi className="font-mono">{note.file.path}</bdi>
+            <br />
+            {comparisonLabel(note.file)}
+          </DialogDescription>
+        </div>
+        <div className="flex flex-wrap gap-3 text-sm">
+          <label className="flex-1">
+            Attach to
+            <select
+              className="mt-1 block min-h-11 w-full rounded-md border bg-background px-2"
+              value={side}
+              onChange={(event) => setSide(event.target.value as Anchor["side"])}
+            >
+              <option value="file">Whole file</option>
+              {note.lines.old > 0 && <option value="old">Old lines</option>}
+              {note.lines.new > 0 && <option value="new">New lines</option>}
+            </select>
+          </label>
+          {side !== "file" && (
+            <>
+              <label>
+                From
+                <input
+                  type="number"
+                  min={1}
+                  max={note.lines[side]}
+                  value={from}
+                  inputMode="numeric"
+                  onChange={(event) => setFrom(event.target.value)}
+                  className="mt-1 block min-h-11 w-20 rounded-md border bg-background px-2"
+                />
+              </label>
+              <label>
+                To
+                <input
+                  type="number"
+                  min={1}
+                  max={note.lines[side]}
+                  value={to}
+                  inputMode="numeric"
+                  placeholder={from}
+                  onChange={(event) => setTo(event.target.value)}
+                  className="mt-1 block min-h-11 w-20 rounded-md border bg-background px-2"
+                />
+              </label>
+              <p
+                className="w-full text-xs text-muted-foreground"
+                role={valid ? undefined : "alert"}
+              >
+                {valid
+                  ? `${anchorLabel(anchor)} of ${note.lines[side]}`
+                  : `Use whole line numbers from 1 to ${note.lines[side]} in ascending order.`}
+              </p>
+            </>
+          )}
+        </div>
+        <label className="text-sm">
+          Feedback for the agent
+          <textarea
+            ref={field}
+            className="mt-1 block min-h-28 w-full resize-y rounded-md border bg-background p-3 text-base"
+            value={text}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => {
+              setText(event.target.value);
+              setConfirm(false);
+            }}
+            onKeyDown={(event) => {
+              if (
+                (event.ctrlKey || event.metaKey) &&
+                event.key === "Enter" &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                save();
+              }
+            }}
+          />
+        </label>
+        <p className="text-xs text-muted-foreground">
+          Notes stay here until you leave this session or reload the page. Copy them first.
+        </p>
+        {confirm ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <p className="w-full text-sm" role="alert">
+              Discard your unsaved changes?
+            </p>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setConfirm(false);
+                field.current?.focus();
+              }}
+            >
+              Keep editing
+            </Button>
+            <Button variant="destructive" onClick={onClose}>
+              Discard changes
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="mr-auto hidden text-xs text-muted-foreground sm:inline">
+              ⌘ / Ctrl + Enter to save
+            </span>
+            <Button variant="ghost" onClick={cancel}>
+              Cancel
+            </Button>
+            <Button disabled={!(valid && text.trim())} onClick={save}>
+              Save note
+            </Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface ReviewProps {
+  sessionId: string;
+  notes: ReviewNote[];
+  current?: { file: ReviewFile; diff: FileDiff };
+  onEdit: (note: ReviewNote) => void;
+  onRemove: (id: number) => void;
+  onChecked: (versions: Map<string, string | null>) => void;
+}
+
+export function ReviewNotes(props: ReviewProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button
+          size="sm"
+          variant={props.notes.length ? "default" : "outline"}
+          aria-label={`Notes (${props.notes.length})`}
+          className="min-h-11 min-w-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+        >
+          <MessageSquare className="size-4" />
+          <span className="hidden sm:inline">Notes ({props.notes.length})</span>
+          <span className="sm:hidden">{props.notes.length}</span>
+        </Button>
+      </DialogTrigger>
+      {open && <Summary {...props} />}
+    </Dialog>
+  );
+}
+
+function Summary({ sessionId, notes, current, onEdit, onRemove, onChecked }: ReviewProps) {
+  const [versions, setVersions] = useState(new Map<string, string | null>());
+  const [state, setState] = useState<
+    "checking" | "ready" | "error" | "copied" | "manual" | "changed"
+  >("checking");
+  const [preview, setPreview] = useState(false);
+  const [remove, setRemove] = useState<number>();
+  const [reload, setReload] = useState(0);
+  const generation = useRef(0);
+  const promptField = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const id = ++generation.current;
+    const cancelled = () => generation.current !== id;
+    if (reload) setPreview(false);
+    setState("checking");
+    void checkVersions(
+      sessionId,
+      notes.map((n) => n.file),
+      cancelled
+    ).then(
+      (results) => {
+        if (cancelled()) return;
+        setVersions(results);
+        onChecked(results);
+        setState("ready");
+      },
+      () => {
+        if (!cancelled()) setState("error");
+      }
+    );
+    return () => {
+      generation.current++;
+    };
+  }, [sessionId, notes, onChecked, reload]);
+
+  const isCurrent = (note: ReviewNote, results = versions) =>
+    !results.has(note.file.key) || results.get(note.file.key) === note.version;
+  const ready = notes.filter((note) => isCurrent(note));
+  const prompt = buildPrompt(ready);
+  const busy = state === "checking";
+  const valid = !busy && state !== "error";
+
+  async function checkAndProceed(action: "preview" | "copy") {
+    const id = ++generation.current;
+    const cancelled = () => generation.current !== id;
+    setState("checking");
+    try {
+      const results = await checkVersions(
+        sessionId,
+        notes.map((n) => n.file),
+        cancelled
+      );
+      if (cancelled()) return;
+      onChecked(results);
+      setVersions(results);
+      if (notes.some((note) => isCurrent(note) !== isCurrent(note, results))) {
+        setState("changed");
+        setPreview(false);
+        return;
+      }
+    } catch {
+      if (!cancelled()) setState("error");
+      return;
+    }
+    if (action === "preview") {
+      setState("ready");
+      setPreview(true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(prompt);
+      if (!cancelled()) setState("copied");
+    } catch {
+      if (cancelled()) return;
+      setState("manual");
+      promptField.current?.select();
+    }
+  }
+
+  return (
+    <DialogContent className="max-h-[94dvh] grid-cols-1 grid-rows-[auto_minmax(6rem,1fr)_auto] overflow-auto p-4 sm:max-w-xl sm:p-6">
+      <div>
+        <DialogTitle>{preview ? "Feedback prompt" : "Review notes"}</DialogTitle>
+        <DialogDescription className="mt-1">
+          {preview
+            ? "Copy this prompt and paste it into your agent’s terminal. Nothing is sent automatically."
+            : "Notes are private to this session and disappear when you leave it or reload."}
+        </DialogDescription>
+      </div>
+      {preview ? (
+        <textarea
+          ref={promptField}
+          aria-label="Feedback prompt"
+          readOnly
+          value={prompt}
+          className="h-[45dvh] min-h-0 max-h-full min-w-0 resize-none rounded-md border bg-muted/30 p-3 font-mono text-sm"
+        />
+      ) : (
+        <div className="min-h-0 divide-y overflow-auto">
+          {notes.length === 0 && (
+            <p className="py-4 text-sm">
+              Open a changed file and choose Add note to start your review.
+            </p>
+          )}
+          {notes.map((note) => {
+            const outdated = valid && !isCurrent(note);
+            const canUpdate =
+              outdated &&
+              current &&
+              current.file.key === note.file.key &&
+              current.diff.version === versions.get(note.file.key);
+            return (
+              <article key={note.id} className="py-3 text-sm">
+                <p className="break-all font-mono font-medium">
+                  <bdi>{note.file.path}</bdi>
+                </p>
+                <p className="mt-1 break-all text-xs text-muted-foreground">
+                  {anchorLabel(note.anchor)} · {comparisonLabel(note.file)}
+                </p>
+                <p className="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{note.text}</p>
+                {outdated && (
+                  <p className="mb-2 text-sm font-medium">
+                    Outdated. This change moved or disappeared. The prompt skips this note.
+                  </p>
+                )}
+                {remove === note.id ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>Remove this note?</span>
+                    <Button size="sm" variant="outline" onClick={() => setRemove(undefined)}>
+                      Keep
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => {
+                        setRemove(undefined);
+                        onRemove(note.id);
+                      }}
+                    >
+                      Remove note
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => onEdit(note)}
+                    >
+                      <Pencil className="size-3.5" />
+                      Edit
+                    </Button>
+                    {canUpdate && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          onEdit({
+                            ...note,
+                            version: current.diff.version,
+                            lines: current.diff.lines,
+                          })
+                        }
+                      >
+                        Attach to current file
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => setRemove(note.id)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      Remove
+                    </Button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      <div className="space-y-3">
+        <div aria-live="polite" className="text-sm">
+          {busy && "Checking the latest changes…"}
+          {state === "changed" && "The files changed. Check your notes and preview again."}
+          {state === "copied" && "Prompt copied."}
+          {state === "manual" && "Clipboard unavailable. Copy the selected prompt manually."}
+          {state === "error" && (
+            <p role="alert">
+              Could not check the latest changes. Your notes are still here.{" "}
+              <button className="underline" type="button" onClick={() => setReload((n) => n + 1)}>
+                Try again
+              </button>
+            </p>
+          )}
+          {valid && ready.length !== notes.length && (
+            <p>
+              {notes.length - ready.length} outdated · {ready.length} included
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          <DialogClose asChild>
+            <Button variant="ghost">Close</Button>
+          </DialogClose>
+          {preview ? (
+            <>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setPreview(false);
+                  setState("ready");
+                }}
+              >
+                Notes
+              </Button>
+              <Button
+                className="gap-1.5"
+                disabled={!(valid && prompt)}
+                onClick={() => checkAndProceed("copy")}
+              >
+                {state === "copied" ? (
+                  <Check className="size-4" />
+                ) : (
+                  <ClipboardCopy className="size-4" />
+                )}
+                Copy prompt
+              </Button>
+            </>
+          ) : (
+            <Button disabled={!(valid && prompt)} onClick={() => checkAndProceed("preview")}>
+              Preview prompt
+            </Button>
+          )}
+        </div>
+      </div>
+    </DialogContent>
+  );
+}

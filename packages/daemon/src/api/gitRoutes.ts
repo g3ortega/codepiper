@@ -5,7 +5,7 @@
  * scoped to a session's working directory.
  */
 
-import { GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
+import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import type { RouteContext } from "./routes";
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
@@ -32,15 +32,17 @@ async function getSessionCwd(
   if (!session) {
     return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
-  return { cwd: session.cwd };
-}
-
-async function requireGitRepo(cwd: string): Promise<Response | null> {
-  const isRepo = await GitUtils.isGitRepo(cwd);
-  if (!isRepo) {
+  try {
+    return { cwd: await GitUtils.getRepoRoot(session.cwd) };
+  } catch {
     return Response.json({ error: "Session directory is not a git repository" }, { status: 400 });
   }
-  return null;
+}
+
+function fileError(error: unknown) {
+  if (error instanceof GitFileError)
+    return Response.json({ error: error.message }, { status: error.status });
+  return Response.json({ error: "Unable to read file at this revision" }, { status: 500 });
 }
 
 /**
@@ -54,9 +56,6 @@ async function resolveGitFileParams(
 ): Promise<{ cwd: string; ref: string; filePath: string } | Response> {
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
-
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
 
   const url = new URL(req.url);
   const ref = url.searchParams.get("ref");
@@ -88,15 +87,14 @@ export async function handleGitStatus(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
-
   try {
-    const [status, branch] = await Promise.all([
-      GitUtils.getStatus(result.cwd),
-      GitUtils.getCurrentBranch(result.cwd),
-    ]);
-    return Response.json({ status, branch });
+    return Response.json(
+      await Promise.allKeyed({
+        status: GitUtils.getStatus(result.cwd),
+        branch: GitUtils.getCurrentBranch(result.cwd),
+        head: GitUtils.getHead(result.cwd),
+      })
+    );
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Unknown error";
     return Response.json({ error: msg }, { status: 500 });
@@ -113,9 +111,6 @@ export async function handleGitBranches(
 ): Promise<Response> {
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
-
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
 
   try {
     const [branches, currentBranch] = await Promise.all([
@@ -140,12 +135,12 @@ export async function handleGitLog(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
-
   const url = new URL(req.url);
-  const limit = Number.parseInt(url.searchParams.get("limit") || "50", 10);
+  const limit = Number(url.searchParams.get("limit") || "50");
 
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+    return Response.json({ error: "Limit must be between 1 and 500" }, { status: 400 });
+  }
   try {
     const log = await GitUtils.getLog(result.cwd, { limit });
     return Response.json({ log });
@@ -165,9 +160,6 @@ export async function handleGitDiff(
 ): Promise<Response> {
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
-
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
 
   const url = new URL(req.url);
   const staged = url.searchParams.get("staged") === "true";
@@ -221,14 +213,10 @@ export async function handleGitFile(
   if (params instanceof Response) return params;
 
   try {
-    const content =
-      params.ref === "WORKING_TREE"
-        ? await GitUtils.getFileFromWorkingTree(params.cwd, params.filePath)
-        : await GitUtils.getFileAtRef(params.cwd, params.ref, params.filePath);
-    return Response.json({ content });
+    const content = await GitUtils.getFileAtRef(params.cwd, params.ref, params.filePath);
+    return Response.json({ content }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return fileError(error);
   }
 }
 
@@ -243,49 +231,30 @@ export async function handleGitDiffStat(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
-
   const url = new URL(req.url);
   const ref = url.searchParams.get("ref");
   const base = url.searchParams.get("base");
 
-  // Branch comparison mode: base...ref
-  if (base) {
-    try {
-      validateGitRef(base);
-      if (ref) validateGitRef(ref);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Invalid input";
-      return Response.json({ error: msg }, { status: 400 });
-    }
-    try {
-      const files = await GitUtils.getDiffStatBetweenRefs(result.cwd, base, ref || "HEAD");
-      return Response.json({ files });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Unknown error";
-      return Response.json({ error: msg }, { status: 500 });
-    }
-  }
-
-  // Single-ref mode (commit vs parent)
-  if (!ref) {
+  if (!(base || ref))
     return Response.json({ error: "Missing required query param: ref" }, { status: 400 });
-  }
-
   try {
-    validateGitRef(ref);
+    if (base) validateGitRef(base);
+    if (ref) validateGitRef(ref);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid input";
-    return Response.json({ error: msg }, { status: 400 });
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Invalid input" },
+      { status: 400 }
+    );
   }
-
   try {
-    const files = await GitUtils.getDiffStat(result.cwd, ref);
-    return Response.json({ files });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return Response.json(
+      await GitUtils.getComparison(result.cwd, ref || "HEAD", base || undefined)
+    );
+  } catch {
+    return Response.json(
+      { error: "Unable to compare revisions. Check the refs and shared history." },
+      { status: 422 }
+    );
   }
 }
 
@@ -304,13 +273,18 @@ export async function handleGitFileRaw(
   try {
     const data = await GitUtils.getFileAtRefRaw(params.cwd, params.ref, params.filePath);
     const ext = params.filePath.split(".").pop()?.toLowerCase() || "";
-    const contentType = IMAGE_MIME_TYPES[ext] || "application/octet-stream";
+    const contentType =
+      (Object.hasOwn(IMAGE_MIME_TYPES, ext) ? IMAGE_MIME_TYPES[ext] : undefined) ??
+      "application/octet-stream";
     return new Response(toArrayBuffer(data), {
-      headers: { "Content-Type": contentType, "Cache-Control": "no-cache" },
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+      },
     });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return fileError(error);
   }
 }
 
@@ -325,9 +299,6 @@ export async function handleGitStage(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
-
   let body: any;
   try {
     body = await req.json();
@@ -335,7 +306,7 @@ export async function handleGitStage(
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!Array.isArray(body.paths) || body.paths.length === 0) {
+  if (!Array.isArray(body?.paths) || body.paths.length === 0) {
     return Response.json(
       { error: "Missing required field: paths (non-empty array)" },
       { status: 400 }
@@ -372,9 +343,6 @@ export async function handleGitUnstage(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
-  const repoCheck = await requireGitRepo(result.cwd);
-  if (repoCheck) return repoCheck;
-
   let body: any;
   try {
     body = await req.json();
@@ -382,7 +350,7 @@ export async function handleGitUnstage(
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!Array.isArray(body.paths) || body.paths.length === 0) {
+  if (!Array.isArray(body?.paths) || body.paths.length === 0) {
     return Response.json(
       { error: "Missing required field: paths (non-empty array)" },
       { status: 400 }

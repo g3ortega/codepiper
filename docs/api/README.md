@@ -25,6 +25,10 @@ The paths below use the local Unix socket (`/tmp/codepiper.sock`). With `--web -
 
 - `zombieSessionCount` counts sessions marked `RUNNING`/`STARTING` in DB that have no active in-memory runtime and no live tmux session.
 
+### Parallel runs and Git review
+
+[Start and compare isolated worktrees](parallel.md) with `POST /parallel`, `GET /parallel`, `GET /parallel/:id`, `GET /parallel/:id/diff` and `GET /parallel/:id/report.zip`. The same guide covers single-session Git endpoints, patch size limits, error handling and checkout retention.
+
 ### Session Management
 
 The [session library](../features/session-library.md) covers tag limits, filter matching, errors and the `session_tags_updated` broadcast. See the [provider matrix](../features/provider-capability-matrix.md) before sending launch arguments. For an interactive OpenCode session, provide only `{"provider":"opencode","cwd":"/absolute/path/to/project"}`. The daemon rejects provider resume, extra arguments and dangerous mode for that provider.
@@ -59,6 +63,8 @@ POST /sessions
   "args": ["--verbose"]
 }
 ```
+
+Optional `worktree` fields are `branch`, `createBranch`, `startPoint` for a new branch and `keep` to preserve a clean checkout. [Worktree examples](../features/parallel-sessions.md).
 
 **Set/clear custom session name:**
 
@@ -531,6 +537,8 @@ ws://127.0.0.1:3000/ws
 The dashboard connects at `/ws` on its own origin, using `wss://` for HTTPS. A separate WebSocket listener defaults to port 9999 and can be configured with `CODEPIPER_WS_PORT`. Browser clients should forward the same-origin upgrade through their existing dashboard proxy.
 
 ### Protocol
+
+Send terminal input with `pty_input`, `pty_key` or ordered `pty_paste` chunks. Include a `requestId` to correlate the matching acknowledgement or error. The daemon dispatches complete operations in order per session. A slow reader may receive the newest full screen in place of consecutive live snapshots. See [terminal flow and limits](../features/terminal-flow.md) and [message examples](../../packages/daemon/src/api/WEBSOCKET.md#message-format).
 
 Subscribe to topics by sending JSON:
 

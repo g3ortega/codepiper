@@ -27,10 +27,12 @@ import { PolicyEngine } from "../sessions/policyEngine";
 import type { SessionManager } from "../sessions/sessionManager";
 import * as analyticsRoutes from "./analyticsRoutes";
 import { enforceRequestBodyLimit } from "./bodyLimit";
+import { dashboardAsset } from "./dashboardAssets";
 import * as envSetRoutes from "./envSetRoutes";
 import * as gitRoutes from "./gitRoutes";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
 import * as notificationRoutes from "./notificationRoutes";
+import * as parallelRoutes from "./parallelRoutes";
 import * as policyRoutes from "./policyRoutes";
 import * as policySetRoutes from "./policySetRoutes";
 import * as routes from "./routes";
@@ -40,7 +42,7 @@ import * as terminalRoutes from "./terminalRoutes";
 import * as validationRoutes from "./validationRoutes";
 import * as workflowRoutes from "./workflowRoutes";
 import * as workspaceRoutes from "./workspaceRoutes";
-import { parseWsMessage, WebSocketManager } from "./ws";
+import { MAX_WS_MESSAGE_BYTES, parseWsMessage, WebSocketManager } from "./ws";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1"]);
 const DEFAULT_API_RATE_LIMIT_MAX = 300;
@@ -355,6 +357,21 @@ export async function createServer(
       method: "GET",
       pattern: /^\/providers$/,
       handler: async (req, ctx) => routes.handleListProviders(req, ctx),
+    },
+
+    // Parallel Git worktrees
+    { method: "GET", pattern: /^\/parallel$/, handler: parallelRoutes.handleList },
+    { method: "POST", pattern: /^\/parallel$/, handler: parallelRoutes.handleLaunch },
+    { method: "GET", pattern: /^\/parallel\/([a-f0-9-]+)$/, handler: parallelRoutes.handleCompare },
+    {
+      method: "GET",
+      pattern: /^\/parallel\/([a-f0-9-]+)\/diff$/,
+      handler: parallelRoutes.handlePatch,
+    },
+    {
+      method: "GET",
+      pattern: /^\/parallel\/([a-f0-9-]+)\/report\.zip$/,
+      handler: parallelRoutes.handleArchive,
     },
 
     // Sessions
@@ -1068,6 +1085,7 @@ export async function createServer(
 
   // WebSocket handlers (shared between Unix and TCP servers)
   const wsHandlers = {
+    maxPayloadLength: MAX_WS_MESSAGE_BYTES,
     open(ws: ServerWebSocket<unknown>) {
       wsManager.handleConnection(ws);
     },
@@ -1312,7 +1330,9 @@ export async function createServer(
         if (!isRealPathWithinBaseDir(webDir, filePath)) {
           return addSecurityHeaders(new Response("Forbidden", { status: 403 }));
         }
-        return addSecurityHeaders(new Response(file));
+        return dashboardAsset(req, relativePath, file, (target) =>
+          isRealPathWithinBaseDir(webDir, target)
+        );
       }
 
       // SPA fallback: serve index.html for client-side routing

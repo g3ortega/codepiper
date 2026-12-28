@@ -8,7 +8,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
-import { useSessions } from "@/lib/hooks/useSessions";
 import {
   getNotificationDescription,
   getNotificationEventLabel,
@@ -16,9 +15,10 @@ import {
   getNotificationTitle,
 } from "@/lib/notificationPresentation";
 import { resolveNotificationSoundSource } from "@/lib/notificationSounds";
-import { buildSessionDisplayNameMap } from "@/lib/sessionPresentation";
 import { cn } from "../../lib/utils";
 import { websocketManager } from "../../lib/websocket";
+import { useSessionNavigation } from "./SessionNavigation";
+import { SessionSwitcherButton, WaitingJump } from "./SessionSwitcher";
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -106,7 +106,7 @@ export function Header() {
   const { theme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
-  const { sessions } = useSessions();
+  const { names: sessionDisplayNames } = useSessionNavigation();
   const { counts, settings, lastCreatedNotification, clearLastCreatedNotification } =
     useNotifications();
   const [wsConnected, setWsConnected] = useState(false);
@@ -119,7 +119,6 @@ export function Header() {
     () => getActiveTerminalSessionId(location.pathname),
     [location.pathname]
   );
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
 
   useEffect(() => {
     setWsConnected(websocketManager.isConnected());
@@ -496,8 +495,13 @@ export function Header() {
             </div>
           </div>
 
+          <div className="hidden min-w-0 flex-[3] items-center justify-center gap-2 md:flex">
+            <SessionSwitcherButton />
+            <WaitingJump />
+          </div>
+
           {/* Right side */}
-          <div className="flex shrink-0 items-center gap-[4px] md:gap-2">
+          <div className="flex shrink-0 items-center gap-[4px] md:flex-1 md:justify-end md:gap-2">
             <div className="md:hidden">
               <span className="sr-only">{wsConnected ? "Connected" : "Disconnected"}</span>
               <div

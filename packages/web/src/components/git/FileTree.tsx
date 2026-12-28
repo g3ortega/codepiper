@@ -1,321 +1,234 @@
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
-  FileDiff,
-  FileMinus,
-  FilePlus,
-  FileQuestion,
-  FileText,
+  MessageSquare,
+  Minus,
+  Plus,
+  Search,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
-import type { GitDiffStatEntry, GitStatusEntry } from "@/types/api";
+import { type Context, contextNames, type ReviewFile } from "./review";
 
 interface FileTreeProps {
-  staged: GitStatusEntry[];
-  unstaged: GitStatusEntry[];
-  untracked: GitStatusEntry[];
-  commitFiles?: GitDiffStatEntry[];
-  branchFiles?: GitDiffStatEntry[];
-  branchBase?: string;
-  selectedFile: string | null;
-  onSelectFile: (
-    path: string,
-    context: "staged" | "unstaged" | "untracked" | "commit" | "branch"
-  ) => void;
-  onStage?: (paths: string[]) => void;
-  onUnstage?: (paths: string[]) => void;
+  files: ReviewFile[];
+  selected?: string;
+  reviewed: ReadonlyMap<string, string>;
+  noteCounts: ReadonlyMap<string, number>;
+  onSelect: (file: ReviewFile) => void;
+  onStage: (paths: string[], stage: boolean) => void;
+  busy: boolean;
 }
 
-function statusIcon(status: string) {
-  switch (status) {
-    case "M":
-      return <FileDiff className="h-3.5 w-3.5 text-amber-400" />;
-    case "A":
-      return <FilePlus className="h-3.5 w-3.5 text-emerald-400" />;
-    case "D":
-      return <FileMinus className="h-3.5 w-3.5 text-red-400" />;
-    case "?":
-      return <FileQuestion className="h-3.5 w-3.5 text-muted-foreground/60" />;
-    default:
-      return <FileText className="h-3.5 w-3.5 text-muted-foreground/60" />;
-  }
-}
-
-function fileName(path: string) {
-  return path.split("/").pop() || path;
-}
-
-function fileDir(path: string) {
-  const parts = path.split("/");
-  if (parts.length <= 1) return "";
-  return `${parts.slice(0, -1).join("/")}/`;
-}
-
-interface SectionProps {
-  title: string;
-  count: number;
-  defaultOpen?: boolean;
-  accentColor: string;
-  children: React.ReactNode;
-  action?: React.ReactNode;
-}
-
-function Section({
-  title,
-  count,
-  defaultOpen = true,
-  accentColor,
-  children,
-  action,
-}: SectionProps) {
-  const [open, setOpen] = useState(defaultOpen);
-
-  if (count === 0) return null;
-
-  return (
-    <div>
-      <button
-        type="button"
-        className="flex items-center justify-between w-full px-3 py-1.5 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground transition-colors"
-        onClick={() => setOpen(!open)}
-      >
-        <div className="flex items-center gap-1.5">
-          {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          <span>{title}</span>
-          <span
-            className={cn(
-              "ml-1 min-w-[18px] h-[16px] rounded-full text-[9px] font-bold flex items-center justify-center px-1",
-              accentColor
-            )}
-          >
-            {count}
-          </span>
-        </div>
-        {action && open && (
-          // biome-ignore lint/a11y/useKeyWithClickEvents: nested action
-          // biome-ignore lint/a11y/noStaticElementInteractions: nested action
-          <span onClick={(e) => e.stopPropagation()}>{action}</span>
-        )}
-      </button>
-      {open && <div className="space-y-0.5">{children}</div>}
-    </div>
-  );
+function stagePaths(file: ReviewFile) {
+  return file.status === "R" && file.origPath ? [file.origPath, file.path] : [file.path];
 }
 
 export function FileTree({
-  staged,
-  unstaged,
-  untracked,
-  commitFiles,
-  branchFiles,
-  branchBase,
-  selectedFile,
-  onSelectFile,
+  files,
+  selected,
+  reviewed,
+  noteCounts,
+  onSelect,
   onStage,
-  onUnstage,
+  busy,
 }: FileTreeProps) {
+  const [query, setQuery] = useState("");
+  const [closed, setClosed] = useState<Set<Context>>(new Set());
+  const list = useRef<HTMLDivElement>(null);
+  const matching = files.filter((f) =>
+    [f.path, f.origPath].some((path) => path?.toLowerCase().includes(query.trim().toLowerCase()))
+  );
+  const groups = new Map<Context, ReviewFile[]>();
+  for (const file of matching) {
+    const group = groups.get(file.context);
+    if (group) group.push(file);
+    else groups.set(file.context, [file]);
+  }
+  const count = files.filter((f) => reviewed.has(f.key)).length;
+  const start = files.findIndex((f) => f.key === selected) + 1;
+  const next = [...files.slice(start), ...files.slice(0, start)].find(
+    (f) => !reviewed.has(f.key) && f.key !== selected
+  );
   return (
-    <div className="flex flex-col h-full overflow-y-auto">
-      <Section
-        title="Staged"
-        count={staged.length}
-        accentColor="bg-emerald-500/20 text-emerald-400"
-        action={
-          onUnstage && staged.length > 0 ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="space-y-2 border-b px-3 py-2">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium tabular-nums">
+            {count} of {files.length} reviewed
+          </span>
+          <progress
+            value={count}
+            max={files.length}
+            aria-label="Review progress"
+            className="h-1.5 w-16 flex-1 appearance-none overflow-hidden rounded-full accent-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
+          />
+          {next && (
             <button
               type="button"
-              className="text-[9px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded border border-border/60 hover:bg-accent/50 transition-colors"
-              onClick={() => onUnstage(staged.map((f) => f.path))}
+              className="rounded px-1 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={() => {
+                setQuery("");
+                const expanded = new Set(closed);
+                expanded.delete(next.context);
+                setClosed(expanded);
+                onSelect(next);
+              }}
             >
-              Unstage all
+              Next to review
             </button>
-          ) : null
-        }
-      >
-        {staged.map((file) => (
-          <FileRow
-            key={`staged-${file.path}`}
-            path={file.path}
-            status={file.indexStatus}
-            selected={selectedFile === file.path}
-            onClick={() => onSelectFile(file.path, "staged")}
-            actionLabel="−"
-            onAction={onUnstage ? () => onUnstage([file.path]) : undefined}
+          )}
+        </div>
+        <label className="flex items-center gap-2 rounded-md border bg-background px-2 focus-within:ring-2 focus-within:ring-ring">
+          <Search className="size-4 text-muted-foreground" />
+          <input
+            type="search"
+            aria-label="Filter changed files"
+            placeholder="Filter changed files"
+            className="min-h-10 min-w-0 flex-1 bg-transparent text-base outline-none md:min-h-8 md:text-sm"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setQuery("");
+              if (event.key === "Enter" && matching[0]) onSelect(matching[0]);
+            }}
           />
-        ))}
-      </Section>
-
-      <Section
-        title="Changes"
-        count={unstaged.length}
-        accentColor="bg-amber-500/20 text-amber-400"
-        action={
-          onStage && unstaged.length > 0 ? (
-            <button
-              type="button"
-              className="text-[9px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded border border-border/60 hover:bg-accent/50 transition-colors"
-              onClick={() => onStage(unstaged.map((f) => f.path))}
-            >
-              Stage all
+        </label>
+      </div>
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1">
+        {!matching.length && (
+          <div className="p-4 text-center text-sm text-muted-foreground">
+            No matching files.{" "}
+            <button type="button" className="underline" onClick={() => setQuery("")}>
+              Clear filter
             </button>
-          ) : null
-        }
-      >
-        {unstaged.map((file) => (
-          <FileRow
-            key={`unstaged-${file.path}`}
-            path={file.path}
-            status={file.workTreeStatus}
-            selected={selectedFile === file.path}
-            onClick={() => onSelectFile(file.path, "unstaged")}
-            actionLabel="+"
-            onAction={onStage ? () => onStage([file.path]) : undefined}
-          />
-        ))}
-      </Section>
-
-      <Section
-        title="Untracked"
-        count={untracked.length}
-        defaultOpen={false}
-        accentColor="bg-muted/50 text-muted-foreground"
-        action={
-          onStage && untracked.length > 0 ? (
-            <button
-              type="button"
-              className="text-[9px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded border border-border/60 hover:bg-accent/50 transition-colors"
-              onClick={() => onStage(untracked.map((f) => f.path))}
-            >
-              Stage all
-            </button>
-          ) : null
-        }
-      >
-        {untracked.map((file) => (
-          <FileRow
-            key={`untracked-${file.path}`}
-            path={file.path}
-            status="?"
-            selected={selectedFile === file.path}
-            onClick={() => onSelectFile(file.path, "untracked")}
-            actionLabel="+"
-            onAction={onStage ? () => onStage([file.path]) : undefined}
-          />
-        ))}
-      </Section>
-
-      {commitFiles && commitFiles.length > 0 && (
-        <Section
-          title="Changed Files"
-          count={commitFiles.length}
-          accentColor="bg-cyan-500/20 text-cyan-400"
-        >
-          {commitFiles.map((file) => (
-            <FileRow
-              key={`commit-${file.path}`}
-              path={file.path}
-              status="M"
-              selected={selectedFile === file.path}
-              onClick={() => onSelectFile(file.path, "commit")}
-              stat={{ additions: file.additions, deletions: file.deletions }}
-            />
-          ))}
-        </Section>
-      )}
-
-      {branchFiles && branchFiles.length > 0 && (
-        <Section
-          title={`vs ${branchBase ?? "base"}`}
-          count={branchFiles.length}
-          accentColor="bg-violet-500/20 text-violet-400"
-        >
-          {branchFiles.map((file) => (
-            <FileRow
-              key={`branch-${file.path}`}
-              path={file.path}
-              status={
-                file.deletions > 0 && file.additions === 0
-                  ? "D"
-                  : file.additions > 0 && file.deletions === 0
-                    ? "A"
-                    : "M"
-              }
-              selected={selectedFile === file.path}
-              onClick={() => onSelectFile(file.path, "branch")}
-              stat={{ additions: file.additions, deletions: file.deletions }}
-            />
-          ))}
-        </Section>
-      )}
-
-      {staged.length === 0 &&
-        unstaged.length === 0 &&
-        untracked.length === 0 &&
-        (!commitFiles || commitFiles.length === 0) &&
-        (!branchFiles || branchFiles.length === 0) && (
-          <div className="flex items-center justify-center h-32 text-muted-foreground/50">
-            <div className="text-center">
-              <Circle className="h-8 w-8 mx-auto mb-2 opacity-30" />
-              <p className="text-xs">Clean working tree</p>
-            </div>
           </div>
         )}
+        {Array.from(groups, ([context, entries]) => {
+          const open = !closed.has(context) || !!query;
+          const stage = context !== "staged";
+          const action = stage ? "Stage" : "Unstage";
+          const editable = context !== "commit" && context !== "branch";
+          return (
+            <div key={context}>
+              <div className="flex items-center px-2 py-1 text-xs text-muted-foreground">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  disabled={!!query}
+                  className="flex min-h-10 flex-1 items-center gap-1.5 rounded px-1 font-semibold hover:text-foreground md:min-h-8"
+                  onClick={() => {
+                    const changed = new Set(closed);
+                    if (open) changed.add(context);
+                    else changed.delete(context);
+                    setClosed(changed);
+                  }}
+                >
+                  {open ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
+                  {editable ? contextNames[context] : "Changed files"} ({entries.length})
+                </button>
+                {editable && open && entries.length > 1 && !query && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="min-h-10 rounded border px-2 hover:bg-accent hover:text-foreground disabled:opacity-50 md:min-h-7"
+                    onClick={() => onStage(entries.flatMap(stagePaths), stage)}
+                  >
+                    {action} all
+                  </button>
+                )}
+              </div>
+              {open &&
+                entries.map((file) => {
+                  const active = selected === file.key;
+                  const done = reviewed.has(file.key);
+                  const notes = noteCounts.get(file.key);
+                  const label = `${contextNames[context]} ${file.path}`;
+                  const slash = file.path.lastIndexOf("/");
+                  return (
+                    <div
+                      key={file.key}
+                      className={cn(
+                        "group flex items-center gap-1 border-s-2 pr-1",
+                        active
+                          ? "border-primary bg-primary/10"
+                          : "border-transparent hover:bg-accent/50"
+                      )}
+                    >
+                      <button
+                        type="button"
+                        title={file.path}
+                        aria-label={`${label}${done ? ", reviewed" : ""}${notes ? `, ${notes} ${notes === 1 ? "note" : "notes"}` : ""}`}
+                        aria-current={active ? "true" : undefined}
+                        className="flex min-h-11 min-w-0 flex-1 items-center gap-2 p-2 text-start text-sm focus-visible:outline-offset-[-2px]"
+                        data-review-file=""
+                        onKeyDown={(event) => {
+                          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                          event.preventDefault();
+                          const rows = Array.from(
+                            list.current?.querySelectorAll<HTMLButtonElement>(
+                              "[data-review-file]"
+                            ) ?? []
+                          );
+                          rows[
+                            rows.indexOf(event.currentTarget) + (event.key === "ArrowDown" ? 1 : -1)
+                          ]?.focus();
+                        }}
+                        onClick={() => onSelect(file)}
+                      >
+                        {done ? (
+                          <CheckCircle2 className="size-4 shrink-0 text-primary" />
+                        ) : (
+                          <Circle className="size-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <bdi className="truncate font-medium">{file.path.slice(slash + 1)}</bdi>
+                          {(slash !== -1 || file.origPath) && (
+                            <bdi className="truncate text-xs text-muted-foreground">
+                              {file.origPath ? `from ${file.origPath}` : file.path.slice(0, slash)}
+                            </bdi>
+                          )}
+                        </span>
+                        {notes && (
+                          <span className="flex items-center gap-1 text-xs text-primary">
+                            <MessageSquare className="size-3" />
+                            {notes}
+                          </span>
+                        )}
+                        {file.stat && !file.stat.binary && (
+                          <span className="font-mono text-xs tabular-nums">
+                            +{file.stat.additions} −{file.stat.deletions}
+                          </span>
+                        )}
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {file.status}
+                        </span>
+                      </button>
+                      {editable && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`${action} ${file.path}`}
+                          title={action}
+                          className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 md:size-8"
+                          onClick={() => onStage(stagePaths(file), stage)}
+                        >
+                          {stage ? <Plus className="size-4" /> : <Minus className="size-4" />}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          );
+        })}
+      </div>
     </div>
-  );
-}
-
-interface FileRowProps {
-  path: string;
-  status: string;
-  selected: boolean;
-  onClick: () => void;
-  actionLabel?: string;
-  onAction?: () => void;
-  stat?: { additions: number; deletions: number };
-}
-
-function FileRow({ path, status, selected, onClick, actionLabel, onAction, stat }: FileRowProps) {
-  return (
-    <button
-      type="button"
-      className={cn(
-        "group flex items-center gap-2 w-full px-3 py-1 text-left text-xs transition-colors",
-        selected
-          ? "bg-cyan-500/10 text-foreground"
-          : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
-      )}
-      onClick={onClick}
-    >
-      <span className="shrink-0 flex items-center overflow-hidden">{statusIcon(status)}</span>
-      <span className="flex-1 min-w-0 overflow-clip whitespace-nowrap text-ellipsis" title={path}>
-        {fileDir(path) && (
-          <span className="text-muted-foreground/40 text-[10px]">{fileDir(path)}</span>
-        )}
-        <span className="font-medium">{fileName(path)}</span>
-      </span>
-      {stat && (
-        <span className="text-[10px] font-mono shrink-0">
-          {stat.additions > 0 && <span className="text-emerald-400">+{stat.additions}</span>}
-          {stat.additions > 0 && stat.deletions > 0 && (
-            <span className="text-muted-foreground/30"> </span>
-          )}
-          {stat.deletions > 0 && <span className="text-red-400">−{stat.deletions}</span>}
-        </span>
-      )}
-      {onAction && actionLabel && (
-        <button
-          type="button"
-          className="opacity-0 group-hover:opacity-100 shrink-0 w-5 h-5 rounded flex items-center justify-center text-[11px] font-bold border border-border/60 hover:bg-accent/80 transition-all"
-          onClick={(e) => {
-            e.stopPropagation();
-            onAction();
-          }}
-        >
-          {actionLabel}
-        </button>
-      )}
-    </button>
   );
 }

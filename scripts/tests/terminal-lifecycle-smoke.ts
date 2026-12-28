@@ -22,14 +22,17 @@ import {
   stopFixtureTmux,
   waitForFixtureExit,
 } from "./fixture-tmux";
+import { verifyParallel } from "./parallel-fixture";
 import { verifyStartupRetention } from "./retention-fixture";
 
 const root = realpathSync(mkdtempSync("/tmp/cp-tmux."));
 const bin = join(root, "bin");
 const socket = join(root, "daemon.sock");
 const pidFile = join(root, ".codepiper", "daemon.pid");
-const entrypoint = resolve(import.meta.dir, "../../packages/daemon/src/main.ts");
+const packageRoot = process.env.CODEPIPER_FIXTURE_PACKAGE ?? resolve(import.meta.dir, "../..");
+const entrypoint = resolve(packageRoot, "packages/daemon/src/main.ts");
 const providers = ["claude-code", "codex", "opencode"] as const;
+const parallel = process.argv.includes("--parallel");
 const retentionOnly = process.argv.includes("--retention");
 const offlineOpenCode = process.argv.includes("--opencode-offline");
 const env = {
@@ -264,6 +267,22 @@ async function smoke() {
     }
   );
   assert.equal(settings.preserveSessions, true);
+  if (parallel) {
+    await verifyParallel({
+      packageRoot,
+      root,
+      env,
+      socket,
+      api,
+      exchange,
+      livePanes,
+      startDaemon,
+      stopDaemon,
+    });
+    await stopDaemon();
+    await waitForFixtureExit(root);
+    return 4;
+  }
   const sessions = offlineOpenCode
     ? [await createSession("opencode", 0)]
     : await together([...providers, ...providers].map(createSession));
@@ -312,6 +331,10 @@ try {
 if (retentionOnly) {
   console.log(
     "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved"
+  );
+} else if (parallel) {
+  console.log(
+    "[parallel] pass: 4 isolated terminals, 2 restarts, frozen Git base, no auto-submit, native diff and ZIP, 4 single-worktree teardown cases, 0 panes left"
   );
 } else if (offlineOpenCode) {
   console.log(

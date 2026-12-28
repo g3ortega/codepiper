@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "b
 type WebSocketModule = typeof import("./websocket");
 
 class MockWebSocket {
+  static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static readonly CLOSED = 3;
 
@@ -211,6 +212,118 @@ describe("WebSocketManager input request lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fallback).toHaveBeenCalledTimes(1);
     expect(pendingRequestCount(manager)).toBe(0);
+  });
+
+  test("connecting twice shares an opening socket and a late close cannot cancel new receipts", () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const state = manager as unknown as { ws: MockWebSocket & { onclose: () => void } };
+    manager.connect();
+    const first = state.ws;
+    first.readyState = MockWebSocket.CONNECTING;
+    manager.connect();
+    expect(state.ws).toBe(first);
+    first.readyState = MockWebSocket.OPEN;
+    const unknown = mock(() => {});
+    expect(manager.sendPtyInput("s", "a", { onUnknown: unknown })).toBe(true);
+    first.close();
+    manager.connect();
+    expect(unknown).toHaveBeenCalledTimes(1);
+    expect(state.ws).not.toBe(first);
+    const ack = mock(() => {});
+    expect(manager.sendPtyKey("s", "enter", { onAcknowledged: ack })).toBe(true);
+    const sent = JSON.parse(String(state.ws.sentMessages[0]));
+    expect(sent.requestId).toBeTruthy();
+    first.onclose();
+    expect(pendingRequestCount(manager)).toBe(1);
+    (manager as unknown as { handleMessage: (msg: unknown) => void }).handleMessage({
+      op: "pty_key_ack",
+      requestId: sent.requestId,
+      sessionId: "s",
+    });
+    expect(ack).toHaveBeenCalledTimes(1);
+    manager.close();
+  });
+
+  test("a stale error cannot consume the next operation in the same session", async () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const ws = new MockWebSocket("ws://localhost:3000/ws");
+    (manager as unknown as { ws: unknown }).ws = ws;
+    const handler = manager as unknown as { handleMessage: (message: unknown) => void };
+    const failed = mock(() => {});
+    const ack = mock(() => {});
+    expect(
+      manager.sendPtyInput("s", "x", {
+        requestId: "current",
+        onDispatchError: failed,
+        onAcknowledged: ack,
+      })
+    ).toBe(true);
+    handler.handleMessage({ op: "pty_input_error", sessionId: "s", requestId: "expired" });
+    await Bun.sleep(0);
+    expect(failed).not.toHaveBeenCalled();
+    expect(pendingRequestCount(manager)).toBe(1);
+    handler.handleMessage({ op: "pty_input_ack", sessionId: "s", requestId: "current" });
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(pendingRequestCount(manager)).toBe(0);
+    manager.close();
+  });
+
+  test("a paste preserves Unicode at the chunk boundary and waits for a matching receipt", async () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const ws = new MockWebSocket("ws://localhost:3000/ws");
+    (manager as unknown as { ws: unknown }).ws = ws;
+    const handler = manager as unknown as { handleMessage: (message: unknown) => void };
+    const data = `${"a".repeat(8191)}🫒tail`;
+    const ack = mock(() => {});
+    const unknown = mock(() => {});
+    expect(
+      manager.sendPtyPaste("s", data, {
+        requestId: "paste",
+        onAcknowledged: ack,
+        onUnknown: unknown,
+      })
+    ).toBe(true);
+    await Bun.sleep(0);
+    expect(
+      ws.sentMessages
+        .map((frame) =>
+          new TextDecoder().decode(new TextEncoder().encode(JSON.parse(String(frame)).data))
+        )
+        .join("")
+    ).toBe(data);
+    expect(ack).not.toHaveBeenCalled();
+    handler.handleMessage({ op: "pty_paste_ack", sessionId: "other", requestId: "paste" });
+    expect(ack).not.toHaveBeenCalled();
+    handler.handleMessage({ op: "pty_paste_ack", sessionId: "s", requestId: "paste" });
+    expect(ack).toHaveBeenCalledTimes(1);
+    manager.close();
+    expect(unknown).not.toHaveBeenCalled();
+  });
+
+  test("closing during backpressure cancels pending paste without replay on a new socket", async () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const ws = new MockWebSocket("ws://localhost:3000/ws");
+    Object.assign(ws, { bufferedAmount: 512 * 1024 });
+    (manager as unknown as { ws: unknown }).ws = ws;
+    const fallback = mock(() => {});
+    const unknown = mock(() => {});
+    expect(
+      manager.sendPtyPaste("s", "a".repeat(12345), {
+        onUnknown: unknown,
+        onDispatchError: fallback,
+      })
+    ).toBe(true);
+    await Bun.sleep(0);
+    manager.close();
+    const replacement = new MockWebSocket("ws://localhost:3000/ws");
+    (manager as unknown as { ws: unknown }).ws = replacement;
+    await Bun.sleep(15);
+    expect(unknown).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(pendingRequestCount(manager)).toBe(0);
+    expect(ws.sentMessages).toHaveLength(0);
+    expect(replacement.sentMessages).toHaveLength(0);
+    manager.close();
   });
 
   test("disables pty_paste send when server does not negotiate support", () => {

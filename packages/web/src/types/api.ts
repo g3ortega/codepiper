@@ -123,6 +123,7 @@ export interface CreateSessionRequest {
     branch: string;
     createBranch: boolean;
     startPoint?: string;
+    keep?: boolean;
   };
 }
 
@@ -344,6 +345,9 @@ export interface GitLogEntry {
 }
 
 export interface GitDiffStatEntry {
+  status?: string;
+  origPath?: string;
+  binary?: boolean;
   path: string;
   additions: number;
   deletions: number;

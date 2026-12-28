@@ -2,6 +2,13 @@
  * API client for communicating with the daemon
  */
 
+import type {
+  ParallelComparison,
+  ParallelGroup,
+  ParallelLaunch,
+  ParallelPatch,
+  ParallelRequest,
+} from "@codepiper/core/src/parallel";
 import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
@@ -109,6 +116,37 @@ export class ApiClient {
 
   async getProviders(): Promise<{ providers: ProviderInfo[] }> {
     return this.request("/providers");
+  }
+
+  parallelGroups(signal: AbortSignal): Promise<{ groups: ParallelGroup[] }> {
+    return this.request("/parallel", { signal });
+  }
+
+  launchParallel(body: ParallelRequest): Promise<ParallelLaunch> {
+    return this.request("/parallel", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  compareParallel(id: string, signal: AbortSignal): Promise<ParallelComparison> {
+    return this.request(`/parallel/${encodeURIComponent(id)}`, { signal });
+  }
+
+  parallelPatch(
+    id: string,
+    params: { left: string; right: string; path: string },
+    signal: AbortSignal
+  ): Promise<ParallelPatch> {
+    return this.request(`/parallel/${encodeURIComponent(id)}/diff?${new URLSearchParams(params)}`, {
+      signal,
+    });
+  }
+
+  async parallelReport(id: string): Promise<Blob> {
+    const result = await fetch(`${this.baseUrl}/parallel/${encodeURIComponent(id)}/report.zip`, {
+      cache: "no-store",
+    });
+    if (!(result.ok && result.headers.get("content-type")?.startsWith("application/zip")))
+      throw new Error("Report unavailable. Refresh this run and try again.");
+    return result.blob();
   }
 
   // Sessions
@@ -665,7 +703,9 @@ export class ApiClient {
   }
 
   // Git
-  async getGitStatus(sessionId: string): Promise<{ status: GitStatusEntry[]; branch: string }> {
+  async getGitStatus(
+    sessionId: string
+  ): Promise<{ status: GitStatusEntry[]; branch: string; head?: string }> {
     return this.request(`/sessions/${sessionId}/git/status`);
   }
 
@@ -717,7 +757,7 @@ export class ApiClient {
     sessionId: string,
     ref: string,
     base?: string
-  ): Promise<{ files: GitDiffStatEntry[] }> {
+  ): Promise<{ files: GitDiffStatEntry[]; originalRef?: string | null; modifiedRef?: string }> {
     const params = new URLSearchParams({ ref });
     if (base) params.append("base", base);
     return this.request(`/sessions/${sessionId}/git/diff-stat?${params}`);

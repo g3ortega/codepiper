@@ -157,6 +157,28 @@ function main() {
     run(cliCommand, ["daemon", "--help"], { env: commandEnv });
     run(cliCommand, ["providers", "--help"], { env: commandEnv });
 
+    run(cliCommand, ["parallel", "--help"], { env: commandEnv, cwd: prefixDir });
+    if (args.has("--with-parallel")) {
+      console.log(
+        "[pack:smoke] checking installed CLI and daemon against disposable Git worktrees..."
+      );
+      run(
+        "bun",
+        [
+          "--no-install",
+          "--no-env-file",
+          join(ROOT_DIR, "scripts/tests/terminal-lifecycle-smoke.ts"),
+          "--parallel",
+        ],
+        {
+          cwd: prefixDir,
+          env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
+          timeout: 120000,
+          stdio: "inherit",
+        }
+      );
+    }
+
     console.log("[pack:smoke] ok: tarball install + CLI runtime smoke passed");
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });

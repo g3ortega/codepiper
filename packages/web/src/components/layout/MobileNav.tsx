@@ -1,6 +1,6 @@
-import { Check, Ellipsis, Monitor, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Check, Ellipsis, Monitor, Plus, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,11 +9,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
-import { buildSessionDisplayNameMap, getSessionDisplayName } from "@/lib/sessionPresentation";
-import { useSessions } from "../../lib/hooks/useSessions";
-import { cn, isActiveSession, needsAttention } from "../../lib/utils";
+import { cn, needsAttention } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
 import { type NavigationItem, navigation } from "./navigation";
+import { useSessionNavigation } from "./SessionNavigation";
+import { SessionSwitcherButton } from "./SessionSwitcher";
+import { sessionPath, statusLabels } from "./sessionOrder";
 
 const morePages = [navigation.analytics, navigation.workflows, navigation.settings];
 
@@ -47,6 +48,9 @@ function MobileLink({ item, count = 0 }: { item: NavigationItem; count?: number 
 }
 
 function MoreMenu() {
+  const { live, showSwitcher } = useSessionNavigation();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const switching = useRef(false);
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const current = morePages.find((page) => page.href === pathname);
@@ -63,6 +67,8 @@ function MoreMenu() {
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
+        ref={trigger}
+        data-switcher-trigger={live.length ? undefined : ""}
         className={cn(
           tabClass,
           current ? selectedClass : "text-muted-foreground",
@@ -74,6 +80,13 @@ function MoreMenu() {
         {current && <span className="sr-only">Current page: {current.name}</span>}
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        onCloseAutoFocus={(event) => {
+          if (switching.current) {
+            switching.current = false;
+            event.preventDefault();
+            showSwitcher(trigger.current);
+          }
+        }}
         side="top"
         align="end"
         sideOffset={8}
@@ -95,6 +108,17 @@ function MoreMenu() {
             </NavLink>
           </DropdownMenuItem>
         ))}
+        {!live.length && (
+          <DropdownMenuItem
+            className="min-h-[48px] gap-[10px] rounded-lg px-[12px]"
+            onSelect={() => {
+              switching.current = true;
+            }}
+          >
+            <Search className="size-[20px] shrink-0" aria-hidden="true" />
+            Switch sessions
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -105,23 +129,11 @@ interface MobileNavProps {
 }
 
 export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
-  const navigate = useNavigate();
-  const location = useLocation();
   const { theme } = useTheme();
-  const currentSessionId = location.pathname.match(/^\/sessions\/([^/]+)/)?.[1];
-  const { sessions } = useSessions();
+  const { currentId, live, names } = useSessionNavigation();
   const { counts } = useNotifications();
-
-  const recentActive = useMemo(() => {
-    return sessions
-      .filter(isActiveSession)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 5);
-  }, [sessions]);
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
-
-  const activeCount = recentActive.length;
-  const sessionBadgeCount = counts.totalUnread > 0 ? counts.totalUnread : activeCount;
+  const recentActive = live.slice(0, 5);
+  const sessionBadgeCount = counts.totalUnread > 0 ? counts.totalUnread : live.length;
   const navSurfaceClass =
     theme.mode === "dark" ? "bg-card/95 backdrop-blur-xl" : "bg-card border-border/90";
 
@@ -139,49 +151,52 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
     >
       {/* Active session switcher strip */}
       {recentActive.length > 0 && (
-        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/[0.03] border-b border-emerald-500/10 overflow-x-auto scrollbar-none">
-          {recentActive.map((s) => {
-            const displayName = getSessionDisplayName(s, sessionDisplayNames);
-            const isAttention = needsAttention(s);
-            const isViewing = currentSessionId === s.id;
-            const unreadCount = counts.bySession[s.id] ?? 0;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => navigate(`/sessions/${s.id}`)}
-                className={cn(
-                  "flex items-center gap-1.5 shrink-0 min-h-[28px] px-2.5 rounded-full border active:scale-95 transition-all",
-                  isViewing
-                    ? "bg-emerald-500/15 border-emerald-400/30 shadow-[0_0_8px_rgba(16,185,129,0.15)]"
-                    : "bg-card/60 border-border/40"
-                )}
-              >
-                <Monitor
+        <div className="flex items-center gap-[8px] border-b bg-emerald-500/[0.03] px-[8px] py-[4px]">
+          <SessionSwitcherButton mobile />
+          <div className="flex min-w-0 items-center gap-[6px] overflow-x-auto scrollbar-none">
+            {recentActive.map((s) => {
+              const displayName = names.get(s.id);
+              const isAttention = needsAttention(s);
+              const isViewing = currentId === s.id;
+              const unreadCount = counts.bySession[s.id] ?? 0;
+              return (
+                <NavLink
+                  key={s.id}
+                  to={sessionPath(s)}
+                  aria-label={`${displayName} · ${statusLabels[s.status]}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
-                    "h-3 w-3 shrink-0",
-                    isAttention
-                      ? "text-amber-400 drop-shadow-[0_0_3px_rgba(251,191,36,0.6)]"
-                      : "text-emerald-400 drop-shadow-[0_0_3px_rgba(16,185,129,0.5)]",
-                    isAttention && "pulse-live"
-                  )}
-                />
-                {unreadCount > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-semibold leading-none text-amber-950 shadow-[0_0_8px_rgba(245,158,11,0.4)]">
-                    {unreadCount > 99 ? "99+" : unreadCount}
-                  </span>
-                )}
-                <span
-                  className={cn(
-                    "text-[10px] font-medium max-w-[72px] truncate",
-                    isViewing ? "text-emerald-300" : "text-muted-foreground"
+                    "flex items-center gap-1.5 shrink-0 min-h-[44px] px-2.5 rounded-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring border active:scale-95 transition-all",
+                    isViewing
+                      ? "bg-emerald-500/15 border-emerald-400/30 shadow-[0_0_8px_rgba(16,185,129,0.15)]"
+                      : "bg-card/60 border-border/40"
                   )}
                 >
-                  {displayName}
-                </span>
-              </button>
-            );
-          })}
+                  <Monitor
+                    className={cn(
+                      "h-3 w-3 shrink-0",
+                      isAttention
+                        ? "text-amber-400 drop-shadow-[0_0_3px_rgba(251,191,36,0.6)]"
+                        : "text-emerald-400 drop-shadow-[0_0_3px_rgba(16,185,129,0.5)]",
+                      isAttention && "pulse-live"
+                    )}
+                  />
+                  {unreadCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-semibold leading-none text-amber-950 shadow-[0_0_8px_rgba(245,158,11,0.4)]">
+                      {unreadCount > 99 ? "99+" : unreadCount}
+                    </span>
+                  )}
+                  <span
+                    className={cn(
+                      "text-xs font-medium max-w-[104px] truncate",
+                      isViewing ? "text-foreground" : "text-muted-foreground"
+                    )}
+                  >
+                    {displayName}
+                  </span>
+                </NavLink>
+              );
+            })}
+          </div>
         </div>
       )}
 

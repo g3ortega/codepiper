@@ -133,6 +133,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
   // Worktree
   const [worktreeExpanded, setWorktreeExpanded] = useState(false);
   const [useWorktree, setUseWorktree] = useState(false);
+  const [keepWorktree, setKeepWorktree] = useState(false);
   const [branch, setBranch] = useState("");
   const [createBranch, setCreateBranch] = useState(false);
 
@@ -218,6 +219,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
   useEffect(() => {
     if (sessionMode === "resume") {
       setUseWorktree(false);
+      setKeepWorktree(false);
       setWorktreeExpanded(false);
     }
   }, [sessionMode]);
@@ -314,7 +316,9 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
   // Determine if create is allowed
   const hasValidationErrors = sessionValidation && !sessionValidation.valid;
   const hasGitErrors =
-    sessionMode === "new" && useWorktree && gitValidation && !gitValidation.valid;
+    sessionMode === "new" &&
+    useWorktree &&
+    !(sessionValidation?.isGitRepo && branch.trim() && gitValidation?.valid);
   const requiresProviderSessionId =
     sessionMode === "resume" && providerSessionId.trim().length === 0;
   const canCreate =
@@ -353,7 +357,9 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
               }
             : undefined,
         worktree:
-          sessionMode === "new" && useWorktree && branch ? { branch, createBranch } : undefined,
+          sessionMode === "new" && useWorktree && branch
+            ? { branch, createBranch, keep: keepWorktree }
+            : undefined,
       });
 
       toast.success("Session created successfully");
@@ -380,6 +386,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
     setArgs("");
     setAdvancedExpanded(true);
     setUseWorktree(false);
+    setKeepWorktree(false);
     setBranch("");
     setCreateBranch(false);
     setSelectedEnvSetIds(new Set());
@@ -706,10 +713,18 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
                           className="rounded border-border"
                         />
                         <span className="text-[10px] text-muted-foreground">
-                          Create branch if it doesn't exist
+                          Create a new branch
                         </span>
                       </label>
 
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={keepWorktree}
+                          onChange={(event) => setKeepWorktree(event.target.checked)}
+                        />
+                        Keep even a clean checkout after stopping
+                      </label>
                       {/* Git validation */}
                       <GitValidationIndicator validating={validatingGit} result={gitValidation} />
                     </div>

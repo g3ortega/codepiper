@@ -19,10 +19,14 @@ This directory contains test scripts and utilities for the CodePiper project.
 
 ### Integration Tests
 
+- `bun run test:integration` runs the terminal, retention and onboarding checks, builds the dashboard, then runs the dashboard and parallel checks. Install Playwright Chromium or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Use `bun run test:web` for the separate fixture-based Chromium suite.
+- `bun run test:parallel-smoke` exercises four provider stand-ins, two daemon restarts and four independent worktree cleanup cases. Git and tmux must be on PATH. The test checks a fixed base, independent processes, exact file contents, no automatic Enter, a native patch, ZIP contents and refusal to overwrite an existing report.
+- `bun run pack:smoke:parallel` requires an up-to-date `bun run build:web`, npm registry access, Git and tmux. It runs the packaging guard, installs the development tarball under a temporary prefix and repeats the parallel check with the installed CLI and daemon.
+
 - `bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions and checks recovery after a daemon restart. It uses a private socket, home and database. No provider account is needed.
 - `bun run test:opencode-offline` checks an actual OpenCode terminal on macOS. See [terminal recovery](#terminal-recovery).
 - `bun run test:onboarding-smoke` exercises first-run onboarding against a separate loopback daemon. The temporary test home is removed on exit.
-- `bun run test:dashboard-smoke` opens the production dashboard in Chromium against a disposable daemon and database. Build the dashboard first. It completes first-run MFA, starts a shell stand-in in a private tmux server, reloads tags and a policy, filters the session list, stops the session and checks metrics. It uses the browser installed by Playwright or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
+- `bun run test:dashboard-smoke` opens the production dashboard in Chromium against a disposable daemon and database. Build the dashboard first. It completes first-run MFA, starts a shell stand-in in a private tmux server, reloads tags and a policy, filters the session list, stops the session and checks metrics. It also verifies the compressed entrypoint, launches two independent worktrees, compares a committed and a working change, downloads a ZIP, switches sessions and checks that stale feedback cannot be copied. After a reload it types and pastes into a real terminal, checks paste and Enter acknowledgement order and verifies that the sibling pane received nothing. Clipboard writes stay in an isolated page. It uses the browser installed by Playwright or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
 - `e2e-claude-code.ts` - End-to-end Claude Code integration test
 - `e2e.ts` - General end-to-end test

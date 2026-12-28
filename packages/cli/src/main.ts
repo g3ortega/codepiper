@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { SUPPORTED_PROVIDERS } from "@codepiper/core";
+import { assertRuntime } from "@codepiper/core/src/runtime";
 import { version } from "../../../package.json";
 import { runAnalyticsCommand } from "./commands/analytics";
 import { runAttachCommand } from "./commands/attach";
@@ -14,6 +15,7 @@ import { runKeysCommand } from "./commands/keys";
 import { runKillCommand } from "./commands/kill";
 import { runLogsCommand } from "./commands/logs";
 import { runModelCommand } from "./commands/model";
+import { parallelHelp, runParallelCommand } from "./commands/parallel";
 import { runPolicyCommand } from "./commands/policy";
 import { runPolicySetCommand } from "./commands/policy-set";
 import { runProvidersCommand } from "./commands/providers";
@@ -31,6 +33,7 @@ const COMMANDS = {
   auth: runAuthCommand,
   daemon: runDaemonCommand,
   start: runStartCommand,
+  parallel: runParallelCommand,
   stop: runStopCommand,
   kill: runKillCommand,
   resize: runResizeCommand,
@@ -63,6 +66,7 @@ Commands:
   auth          Manage authentication (status, reset-password, reset-mfa, sessions)
   daemon        Start/stop/status of the codepiper daemon
   start         Start a new session
+  parallel      Launch isolated worktrees and compare the results
   stop          Stop a session gracefully
   kill          Force kill a session
   resize        Resize a session terminal
@@ -97,6 +101,7 @@ Examples:
   codepiper start --provider claude-code --dir /path     # Start session
   codepiper start --provider codex --dir /path           # Start Codex session
   codepiper start --provider opencode --dir /path        # Start OpenCode terminal
+  codepiper parallel start -p codex -p opencode          # Two isolated worktrees
   codepiper stop <session-id>                            # Stop session
   codepiper sessions                                     # List sessions
   codepiper attach <session-id>                          # Attach to session
@@ -112,6 +117,7 @@ For more information, visit: https://github.com/codepiper/codepiper
 
 function printCommandHelp(command: CommandName): void {
   const help: Record<CommandName, string> = {
+    parallel: parallelHelp,
     auth: `Usage: codepiper auth <subcommand> [options]
 
 Manage authentication and security settings.
@@ -175,9 +181,12 @@ Options:
   -b, --billing <mode>        Billing mode: subscription (default) or api
   --dangerous                 Bypass CodePiper policy checks for this session
   --env-set <id>              Environment set to apply (repeatable)
-  --worktree                  Enable git worktree isolation
+  --worktree                  Start a new isolated branch at HEAD
   --create-branch <name>      Create a new branch in worktree
-  --workspace <id>            Workspace to use
+  --branch <name>             Use an existing local branch in a worktree
+  --base <ref>                Start a new worktree branch at a commit
+  --keep-worktree             Keep even a clean checkout on stop or kill
+  --workspace <id>            Use a saved workspace path instead of --dir
   --validate                  Validate configuration before starting
   -- [args...]                Additional arguments to pass to the provider
 
@@ -568,6 +577,7 @@ async function main(): Promise<void> {
   const commandArgs = args.slice(1);
 
   try {
+    assertRuntime();
     await COMMANDS[command](commandArgs);
   } catch (error: any) {
     console.error(`Error: ${error.message}`);

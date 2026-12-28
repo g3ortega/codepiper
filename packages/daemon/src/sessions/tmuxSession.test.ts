@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { EventBus } from "@codepiper/core";
+import { createServer } from "../api/server";
+import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
+import { Database } from "../db/db";
+import { SessionManager } from "./sessionManager";
 import { type TerminalCursor, TmuxSession } from "./tmuxSession";
 
 async function waitForCondition(
@@ -310,6 +316,104 @@ exec "$dir/real-tmux" "$@"
   });
 
   describe("Input/Output", () => {
+    test("WebSocket text, Enter and a 2 MiB multibyte paste reach the real pane in order", async () => {
+      const id = randomUUID();
+      const session = new TmuxSession({
+        sessionName: `codepiper-${id}`,
+        command: ["sh", "-c", "stty raw -echo && touch ready && exec cat > input"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await session.create();
+      expect(await waitForCondition(() => existsSync(path.join(testDir, "ready")))).toBe(true);
+
+      const db = new Database(":memory:");
+      const events = new EventBus();
+      const manager = new SessionManager(db, events);
+      let server: Awaited<ReturnType<typeof createServer>> | undefined;
+      let socket: WebSocket | undefined;
+      try {
+        await db.init();
+        db.createSession({ id, provider: "codex", cwd: testDir, status: "RUNNING" });
+        const handle = db.getSession(id);
+        if (!handle) throw new Error("Missing fixture session");
+        manager.registerSession(handle, session);
+        server = await createServer(path.join(testDir, "ws.sock"), manager, db, events);
+        socket = new WebSocket(`ws://127.0.0.1:${server.wsPort}/ws`);
+        const replies: string[] = [];
+        socket.onmessage = ({ data }) => replies.push(JSON.parse(data).op);
+        await once(socket, "open", { signal: AbortSignal.timeout(3000) });
+
+        const send = (op: string, requestId: string, payload: Record<string, unknown>) =>
+          socket?.send(JSON.stringify({ op, requestId, sessionId: id, ...payload }));
+        send("pty_input", "text", { data: "-ready" });
+        send("pty_key", "key1", { key: "enter" });
+
+        // Odd chunk boundaries split some UTF-16 surrogate pairs as a browser may do.
+        const paste = `${"🌍".repeat((WS_MAX_PTY_PASTE_BYTES - 8) / 4)}é\n\t\r\x1b;\0`;
+        const chunkSize = 8191;
+        const chunkCount = Math.ceil(paste.length / chunkSize);
+        for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+          send("pty_paste", "paste", {
+            chunkIndex,
+            chunkCount,
+            data: paste.slice(chunkIndex * chunkSize, (chunkIndex + 1) * chunkSize),
+          });
+        }
+        send("pty_key", "key2", { key: "enter" });
+
+        expect(await waitForCondition(() => replies.length >= 4, { timeoutMs: 8000 })).toBe(true);
+        expect(replies).toEqual(["pty_input_ack", "pty_key_ack", "pty_paste_ack", "pty_key_ack"]);
+        const expected = Buffer.from(`-ready\r${paste}\r`);
+        const file = path.join(testDir, "input");
+        // tmux acknowledges before the application finishes reading its PTY.
+        let lastSize = 0;
+        let lastProgress = Date.now();
+        await waitForCondition(
+          async () => {
+            const { size } = await fs.stat(file);
+            if (size > lastSize) {
+              lastSize = size;
+              lastProgress = Date.now();
+            }
+            return size >= expected.length || Date.now() - lastProgress >= 4000;
+          },
+          { timeoutMs: 15000 }
+        );
+        const received = await fs.readFile(file);
+        expect(received.length).toBe(expected.length);
+        expect(received.equals(expected)).toBe(true);
+        expect(db.getPolicyDecisionsBySessionId(id)).toHaveLength(4);
+
+        const list = Bun.spawn(["tmux", "list-buffers", "-F", "#{buffer_name}"], {
+          stdout: "pipe",
+        });
+        expect(await list.exited).toBe(0);
+        expect(await new Response(list.stdout).text()).toBe("");
+      } finally {
+        socket?.close();
+        if (server) await server.stop();
+        else db.close();
+      }
+    }, 30000);
+
+    test("a missing paste target leaves unrelated tmux buffers intact", async () => {
+      const config = { command: ["sleep", "60"], cwd: testDir, env: {} };
+      const keeper = new TmuxSession({ ...config, sessionName: "pane-other" });
+      sessions.push(keeper);
+      await keeper.create();
+      const marker = Bun.spawn(["tmux", "set-buffer", "-b", "keep", "marker"]);
+      expect(await marker.exited).toBe(0);
+
+      const missing = new TmuxSession({ ...config, sessionName: "pane" });
+      missing.write("x".repeat(8192));
+      await expect(missing.flush()).rejects.toThrow("tmux load-buffer failed");
+      const list = Bun.spawn(["tmux", "list-buffers", "-F", "#{buffer_name}"], { stdout: "pipe" });
+      expect(await list.exited).toBe(0);
+      expect((await new Response(list.stdout).text()).trim()).toBe("keep");
+    });
+
     test("sends text and captures output", async () => {
       const sessionName = `test-io-${randomUUID().slice(0, 8)}`;
       let output = "";
@@ -328,12 +432,10 @@ exec "$dir/real-tmux" "$@"
       await session.create();
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Use write() method with literal text
-      session.write("echo hello");
+      // The echoed command cannot contain this marker until Enter runs it.
+      session.write("printf '%s%s\\n' ordered complete");
       await session.sendKey("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      expect(output).toContain("hello");
+      expect(await waitForCondition(() => output.includes("orderedcomplete"))).toBe(true);
     });
 
     test("handles UTF-8 multibyte characters", async () => {

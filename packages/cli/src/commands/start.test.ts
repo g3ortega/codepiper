@@ -63,6 +63,67 @@ describe("start command", () => {
       expect(() => parseStartOptions(args)).toThrow("provider is required");
     });
 
+    test("generates a complete isolated worktree request or checks out a named branch", () => {
+      const bare = parseStartOptions(["-p", "codex", "--worktree"]).worktree;
+      expect(bare?.createBranch).toBe(true);
+      expect(bare?.branch).toMatch(/^codepiper\/[a-f0-9-]{12}$/);
+      expect(parseStartOptions(["-p", "codex", "--worktree"]).worktree?.branch).not.toBe(
+        bare?.branch
+      );
+      expect(
+        parseStartOptions(["-p", "opencode", "--branch", "topic", "--keep-worktree"]).worktree
+      ).toEqual({ branch: "topic", createBranch: false, keep: true });
+      expect(
+        parseStartOptions(["-p", "codex", "--base", "HEAD~1", "--create-branch", "topic"]).worktree
+      ).toEqual({ branch: "topic", createBranch: true, startPoint: "HEAD~1" });
+      expect(() =>
+        parseStartOptions(["-p", "codex", "--base", "HEAD", "--branch", "topic"])
+      ).toThrow("--base");
+      expect(() =>
+        parseStartOptions(["-p", "codex", "--branch", "a", "--create-branch", "b"])
+      ).toThrow("one worktree");
+    });
+
+    test("rejects option typos and missing worktree arguments before starting", () => {
+      for (const flags of [
+        ["--worktre"],
+        ["--workspace", "--worktree"],
+        ["--base", ""],
+        ["--dir", "--validate"],
+        ["--branch", "--keep-worktree"],
+      ]) {
+        expect(() => parseStartOptions(["-p", "codex", ...flags])).toThrow();
+      }
+    });
+
+    test("resolves a saved workspace and stops before creation when validation fails", async () => {
+      const called: string[] = [];
+      globalThis.fetch = mock(async (url: string, init: RequestInit) => {
+        called.push(url);
+        if (url.endsWith("/workspaces/w")) return Response.json({ workspace: { path: "/saved" } });
+        expect(JSON.parse(String(init.body))).toEqual({
+          cwd: "/saved",
+          branch: "topic",
+          createBranch: false,
+        });
+        return Response.json({ valid: false, errors: ["Already checked out"], warnings: [] });
+      }) as any;
+      const args = parseStartOptions([
+        "-p",
+        "codex",
+        "--workspace",
+        "w",
+        "--branch",
+        "topic",
+        "--validate",
+      ]);
+      await expect(startSession(args)).rejects.toThrow("Already checked out");
+      expect(called).toEqual([
+        "http://localhost/workspaces/w",
+        "http://localhost/sessions/validate-git",
+      ]);
+    });
+
     test("parses additional args", () => {
       const args = ["--provider", "claude-code", "--dir", "/repo", "--", "arg1", "arg2"];
       const options = parseStartOptions(args);

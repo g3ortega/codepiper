@@ -53,6 +53,14 @@ describe("doctor command", () => {
     globalThis.fetch = originalFetch;
   });
 
+  test("does not report a failed version probe as installed", async () => {
+    const result = await withMockSpawn(
+      [mockSpawnResult(0, "/bin/claude"), mockSpawnResult(1, "bad version")],
+      checkClaudeInstallation
+    );
+    expect(result.installed).toBe(false);
+  });
+
   describe("parseDoctorOptions", () => {
     test("parses default options", () => {
       const options = parseDoctorOptions([]);

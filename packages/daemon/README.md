@@ -17,11 +17,13 @@ The daemon package is the core API server for CodePiper, managing multiple inter
 - **Web dashboard** — React SPA served from daemon (embedded)
 - **SQLite persistence** — Session metadata, accepted events, usage and checkpoints persist. Live terminal recovery depends on tmux.
 
+[Parallel runs](../../docs/api/parallel.md) group sessions by persisted launch metadata. Each slot has a separate retained Git checkout. The daemon compares edits to a resolved base, generates a bounded text patch with `Bun.diff` and exports a source-free ZIP with `Bun.Archive`. [Terminal flow control](../../docs/features/terminal-flow.md) keeps a slow connection from growing the input queue indefinitely.
+
 ## Runtime Dependencies
 
 | Dependency                                          | Minimum | Required for                       |
 | --------------------------------------------------- | ------- | ---------------------------------- |
-| `bun`                                               | 1.3.5+  | Daemon runtime                     |
+| `bun`                                               | 1.5.0+  | Daemon runtime                     |
 | `tmux`                                              | 3.0+    | Managed provider sessions          |
 | `claude`, `codex` or `opencode` with `--standalone` | latest  | Spawning provider sessions         |
 | `git`                                               | latest  | Git routes and worktree operations |

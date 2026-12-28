@@ -64,7 +64,10 @@ export function filterSessions<T extends Session>(
     if (tag && !session.tags?.includes(tag)) return false;
     if (!search) return true;
 
+    const { root, run } = sessionProject(session);
     return [
+      root,
+      run?.label ?? "",
       session.id,
       getSessionDisplayName(session, names),
       session.cwd,
@@ -97,6 +100,35 @@ export function getSessionCustomName(session: Pick<Session, "metadata">): string
   return normalizeLabel(ui.customName);
 }
 
+export function sessionProject(session: Pick<Session, "metadata">) {
+  const worktree = session.metadata?.worktree;
+  const run = session.metadata?.parallel;
+  return {
+    root:
+      isObjectRecord(worktree) && typeof worktree.repoRoot === "string" ? worktree.repoRoot : "",
+    run:
+      isObjectRecord(run) &&
+      typeof run.id === "string" &&
+      run.id &&
+      typeof run.label === "string" &&
+      run.label
+        ? { id: run.id, label: run.label, index: run.index }
+        : undefined,
+  };
+}
+
+export function defaultSessionName(session: Pick<Session, "metadata" | "cwd">) {
+  const { root, run } = sessionProject(session);
+  const slot = run?.index;
+  if (run && typeof slot === "number" && Number.isInteger(slot) && slot >= 0 && slot < 4) {
+    return `${run.label} · ${String.fromCharCode(65 + slot)}`;
+  }
+  const checkout = session.metadata?.worktree;
+  if (root && isObjectRecord(checkout) && typeof checkout.branch === "string" && checkout.branch)
+    return `${getSessionDefaultLabel(root)} · ${checkout.branch}`;
+  return getSessionDefaultLabel(session.cwd);
+}
+
 export function getSessionDefaultLabel(cwd: string): string {
   const sanitized = cwd.replace(/[\\/]+$/, "");
   if (!sanitized) {
@@ -124,7 +156,7 @@ export function buildSessionDisplayNameMap(sessions: Session[]): Map<string, str
       continue;
     }
 
-    const baseLabel = getSessionDefaultLabel(session.cwd);
+    const baseLabel = defaultSessionName(session);
     const group = groupedDefaults.get(baseLabel);
     if (group) {
       group.push(session.id);
@@ -147,8 +179,6 @@ export function getSessionDisplayName(
   displayNameMap?: Map<string, string>
 ): string {
   return (
-    displayNameMap?.get(session.id) ??
-    getSessionCustomName(session) ??
-    getSessionDefaultLabel(session.cwd)
+    displayNameMap?.get(session.id) ?? getSessionCustomName(session) ?? defaultSessionName(session)
   );
 }

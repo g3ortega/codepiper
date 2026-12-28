@@ -1,13 +1,12 @@
 import { Monitor, Plus } from "lucide-react";
-import { useMemo } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { resolveBuildId } from "@/lib/serviceWorker";
-import { buildSessionDisplayNameMap, getSessionDisplayName } from "@/lib/sessionPresentation";
-import { useSessions } from "../../lib/hooks/useSessions";
-import { cn, isActiveSession, needsAttention } from "../../lib/utils";
+import { cn, needsAttention } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
 import { type NavigationItem, navigation } from "./navigation";
+import { useSessionNavigation } from "./SessionNavigation";
+import { sessionPath, statusLabels } from "./sessionOrder";
 
 const navBefore = [navigation.dashboard, navigation.sessions];
 const navAfter = [navigation.analytics, navigation.workflows, navigation.policies];
@@ -83,21 +82,9 @@ function NavItem({
 export function Sidebar() {
   const buildId = resolveBuildId();
   const navigate = useNavigate();
-  const location = useLocation();
-  const currentSessionId = location.pathname.match(/^\/sessions\/([^/]+)/)?.[1];
-  const { sessions } = useSessions();
+  const { currentId, live, names, waiting, pins } = useSessionNavigation();
   const { counts } = useNotifications();
-  const attentionCount = sessions.filter(needsAttention).length;
-
-  const recentActive = useMemo(() => {
-    return sessions
-      .filter(isActiveSession)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 5);
-  }, [sessions]);
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
-
-  const sessionCount = recentActive.length;
+  const recentActive = live.slice(0, 5);
 
   return (
     <aside className="hidden md:flex w-[60px] border-r border-border bg-card flex-col items-center relative overflow-visible">
@@ -141,8 +128,8 @@ export function Sidebar() {
           <NavItem
             key={item.href}
             item={item}
-            sessionCount={sessionCount}
-            attentionCount={attentionCount}
+            sessionCount={live.length}
+            attentionCount={waiting.length}
             unreadCount={item.href === "/sessions" ? counts.totalUnread : 0}
           />
         ))}
@@ -152,14 +139,15 @@ export function Sidebar() {
           <div className="flex flex-col items-center gap-0.5 py-1 my-0.5">
             <div className="w-5 border-t border-emerald-500/20 mb-0.5" />
             {recentActive.map((s) => {
-              const displayName = getSessionDisplayName(s, sessionDisplayNames);
+              const displayName = names.get(s.id);
               const isAttention = needsAttention(s);
-              const isViewing = currentSessionId === s.id;
+              const isViewing = currentId === s.id;
               const unreadCount = counts.bySession[s.id] ?? 0;
               return (
                 <NavLink
                   key={s.id}
-                  to={`/sessions/${s.id}`}
+                  to={sessionPath(s)}
+                  aria-label={`${displayName} · ${statusLabels[s.status]}${pins.has(s.id) ? " · Pinned" : ""}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
                     "group relative flex items-center justify-center w-10 h-8 rounded-lg transition-all duration-200",
                     isViewing ? "bg-emerald-500/[0.12]" : "hover:bg-emerald-500/10"
@@ -183,7 +171,11 @@ export function Sidebar() {
                     </span>
                   )}
                   <span className="absolute left-full ml-2.5 px-2.5 py-1.5 rounded-md bg-popover border border-border text-xs text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20 max-w-[200px]">
-                    <span className="font-medium text-emerald-400">{displayName}</span>
+                    <bdi className="block truncate font-medium">{displayName}</bdi>
+                    <span className="block text-[11px]">
+                      {statusLabels[s.status]}
+                      {pins.has(s.id) && " · Pinned"}
+                    </span>
                     {unreadCount > 0 && (
                       <span className="block text-[10px] text-amber-400 mt-0.5">
                         {unreadCount} unread notification{unreadCount === 1 ? "" : "s"}

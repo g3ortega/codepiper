@@ -162,6 +162,10 @@ currently capped at 2MB.
 `pty_paste` availability is controlled by daemon settings (`settings.terminalFeatures.wsPtyPasteEnabled`)
 and can also be hard-disabled by `CODEPIPER_WS_PTY_PASTE=0`.
 
+### Input ordering
+
+The daemon orders complete input operations per session, including policy checks and tmux delivery. Each paste enters the queue on its final chunk. A busy connection pauses reads and resumes as the queue drains. See [input limits and disconnect behavior](../../../../docs/features/terminal-flow.md#input) before retrying a request.
+
 ### Inbound Rate Limits
 
 Inbound message limits are enforced per connection over a rolling 10s window and are segmented
@@ -181,6 +185,7 @@ Daemon uses Bun's WebSocket backpressure signal (`send()` returning `-1`) togeth
 to avoid burst disconnects:
 
 - Once a client is backpressured, new outbound frames are queued per-connection.
+- Adjacent live screens for the same topic may be replaced by a single newer full snapshot. Accept sequence gaps on full snapshots. Replay and control messages remain ordered.
 - Queue is bounded (`WS_MAX_PENDING_OUTBOUND_MESSAGES=256`, `WS_MAX_PENDING_OUTBOUND_BYTES=2MB`).
 - On `drain`, queued frames are flushed.
 - If queue overflows or sustained backpressure persists, daemon closes with code `1013`.

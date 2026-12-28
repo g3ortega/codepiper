@@ -17,7 +17,7 @@ export async function handleValidateSession(req: Request, _ctx: RouteContext): P
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!body.cwd || typeof body.cwd !== "string") {
+  if (!body?.cwd || typeof body.cwd !== "string") {
     return Response.json({ error: "Missing required field: cwd" }, { status: 400 });
   }
 
@@ -56,10 +56,12 @@ export async function handleValidateSession(req: Request, _ctx: RouteContext): P
 
   if (isGitRepo) {
     try {
-      const repoRoot = await GitUtils.getRepoRoot(body.cwd);
-      const currentBranch = await GitUtils.getCurrentBranch(body.cwd);
-      const branches = await GitUtils.listBranches(body.cwd);
-      const hasUncommittedChanges = await GitUtils.hasUncommittedChanges(body.cwd);
+      const { repoRoot, currentBranch, branches, hasUncommittedChanges } = await Promise.allKeyed({
+        repoRoot: GitUtils.getRepoRoot(body.cwd),
+        currentBranch: GitUtils.getCurrentBranch(body.cwd),
+        branches: GitUtils.listBranches(body.cwd),
+        hasUncommittedChanges: GitUtils.hasUncommittedChanges(body.cwd),
+      });
 
       if (hasUncommittedChanges) {
         warnings.push("Repository has uncommitted changes");
@@ -99,7 +101,7 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!body.cwd || typeof body.cwd !== "string") {
+  if (!body?.cwd || typeof body.cwd !== "string") {
     return Response.json({ error: "Missing required field: cwd" }, { status: 400 });
   }
   if (!body.branch || typeof body.branch !== "string") {
@@ -109,6 +111,21 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     return Response.json({ error: "Missing required field: createBranch" }, { status: 400 });
   }
 
+  if (
+    typeof body.createBranch !== "boolean" ||
+    (body.keep !== undefined && typeof body.keep !== "boolean")
+  ) {
+    return Response.json({ error: "createBranch and keep must be booleans" }, { status: 400 });
+  }
+  if (
+    body.startPoint !== undefined &&
+    (!body.createBranch || typeof body.startPoint !== "string")
+  ) {
+    return Response.json(
+      { error: "Only new branches accept a starting revision." },
+      { status: 400 }
+    );
+  }
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -125,8 +142,24 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     });
   }
 
-  // Check branch existence
-  const branchExists = await GitUtils.branchExists(body.cwd, body.branch);
+  if (!(await GitUtils.isBranchName(body.cwd, body.branch))) {
+    errors.push("Invalid branch name");
+    return Response.json({
+      valid: false,
+      errors,
+      warnings,
+      branchExists: false,
+      branchCheckedOut: false,
+    });
+  }
+
+  const { branchExists, uncommittedChanges, baseCommit } = await Promise.allKeyed({
+    branchExists: GitUtils.branchExists(body.cwd, body.branch),
+    uncommittedChanges: GitUtils.hasUncommittedChanges(body.cwd),
+    baseCommit: body.createBranch
+      ? GitUtils.resolveCommit(body.cwd, body.startPoint ?? "HEAD").catch(() => null)
+      : undefined,
+  });
 
   // Check if branch is checked out in another worktree
   let branchCheckedOut = false;
@@ -140,6 +173,7 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
 
   // Validate based on createBranch flag
   if (body.createBranch) {
+    if (!baseCommit) errors.push("Starting revision must identify a local commit.");
     if (branchExists) {
       errors.push(`Branch already exists: ${body.branch}. Uncheck 'Create branch' to use it.`);
     }
@@ -154,8 +188,6 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     }
   }
 
-  // Check uncommitted changes
-  const uncommittedChanges = await GitUtils.hasUncommittedChanges(body.cwd);
   if (uncommittedChanges) {
     warnings.push(
       "Repository has uncommitted changes. These will remain in the original working tree."
@@ -169,6 +201,7 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     branchExists,
     branchCheckedOut,
     checkedOutIn,
+    baseCommit,
     uncommittedChanges,
   });
 }

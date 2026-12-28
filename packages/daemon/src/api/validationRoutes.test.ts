@@ -168,6 +168,32 @@ describe("Validation API Routes", () => {
     expect(body.errors).toEqual(["Not a git repository"]);
   });
 
+  test("preflights a single local revision before creation and leaves the checkout untouched", async () => {
+    const validate = (overrides: Record<string, unknown>) =>
+      handleValidateGit(
+        new Request("http://localhost/sessions/validate-git", {
+          method: "POST",
+          body: JSON.stringify({
+            cwd: repoDir,
+            branch: "propuesta/cálculo",
+            createBranch: true,
+            ...overrides,
+          }),
+        }),
+        ctx
+      );
+    expect((await validate({ keep: 1 })).status).toBe(400);
+    expect((await validate({ createBranch: "false" })).status).toBe(400);
+    expect((await validate({ createBranch: false, startPoint: "HEAD" })).status).toBe(400);
+    const noBase = await (await validate({ startPoint: "absent" })).json();
+    expect(noBase.valid).toBe(false);
+    expect(noBase.errors[0]).toContain("local commit");
+    const ok = await (await validate({ startPoint: "feature-a", keep: true })).json();
+    expect(ok.valid).toBe(true);
+    expect(ok.baseCommit).toMatch(/^[0-9a-f]{40,64}$/);
+    expect(fs.existsSync(`${repoDir}-worktrees`)).toBe(false);
+  });
+
   test("POST /sessions/validate-git validates createBranch and checked-out branch constraints", async () => {
     const existingBranchWithCreate = await handleValidateGit(
       new Request("http://localhost/sessions/validate-git", {

@@ -1,0 +1,51 @@
+---
+title: Parallel Sessions
+description: Start two to four coding terminals from the same Git commit, compare the results and collect review feedback.
+section: guides
+order: 7
+---
+
+Parallel sessions are available in the [development checkout](/codepiper/docs/getting-started/installation/#from-source). You need Bun 1.5.0 or later, Git, tmux and the selected provider CLIs on the machine running the daemon.
+
+## Start from one commit
+
+In the dashboard, choose **Parallel sessions**. Enter a local repository directory, a run name and an optional branch or commit. Select two to four terminals. You can choose the same provider twice.
+
+For example, give one terminal the task of rounding a receipt total and another the task of rounding each item. Both checkouts start at the same commit even if the original directory has uncommitted changes. You can start the same run from the source checkout with the daemon running.
+
+```bash
+bun run cli parallel start -d /path/to/project -p codex -p opencode --label "Receipt totals"
+bun run cli parallel list
+```
+
+Open each terminal to review trust prompts and enter its task. Check provider billing before starting multiple sessions. Each terminal gets a new branch and a separate Git worktree. The worktrees share repository settings and host access, so only use projects you trust.
+
+## Switch between terminals
+
+Choose **Switch sessions** or press **⌘ K** on macOS or **Ctrl K** on Linux outside an editor or terminal. Search by run name, tag, provider, path or ID. Use the arrow keys and Enter to open a terminal. Shift Enter opens Git review. The waiting count takes you to sessions that need input. It never answers a prompt.
+
+## Compare the results
+
+Follow the run link under a member in the switcher. Choose **Refresh** to read the worktrees again. Review shared paths first. Two edits to one path might be identical or affect different lines.
+
+Select a tracked file, then choose the starting commit or another terminal on the left. The right side shows the target terminal. The diff includes committed and local tracked changes. New files appear by name until you stage them. Use Git directly for binary files or large comparisons.
+
+```bash
+bun run cli parallel show "$RUN"
+bun run cli parallel diff "$RUN" --left 1 --right 2 --path 'src/total amount.ts'
+bun run cli parallel report "$RUN" --out receipt-review.zip
+```
+
+Set `RUN` to the full run ID. Numbers 1 through 4 correspond to A through D in the dashboard. The report includes filenames, commit IDs, branch names and counts. It excludes source text, prompts and terminal output. Review filenames before sharing the ZIP.
+
+## Give feedback
+
+From a terminal card, open **Working changes** or **Review commits**. In Git review, select lines and save a note. Use **Notes** and **Preview prompt** to read the batch. Changed files can make notes outdated. Recheck the lines and attach the note to the new file version when appropriate.
+
+Copy the prompt before leaving the session. Notes stay while switching tabs within a session and clear on page reload or navigation away. Paste and submit the prompt yourself in the intended terminal.
+
+## Keep your work
+
+Stop each session when done. Parallel worktrees stay on disk. The comparison uses retained session history. Startup cleanup can expire completed sessions after 24 hours, so export any report you want to keep.
+
+Use `git worktree list` from the original repository to locate retained directories, including after an interrupted launch. Inspect changes and ignored files, then preserve any work you need before using `git worktree remove`. CodePiper leaves merging and branch deletion to you.

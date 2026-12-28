@@ -9,8 +9,11 @@ import {
   MAX_WS_MESSAGE_BYTES,
   parseWsMessage,
   WebSocketManager,
+  WS_INPUT_PAUSE_COUNT,
   WS_MAX_CONSECUTIVE_BACKPRESSURE,
   WS_MAX_CONTROL_MESSAGES_PER_WINDOW,
+  WS_MAX_PENDING_INPUT_BYTES,
+  WS_MAX_PENDING_INPUTS,
   WS_MAX_PENDING_OUTBOUND_MESSAGES,
   WS_MAX_PTY_INPUT_MESSAGES_PER_WINDOW,
   WS_MAX_PTY_KEY_MESSAGES_PER_WINDOW,
@@ -19,6 +22,7 @@ import {
   WS_MAX_SUBSCRIPTIONS,
   WS_PROTOCOL_VERSION,
   WS_PTY_REPLAY_BUFFER_SIZE,
+  WS_PTY_REPLAY_BYTES,
   WS_RATE_WINDOW_MS,
 } from "./ws";
 
@@ -36,6 +40,15 @@ class MockWebSocket {
   public sentBinaryMessages: Uint8Array[] = [];
   public onmessage?: (event: { data: string }) => void;
   private queuedSendStatuses: number[] = [];
+  public isPaused = false;
+
+  pause(): void {
+    this.isPaused = true;
+  }
+
+  resume(): void {
+    this.isPaused = false;
+  }
 
   queueSendStatuses(statuses: number[]): void {
     this.queuedSendStatuses.push(...statuses);
@@ -1338,7 +1351,138 @@ describe("WebSocketManager", () => {
     });
   });
 
+  describe("Ordered terminal input", () => {
+    test.each(["disconnect", "clear", "shutdown"])("cancels queued input on %s", async (end) => {
+      const gate = Promise.withResolvers<void>();
+      const calls: string[] = [];
+      const manager = new WebSocketManager(eventBus, {
+        onPtyInput: async (_, data) => {
+          calls.push(data);
+          if (data === "hold") await gate.promise;
+        },
+      });
+      const ws = new MockWebSocket() as any;
+      try {
+        manager.handleConnection(ws);
+        const sessionId = "same";
+        const send = (data: string) =>
+          manager.handleMessage(ws, { op: "pty_input", sessionId, data, requestId: data });
+        send("hold");
+        for (let i = 0; i < WS_INPUT_PAUSE_COUNT; i++) send("stale");
+        const paste = { op: "pty_paste", sessionId, requestId: "split", chunkCount: 2, data: "x" };
+        manager.handleMessage(ws, { ...paste, chunkIndex: 0 });
+        expect(ws.isPaused).toBe(true);
+        if (end === "disconnect") manager.handleDisconnect(ws);
+        if (end === "shutdown") manager.shutdown();
+        if (end === "clear") {
+          manager.clearPtySequence(sessionId);
+          expect(ws.isPaused).toBe(false);
+          expect(() => manager.handleMessage(ws, { ...paste, chunkIndex: 1 })).toThrow("index 0");
+          send("fresh");
+        }
+        gate.resolve();
+        await Bun.sleep(0);
+        expect(calls).toEqual(end === "clear" ? ["hold", "fresh"] : ["hold"]);
+        expect(ws.sentMessages.map((msg: string) => JSON.parse(msg).requestId)).toEqual(
+          end === "clear" ? ["fresh"] : []
+        );
+      } finally {
+        gate.resolve();
+        manager.shutdown();
+      }
+    });
+
+    test("caps decoded input bytes while the socket is paused", async () => {
+      const gate = Promise.withResolvers<void>();
+      const sendText = mock(() => gate.promise);
+      const manager = new WebSocketManager(eventBus, { onPtyInput: sendText });
+      try {
+        const ws = new MockWebSocket() as any;
+        manager.handleConnection(ws);
+        const data = "🌍".repeat(8192);
+        const count = WS_MAX_PENDING_INPUT_BYTES / Buffer.byteLength(data);
+        for (let i = 0; i < count; i++) {
+          manager.handleMessage(ws, { op: "pty_input", sessionId: "a", data });
+        }
+        expect(manager.getConnectionCount()).toBe(0);
+        expect(manager.getTelemetrySnapshot()).toMatchObject({
+          inputQueuePauses: 1,
+          inputQueueOverflows: 1,
+          disconnectReasons: { backpressure: 1 },
+        });
+        gate.resolve();
+        await Bun.sleep(0);
+        expect(sendText).toHaveBeenCalledTimes(1);
+      } finally {
+        gate.resolve();
+        manager.shutdown();
+      }
+    });
+
+    test("caps an already decoded burst even across separate rate quotas", () => {
+      const manager = new WebSocketManager(eventBus, { onPtyInput: () => {}, onPtyKey: () => {} });
+      try {
+        const ws = new MockWebSocket() as any;
+        manager.handleConnection(ws);
+        for (let i = 0; i <= WS_MAX_PENDING_INPUTS; i++) {
+          const op = i < WS_MAX_PTY_KEY_MESSAGES_PER_WINDOW ? "pty_key" : "pty_input";
+          manager.handleMessage(ws, { op, key: "enter", data: "x", sessionId: "a" });
+        }
+        expect(manager.getConnectionCount()).toBe(0);
+        expect(manager.getTelemetrySnapshot().inputQueueOverflows).toBe(1);
+      } finally {
+        manager.shutdown();
+      }
+    });
+  });
+
   describe("Event broadcasting", () => {
+    test("recovers a slow tab with full screens and preserves status, ACK and replay order", async () => {
+      const manager = new WebSocketManager(eventBus, { enablePtyPatch: true, onPtyKey: () => {} });
+      try {
+        const slow = new MockWebSocket() as any;
+        const fast = new MockWebSocket() as any;
+        const topic = "session:abc:pty";
+        for (const ws of [slow, fast]) {
+          manager.handleConnection(ws);
+          manager.handleMessage(ws, { op: "hello", supports: { ptyPatch: true } });
+          manager.handleMessage(ws, { op: "subscribe", topic });
+          manager.handleMessage(ws, { op: "subscribe", topic: "sessions" });
+        }
+        const output = (n: number) => `${" ".repeat(250)}${n}`;
+        slow.queueSendStatuses([-1]);
+        const count = WS_MAX_PENDING_OUTBOUND_MESSAGES + 5;
+        for (let i = 1; i <= count; i++) manager.broadcastPtyData("abc", output(i));
+        manager.broadcastSessionChange({ type: "session_updated" });
+        manager.handleMessage(slow, {
+          op: "pty_key",
+          sessionId: "abc",
+          key: "a",
+          requestId: "key",
+        });
+        await Bun.sleep(0);
+        manager.handleMessage(slow, { op: "subscribe", topic, sinceSeq: count - 2 });
+        manager.broadcastPtyData("abc", output(count + 1));
+        manager.broadcastPtyData("abc", output(count + 2));
+        expect(fast.sentMessages).toHaveLength(count + 4);
+        expect(JSON.parse(fast.sentMessages.at(-1)).type).toBe("pty_patch");
+        expect(slow.sentMessages).toHaveLength(2);
+        manager.handleDrain(slow);
+        expect(slow.sentMessages.slice(1).map((raw: string) => JSON.parse(raw))).toEqual([
+          { topic, type: "pty_output", data: output(1), seq: 1 },
+          { topic, type: "pty_output", data: output(count), seq: count },
+          { topic: "sessions", type: "session_updated" },
+          { op: "pty_key_ack", sessionId: "abc", requestId: "key" },
+          { topic, type: "pty_output", data: output(count - 1), seq: count - 1 },
+          { topic, type: "pty_output", data: output(count), seq: count },
+          { topic, type: "pty_output", data: output(count + 2), seq: count + 2 },
+        ]);
+        expect(manager.getTelemetrySnapshot().sendQueueOverflows).toBe(0);
+      } finally {
+        manager.shutdown();
+      }
+    });
+
     test("should broadcast event to subscribed client", () => {
       const ws = new MockWebSocket() as any;
       wsManager.handleConnection(ws);
@@ -1518,6 +1662,41 @@ describe("WebSocketManager", () => {
       expect(telemetry.replayRequests).toBe(1);
       expect(telemetry.replayFramesSent).toBe(2);
       expect(telemetry.sendSuccess).toBe(2);
+    });
+
+    test("bounds replay by UTF-8 byte size and keeps the latest full snapshot", () => {
+      const ws = new MockWebSocket() as any;
+      wsManager.handleConnection(ws);
+      const frame = "🌍".repeat(WS_PTY_REPLAY_BYTES / 8);
+      wsManager.broadcastPtyData("abc123", frame);
+      wsManager.broadcastPtyData("abc123", frame);
+      wsManager.broadcastPtyData("abc123", "latest");
+      wsManager.handleMessage(ws, { op: "subscribe", topic: "session:abc123:pty", sinceSeq: 0 });
+      expect(ws.sentMessages.map((raw: string) => JSON.parse(raw).seq)).toEqual([2, 3]);
+    });
+
+    test("binary patches preserve changed emoji at a common UTF-16 prefix", () => {
+      const manager = new WebSocketManager(eventBus, {
+        enablePtyBinary: true,
+        enablePtyPatch: true,
+      });
+      try {
+        const ws = new MockWebSocket() as any;
+        manager.handleConnection(ws);
+        manager.handleMessage(ws, { op: "hello", supports: { ptyBinary: true, ptyPatch: true } });
+        manager.handleMessage(ws, { op: "subscribe", topic: "session:abc:pty" });
+        const prefix = "x".repeat(120);
+        manager.broadcastPtyData("abc", `${prefix}🌍`);
+        manager.broadcastPtyData("abc", `${prefix}🌎`);
+        expect(decodeBinaryPtyFrame(ws.sentBinaryMessages[1])).toMatchObject({
+          type: "pty_patch",
+          start: prefix.length,
+          deleteCount: 2,
+          data: "🌎",
+        });
+      } finally {
+        manager.shutdown();
+      }
     });
 
     test("should bound PTY replay buffer size", () => {
@@ -1803,6 +1982,32 @@ describe("WebSocketManager", () => {
       const telemetry = wsManager.getTelemetrySnapshot();
       expect(telemetry.ptyFramesBroadcast).toBe(2);
       expect(telemetry.ptyBytesBroadcast).toBeGreaterThan(0);
+    });
+
+    test("a patch subscriber needs its own baseline after a replay miss or unsubscribe", () => {
+      const manager = new WebSocketManager(eventBus, { enablePtyPatch: true });
+      const ws = new MockWebSocket() as any;
+      const topic = "session:abc:pty";
+      const frame = (i: number) => manager.broadcastPtyData("abc", `${"x".repeat(120)}${i}`);
+      try {
+        frame(1);
+        manager.handleConnection(ws);
+        manager.handleMessage(ws, { op: "hello", supports: { ptyPatch: true } });
+        manager.handleMessage(ws, { op: "subscribe", topic, sinceSeq: 500 });
+        frame(2);
+        frame(3);
+        manager.handleMessage(ws, { op: "unsubscribe", topic });
+        frame(4);
+        manager.handleMessage(ws, { op: "subscribe", topic });
+        frame(5);
+        expect(ws.sentMessages.slice(1).map((raw: string) => JSON.parse(raw).type)).toEqual([
+          "pty_output",
+          "pty_patch",
+          "pty_output",
+        ]);
+      } finally {
+        manager.shutdown();
+      }
     });
 
     test("should emit pty_patch frames when patch mode is enabled and patch is smaller", () => {

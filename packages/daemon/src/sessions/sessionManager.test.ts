@@ -78,6 +78,32 @@ describe("SessionManager", () => {
       expect(session.updatedAt).toBeInstanceOf(Date);
     });
 
+    test("rolls back a rejected default policy and stops the unregistered terminal", async () => {
+      db.createPolicySet({ id: "default-set", name: "Fixture default", isDefault: true });
+      db.db.exec(`CREATE TRIGGER fail_install BEFORE INSERT ON session_policy_sets
+        BEGIN SELECT RAISE(ABORT, 'policy unavailable'); END`);
+      const id = crypto.randomUUID();
+      const options = { cwd: tempDir, provider: "claude-code" as const, sessionIdOverride: id };
+      await expect(manager.createSession(options)).rejects.toThrow("policy unavailable");
+      expect(manager.getSession(id)).toBeUndefined();
+      expect(db.getSession(id)).toBeUndefined();
+      expect(fs.existsSync(manager.getImageDir(id))).toBe(false);
+      expect(
+        fs
+          .readdirSync(manager.getSessionRuntimeDir(id))
+          .filter((name) => name.endsWith(".json") || name.endsWith(".sh"))
+      ).toEqual([]);
+      expect(Bun.spawnSync(["tmux", "has-session", "-t", `=codepiper-${id}`]).exitCode).not.toBe(0);
+
+      db.db.exec("DROP TRIGGER fail_install");
+      const retry = manager.createSession(options);
+      await expect(manager.createSession(options)).rejects.toThrow("already starting");
+      expect((await retry).id).toBe(id);
+      expect(db.getSessionPolicySets(id).map((p) => p.id)).toEqual(["default-set"]);
+      await expect(manager.createSession(options)).rejects.toThrow("already starting");
+      expect(manager.getSession(id)).toBeDefined();
+    });
+
     test("should generate unique session IDs", async () => {
       const session1 = await manager.createSession({
         provider: "claude-code" as ProviderId,

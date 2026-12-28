@@ -14,6 +14,7 @@ import type {
   SessionStatus,
 } from "@codepiper/core";
 import { SessionNotFoundError } from "@codepiper/core";
+import type { ParallelSlot } from "@codepiper/core/src/parallel";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
@@ -51,7 +52,9 @@ export interface CreateSessionOptions {
     branch: string;
     createBranch: boolean;
     startPoint?: string;
+    keep?: boolean;
   };
+  parallel?: ParallelSlot;
 }
 
 interface LaunchMetadata {
@@ -74,6 +77,7 @@ interface SessionMetadataShape extends Record<string, unknown> {
   };
   experimental?: Record<string, unknown>;
   worktree?: Record<string, unknown>;
+  parallel?: ParallelSlot;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -252,6 +256,7 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
 
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
+  private readonly pendingLaunches = new Set<string>();
   private tailers = new Map<string, TranscriptTailer>();
   private inputQueueBySession = new Map<string, Promise<void>>();
   private codexBannerBufferBySession = new Map<string, string>();
@@ -304,16 +309,33 @@ export class SessionManager {
     return isDangerousModeMetadata(session?.metadata);
   }
 
+  canStart(count: number): boolean {
+    return this.sessions.size + this.pendingLaunches.size + count <= MAX_CONCURRENT_SESSIONS;
+  }
+
   async createSession(options: CreateSessionOptions): Promise<SessionHandle> {
-    const {
-      provider,
-      cwd,
-      env = {},
-      args = [],
-      providerResume,
-      sessionIdOverride,
-      reuseExistingRecord,
-    } = options;
+    if (!this.canStart(1)) {
+      throw new Error(
+        `Maximum concurrent sessions (${MAX_CONCURRENT_SESSIONS}) reached. Stop an existing session first.`
+      );
+    }
+    const sessionId = options.sessionIdOverride ?? crypto.randomUUID();
+    if (this.pendingLaunches.has(sessionId) || this.sessions.has(sessionId)) {
+      throw new Error("This session is already starting or running.");
+    }
+    this.pendingLaunches.add(sessionId);
+    try {
+      return await this.launchSession(options, sessionId);
+    } finally {
+      this.pendingLaunches.delete(sessionId);
+    }
+  }
+
+  private async launchSession(
+    options: CreateSessionOptions,
+    sessionId: string
+  ): Promise<SessionHandle> {
+    const { provider, cwd, env = {}, args = [], providerResume, reuseExistingRecord } = options;
     const dangerousMode = options.dangerousMode === true;
     const providerDefinition = getProviderDefinition(provider);
     const launchError = getProviderLaunchError(providerDefinition, options);
@@ -321,18 +343,10 @@ export class SessionManager {
       throw new Error(launchError);
     }
 
-    // Guard against resource exhaustion
-    if (this.sessions.size >= MAX_CONCURRENT_SESSIONS) {
-      throw new Error(
-        `Maximum concurrent sessions (${MAX_CONCURRENT_SESSIONS}) reached. Stop an existing session first.`
-      );
-    }
-
     if (!fs.existsSync(cwd)) {
       throw new Error(`Working directory does not exist: ${cwd}`);
     }
 
-    const sessionId = sessionIdOverride ?? crypto.randomUUID();
     const existingDbSession = reuseExistingRecord ? this.db.getSession(sessionId) : undefined;
     if (reuseExistingRecord && !existingDbSession) {
       throw new SessionNotFoundError(sessionId);
@@ -458,17 +472,9 @@ export class SessionManager {
         branch,
         createdBranch: createBranch,
         originalCwd: cwd,
+        keep: options.worktree.keep === true || Boolean(options.parallel),
+        ...(startPoint && { startPoint }),
       };
-
-      if (provider === "claude-code") {
-        // Pre-create Claude project directory so the workspace trust prompt is skipped.
-        // Claude Code checks ~/.claude/projects/<encoded-path>/ to determine trust.
-        const encodedPath = worktreePath.replace(/\//g, "-");
-        const projectDir = `${process.env.HOME}/.claude/projects/${encodedPath}`;
-        if (!fs.existsSync(projectDir)) {
-          fs.mkdirSync(projectDir, { recursive: true });
-        }
-      }
     }
 
     // Create image upload directory for this session
@@ -478,84 +484,81 @@ export class SessionManager {
     ensurePrivateDirectory(runtimeDir);
     ensurePrivateDirectory(imageDir);
 
-    let settingsPath: string | undefined;
-    if (providerDefinition.prepareSession) {
-      const socketPath = process.env.CODEPIPER_UNIX_SOCK || "/tmp/codepiper.sock";
-      let secret = process.env.CODEPIPER_SECRET;
-      if (!secret) {
-        secret = generateEphemeralHookSecret();
-        process.env.CODEPIPER_SECRET = secret;
-        if (!(process.env.NODE_ENV === "test" || process.env.BUN_TEST === "1")) {
-          console.warn(
-            "[security] CODEPIPER_SECRET was missing during session creation. Generated an ephemeral secret for this daemon process."
-          );
-        }
-      }
-
-      const preparation = await providerDefinition.prepareSession({
-        sessionId,
-        runtimeDir,
-        socketPath,
-        secret,
-      });
-      settingsPath = preparation.settingsPath;
-    }
-
-    const command = providerDefinition.buildCommand({
-      sessionId,
-      settingsPath,
-      providerArgs: args,
-      dangerousMode,
-      providerResume,
-      codexHostAccessProfileEnabled: daemonSettings.codexHostAccessProfileEnabled,
-      terminalFeatures: daemonSettings.terminalFeatures,
-    });
-
-    // Use provider-configured runtime process.
     let sessionProcess: SessionProcess;
-
-    if (providerDefinition.runtime === "tmux") {
-      const outputLogPath = `${runtimeDir}/output.log`;
-
-      sessionProcess = new TmuxSession({
-        sessionName: `codepiper-${sessionId}`,
-        command,
-        cwd: effectiveCwd,
-        env: sessionEnv,
-        cols: 120,
-        rows: 30,
-        outputLogPath,
-        onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
-        onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
-        onModeChange: (mode) => this.handleModeChange(sessionId, mode),
-      });
-      await sessionProcess.create();
-
-      // Auto-accept workspace trust prompt for worktree sessions.
-      // New worktree directories trigger Claude Code's "Do you trust this folder?" prompt.
-      // Since we created the worktree ourselves, auto-accept by sending Enter after a delay.
-      if (worktreeMetadata && !providerDefinition.capabilities.interactiveOnly) {
-        setTimeout(async () => {
-          try {
-            await (sessionProcess as TmuxSession).sendKey("Enter");
-          } catch {
-            // Session may have already exited
+    try {
+      let settingsPath: string | undefined;
+      if (providerDefinition.prepareSession) {
+        const socketPath = process.env.CODEPIPER_UNIX_SOCK || "/tmp/codepiper.sock";
+        let secret = process.env.CODEPIPER_SECRET;
+        if (!secret) {
+          secret = generateEphemeralHookSecret();
+          process.env.CODEPIPER_SECRET = secret;
+          if (!(process.env.NODE_ENV === "test" || process.env.BUN_TEST === "1")) {
+            console.warn(
+              "[security] CODEPIPER_SECRET was missing during session creation. Generated an ephemeral secret for this daemon process."
+            );
           }
-        }, 2000);
+        }
+
+        const preparation = await providerDefinition.prepareSession({
+          sessionId,
+          runtimeDir,
+          socketPath,
+          secret,
+        });
+        settingsPath = preparation.settingsPath;
       }
-    } else {
-      sessionProcess = new PTYProcess({
-        command,
-        cwd: effectiveCwd,
-        env: sessionEnv,
-        cols: 120,
-        rows: 30,
-        onData: (data) => this.handlePtyData(sessionId, data),
-        onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+
+      const command = providerDefinition.buildCommand({
+        sessionId,
+        settingsPath,
+        providerArgs: args,
+        dangerousMode,
+        providerResume,
+        codexHostAccessProfileEnabled: daemonSettings.codexHostAccessProfileEnabled,
+        terminalFeatures: daemonSettings.terminalFeatures,
       });
+
+      if (providerDefinition.runtime === "tmux") {
+        const outputLogPath = `${runtimeDir}/output.log`;
+
+        sessionProcess = new TmuxSession({
+          sessionName: `codepiper-${sessionId}`,
+          command,
+          cwd: effectiveCwd,
+          env: sessionEnv,
+          cols: 120,
+          rows: 30,
+          outputLogPath,
+          onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
+          onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+          onModeChange: (mode) => this.handleModeChange(sessionId, mode),
+        });
+        await sessionProcess.create();
+      } else {
+        sessionProcess = new PTYProcess({
+          command,
+          cwd: effectiveCwd,
+          env: sessionEnv,
+          cols: 120,
+          rows: 30,
+          onData: (data) => this.handlePtyData(sessionId, data),
+          onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+        });
+      }
+    } catch (error) {
+      this.cleanupSessionSecretFiles(sessionId);
+      this.cleanupImageDir(sessionId);
+      throw error;
     }
 
-    const metadata: SessionMetadataShape = {};
+    const prior = (existingDbSession?.metadata ?? {}) as SessionMetadataShape;
+    const metadata: SessionMetadataShape = {
+      ...(prior.ui && { ui: prior.ui }),
+      ...(prior.worktree && { worktree: prior.worktree }),
+      ...(prior.parallel && { parallel: prior.parallel }),
+    };
+    if (options.parallel) metadata.parallel = options.parallel;
     metadata.launch = {
       args,
       billingMode,
@@ -614,31 +617,40 @@ export class SessionManager {
       metadata: sessionMetadata,
     };
 
-    this.sessions.set(sessionId, session);
-
-    // Persist session to database
-    if (reuseExistingRecord) {
-      this.db.updateSession(sessionId, {
-        status: "STARTING",
-        pid: sessionProcess.pid,
-        metadata: sessionMetadata,
-      });
-    } else {
-      this.db.createSession({
-        id: sessionId,
-        provider,
-        cwd: effectiveCwd,
-        status: "STARTING",
-        pid: sessionProcess.pid,
-        metadata: sessionMetadata,
-      });
-
-      // Auto-apply default policy set if one exists
-      const defaultSet = this.db.getDefaultPolicySet();
-      if (defaultSet) {
-        this.db.applyPolicySetToSession(sessionId, defaultSet.id);
+    // A failed default policy write must never leave a runnable, unprotected session.
+    try {
+      this.db.db.transaction(() => {
+        if (reuseExistingRecord) {
+          if (!this.db.getSession(sessionId)) throw new SessionNotFoundError(sessionId);
+          this.db.updateSession(sessionId, {
+            status: "STARTING",
+            pid: sessionProcess.pid,
+            metadata: sessionMetadata,
+          });
+          return;
+        }
+        this.db.createSession({
+          id: sessionId,
+          provider,
+          cwd: effectiveCwd,
+          status: "STARTING",
+          pid: sessionProcess.pid,
+          metadata: sessionMetadata,
+        });
+        const defaultSet = this.db.getDefaultPolicySet();
+        if (defaultSet) this.db.applyPolicySetToSession(sessionId, defaultSet.id);
+      })();
+    } catch (error) {
+      try {
+        await sessionProcess.kill("SIGKILL");
+      } catch {
+        console.warn(`Failed to stop unregistered session ${sessionId}. Check tmux list-sessions.`);
       }
+      this.cleanupSessionSecretFiles(sessionId);
+      this.cleanupImageDir(sessionId);
+      throw error;
     }
+    this.sessions.set(sessionId, session);
 
     // Broadcast session state change to WebSocket subscribers
     const handle = this.toHandle(session);
@@ -751,6 +763,7 @@ export class SessionManager {
   }
 
   async adoptSession(sessionId: string): Promise<SessionHandle> {
+    if (this.pendingLaunches.has(sessionId)) throw new Error("This session is still starting.");
     // Already managed — return existing handle
     const existing = this.sessions.get(sessionId);
     if (existing) {
@@ -863,6 +876,21 @@ export class SessionManager {
     }
   }
 
+  private async releaseCleanWorktree(session: ManagedSession): Promise<void> {
+    const info = session.metadata?.worktree;
+    if (!isObjectRecord(info) || info.keep || session.metadata?.parallel) return;
+    if (typeof info.repoRoot !== "string" || typeof info.worktreePath !== "string") return;
+    if (info.worktreePath !== GitUtils.getWorktreePath(info.repoRoot, session.id)) return;
+    try {
+      if (await GitUtils.hasWorktreeFiles(info.worktreePath)) return;
+      await GitUtils.removeWorktree(info.repoRoot, info.worktreePath);
+    } catch {
+      console.warn(
+        `Worktree preserved for session ${session.id}. Check it with git worktree list.`
+      );
+    }
+  }
+
   async stopSession(sessionId: string): Promise<void> {
     const session = this.requireSession(sessionId);
 
@@ -885,19 +913,7 @@ export class SessionManager {
     session.status = "STOPPED";
     session.updatedAt = new Date();
 
-    // Worktree cleanup (graceful: stash + remove without force)
-    const worktreeInfo = session.metadata?.worktree as
-      | { repoRoot: string; worktreePath: string }
-      | undefined;
-    if (worktreeInfo) {
-      try {
-        await GitUtils.stashChanges(worktreeInfo.worktreePath, sessionId);
-        await GitUtils.removeWorktree(worktreeInfo.repoRoot, worktreeInfo.worktreePath, false);
-      } catch (err) {
-        console.warn(`Worktree cleanup failed for session ${sessionId}:`, err);
-        // Don't fail the stop — worktree can be cleaned up manually
-      }
-    }
+    await this.releaseCleanWorktree(session);
 
     // Clean up image upload directory
     this.cleanupSessionSecretFiles(sessionId);
@@ -932,17 +948,7 @@ export class SessionManager {
     session.status = "STOPPED";
     session.updatedAt = new Date();
 
-    // Worktree cleanup (force: remove without stashing)
-    const worktreeInfo = session.metadata?.worktree as
-      | { repoRoot: string; worktreePath: string }
-      | undefined;
-    if (worktreeInfo) {
-      try {
-        await GitUtils.removeWorktree(worktreeInfo.repoRoot, worktreeInfo.worktreePath, true);
-      } catch (err) {
-        console.error(`Force worktree removal failed for session ${sessionId}:`, err);
-      }
-    }
+    await this.releaseCleanWorktree(session);
 
     // Clean up image upload directory
     this.cleanupSessionSecretFiles(sessionId);
@@ -1024,6 +1030,7 @@ export class SessionManager {
 
       try {
         session.process.write(text);
+        if (session.process instanceof TmuxSession) await session.process.flush();
         session.updatedAt = new Date();
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);

@@ -8,6 +8,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Start two to four terminals at a single local Git commit, inspect overlapping edits, compare a file and export a ZIP of names and counts. The CLI, daemon and dashboard share the same runs.
+- Search and pin live sessions, jump to waiting terminals and open Git directly from the switcher. Select lines, mark files reviewed and collect feedback with a final check for edits before copying.
+- Exercise an installed tarball with four real Git worktrees, tmux and local stand-ins. Test the built dashboard against a disposable daemon from sign-in through review and teardown.
+
 - Launch OpenCode in a standalone tmux terminal and recover it across daemon restarts. Check prerequisites with `codepiper doctor`. Interactive use only.
 - Search all session history, filter by tags and replace tags in the dashboard or API. Export scoped analytics to CSV.
 - Edit YAML or JSON workflows locally, save a separate copy and inspect execution steps, timing and errors. The editor loads on demand.
@@ -15,7 +19,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Read Prometheus text metrics through the existing daemon. Enable optional periodic session cleanup with `CODEPIPER_CLEANUP_INTERVAL_MINUTES`.
 - Check the build with `codepiper --version` or `GET /version`. Added browser coverage for the dashboard and documentation site.
 
+### Runtime
+
+- Require Bun 1.5.0 or later for this checkout. Use the native type checker alongside TypeScript, async Git reads, native patches and ZIPs, WebSocket flow control and precompressed dashboard bundles.
+
 ### Fixed
+
+- Preserve input order and bound pending work for slow WebSocket clients. Leave startup prompts to the operator.
+- Preserve edited, untracked and ignored worktree files during stop and kill. Support the CLI worktree, branch, workspace and validation flags.
+- Preserve Unicode, whitespace, rename origins, line endings and binary status in Git review. Compare root commits and distinguish index changes from working changes.
 
 - Preserve partial UTF-8 and JSONL records at interruption. Commit events, usage and restart position together. Validate the accepted prefix on reopen, back off failed writes and drain completed records at exit.
 - Reserve the tmux session before starting the real command to handle a server shutting down between launches. Wait for cleanup before exit callbacks.

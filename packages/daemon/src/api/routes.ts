@@ -7,6 +7,7 @@ import { SessionNotFoundError } from "@codepiper/core";
 import { filterSessions } from "@codepiper/core/src/sessionLibrary";
 import { version } from "../../../../package.json";
 import type { Database, EventSource } from "../db/db";
+import { validateGitRef } from "../git/gitUtils";
 import type { PushNotifier } from "../notifications/pushNotifier";
 import {
   getProviderDefinition,
@@ -237,7 +238,7 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   }
 
   // Validate required fields
-  if (!body.provider) {
+  if (!body?.provider) {
     return Response.json({ error: "Missing required field: provider" }, { status: 400 });
   }
 
@@ -327,8 +328,21 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     if (typeof body.worktree.createBranch !== "boolean") {
       return Response.json({ error: "worktree.createBranch must be a boolean" }, { status: 400 });
     }
-    if (body.worktree.startPoint !== undefined && typeof body.worktree.startPoint !== "string") {
-      return Response.json({ error: "worktree.startPoint must be a string" }, { status: 400 });
+    if (body.worktree.keep !== undefined && typeof body.worktree.keep !== "boolean") {
+      return Response.json({ error: "worktree.keep must be a boolean" }, { status: 400 });
+    }
+    if (body.worktree.startPoint !== undefined) {
+      if (typeof body.worktree.startPoint !== "string" || !body.worktree.createBranch) {
+        return Response.json(
+          { error: "worktree.startPoint requires a new branch and a string ref" },
+          { status: 400 }
+        );
+      }
+      try {
+        validateGitRef(body.worktree.startPoint);
+      } catch {
+        return Response.json({ error: "Invalid worktree.startPoint" }, { status: 400 });
+      }
     }
   }
 

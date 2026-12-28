@@ -12,6 +12,7 @@ import { version } from "../../../../package.json";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import { SessionManager } from "../sessions/sessionManager";
+import { chooseGzip } from "./dashboardAssets";
 import { createServer, type DaemonServer, isPathWithinBaseDir } from "./server";
 
 async function getAvailablePort(): Promise<number> {
@@ -921,6 +922,60 @@ describe("DaemonServer", () => {
       if (webDir && fs.existsSync(webDir)) {
         fs.rmSync(webDir, { recursive: true, force: true });
       }
+    });
+
+    test("negotiates gzip and validators only for hashed dashboard bundles", async () => {
+      const dir = path.join(webDir, "assets");
+      fs.mkdirSync(dir);
+      const filename = "entry-abc12345.js";
+      const source = "const value=1;\n".repeat(500);
+      fs.writeFileSync(path.join(dir, filename), source);
+      const zipped = Bun.gzipSync(source);
+      fs.writeFileSync(path.join(dir, `${filename}.gz`), zipped);
+      const base = `http://127.0.0.1:${server.httpPort}`;
+      const asset = `${base}/assets/${filename}`;
+      const compressed = await fetch(asset, {
+        decompress: false,
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get("Content-Encoding")).toBe("gzip");
+      expect(compressed.headers.get("Content-Type")).toContain("javascript");
+      expect(compressed.headers.get("Cache-Control")).toContain("immutable");
+      expect(compressed.headers.get("Vary")).toBe("Accept-Encoding");
+      expect(compressed.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(await compressed.bytes()).toEqual(zipped);
+      const identity = await fetch(asset, { headers: { "Accept-Encoding": "gzip;q=0, *;q=1" } });
+      expect(identity.headers.get("Content-Encoding")).toBeNull();
+      expect(await identity.text()).toBe(source);
+      const tag = identity.headers.get("ETag");
+      expect(tag).toBeTruthy();
+      const same = await fetch(asset, { headers: { "If-None-Match": `"different", ${tag}` } });
+      expect(same.status).toBe(304);
+      expect(await same.text()).toBe("");
+      const head = await fetch(asset, {
+        method: "HEAD",
+        headers: { "Accept-Encoding": "gzip" },
+        decompress: false,
+      });
+      expect(head.headers.get("Content-Length")).toBe(String(zipped.length));
+      expect(await head.text()).toBe("");
+      for (const route of ["/", "/parallel", "/api/health"]) {
+        const response = await fetch(base + route);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(response.headers.get("Content-Encoding")).toBeNull();
+        await response.text();
+      }
+      fs.unlinkSync(path.join(dir, `${filename}.gz`));
+      expect(
+        (await fetch(asset, { headers: { "Accept-Encoding": "identity;q=0, gzip" } })).status
+      ).toBe(406);
+      expect(await (await fetch(asset)).text()).toBe(source);
+      expect(chooseGzip("GZIP; q=0.5, identity;q=0.7", true)).toBe("identity");
+      expect(chooseGzip("gzip;q=0, *;q=0", true)).toBe("unacceptable");
+      expect(chooseGzip("*;q=0.1", true)).toBe("gzip");
+      expect(chooseGzip(null, true)).toBe("identity");
+      expect(chooseGzip("gzip;q=invalid", true)).toBe("identity");
     });
 
     test("returns 409 for duplicate policy-set creation on both transports", async () => {

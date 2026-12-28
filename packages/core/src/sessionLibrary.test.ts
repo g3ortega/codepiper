@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildSessionDisplayNameMap,
   filterSessions,
+  getSessionDisplayName,
   MAX_SESSION_TAG_LENGTH,
   MAX_SESSION_TAGS,
   normalizeSessionTags,
@@ -77,6 +78,25 @@ describe("session library filters", () => {
     expect(filterSessions(web, { q: "REPO [2]", provider: "codeX" })).toEqual([web[0]]);
     expect(filterSessions(web, { q: "repo [1]", tag: "preview" })).toEqual([]);
     expect(filterSessions(web, { q: "alpha team" })).toEqual([web[2]]);
+  });
+
+  test("uses the run label and slot instead of a UUID even after partial launches", () => {
+    const worktree = { repoRoot: "/workspace/shop", branch: "rounding" };
+    const parallel = { id: "run", label: "Tax rules", index: 2 };
+    const a = { ...base, metadata: { worktree, parallel } };
+    const b = {
+      ...base,
+      id: "second",
+      metadata: { worktree, parallel, ui: { customName: "Audit receipts" } },
+    };
+    expect(getSessionDisplayName(a)).toBe("Tax rules · C");
+    expect(getSessionDisplayName(b)).toBe("Audit receipts");
+    expect(getSessionDisplayName({ ...base, metadata: { worktree } })).toBe("shop · rounding");
+    expect(filterSessions([a, b], { q: "workspace/shop" })).toEqual([a, b]);
+    expect(filterSessions([a, b], { q: "tax rules" })).toEqual([a, b]);
+    expect(
+      getSessionDisplayName({ ...base, metadata: { parallel: { ...parallel, index: -1 } } })
+    ).toBe("repo");
   });
 
   test("combines exact filters and searches only visible fields with literal matching", () => {

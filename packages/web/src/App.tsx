@@ -3,6 +3,8 @@ import { Navigate, Route, BrowserRouter as Router, Routes, useLocation } from "r
 import { AuthGate } from "@/components/auth/AuthGate";
 import { Header } from "@/components/layout/Header";
 import { MobileNav } from "@/components/layout/MobileNav";
+import { SessionNavigationProvider } from "@/components/layout/SessionNavigation";
+import { SessionSwitcher } from "@/components/layout/SessionSwitcher";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/contexts/AuthContext";
@@ -12,6 +14,8 @@ import { cn } from "@/lib/utils";
 import { websocketManager } from "@/lib/websocket";
 import DashboardPage from "@/pages/DashboardPage";
 import { SessionsPage } from "@/pages/SessionsPage";
+
+const ParallelPage = lazy(() => import("@/pages/ParallelPage"));
 
 const AnalyticsPage = lazy(async () => {
   const mod = await import("@/pages/AnalyticsPage");
@@ -46,6 +50,8 @@ function isTextInputElement(target: Element | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
+  // The modal already covers the mobile bar. Keep the return target available on dismissal.
+  if (target.closest("[data-session-switcher]")) return false;
   if (target.isContentEditable) {
     return true;
   }
@@ -144,8 +150,8 @@ function AppShell() {
   );
 
   return (
-    <AuthGate>
-      <NotificationProvider>
+    <NotificationProvider>
+      <SessionNavigationProvider>
         <div className="flex h-[100dvh] app-background noise">
           <Sidebar />
           <div className="flex-1 flex flex-col overflow-hidden min-w-0">
@@ -156,6 +162,14 @@ function AppShell() {
             <main className={mainClassName}>
               <Routes>
                 <Route path="/" element={<DashboardPage />} />
+                <Route
+                  path="/parallel"
+                  element={
+                    <Suspense fallback={<PageLoading />}>
+                      <ParallelPage />
+                    </Suspense>
+                  }
+                />
                 <Route path="/sessions" element={<SessionsPage />} />
                 <Route
                   path="/sessions/:id"
@@ -211,8 +225,9 @@ function AppShell() {
           </div>
           <MobileNav keyboardOpen={keyboardOpen} />
         </div>
-      </NotificationProvider>
-    </AuthGate>
+        <SessionSwitcher />
+      </SessionNavigationProvider>
+    </NotificationProvider>
   );
 }
 
@@ -229,8 +244,17 @@ function App() {
     <ThemeProvider>
       <AuthProvider>
         <Router>
-          <AppShell />
-          <Toaster />
+          <AuthGate>
+            <AppShell />
+          </AuthGate>
+          <Toaster
+            offset={{ top: 64 }}
+            mobileOffset={{
+              top: "calc(64px + env(safe-area-inset-top, 0px))",
+              bottom: "calc(120px + env(safe-area-inset-bottom, 0px))",
+            }}
+            style={{ zIndex: 500 }}
+          />
         </Router>
       </AuthProvider>
     </ThemeProvider>

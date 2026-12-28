@@ -22,6 +22,7 @@ const SAFE_FALLBACK_ENV_KEYS = [
   "TMPDIR",
   "TZ",
 ];
+const INPUT_COMMANDS = new Set(["send-keys", "load-buffer", "list-commands", "delete-buffer"]);
 const SAFE_ENV_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export interface TerminalInfo {
@@ -87,6 +88,8 @@ export class TmuxSession {
   private outputLogPath?: string;
   private writeBuffer = "";
   private writeTimer?: Timer;
+  private pendingWrite?: Promise<void>;
+  private pasteFlags?: string;
   private _closed = false;
   private _exitCallbackFired = false;
   private _pid?: number;
@@ -318,12 +321,7 @@ export class TmuxSession {
       this.monitorInterval = undefined;
     }
 
-    this.flush();
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer);
-      this.writeTimer = undefined;
-    }
-
+    void this.flush();
     this._closed = true;
   }
 
@@ -596,78 +594,82 @@ export class TmuxSession {
     }
   }
 
-  /**
-   * Send text input to the tmux session
-   * Batches rapid writes with 10ms debounce for better performance
-   */
+  /** Batch direct writes for at most 10ms even when a sender never stops typing. */
   write(data: string): void {
     if (this._closed) {
       throw new Error("Cannot write to closed tmux session");
     }
 
-    // Add to buffer
     this.writeBuffer += data;
-
-    // Clear existing timer
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer);
-    }
-
-    // Schedule flush with debounce
-    this.writeTimer = setTimeout(() => this.flushWrites(), 10);
+    this.writeTimer ??= setTimeout(() => this.flush(), 10);
   }
 
-  /**
-   * Flush batched writes to tmux
-   */
-  private flushWrites(): void {
-    if (!this.writeBuffer) return;
+  /** A following key must wait for the tmux client, even after the timer fired. */
+  flush(): Promise<void> {
+    clearTimeout(this.writeTimer);
+    this.writeTimer = undefined;
+    if (!this.writeBuffer) return this.pendingWrite ?? Promise.resolve();
 
     const data = this.writeBuffer;
     this.writeBuffer = "";
-    this.writeTimer = undefined;
-
-    // Send batched data
-    const proc = Bun.spawn(["tmux", "send-keys", "-t", this.sessionName, "-l", data], {
-      stdout: "ignore",
-      stderr: "pipe",
+    const write = this.pendingWrite
+      ? this.pendingWrite.then(() => this.writeLiteral(data))
+      : this.writeLiteral(data);
+    this.pendingWrite = write;
+    const release = () => {
+      if (this.pendingWrite === write) this.pendingWrite = undefined;
+    };
+    void write.then(release, () => {
+      release();
+      console.error(`tmux write failed for session ${this.sessionName}`);
     });
-
-    // Check for errors asynchronously (don't block)
-    proc.exited
-      .then((exitCode) => {
-        if (exitCode !== 0) {
-          console.error(
-            `tmux send-keys failed with exit code ${exitCode} for session ${this.sessionName}`
-          );
-        }
-      })
-      .catch((err) => {
-        console.error(`tmux send-keys error for session ${this.sessionName}:`, err);
-      });
+    return write;
   }
 
-  /**
-   * Flush any pending writes immediately (synchronous — fire-and-forget)
-   */
-  flush(): void {
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer);
-      this.writeTimer = undefined;
+  private async writeLiteral(data: string): Promise<void> {
+    const target = `=${this.sessionName}:`;
+    // tmux parses a final semicolon as a command separator, even after "--".
+    if (Buffer.byteLength(data) <= 4096 && !data.endsWith(";") && !data.includes("\0")) {
+      await this.runTmux(["send-keys", "-t", target, "-l", "--", data]);
+      return;
     }
-    this.flushWrites();
+
+    // stdin avoids OS and tmux argument limits. Newer tmux needs -S to keep
+    // control bytes intact. Older versions paste them literally by default.
+    if (!this.pasteFlags) {
+      const commands = await this.runTmux(["list-commands"]);
+      this.pasteFlags = /^paste-buffer .*\[[^\]]*S/m.test(commands) ? "-drS" : "-dr";
+    }
+    const name = `codepiper-${crypto.randomUUID()}`;
+    try {
+      await this.runTmux(
+        [
+          "load-buffer",
+          "-b",
+          name,
+          "-",
+          ";",
+          "paste-buffer",
+          this.pasteFlags,
+          "-b",
+          name,
+          "-t",
+          target,
+        ],
+        Buffer.from(data)
+      );
+    } catch (error) {
+      // If the pane vanished before paste-buffer -d, only our buffer may remain.
+      await this.runTmux(["delete-buffer", "-b", name]).catch(() => undefined);
+      throw error;
+    }
   }
 
-  /**
-   * Send a key sequence (like Enter, Ctrl+C, etc.)
-   */
   async sendKey(key: string): Promise<void> {
-    if (this._closed) {
-      throw new Error("Cannot send key to closed tmux session");
-    }
-
-    // tmux send-keys without -l interprets special keys
-    await this.runTmux(["send-keys", "-t", this.sessionName, key]);
+    if (this._closed) throw new Error("Cannot send key to closed tmux session");
+    await this.flush();
+    if (this._closed) throw new Error("Cannot send key to closed tmux session");
+    await this.runTmux(["send-keys", "-t", `=${this.sessionName}:`, "--", key]);
   }
 
   /**
@@ -717,8 +719,7 @@ export class TmuxSession {
       return;
     }
 
-    // Flush pending writes BEFORE stopping anything
-    this.flush();
+    const pendingWrite = this.flush();
 
     // Stop polling to prevent race conditions
     this.stopOutputStreaming();
@@ -733,6 +734,7 @@ export class TmuxSession {
     this._closed = true;
 
     try {
+      await pendingWrite.catch(() => undefined);
       if (signal === "SIGTERM") {
         // Send Ctrl+C first for graceful exit
         try {
@@ -1090,8 +1092,11 @@ export class TmuxSession {
    * Run a tmux command, check exit code, return stdout.
    * Centralizes error handling for all tmux subprocess calls.
    */
-  private async runTmux(args: string[]): Promise<string> {
+  private async runTmux(args: string[], input?: Buffer): Promise<string> {
     const proc = Bun.spawn(["tmux", ...args], {
+      stdin: input ?? "ignore",
+      // A stalled input client must not leave kill() waiting on its flush forever.
+      timeout: INPUT_COMMANDS.has(args[0] ?? "") ? 10_000 : undefined,
       stdout: "pipe",
       stderr: "pipe",
     });

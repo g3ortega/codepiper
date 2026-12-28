@@ -282,19 +282,20 @@ describe("GitUtils", () => {
       expect(fs.existsSync(worktreePath)).toBe(true);
     });
 
-    test("throws when creating a worktree for nonexistent branch", async () => {
-      const worktreePath = path.join(tempDir, "wt-nonexistent");
-      createdWorktrees.push(worktreePath);
-
-      await expect(
-        GitUtils.createWorktree({
-          repoPath: repoDir,
-          worktreePath,
-          branch: "this-branch-does-not-exist",
-          createBranch: false,
-        })
-      ).rejects.toThrow("Failed to create worktree");
-    });
+    for (const branch of ["does-not-exist", "tag-only"]) {
+      test(`rejects ${branch} before creating an existing-branch worktree`, async () => {
+        if (branch === "tag-only") {
+          expect(Bun.spawnSync(["git", "tag", branch], { cwd: repoDir }).exitCode).toBe(0);
+        }
+        const worktreePath = path.join(tempDir, `wt-${branch}`);
+        createdWorktrees.push(worktreePath);
+        await expect(
+          GitUtils.createWorktree({ repoPath: repoDir, worktreePath, branch, createBranch: false })
+        ).rejects.toThrow("Existing local branch required");
+        expect(fs.existsSync(worktreePath)).toBe(false);
+        expect(await GitUtils.branchExists(repoDir, branch)).toBe(false);
+      });
+    }
   });
 
   describe("getWorktreePath", () => {
@@ -374,6 +375,7 @@ describe("validateGitRef", () => {
     expect(() => validateGitRef("abc123")).not.toThrow();
     expect(() => validateGitRef("HEAD")).not.toThrow();
     expect(() => validateGitRef("main")).not.toThrow();
+    expect(() => validateGitRef("propuesta/añadir-日本語")).not.toThrow();
     expect(() => validateGitRef("feature/my-branch")).not.toThrow();
     expect(() => validateGitRef("HEAD~3")).not.toThrow();
     expect(() => validateGitRef("HEAD^2")).not.toThrow();

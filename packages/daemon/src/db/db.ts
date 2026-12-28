@@ -129,6 +129,7 @@ export interface UpdateSessionParams {
  * Session list filter options
  */
 export interface ListSessionsOptions {
+  parallel?: string | true;
   status?: SessionStatus;
   provider?: ProviderId;
 }
@@ -919,6 +920,16 @@ export class Database implements IDatabase {
     if (options.provider) {
       sql += " AND provider = ?";
       values.push(options.provider);
+    }
+
+    if (options.parallel !== undefined) {
+      sql +=
+        " AND json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.parallel.id')";
+      if (options.parallel === true) sql += " IS NOT NULL";
+      else {
+        sql += " = ?";
+        values.push(options.parallel);
+      }
     }
 
     sql += " ORDER BY created_at DESC";

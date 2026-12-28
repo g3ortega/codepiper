@@ -15,6 +15,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EventsView } from "../components/events/EventsView";
 import { GitView } from "../components/git/GitView";
+import { useSessionNavigation } from "../components/layout/SessionNavigation";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
 import { LogsView } from "../components/logs/LogsView";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
@@ -26,7 +27,6 @@ import { Input } from "../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { useNotifications } from "../contexts/NotificationContext";
 import { api } from "../lib/api";
-import { useSessions } from "../lib/hooks/useSessions";
 import {
   canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
@@ -37,12 +37,11 @@ import {
   supportsSessionHistoryViews,
 } from "../lib/providerCapabilities";
 import {
-  buildSessionDisplayNameMap,
+  defaultSessionName,
   getSessionCustomName,
-  getSessionDefaultLabel,
   getSessionDisplayName,
 } from "../lib/sessionPresentation";
-import { formatRelativeTime, getStatusColor, truncate } from "../lib/utils";
+import { cn, formatRelativeTime, getStatusColor, truncate } from "../lib/utils";
 import type { ProviderInfo, Session } from "../types/api";
 
 const TAB_LABELS: Record<SessionDetailTab, string> = {
@@ -54,9 +53,14 @@ const TAB_LABELS: Record<SessionDetailTab, string> = {
 };
 
 export function SessionDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <SessionDetail key={id} />;
+}
+
+function SessionDetail() {
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
-  const { sessions: allSessions, refresh: refreshSessions } = useSessions();
+  const { names: sessionDisplayNames, refresh: refreshSessions } = useSessionNavigation();
   const { counts } = useNotifications();
   const [session, setSession] = useState<Session | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
@@ -87,7 +91,6 @@ export function SessionDetailPage() {
     tab && availableTabs.includes(tab as SessionDetailTab)
       ? (tab as SessionDetailTab)
       : (availableTabs[0] ?? "terminal");
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(allSessions), [allSessions]);
   const sessionCustomName = useMemo(
     () => (session ? getSessionCustomName(session) : null),
     [session]
@@ -139,23 +142,24 @@ export function SessionDetailPage() {
   useEffect(() => {
     if (!id) return;
 
+    let cancelled = false;
     const fetchSession = async () => {
       try {
-        setLoading(true);
         const response = await api.getSession(id);
-        setSession(response.session);
+        if (!cancelled) setSession(response.session);
       } catch (err) {
+        if (cancelled) return;
         toast.error(err instanceof Error ? err.message : "Failed to fetch session");
         navigate("/sessions");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     const fetchBranch = async () => {
       try {
         const res = await api.getGitStatus(id);
-        setBranch(res.branch || null);
+        if (!cancelled) setBranch(res.branch || null);
       } catch {
         // not a git repo or session not ready
       }
@@ -167,14 +171,17 @@ export function SessionDetailPage() {
     const interval = setInterval(async () => {
       try {
         const response = await api.getSession(id);
-        setSession(response.session);
+        if (!cancelled) setSession(response.session);
       } catch {
         // ignore polling errors
       }
       fetchBranch();
     }, 5000);
 
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [id, navigate]);
 
   useEffect(() => {
@@ -354,6 +361,7 @@ export function SessionDetailPage() {
     );
   }
 
+  const reviewing = activeTab === "git";
   const canStop = session.status === "RUNNING" || session.status === "STARTING";
   const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
   const canResume = canResumeProviderSession(session, providerOptions);
@@ -362,10 +370,16 @@ export function SessionDetailPage() {
   const sessionUnreadCount = counts.bySession[session.id] ?? 0;
 
   return (
-    <div className="flex flex-col h-full">
+    <div
+      className={
+        reviewing
+          ? "grid min-h-full grid-cols-1 grid-rows-[auto_minmax(25rem,1fr)]"
+          : "flex flex-col h-full"
+      }
+    >
       {/* Session header */}
       <div className="border-b border-border px-4 md:px-6 py-2 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
-        <div className="flex items-start justify-between gap-2">
+        <div className={cn("flex items-start justify-between gap-2", reviewing && "flex-wrap")}>
           <div className="min-w-0">
             <div className="flex items-center gap-2 md:gap-3 md:mb-2 flex-wrap">
               <button
@@ -393,7 +407,7 @@ export function SessionDetailPage() {
                       }
                     }}
                     disabled={savingName}
-                    placeholder={getSessionDefaultLabel(session.cwd)}
+                    placeholder={defaultSessionName(session)}
                     className="h-8 w-[170px] md:w-[250px] text-sm"
                     maxLength={80}
                     autoFocus
@@ -473,7 +487,9 @@ export function SessionDetailPage() {
             </div>
           </div>
 
-          <div className="flex gap-1.5 md:gap-2 shrink-0">
+          <div
+            className={cn("flex gap-1.5 md:gap-2 shrink-0", reviewing && "max-w-full flex-wrap")}
+          >
             <ThemeMenuButton className="md:hidden h-9 w-9 border border-border bg-background/80 hover:bg-accent/80" />
             {canResume && (
               <Button
@@ -521,8 +537,8 @@ export function SessionDetailPage() {
         </div>
       </div>
 
-      {/* Tabs content */}
-      <div className="flex-1 min-h-0">
+      {/* Keep long file lists inside their scroll area while the session header can scroll away. */}
+      <div className={cn("flex-1 min-h-0", reviewing && "[contain:size]")}>
         <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
           <div className="border-b border-border px-4 md:px-6 overflow-x-auto scrollbar-none">
             <TabsList className="bg-transparent h-8 md:h-10 gap-0">
@@ -552,8 +568,8 @@ export function SessionDetailPage() {
               <SessionPoliciesView sessionId={session.id} />
             </TabsContent>
 
-            <TabsContent value="git" className="h-full m-0">
-              <GitView sessionId={session.id} cwd={session.cwd} />
+            <TabsContent value="git" forceMount className="h-full m-0 data-[state=inactive]:hidden">
+              <GitView key={session.id} sessionId={session.id} active={activeTab === "git"} />
             </TabsContent>
 
             {availableTabs.includes("logs") && (

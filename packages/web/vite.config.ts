@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -8,7 +9,27 @@ const WEB_BUILD_ID = process.env.CODEPIPER_WEB_BUILD_ID ?? packageJson.version;
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "codepiper-compress",
+      apply: "build",
+      writeBundle({ dir }) {
+        if (!dir) return;
+        execFileSync(
+          "bun",
+          [
+            "--no-install",
+            "--no-env-file",
+            path.join(import.meta.dirname, "scripts/precompress.ts"),
+            path.resolve(dir),
+          ],
+          { stdio: "inherit" }
+        );
+      },
+    },
+  ],
   define: {
     __CODEPIPER_WEB_BUILD_ID__: JSON.stringify(WEB_BUILD_ID),
   },

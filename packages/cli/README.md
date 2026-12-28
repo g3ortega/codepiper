@@ -18,6 +18,10 @@ bun run packages/cli/src/main.ts <command> [options]
 
 ## Commands
 
+### parallel
+
+Use Bun 1.5 or newer for this checkout. With the daemon running, try `bun run cli parallel start -p codex -p opencode -d /path/to/project`. Run `bun run cli parallel --help` for comparison and report options. Each agent opens in a separate Git worktree. Enter tasks individually. [Detailed usage and cleanup](../../docs/features/parallel-sessions.md).
+
 ### start
 
 Start a new session with the specified provider.
@@ -36,7 +40,10 @@ Options:
 - `-b, --billing <mode>` - Billing mode (`subscription`, `api`)
 - `--dangerous` - Bypass CodePiper policy checks for this session
 - `--env-set <id>` - Apply encrypted environment set (repeatable)
-- `--worktree` - Enable git worktree isolation
+- `--worktree` creates a new isolated branch automatically
+- `--branch <name>` checks out an existing branch in a worktree
+- `--base <revision>` selects the starting commit for a new branch
+- `--keep-worktree` retains a clean checkout after stop or kill
 - `--create-branch <name>` - Create branch in worktree mode
 - `--workspace <id>` - Use a named workspace
 - `--validate` - Validate config before starting

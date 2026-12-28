@@ -119,6 +119,9 @@ export function isTextEditingTarget(target: EventTarget | null): boolean {
     target.tagName === "INPUT" ||
     target.tagName === "TEXTAREA" ||
     target.isContentEditable ||
-    target.closest("[contenteditable='true']") !== null
+    // Window capture runs before dialog and navigation handlers can consume keys or paste.
+    target.closest(
+      "[contenteditable='true'], dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], nav, header"
+    ) !== null
   );
 }

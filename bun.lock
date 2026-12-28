@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "operator",
+      "name": "codepiper",
       "dependencies": {
         "@types/micromatch": "^4.0.10",
         "js-yaml": "^5.6.1",

@@ -21,6 +21,10 @@ const MAX_ENTRY_COUNT = 240;
 const REQUIRED_PATHS = [
   "bin/codepiper",
   "packages/cli/src/main.ts",
+  "packages/cli/src/commands/parallel.ts",
+  "packages/core/src/runtime.ts",
+  "packages/daemon/src/api/parallelRoutes.ts",
+  "packages/daemon/src/git/parallelReview.ts",
   "packages/core/src/index.ts",
   "packages/daemon/src/main.ts",
   "packages/daemon/src/db/schema.sql",
@@ -153,6 +157,9 @@ function runPackDryRun() {
 }
 
 function assertRequiredPaths(filePaths) {
+  if (!filePaths.some((name) => /^packages\/web\/dist\/assets\/index-.*\.js\.gz$/.test(name))) {
+    fail("missing compressed dashboard entrypoint, run bun run build:web");
+  }
   for (const requiredPath of REQUIRED_PATHS) {
     if (!filePaths.includes(requiredPath)) {
       fail(`required runtime path missing from package: ${requiredPath}`);

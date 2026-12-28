@@ -78,7 +78,43 @@ while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
 `,
     { mode: 0o700 }
   );
+  writeFileSync(
+    path.join(bin, "codex"),
+    `#!/bin/sh
+[ "$#" = 0 ] || exit 1
+printf 'Codex fixture ready\\n'
+while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
+`,
+    { mode: 0o700 }
+  );
   return `${bin}:/usr/bin:/bin`;
+}
+
+async function checkProductionAssets(dist: string, baseUrl: string) {
+  const shell = await (await fetch(baseUrl)).text();
+  const match = shell.match(/src="(\/assets\/index-[\w-]+\.js)"/);
+  if (!match?.[1]) throw new Error("Dashboard entrypoint missing");
+  const file = Bun.file(path.join(dist, match[1]));
+  const response = await fetch(baseUrl + match[1], {
+    headers: { "Accept-Encoding": "gzip" },
+    decompress: false,
+  });
+  if (
+    response.status !== 200 ||
+    response.headers.get("Content-Encoding") !== "gzip" ||
+    !response.headers.get("Cache-Control")?.includes("immutable")
+  ) {
+    throw new Error("Daemon did not serve the compressed dashboard entrypoint");
+  }
+  const received = await response.bytes();
+  if (
+    received.length >= file.size ||
+    !Buffer.from(Bun.gunzipSync(received)).equals(await file.bytes())
+  )
+    throw new Error("Compressed entrypoint did not match the production bundle");
+  console.log(
+    `[dashboard-smoke] Verified compressed entrypoint (${received.length} bytes for ${file.size} source bytes)`
+  );
 }
 
 async function checkDashboard(root: string, home: string, baseUrl: string, password: string) {
@@ -87,6 +123,7 @@ async function checkDashboard(root: string, home: string, baseUrl: string, passw
     env: {
       HOME: process.env.HOME,
       TMPDIR: home,
+      CODEPIPER_SMOKE_SCREENSHOTS: process.env.CODEPIPER_SMOKE_SCREENSHOTS,
       PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
       PATH: process.env.PATH,
       PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -163,6 +200,7 @@ async function run(): Promise<void> {
 
   try {
     await waitForHealth(baseUrl, 15_000);
+    if (dashboard) await checkProductionAssets(dist, baseUrl);
 
     const resetPasswordProc = Bun.spawn(
       [

@@ -84,7 +84,9 @@
     "test:opencode-offline": "bun --no-install --no-env-file scripts/tests/terminal-lifecycle-smoke.ts --opencode-offline",
     "test:onboarding-smoke": "bun run scripts/tests/onboarding-smoke.ts",
     "test:dashboard-smoke": "bun --no-install --no-env-file scripts/tests/onboarding-smoke.ts --dashboard",
-    "test:integration": "bun test --integration",
+    "test:parallel-smoke": "bun --no-install --no-env-file scripts/tests/terminal-lifecycle-smoke.ts --parallel",
+    "test:integration": "bun run test:terminal-smoke && bun run test:retention-smoke && bun run test:onboarding-smoke && bun run build:web && bun run test:dashboard-smoke && bun run test:parallel-smoke",
+    "typecheck:native": "cd packages/daemon && bun check --threads=3 -p tsconfig.strict.json && cd ../cli && bun check --threads=3 -p tsconfig.json",
     "typecheck": "tsc -b tsconfig.json",
     "typecheck:strict:daemon": "tsc -p packages/daemon/tsconfig.strict.json --pretty false",
     "typecheck:strict:provider": "tsc -p packages/providers/claude-code/tsconfig.strict.json --pretty false",
@@ -103,14 +105,15 @@
     "pack:check:fast": "node scripts/check-packaging.mjs --skip-build",
     "pack:smoke": "node scripts/pack-runtime-smoke.mjs",
     "pack:smoke:fast": "node scripts/pack-runtime-smoke.mjs --skip-build",
+    "pack:smoke:parallel": "node scripts/pack-runtime-smoke.mjs --skip-build --with-parallel",
     "prepack": "node scripts/check-packaging.mjs --prepack",
     "postinstall": "node scripts/postinstall-link-workspaces.mjs",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun run typecheck:strict && bun test",
-    "pre-commit": "bun run lint:fix && bun run typecheck && bun run typecheck:strict && bun test",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run typecheck:strict && bun run typecheck:native && bun test",
+    "pre-commit": "bun run lint:fix && bun run typecheck && bun run typecheck:strict && bun run typecheck:native && bun test",
     "test:web": "bun run build:web && bun run --cwd packages/web test:e2e"
   },
   "devDependencies": {
@@ -123,7 +126,7 @@
     "typescript": "6.0.3"
   },
   "engines": {
-    "bun": ">=1.3.5"
+    "bun": ">=1.5.0"
   },
   "dependencies": {
     "@types/micromatch": "^4.0.10",

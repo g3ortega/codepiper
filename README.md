@@ -37,6 +37,21 @@ Open `http://127.0.0.1:3000` for the dashboard. Complete first-run sign-in and M
 
 Use a separate account or test machine for a disposable demo. This example disables automatic history deletion for this daemon. Without the override, startup removes eligible stopped and crashed sessions older than 24 hours, including their history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before opening an existing database.
 
+## Compare two approaches
+
+With the development daemon running, choose **Parallel sessions** or start a run from the checkout.
+
+```sh
+bun run cli parallel start -d /path/to/project -p codex -p opencode --label "Rounding rules"
+bun run cli parallel list
+```
+
+Each terminal starts in its own Git worktree at the same commit. Check trust prompts and enter a task separately in each terminal. Use **⌘ K** or **Ctrl K** outside the terminal to jump to sessions that need attention. Refresh the comparison to see shared paths and compare a tracked file between candidates. Review a branch, select lines and preview a batch of feedback before copying it to your clipboard.
+
+Stopping a parallel terminal keeps its checkout. The comparison depends on session history, which can expire. The optional report ZIP contains filenames and counts. Review it before sharing. For a disposable test with real Git, tmux, the CLI and two daemon restarts, run `bun run test:parallel-smoke`. No model account is needed.
+
+[Parallel sessions and cleanup](docs/features/parallel-sessions.md) · [Session switcher](docs/features/session-switcher.md) · [Git review](docs/features/review.md) · [Terminal input and reconnects](docs/features/terminal-flow.md)
+
 ## Verify the replay fix without a provider
 
 ```sh
@@ -114,7 +129,7 @@ CodePiper needs Bun + tmux, and at least one provider CLI.
 
 | Dependency | Minimum version | Install                                                                                |
 | ---------- | --------------- | -------------------------------------------------------------------------------------- |
-| **Bun**    | 1.3.5+          | [bun.sh](https://bun.sh) — `curl -fsSL https://bun.sh/install \| bash`                 |
+| **Bun**    | 1.5.0+          | [bun.sh](https://bun.sh) — `curl -fsSL https://bun.sh/install \| bash`                 |
 | **tmux**   | 3.0+            | [tmux wiki](https://github.com/tmux/tmux/wiki/Installing) — macOS: `brew install tmux` |
 
 ### Required (choose provider CLI)
@@ -145,7 +160,7 @@ Supported target matrix:
 Verify prerequisites are available:
 
 ```bash
-bun --version     # should print 1.3.5 or higher
+bun --version     # should print 1.5.0 or higher
 tmux -V           # should print tmux 3.x
 claude -v         # should print the Claude Code version
 codex --version   # optional: required only for codex provider sessions
@@ -170,11 +185,11 @@ sudo apk add tmux
 
 ### Install from npm (global)
 
-Use this path when installing CodePiper as a published package.
+The published 0.2.1 release has a lower Bun minimum and supports Claude Code and Codex. Use the development checkout for the newer workflows.
 
 ```bash
 # 0. Prerequisites (required before installing CodePiper)
-bun --version     # 1.3.5+
+bun --version     # 1.3.5+ for npm 0.2.1, 1.5.0+ for this checkout
 tmux -V           # 3.x
 
 # 1. Install CodePiper globally from npm
@@ -367,17 +382,20 @@ codepiper <command> [options]
 
 ### Session Commands
 
-| Command    | Description            | Example                                           |
-| ---------- | ---------------------- | ------------------------------------------------- |
-| `start`    | Start a new session    | `codepiper start -p claude-code -d /path/to/repo` |
-| `sessions` | List all sessions      | `codepiper sessions --format json`                |
-| `attach`   | Attach to a session    | `codepiper attach <id>`                           |
-| `send`     | Send text to a session | `codepiper send <id> "what is 2+2?"`              |
-| `keys`     | Send key sequences     | `codepiper keys <id> ctrl+c`                      |
-| `slash`    | Execute slash command  | `codepiper slash <id> status`                     |
-| `tail`     | Tail session output    | `codepiper tail <id> --follow`                    |
-| `model`    | Get/switch model       | `codepiper model <id> opus`                       |
-| `logs`     | View event logs        | `codepiper logs <id> --follow`                    |
+| Command    | Description                         | Example                                           |
+| ---------- | ----------------------------------- | ------------------------------------------------- |
+| `start`    | Start a new session                 | `codepiper start -p claude-code -d /path/to/repo` |
+| `parallel` | Start and compare isolated sessions | `codepiper parallel start -p codex -p opencode`   |
+| `sessions` | List all sessions                   | `codepiper sessions --format json`                |
+| `attach`   | Attach to a session                 | `codepiper attach <id>`                           |
+| `send`     | Send text to a session              | `codepiper send <id> "what is 2+2?"`              |
+| `keys`     | Send key sequences                  | `codepiper keys <id> ctrl+c`                      |
+| `slash`    | Execute slash command               | `codepiper slash <id> status`                     |
+| `tail`     | Tail session output                 | `codepiper tail <id> --follow`                    |
+| `model`    | Get/switch model                    | `codepiper model <id> opus`                       |
+| `logs`     | View event logs                     | `codepiper logs <id> --follow`                    |
+
+`start --worktree` creates a new isolated branch. Use `--create-branch name`, `--branch existing` or `--base revision` to choose the starting point. For new branches, `--base` defaults to HEAD. Add `--keep-worktree` to retain even a clean checkout. `--validate` checks the directory before starting the session.
 
 `start` supports `--dangerous` to bypass CodePiper policy checks for that session. This should only be used in trusted environments.
 
@@ -547,8 +565,15 @@ bun run lint
 # Auto-fix
 bun run lint:fix
 
-# Full check (format + lint + test)
+# Formatting, lint, TypeScript, Bun's native checker and unit tests
 bun run check
+
+# Disposable terminal, retention, sign-in, browser and worktree tests
+bun run test:integration
+
+# Build first, then check the installed tarball with real Git and tmux
+bun run build:web
+bun run pack:smoke:parallel
 ```
 
 ## References
@@ -556,6 +581,7 @@ bun run check
 - [Claude Code CLI](https://code.claude.com/docs/en/cli-reference)
 - [Claude Code Hooks](https://code.claude.com/docs/en/hooks)
 - [Claude Code Settings](https://code.claude.com/docs/en/settings)
+- [Bun 1.5 release notes](https://bun.com/blog/bun-v1.5)
 - [Bun PTY API](https://bun.com/blog/bun-v1.3.5)
 - [Tmux Manual](https://www.man7.org/linux/man-pages/man1/tmux.1.html)
 - [Documentation Index](https://github.com/g3ortega/codepiper/blob/main/docs/README.md)

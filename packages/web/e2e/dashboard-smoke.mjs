@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import * as OTPAuth from "otpauth";
+import { checkParallel } from "./parallel-smoke.mjs";
 
 // The parent owns the temporary account, server and home. Never include sign-in data in a trace.
 let input = "";
@@ -15,6 +16,7 @@ const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 });
 let step = "launch";
+let parallelStarted = false;
 try {
   const context = await browser.newContext({ baseURL: baseUrl, serviceWorkers: "block" });
   await context.route("**/*", (route) =>
@@ -93,12 +95,27 @@ try {
   const metrics = await context.request.get("/api/metrics");
   assert(metrics.ok());
   assert.match(await metrics.text(), /^codepiper_/m);
+  parallelStarted = true;
+  await checkParallel({
+    page,
+    context,
+    home,
+    step: (name) => {
+      step = name;
+    },
+  });
   assert.deepEqual(errors, []);
   console.log(
     "[dashboard-smoke] pass: sign-in, MFA, launch, tags, search, policy, stop and metrics"
   );
 } catch (error) {
   console.error(`[dashboard-smoke] ${step} failed (${error.name})`);
+  if (parallelStarted) {
+    // Keep diagnostics limited to fixture line numbers and the failing interaction.
+    const location = String(error.stack).match(/parallel-smoke\.mjs:\d+:\d+/)?.[0];
+    const method = String(error.message).match(/^(locator|page|expect)\.[a-zA-Z]+/i)?.[0];
+    console.error("[dashboard-smoke]", location ?? "post-run assertions", method ?? "check");
+  }
   process.exitCode = 1;
 } finally {
   await browser.close();
