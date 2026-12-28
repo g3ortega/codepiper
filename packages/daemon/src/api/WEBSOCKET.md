@@ -4,15 +4,15 @@ The CodePiper daemon provides real-time event streaming via WebSocket connection
 
 ## Connecting
 
-Connect to the WebSocket endpoint at `/ws`:
+On an authenticated dashboard page, use the same origin as the application. A proxy must forward the `/ws` upgrade. The browser supplies its session cookie.
 
 ```javascript
-// Unix socket
-const ws = new WebSocket('ws+unix:///path/to/codepiper.sock:/ws');
-
-// TCP (if daemon is configured for TCP)
-const ws = new WebSocket('ws://localhost:8080/ws');
+const endpoint = new URL("/ws", window.location.href);
+endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+const ws = new WebSocket(endpoint);
 ```
+
+A separate TCP listener defaults to `127.0.0.1:9999`. See [transport and replay](../../../../docs/api/README.md#websocket-api) for connection details.
 
 ## Message Format
 
@@ -223,14 +223,18 @@ Control messages (no `topic`) are also sent for protocol negotiation and input d
 Receive structured events (hooks, transcript, statusline) for a specific session.
 
 **Subscribe:**
+
 ```javascript
-ws.send(JSON.stringify({
-  op: "subscribe",
-  topic: "session:abc123:events"
-}));
+ws.send(
+  JSON.stringify({
+    op: "subscribe",
+    topic: "session:abc123:events",
+  })
+);
 ```
 
 **Events received:**
+
 ```json
 {
   "topic": "session:abc123:events",
@@ -248,15 +252,19 @@ ws.send(JSON.stringify({
 Receive raw PTY output for a specific session.
 
 **Subscribe:**
+
 ```javascript
-ws.send(JSON.stringify({
-  op: "subscribe",
-  topic: "session:abc123:pty",
-  sinceSeq: 41
-}));
+ws.send(
+  JSON.stringify({
+    op: "subscribe",
+    topic: "session:abc123:pty",
+    sinceSeq: 41,
+  })
+);
 ```
 
 **Events received:**
+
 ```json
 {
   "topic": "session:abc123:pty",
@@ -272,14 +280,18 @@ ws.send(JSON.stringify({
 Receive global notification-domain updates used by inbox/badge clients.
 
 **Subscribe:**
+
 ```javascript
-ws.send(JSON.stringify({
-  op: "subscribe",
-  topic: "notifications"
-}));
+ws.send(
+  JSON.stringify({
+    op: "subscribe",
+    topic: "notifications",
+  })
+);
 ```
 
 **Events received:**
+
 ```json
 {
   "topic": "notifications",
@@ -324,17 +336,21 @@ used by clients to drop stale frames after reconnects or race conditions.
 
 ### `sessions`
 
-Receive session state changes (created, status updates, stopped).
+Receive session state changes and [tag replacements](../../../../docs/features/session-library.md). A `session_tags_updated` event carries the session ID and current tag array.
 
 **Subscribe:**
+
 ```javascript
-ws.send(JSON.stringify({
-  op: "subscribe",
-  topic: "sessions"
-}));
+ws.send(
+  JSON.stringify({
+    op: "subscribe",
+    topic: "sessions",
+  })
+);
 ```
 
 **Events received:**
+
 ```json
 {
   "topic": "sessions",
@@ -356,44 +372,54 @@ ws.send(JSON.stringify({
 To stop receiving events for a topic:
 
 ```javascript
-ws.send(JSON.stringify({
-  op: "unsubscribe",
-  topic: "session:abc123:events"
-}));
+ws.send(
+  JSON.stringify({
+    op: "unsubscribe",
+    topic: "session:abc123:events",
+  })
+);
 ```
 
 ## Example: Full Session Monitoring
 
 ```javascript
-const ws = new WebSocket('ws+unix:///tmp/codepiper.sock:/ws');
+const ws = new WebSocket("ws+unix:///tmp/codepiper.sock:/ws");
 
 ws.onopen = () => {
-  console.log('Connected to CodePiper daemon');
+  console.log("Connected to CodePiper daemon");
 
   // Optional protocol negotiation
-  ws.send(JSON.stringify({
-    op: "hello",
-    version: 1,
-    supports: { ptyPatch: true, ptyBinary: true, ptyPaste: true }
-  }));
+  ws.send(
+    JSON.stringify({
+      op: "hello",
+      version: 1,
+      supports: { ptyPatch: true, ptyBinary: true, ptyPaste: true },
+    })
+  );
 
   // Subscribe to session events
-  ws.send(JSON.stringify({
-    op: "subscribe",
-    topic: "session:abc123:events"
-  }));
+  ws.send(
+    JSON.stringify({
+      op: "subscribe",
+      topic: "session:abc123:events",
+    })
+  );
 
   // Subscribe to PTY output
-  ws.send(JSON.stringify({
-    op: "subscribe",
-    topic: "session:abc123:pty"
-  }));
+  ws.send(
+    JSON.stringify({
+      op: "subscribe",
+      topic: "session:abc123:pty",
+    })
+  );
 
   // Subscribe to all session changes
-  ws.send(JSON.stringify({
-    op: "subscribe",
-    topic: "sessions"
-  }));
+  ws.send(
+    JSON.stringify({
+      op: "subscribe",
+      topic: "sessions",
+    })
+  );
 };
 
 ws.onmessage = (event) => {
@@ -403,27 +429,27 @@ ws.onmessage = (event) => {
   }
   const message = JSON.parse(event.data);
 
-  if (message.topic === 'session:abc123:events') {
-    console.log('Session event:', message.data.type, message.data.payload);
+  if (message.topic === "session:abc123:events") {
+    console.log("Session event:", message.data.type, message.data.payload);
   }
 
-  if (message.topic === 'session:abc123:pty') {
-    if (message.type === 'pty_output') {
+  if (message.topic === "session:abc123:pty") {
+    if (message.type === "pty_output") {
       process.stdout.write(message.data);
     }
   }
 
-  if (message.topic === 'sessions') {
-    console.log('Session state changed:', message.type);
+  if (message.topic === "sessions") {
+    console.log("Session state changed:", message.type);
   }
 };
 
 ws.onerror = (error) => {
-  console.error('WebSocket error:', error);
+  console.error("WebSocket error:", error);
 };
 
 ws.onclose = () => {
-  console.log('Disconnected from CodePiper daemon');
+  console.log("Disconnected from CodePiper daemon");
 };
 ```
 
@@ -438,6 +464,7 @@ If an invalid message is sent, the server will respond with an error:
 ```
 
 Common errors:
+
 - `"Invalid message: missing 'op' field"` - Message must include `op` field
 - `"Invalid message: missing 'topic' field"` - Subscribe/unsubscribe requires `topic`
 - `"Invalid topic format: <topic>"` - Topic doesn't match valid patterns
@@ -448,11 +475,13 @@ Common errors:
 ## Topic Validation
 
 Topics must match one of these patterns:
+
 - `session:<session-id>:events` - Session ID must be alphanumeric with hyphens
 - `session:<session-id>:pty` - Session ID must be alphanumeric with hyphens
 - `sessions` - Exact match
 
 Invalid examples:
+
 - `session:abc:invalid` - Invalid event type
 - `session:with spaces:events` - Invalid session ID format
 - `random-topic` - Unknown topic pattern
@@ -472,6 +501,7 @@ ws.send(JSON.stringify({ op: "subscribe", topic: "sessions" }));
 ### Broadcasting
 
 Events are broadcast to all subscribed clients:
+
 - Multiple clients can subscribe to the same topic
 - Each client receives a copy of every event for topics they're subscribed to
 - Events are filtered by topic before sending (efficient)
@@ -479,6 +509,7 @@ Events are broadcast to all subscribed clients:
 ### Connection Cleanup
 
 When a WebSocket connection closes:
+
 - All subscriptions for that connection are automatically removed
 - No cleanup action required from client
 - Connection can be re-established at any time
@@ -486,6 +517,7 @@ When a WebSocket connection closes:
 ### Thread Safety
 
 The WebSocket manager is designed for concurrent access:
+
 - Multiple clients can connect simultaneously
 - Event broadcasting is atomic
 - No race conditions when subscribing/unsubscribing
@@ -500,7 +532,7 @@ eventBus.emit("event", {
   sessionId: "abc123",
   type: "SessionStart",
   timestamp: new Date(),
-  payload: { cwd: "/test" }
+  payload: { cwd: "/test" },
 });
 
 // WebSocket manager automatically broadcasts to subscribers of:

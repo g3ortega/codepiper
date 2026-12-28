@@ -84,19 +84,29 @@ const engine = new PolicyEngine({
 
 ```typescript
 // Exact match
-{ tool: "Read" }
+{
+  tool: "Read";
+}
 
 // Glob pattern
-{ tool: "Read*" }
+{
+  tool: "Read*";
+}
 
 // Wildcard
-{ tool: "*Read*" }
+{
+  tool: "*Read*";
+}
 
 // Array (any match)
-{ tool: ["Read", "Write", "Edit"] }
+{
+  tool: ["Read", "Write", "Edit"];
+}
 
 // Brace expansion
-{ tool: "{Read,Write}" }
+{
+  tool: "{Read,Write}";
+}
 ```
 
 ### Argument Patterns
@@ -140,7 +150,7 @@ Negation patterns use `!` prefix to exclude matches:
 // Combine positive and negative
 {
   args: {
-    file_path: ["*.txt", "!secrets.txt"]
+    file_path: ["*.txt", "!secrets.txt"];
   }
 }
 // Matches: normal.txt ✓, secrets.txt ✗
@@ -149,7 +159,7 @@ Negation patterns use `!` prefix to exclude matches:
 // (no positive pattern to indicate what SHOULD match)
 {
   args: {
-    file_path: ["!*.env"]
+    file_path: ["!*.env"];
   }
 }
 // Always fails - use positive patterns with negation
@@ -177,10 +187,14 @@ Negation patterns use `!` prefix to exclude matches:
 
 ```typescript
 // Exact session ID
-{ session: "session-123" }
+{
+  session: "session-123";
+}
 
 // Pattern matching
-{ session: "test-*" }
+{
+  session: "test-*";
+}
 ```
 
 ## Rule Evaluation

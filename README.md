@@ -11,9 +11,45 @@
 
 # CodePiper
 
-CodePiper is a daemon that spawns, monitors, and controls multiple concurrent provider sessions (currently [Claude Code](https://code.claude.com) and Codex CLI). Each session runs inside its own tmux pane with a real TTY, so every interaction works as close as possible to a normal terminal.
+CodePiper keeps coding-agent terminals running on one machine. Start a session from the CLI, watch its output in the dashboard and reconnect after a daemon restart. Each session gets its own tmux terminal.
 
-You get a CLI (`codepiper`) for scripting and automation, and an optional web dashboard for visual monitoring with live terminal views, conversation rendering, token analytics, and policy management.
+**This checkout is an unreleased development build.** The published 0.2.1 package runs Claude Code and Codex. To try the OpenCode terminal, transcript fixes and dashboard changes, [run this checkout from source](#install-from-source-development-checkout). Use `codepiper --version` on this build and `GET /version` on the daemon to identify which you are running.
+
+## Try a session
+
+From the checkout, with Bun 1.5, Node 24, tmux and the provider installed on this machine, run the following commands.
+
+```sh
+bun install --frozen-lockfile
+bun run build:web
+bun run cli daemon --web
+```
+
+In another terminal in the same checkout, point the last command at a project you want to work on.
+
+```sh
+bun run cli doctor
+bun run cli providers
+bun run cli start -p opencode -d /path/to/project
+```
+
+Open `http://127.0.0.1:3000` for the dashboard. Complete first-run sign-in and MFA, select the new session, then add a tag in **Sessions**. Close the browser and reopen it to return to the running terminal. For OpenCode, choose a model and provide any required approvals in the terminal itself.
+
+Use a separate account or test machine for a disposable demo. On startup CodePiper deletes old stopped and crashed sessions after 24 hours, including associated history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before starting on a machine with saved work.
+
+## Verify the replay fix without a provider
+
+```sh
+bun test packages/daemon/src/sessions/transcriptCheckpoint.test.ts
+```
+
+The [tests](packages/daemon/src/sessions/transcriptCheckpoint.test.ts) write a partial multibyte record, restart at every possible cut, and check that the middle event survives. A separate process exits before or after committing a usage row. [How a checkpoint works](packages/daemon/src/sessions/TRANSCRIPT_TAILING.md) explains which failures are covered.
+
+## Check terminal recovery
+
+`bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions, restarts the daemon and checks every pane. It needs no provider installation.
+
+On macOS with a native OpenCode binary on `PATH` and `sandbox-exec` available, `bun run test:opencode-offline` opens the actual [standalone terminal](https://opencode.ai/docs/cli/) in a disposable home. It types a draft, restarts the daemon and appends to that draft in the same process. The test never presses Enter. [Test scope and requirements](scripts/README.md#terminal-recovery).
 
 ## System At A Glance
 
@@ -26,17 +62,19 @@ User
                                                 |- SQLite
                                                 '- Provider Registry
                                                     |- Claude Code
-                                                    '- Codex CLI
+                                                    |- Codex CLI
+                                                    '- OpenCode
 ```
 
 **Key capabilities:**
 
 - **Multi-session control** — Start, stop, attach, send text, and send key sequences to any session
-- **Permission policies** — Auto-approve or deny tool use via glob-pattern rules with full audit log
+- **Permission policies** — Review tool permission requests from Claude Code and preflight terminal input sent to Codex and OpenCode
 - **Web dashboard** — Real-time terminal, conversation view, token charts, workflow runner
-- **Workflow orchestration** — Chain multi-session tasks via YAML/JSON definitions
-- **Analytics** — Token usage, model distribution, cache efficiency, estimated cost
-- **Transcript tailing** — JSONL ingestion with crash-safe byte-offset resumption
+- **Workflow orchestration** — Edit local YAML or JSON, save a copy, inspect steps and cancel active executions
+- **Analytics** — Inspect available usage, model and cost estimates, then export a CSV with its reporting scope
+- **Transcript tailing** — Commit complete Claude Code records, usage and restart offsets together
+- **Session library** — [Search and tag](docs/features/session-library.md) live and saved sessions before pagination
 - **Secure by default** — Unix socket, password + TOTP auth, encrypted env storage
 
 ## Why Teams Use CodePiper
@@ -44,7 +82,7 @@ User
 - **Multi-device continuity** — Keep sessions running on one machine and continue monitoring/responding from another device via web dashboard.
 - **Parallel execution** — Run implementation, review, and verification sessions concurrently.
 - **Safer autonomy** — Apply explicit policy guardrails (`allow|deny|ask`) with auditable decision logs.
-- **Provider unification** — Operate Claude Code and Codex sessions from one control plane.
+- **Provider unification** — Manage Claude Code, Codex and OpenCode terminals from one dashboard.
 - **Recoverability** — Resume/recover sessions after interruptions instead of losing context.
 
 ### Common Use Cases
@@ -55,33 +93,18 @@ User
 - **Secure AI workflows** — enforce policy boundaries while keeping a full decision audit trail.
 - **Cross-device continuity** — start on desktop, check status/respond from laptop or mobile.
 
-## Provider Availability (Codex vs Claude Code)
+## Provider availability
 
-| Capability | Claude Code | Codex |
-|------------|-------------|-------|
-| Native hook events | Yes | No |
-| Policy channel | `native-hooks` | `input-preflight` |
-| Dangerous mode | Yes | Yes |
-| Provider resume/fork | Yes | Yes |
-| Tmux recover/adopt | Yes | Yes |
-| Transcript tailing | Yes | No |
-| Model switch API | Yes | No |
-| Token analytics fidelity | High (transcript) | Partial (PTY) |
-| Session detail logs/events tabs | Yes | No (hidden) |
+| Capability                                      | Claude Code      | Codex              | OpenCode        |
+| ----------------------------------------------- | ---------------- | ------------------ | --------------- |
+| Terminal and recovery of a live tmux session    | Yes              | Yes                | Yes             |
+| Control channel                                 | Native hooks     | Input preflight    | Input preflight |
+| Provider resume or fork through CodePiper       | Yes              | Yes                | No              |
+| Structured conversation, logs and token history | Yes              | No                 | No              |
+| Model switching through CodePiper               | Yes              | No                 | No              |
+| Workflow session steps                          | Yes, API billing | Yes, limited waits | No              |
 
-Detailed matrix: `docs/features/provider-capability-matrix.md`.
-Contributor onboarding guide: `docs/features/provider-extensibility.md`.
-
-```text
-/providers capability metadata
-        |
-        v
-Web session-detail tab resolver
-  - nativeHooks OR supportsTranscriptTailing
-      -> terminal/git/policies/logs/events
-  - otherwise
-      -> terminal/git/policies
-```
+OpenCode must support `opencode --standalone`. Use `/models` and `/sessions` in its terminal. The daemon checks inputs dispatched through its API. Direct tmux input and provider-internal tool calls do not pass through that preflight. See [the complete capability matrix](docs/features/provider-capability-matrix.md) and [provider integration guide](docs/features/provider-extensibility.md).
 
 ## Prerequisites
 
@@ -89,32 +112,33 @@ CodePiper needs Bun + tmux, and at least one provider CLI.
 
 ### Required (core runtime)
 
-| Dependency | Minimum version | Install |
-|------------|-----------------|---------|
-| **Bun** | 1.3.5+ | [bun.sh](https://bun.sh) — `curl -fsSL https://bun.sh/install \| bash` |
-| **tmux** | 3.0+ | [tmux wiki](https://github.com/tmux/tmux/wiki/Installing) — macOS: `brew install tmux` |
+| Dependency | Minimum version | Install                                                                                |
+| ---------- | --------------- | -------------------------------------------------------------------------------------- |
+| **Bun**    | 1.3.5+          | [bun.sh](https://bun.sh) — `curl -fsSL https://bun.sh/install \| bash`                 |
+| **tmux**   | 3.0+            | [tmux wiki](https://github.com/tmux/tmux/wiki/Installing) — macOS: `brew install tmux` |
 
 ### Required (choose provider CLI)
 
-| Dependency | Minimum version | Install |
-|------------|-----------------|---------|
-| **Claude Code** | latest | [Claude Code install](https://code.claude.com/docs/en/installation) — `npm install -g @anthropic-ai/claude-code` |
-| **Codex CLI** | latest | [OpenAI Codex docs](https://developers.openai.com/codex) |
+| Dependency      | Minimum version         | Install                                                                                                          |
+| --------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **Claude Code** | latest                  | [Claude Code install](https://code.claude.com/docs/en/installation) — `npm install -g @anthropic-ai/claude-code` |
+| **Codex CLI**   | latest                  | [OpenAI Codex docs](https://developers.openai.com/codex)                                                         |
+| **OpenCode**    | CLI with `--standalone` | [OpenCode CLI](https://opencode.ai/docs/cli/)                                                                    |
 
 ### Optional (feature-specific)
 
-| Dependency | Needed for |
-|------------|------------|
-| **git** | Git panel/routes (`/git/*`), worktree automation |
-| **HTTPS origin + Web Push VAPID keys** | Remote/mobile push notifications |
-| **Custom STT command binary** | `/sessions/:id/terminal/transcribe` voice transcription |
+| Dependency                             | Needed for                                              |
+| -------------------------------------- | ------------------------------------------------------- |
+| **git**                                | Git panel/routes (`/git/*`), worktree automation        |
+| **HTTPS origin + Web Push VAPID keys** | Remote/mobile push notifications                        |
+| **Custom STT command binary**          | `/sessions/:id/terminal/transcribe` voice transcription |
 
 **Platform:** Linux or macOS (Windows requires WSL).
 
 Supported target matrix:
 
-| OS | Architectures |
-|----|---------------|
+| OS    | Architectures  |
+| ----- | -------------- |
 | Linux | `x64`, `arm64` |
 | macOS | `arm64`, `x64` |
 
@@ -125,6 +149,7 @@ bun --version     # should print 1.3.5 or higher
 tmux -V           # should print tmux 3.x
 claude -v         # should print the Claude Code version
 codex --version   # optional: required only for codex provider sessions
+opencode --help   # check --standalone for OpenCode sessions
 git --version     # optional: required for Git features
 ```
 
@@ -186,8 +211,8 @@ For deployment, troubleshooting, and FAQ, see:
 
 ```bash
 # 1. Clone and install
-git clone <repo-url> && cd codepiper
-bun install
+cd /path/to/codepiper
+bun install --frozen-lockfile
 
 # 2. Link the CLI globally (makes `codepiper` available everywhere)
 bun link
@@ -201,6 +226,7 @@ codepiper daemon
 # 5. In another terminal — start a session
 codepiper start -p claude-code -d /path/to/repo
 codepiper start -p codex -d /path/to/repo
+codepiper start -p opencode -d /path/to/repo
 codepiper sessions                    # list active sessions
 codepiper attach <session-id>         # attach to terminal
 tmux attach-session -t codepiper-<session-id> # direct local tmux attach
@@ -222,6 +248,7 @@ codepiper daemon --web --port 3456
 ```
 
 Then:
+
 1. Open `http://127.0.0.1:3000` (or your custom port).
 2. Complete onboarding:
    1. Sign in with the bootstrap password printed by the daemon on first web start.
@@ -232,6 +259,7 @@ Then:
 ### First-Run Onboarding (Mandatory MFA)
 
 Web onboarding is a strict two-step flow:
+
 1. Daemon generates a secure bootstrap password once (printed on first `codepiper daemon --web` run).
    - Password is printed only on TTY startup (not in non-interactive service logs).
    - For headless/service deployments, rotate/generate from host CLI: `codepiper auth reset-password --generate`
@@ -240,11 +268,13 @@ Web onboarding is a strict two-step flow:
 Until MFA verification succeeds, the dashboard remains in onboarding mode and does not issue a normal authenticated session.
 
 MFA disable/reset is CLI-only:
+
 ```bash
 codepiper auth reset-mfa
 ```
 
 Rotate password with a generated secure value:
+
 ```bash
 codepiper auth reset-password --generate
 ```
@@ -292,6 +322,7 @@ codepiper daemon --web --port 3456
 ```
 
 Dashboard pages:
+
 - **Dashboard** - Session overview, active count, total messages, tokens
 - **Sessions** - List, create, stop sessions; attach to terminal or conversation view
 - **Analytics** - Token usage over time, model distribution, cache hit rate, tool usage, estimated API cost
@@ -302,6 +333,7 @@ Dashboard pages:
 Theme selection supports multiple built-in presets and applies to both dashboard UI and web terminal palette. Themes are config-driven from `packages/web/src/lib/themes/themePresets.ts` and documented in `docs/features/theme-system.md` for contributors.
 
 Terminal interaction notes:
+
 - Desktop: type directly in the terminal surface (keyboard passthrough is primary).
 - Mobile/touch: input controls and key strip remain available for explicit entry.
 - Scroll/history mode is entered by scrolling up and exits automatically at bottom.
@@ -316,6 +348,7 @@ Daemon settings include `codexHostAccessProfileEnabled` for users who need host-
 Daemon settings also expose an experimental Codex app-server scaffold flag (`terminalFeatures.codexAppServerSpikeEnabled`). It is off by default and currently tracks enrollment metadata only; Codex runtime remains tmux CLI in this phase. This flag is intentionally enable/disable only (no canary) because CodePiper is designed for single-user self-hosted deployments where staged rollout percentages are not useful.
 
 Notification/push caveats:
+
 - System notifications and push require a secure context (`https://` or `localhost`).
 - Browser push support varies by platform/browser; unsupported environments gracefully fall back to in-app notifications.
 - On iOS/iPadOS Safari, web push generally requires a Home Screen installed web app.
@@ -334,38 +367,38 @@ codepiper <command> [options]
 
 ### Session Commands
 
-| Command | Description | Example |
-|---------|-------------|---------|
-| `start` | Start a new session | `codepiper start -p claude-code -d /path/to/repo` |
-| `sessions` | List all sessions | `codepiper sessions --format json` |
-| `attach` | Attach to a session | `codepiper attach <id>` |
-| `send` | Send text to a session | `codepiper send <id> "what is 2+2?"` |
-| `keys` | Send key sequences | `codepiper keys <id> ctrl+c` |
-| `slash` | Execute slash command | `codepiper slash <id> status` |
-| `tail` | Tail session output | `codepiper tail <id> --follow` |
-| `model` | Get/switch model | `codepiper model <id> opus` |
-| `logs` | View event logs | `codepiper logs <id> --follow` |
+| Command    | Description            | Example                                           |
+| ---------- | ---------------------- | ------------------------------------------------- |
+| `start`    | Start a new session    | `codepiper start -p claude-code -d /path/to/repo` |
+| `sessions` | List all sessions      | `codepiper sessions --format json`                |
+| `attach`   | Attach to a session    | `codepiper attach <id>`                           |
+| `send`     | Send text to a session | `codepiper send <id> "what is 2+2?"`              |
+| `keys`     | Send key sequences     | `codepiper keys <id> ctrl+c`                      |
+| `slash`    | Execute slash command  | `codepiper slash <id> status`                     |
+| `tail`     | Tail session output    | `codepiper tail <id> --follow`                    |
+| `model`    | Get/switch model       | `codepiper model <id> opus`                       |
+| `logs`     | View event logs        | `codepiper logs <id> --follow`                    |
 
 `start` supports `--dangerous` to bypass CodePiper policy checks for that session. This should only be used in trusted environments.
 
 ### Management Commands
 
-| Command | Description | Example |
-|---------|-------------|---------|
-| `daemon` | Start the daemon | `codepiper daemon --web --port 3456` |
-| `stop` | Stop a session | `codepiper stop <id>` |
-| `kill` | Force kill a session | `codepiper kill <id>` |
-| `resize` | Resize session terminal | `codepiper resize <id> 120 40` |
-| `policy` | Manage permission policies | `codepiper policy get <id>` |
-| `policy-set` | Manage policy sets | `codepiper policy-set list` |
-| `audit` | View policy decision log | `codepiper audit <id>` |
-| `analytics` | View analytics | `codepiper analytics overview` |
-| `auth` | Authentication management | `codepiper auth status` |
-| `providers` | List provider capabilities | `codepiper providers --format json` |
-| `workspace` | Manage workspaces | `codepiper workspace list` |
-| `env-set` | Manage environment sets | `codepiper env-set list` |
-| `workflow` | Manage workflows | `codepiper workflow create workflow.yaml` |
-| `doctor` | Health check | `codepiper doctor` |
+| Command      | Description                | Example                                   |
+| ------------ | -------------------------- | ----------------------------------------- |
+| `daemon`     | Start the daemon           | `codepiper daemon --web --port 3456`      |
+| `stop`       | Stop a session             | `codepiper stop <id>`                     |
+| `kill`       | Force kill a session       | `codepiper kill <id>`                     |
+| `resize`     | Resize session terminal    | `codepiper resize <id> 120 40`            |
+| `policy`     | Manage permission policies | `codepiper policy get <id>`               |
+| `policy-set` | Manage policy sets         | `codepiper policy-set list`               |
+| `audit`      | View policy decision log   | `codepiper audit <id>`                    |
+| `analytics`  | View analytics             | `codepiper analytics overview`            |
+| `auth`       | Authentication management  | `codepiper auth status`                   |
+| `providers`  | List provider capabilities | `codepiper providers --format json`       |
+| `workspace`  | Manage workspaces          | `codepiper workspace list`                |
+| `env-set`    | Manage environment sets    | `codepiper env-set list`                  |
+| `workflow`   | Manage workflows           | `codepiper workflow create workflow.yaml` |
+| `doctor`     | Health check               | `codepiper doctor`                        |
 
 ### Daemon Options
 
@@ -381,7 +414,8 @@ Options:
 Environment Variables:
   CODEPIPER_SOCKET        Unix socket path (default: /tmp/codepiper.sock)
   CODEPIPER_DB_PATH       SQLite database path (default: ~/.codepiper/codepiper.db)
-  CODEPIPER_WS_PORT       WebSocket port (default: 9999)
+  CODEPIPER_WS_PORT       Separate WebSocket port (default: 9999)
+  CODEPIPER_CLEANUP_INTERVAL_MINUTES  Extra cleanup passes every 1–1440 minutes (off by default)
   CODEPIPER_HTTP_PORT     HTTP port (default: 3000, overridden by --port)
   CODEPIPER_ALLOWED_ORIGINS       Comma-separated allowed origin hostnames for WebSocket and CSRF checks.
                                   Required when accessing the dashboard from a non-localhost domain
@@ -433,14 +467,15 @@ codepiper/
 - **Streaming**: WebSocket for real-time PTY output and events
 - **Web**: Serves React SPA when started with `--web`
 - **Analytics**: Token tracking, model distribution, cost estimation
-- **Cleanup**: Auto-cleanup of old sessions on startup (24h threshold)
+- **Cleanup** runs on startup. Optional scheduled passes remove up to 25 eligible stopped or crashed sessions older than 24 hours.
 
 ### Providers
 
-| Provider | Status | Transport |
-|----------|--------|-----------|
-| **claude-code** | Production | Tmux + native hooks + transcript tailing |
-| **codex** | Foundation | Tmux + input preflight policy checks |
+| Provider        | Status      | Transport                                     |
+| --------------- | ----------- | --------------------------------------------- |
+| **claude-code** | Production  | Tmux + native hooks + transcript tailing      |
+| **codex**       | Foundation  | Tmux + input preflight policy checks          |
+| **opencode**    | Interactive | Standalone tmux terminal with input preflight |
 
 ### Data Flow
 
@@ -448,7 +483,7 @@ codepiper/
 Provider session (tmux)
     ├── Claude Code: Hooks → SessionStart/Notification/PermissionRequest/Stop
     ├── Claude Code: Transcript → token extraction → token_usage table
-    ├── Codex: PTY stream + preflight policy checks (no native hooks)
+    ├── Codex and OpenCode: PTY stream + input preflight (no native hooks)
     └── Statusline (provider-dependent) → session metadata snapshots
 
 Daemon
@@ -467,7 +502,7 @@ Token analytics are transcript-driven (currently strongest with Claude Code):
 - **Cache efficiency** - Cache hit rate as percentage of total input tokens
 - **Estimated API cost** - Equivalent cost if billed per-token (informational for Max plan users)
 
-For providers without transcript token hooks (e.g., Codex), session counts remain accurate but token/cost metrics may be partial.
+Codex usage can be partial. OpenCode contributes to session counts only. Missing usage does not mean the work was free.
 
 Pricing configuration lives in `packages/daemon/src/config/pricing.ts` and can be updated when Anthropic changes rates.
 
@@ -480,8 +515,9 @@ CodePiper is provided "as is" without warranty. **You are solely responsible for
 ### Billing Modes
 
 Sessions support two billing modes via `--billing` flag or `billingMode` API parameter:
+
 - **`subscription`** (default) — Scrubs `ANTHROPIC_API_KEY`, uses Max plan billing. For interactive, human-driven use.
-- **`api`** — Preserves `ANTHROPIC_API_KEY`, uses API billing. **Required for automated/agentic workflows** per Anthropic ToS.
+- **`api`** — Preserves `ANTHROPIC_API_KEY`, uses API billing. CodePiper requires a nonblank API key for automated Claude Code steps and rejects the step before launch if it is missing.
 
 ### Local-First Security
 

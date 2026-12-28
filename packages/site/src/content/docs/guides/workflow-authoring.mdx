@@ -1,280 +1,117 @@
 ---
 title: Workflow Authoring
-description: Practical patterns and examples for writing CodePiper workflows.
+description: Try a workflow without starting an agent, save an edited copy and use a Claude Code result in a later step.
 section: guides
 order: 3
 ---
 
-## Your First Workflow
+## Try a workflow without a provider
 
-Create a YAML file that implements a feature and runs tests:
+Start the daemon, then save the following as `checklist.yaml`. This example only records messages. It runs without a provider login or an API key.
 
 ```yaml
-name: Implement and test
-description: Create a feature, then verify with tests
+name: Review checklist
 steps:
-  - name: implement
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Implement user authentication with Argon2 password hashing"
-    wait:
-      type: idle_prompt
-      timeout: 300000
-
-  - name: test
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Run the test suite and fix any failures"
-    wait:
-      type: idle_prompt
-      timeout: 180000
+  - name: announce
+    type: log
+    message: "Preparing a review"
+  - name: topics
+    type: foreach
+    items: "installation,search"
+    step:
+      name: topic
+      type: log
+      message: "Check ${item}"
 ```
 
-Save it and run:
+Create the definition, then use its ID to run it. Replace the placeholders with the IDs printed by the preceding commands.
 
 ```bash
-codepiper workflow create workflow.yaml
+codepiper workflow create checklist.yaml
 codepiper workflow run <workflow-id>
+codepiper workflow status <execution-id>
+codepiper workflow logs <execution-id>
 ```
 
-Steps execute sequentially. Each session is created, receives its prompt, and waits for the agent to finish before the next step starts.
+The execution should complete with a message for each topic. The workflow ID can be reused for another run.
 
-## Using Variables
+## Save an edited copy
 
-Pass values at runtime with `--var`:
+In the **development checkout**, open **Workflows** in the dashboard. You can create a definition from YAML or JSON. To change an existing definition, select **Edit as copy**, give it a distinct name and select **Save as new copy**. For example, add `navigation` to the checklist and call the copy **Review checklist with navigation**.
+
+Select the new workflow before running it. Its ID and execution history are separate from the original. Open the original to review its earlier runs.
+
+## Use a Claude Code result
+
+For automated Claude Code steps, configure API billing and make `ANTHROPIC_API_KEY` available to the daemon. Keep credentials out of the definition. Running the next example can incur provider charges.
+
+Save this as `review.yaml`. The caller supplies an absolute project path through `--var`. The wait list looks for a Stop event and fails after two minutes if none arrives.
 
 ```yaml
-name: Deploy to environment
+name: Review TODOs
 steps:
-  - name: deploy
+  - name: review
     type: session
     provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Deploy the ${branch} branch to ${target}"
-```
-
-```bash
-codepiper workflow run <id> --var branch=main --var target=staging
-```
-
-## Extracting Results
-
-Pull data from one step's output to use in later steps:
-
-```yaml
-steps:
-  - name: analyze
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Analyze the codebase and list all TODO comments as JSON"
+    cwd: "${project}"
+    prompt: "Count TODO comments without changing files. Reply with TODO_COUNT= followed by the number."
     wait:
-      type: idle_prompt
-      timeout: 120000
+      - type: stop
+        timeout: 120000
     extract:
-      - key: todo_count
+      count:
         type: regex
-        pattern: "Found (\\d+) TODOs"
-
+        pattern: 'TODO_COUNT=([0-9]+)'
   - name: report
     type: log
-    message: "Found ${steps.analyze.todo_count} TODOs to address"
+    message: "Reported TODO count: ${steps.review.count}"
 ```
 
-Extraction types: `regex`, `jsonpath`, `xpath`. Extracted values are available as `${steps.<step-name>.<key>}`.
-
-## Parallel Execution
-
-Run independent tasks concurrently:
-
-```yaml
-steps:
-  - name: parallel-refactor
-    type: parallel
-    waitFor: all
-    steps:
-      - name: frontend
-        type: session
-        provider: claude-code
-        cwd: ~/projects/my-app/frontend
-        prompt: "Refactor the component library to use design tokens"
-        wait:
-          type: idle_prompt
-          timeout: 300000
-
-      - name: backend
-        type: session
-        provider: claude-code
-        cwd: ~/projects/my-app/backend
-        prompt: "Refactor the API routes to use the new validation middleware"
-        wait:
-          type: idle_prompt
-          timeout: 300000
-```
-
-Wait modes:
-
-- `all`: Both branches must complete before continuing
-- `any`: Continue as soon as the first branch finishes
-- `none`: Start both and move on immediately
-
-## Conditional Logic
-
-Branch based on previous results:
-
-```yaml
-steps:
-  - name: run-tests
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Run the test suite"
-    wait:
-      type: idle_prompt
-      timeout: 120000
-    extract:
-      - key: passed
-        type: regex
-        pattern: "Tests: (\\d+) passed"
-
-  - name: decide
-    type: if
-    condition: "${steps.run-tests.passed} > 0"
-    then:
-      - name: deploy
-        type: log
-        message: "Tests passed. Ready to deploy."
-    else:
-      - name: fix
-        type: session
-        provider: claude-code
-        cwd: ~/projects/my-app
-        prompt: "Fix the failing tests"
-```
-
-## Looping Over Items
-
-Process a list of items:
-
-```yaml
-steps:
-  - name: process-repos
-    type: foreach
-    items: "auth-service,api-gateway,web-frontend"
-    step:
-      name: update-repo
-      type: session
-      provider: claude-code
-      cwd: ~/projects/${item}
-      prompt: "Update all dependencies to their latest versions"
-      wait:
-        type: idle_prompt
-        timeout: 180000
-```
-
-Inside the loop, `${item}` is the current value and `${index}` is the position (0, 1, 2...).
-
-Items can also come from a previous step's extraction:
-
-```yaml
-items: "${steps.find-repos.repo_list}"
-```
-
-## Error Recovery
-
-Handle failures gracefully:
-
-```yaml
-steps:
-  - name: risky-migration
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Run the database migration"
-    onError: retry
-    retry:
-      attempts: 3
-      delay: 10000
-
-  - name: optional-cleanup
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Clean up temporary files"
-    onError: continue
-```
-
-| Strategy | Behavior |
-|----------|----------|
-| `fail` | Stop the entire workflow (default) |
-| `continue` | Skip the error and move to the next step |
-| `retry` | Retry with configurable attempts and delay between retries |
-
-## Git Worktree Isolation
-
-Combine workflows with worktree isolation for safe parallel work:
-
-```yaml
-steps:
-  - name: feature-a
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    args: ["--worktree", "--create-branch", "feature/auth"]
-    prompt: "Implement the authentication module"
-    wait:
-      type: idle_prompt
-      timeout: 300000
-
-  - name: feature-b
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    args: ["--worktree", "--create-branch", "feature/api"]
-    prompt: "Implement the API endpoints"
-    wait:
-      type: idle_prompt
-      timeout: 300000
-```
-
-Each session gets its own git branch and working directory. No conflicts.
-
-## Monitoring Execution
-
-Track a running workflow:
+Run the workflow from the project you want to review.
 
 ```bash
-# Check status
-codepiper workflow status <execution-id>
-
-# Follow logs in real time
+codepiper workflow create review.yaml
+codepiper workflow run <workflow-id> --var project="$PWD"
 codepiper workflow logs <execution-id> --follow
-
-# Cancel if something goes wrong
-codepiper workflow cancel <execution-id>
 ```
 
-The web dashboard also shows workflow execution progress under **Workflows > Executions**.
+Check the transcript if the count is missing. The model may have returned a different format. A Stop event signals the end of a turn and cannot establish the correctness of the answer.
 
-## Provider Limitations
+## Branch and run independent steps
 
-Some workflow features are only available with Claude Code:
+This example uses a variable to choose between two paths. Set `--var scope=full` when starting the run to exercise both parallel steps. Set `--var scope=quick` for the shorter path.
 
-| Feature | Claude Code | Codex |
-|---------|------------|-------|
-| `idle_prompt` wait | Yes | No |
-| `permission_prompt` wait | Yes | No |
-| `stop` wait | Yes | No |
-| `event` wait | Yes | No |
-| `extract` results | Yes | No |
-| `timeout` wait | Yes | Yes |
+```yaml
+name: Choose review scope
+steps:
+  - name: choose
+    type: if
+    condition: "${scope} == full"
+    then:
+      - name: checks
+        type: parallel
+        waitFor: all
+        steps:
+          - name: docs
+            type: log
+            message: "Check documentation"
+          - name: tests
+            type: log
+            message: "Check test coverage"
+    else:
+      - name: summary
+        type: log
+        message: "Check the summary"
+```
 
-Workflows using Codex sessions are limited to `timeout` waits and cannot extract results. The validator rejects unsupported combinations at creation time.
+When running multiple agents in parallel, prepare separate working directories or Git worktrees and set each session's `cwd` accordingly. A session step's `args` go to the provider CLI.
 
-## What's next
+## Troubleshooting
 
-- **[Workflows](/codepiper/docs/concepts/workflows/)**: How the workflow engine works
-- **[Sessions & Providers](/codepiper/docs/concepts/sessions/)**: Provider capabilities
-- **[Policy Configuration](/codepiper/docs/guides/policy-config/)**: Combine policies with workflows
+- **The workflow will not save.** Check that each session has `name`, `type`, `provider` and `cwd`. Write `wait` as a list and `extract` as a mapping.
+- **The next step starts too early.** Without a wait, the runner continues after prompt delivery. Only Claude Code supports event waits and extraction.
+- **The only wait timed out.** A timeout is a failure deadline. It cannot confirm that Codex finished a task.
+- **The provider is interactive only.** Start OpenCode from [Sessions](/codepiper/docs/concepts/sessions/#opencode) instead of adding it to the workflow.
+- **The original did not change.** The editor preserves it. Look for the new workflow ID in `codepiper workflow list`.
+
+See [Workflows](/codepiper/docs/concepts/workflows/) for wait conditions, retries and cancellation.

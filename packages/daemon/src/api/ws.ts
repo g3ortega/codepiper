@@ -70,20 +70,12 @@ interface NotificationsMessage {
 
 type PtyFrameMessage = PtyOutputMessage | PtyPatchMessage;
 type OutboundWSMessage =
-  | PtyFrameMessage
-  | SessionEventsMessage
-  | SessionsMessage
-  | NotificationsMessage;
+  PtyFrameMessage | SessionEventsMessage | SessionsMessage | NotificationsMessage;
 type InputOperation = "pty_input" | "pty_key" | "pty_paste";
 type InboundRateClass = "control" | "pty_input" | "pty_key" | "pty_paste";
 type PolicyAction = "allow" | "deny" | "ask";
 type DisconnectReason =
-  | "client_disconnect"
-  | "rate_limit"
-  | "backpressure"
-  | "drop"
-  | "send_error"
-  | "shutdown";
+  "client_disconnect" | "rate_limit" | "backpressure" | "drop" | "send_error" | "shutdown";
 
 export interface WsTransportTelemetrySnapshot {
   startedAt: number;
@@ -448,7 +440,7 @@ export class WebSocketManager {
    */
   handleDrain(ws: ServerWebSocket<unknown> | any): void {
     const client = this.clients.get(ws);
-    if (!client || client.ws.readyState !== 1) {
+    if (client?.ws.readyState !== 1) {
       return;
     }
     this.flushPendingOutbound(client);

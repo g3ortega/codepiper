@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { spawn } from "bun";
 
+import { version } from "../../../package.json";
+
 const CLI_PATH = path.join(import.meta.dir, "main.ts");
 
 async function runCLI(args: string[]): Promise<{
@@ -24,6 +26,14 @@ async function runCLI(args: string[]): Promise<{
 }
 
 describe("CLI entry point", () => {
+  test("prints the packaged version without a daemon", async () => {
+    for (const flag of ["--version", "-v"]) {
+      const result = await runCLI([flag]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe(version);
+    }
+  });
+
   test("shows help when no arguments provided", async () => {
     const { stdout, exitCode } = await runCLI([]);
 
@@ -51,6 +61,8 @@ describe("CLI entry point", () => {
 
     expect(stdout).toContain("Usage: codepiper start");
     expect(stdout).toContain("--provider");
+    expect(stdout).toContain("codepiper start -p opencode");
+    expect(stdout).toContain("--standalone");
     expect(exitCode).toBe(0);
   });
 

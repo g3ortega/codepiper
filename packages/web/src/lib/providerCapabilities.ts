@@ -1,4 +1,4 @@
-import type { ProviderCapabilities, ProviderInfo } from "../types/api";
+import type { ProviderCapabilities, ProviderInfo, Session } from "../types/api";
 
 export type SessionDetailTab = "terminal" | "git" | "policies" | "logs" | "events";
 
@@ -71,6 +71,18 @@ export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = [
       },
     },
   },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    runtime: "tmux",
+    capabilities: {
+      ...UNKNOWN_PROVIDER_CAPABILITIES,
+      interactiveOnly: true,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+    },
+    launchHints: { dangerousModeFlags: [] },
+  },
 ] as const;
 
 const FALLBACK_PROVIDER_MAP: Map<string, ProviderInfo> = new Map(
@@ -112,13 +124,44 @@ export function getProviderInfo(
 }
 
 export function describeProvider(provider: ProviderInfo): string {
+  if (provider.capabilities.interactiveOnly) {
+    return "Choose a model or reopen a conversation in the interactive terminal.";
+  }
   if (provider.capabilities.nativeHooks) {
-    return "Native hook integration, richer policy and transcript metrics.";
+    return "Review tool requests and follow the conversation in CodePiper.";
   }
   if (provider.capabilities.policyChannel === "input-preflight") {
-    return "Tmux-first integration with preflight policy checks (no native hooks).";
+    return "CodePiper checks input before sending it to the terminal.";
   }
   return "Tmux session with limited policy and analytics integration.";
+}
+
+export function getProviderCapabilityLabels({ capabilities }: ProviderInfo): string[] {
+  const policy = {
+    "native-hooks": "Hook policy",
+    "input-preflight": "Input checks",
+    none: "No policy checks",
+  };
+  const metrics = {
+    transcript: "Transcript metrics",
+    pty: "PTY metrics",
+    none: "No metrics",
+  };
+  return [
+    capabilities.nativeHooks ? "Native hooks" : "No native hooks",
+    policy[capabilities.policyChannel],
+    metrics[capabilities.metricsChannel],
+  ];
+}
+
+export function canResumeProviderSession(
+  session: Pick<Session, "provider" | "status">,
+  providers?: readonly ProviderInfo[]
+): boolean {
+  return (
+    (session.status === "STOPPED" || session.status === "CRASHED") &&
+    !getProviderInfo(session.provider, providers).capabilities.interactiveOnly
+  );
 }
 
 export function supportsSessionHistoryViews(capabilities: ProviderCapabilities): boolean {

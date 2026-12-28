@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -66,6 +66,8 @@ function readCookieToken(setCookie: string | null, name: string): string | null 
 async function run(): Promise<void> {
   const rootDir = path.resolve(import.meta.dir, "../..");
   const tempDir = mkdtempSync(path.join(tmpdir(), "codepiper-onboarding-smoke-"));
+  const webDir = path.join(tempDir, "web");
+  mkdirSync(webDir);
   const socketPath = path.join(tempDir, "daemon.sock");
   const dbPath = path.join(tempDir, "codepiper.db");
   const httpPort = await getFreePort();
@@ -77,6 +79,9 @@ async function run(): Promise<void> {
       "bun",
       "run",
       "packages/daemon/src/main.ts",
+      "--web",
+      "--web-dir",
+      webDir,
       "--port",
       String(httpPort),
       "--socket",
@@ -85,13 +90,17 @@ async function run(): Promise<void> {
     {
       cwd: rootDir,
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
+        HOME: tempDir,
+        TMPDIR: tempDir,
+        TMUX_TMPDIR: tempDir,
+        DO_NOT_TRACK: "1",
         CODEPIPER_DB_PATH: dbPath,
         CODEPIPER_HTTP_PORT: String(httpPort),
         CODEPIPER_WS_PORT: String(wsPort),
       },
-      stdout: "pipe",
-      stderr: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
     }
   );
 
@@ -122,28 +131,26 @@ async function run(): Promise<void> {
       ],
       {
         cwd: rootDir,
+        env: { PATH: process.env.PATH, HOME: tempDir, TMPDIR: tempDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
-        stderr: "pipe",
+        stderr: "ignore",
       }
     );
 
-    const [resetExitCode, resetStdout, resetStderr] = await Promise.all([
+    const [resetExitCode, resetStdout] = await Promise.all([
       resetPasswordProc.exited,
       new Response(resetPasswordProc.stdout).text(),
-      new Response(resetPasswordProc.stderr).text(),
     ]);
 
     if (resetExitCode !== 0) {
-      fail(
-        `Password generation command failed (exit ${resetExitCode})\nstdout:\n${resetStdout}\nstderr:\n${resetStderr}`
-      );
+      fail(`Password generation command failed (exit ${resetExitCode})`);
     }
 
     const resetOutput = stripAnsi(resetStdout);
     const passwordMatch = resetOutput.match(/New password:\s*(\S+)/);
     const password = passwordMatch?.[1];
     if (!password) {
-      fail(`Could not parse generated password from output:\n${resetOutput}`);
+      fail(`Could not parse generated password from CLI output`);
     }
 
     const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
@@ -155,7 +162,7 @@ async function run(): Promise<void> {
 
     if (loginResponse.status !== 401 || loginBody.mfaSetupRequired !== true) {
       fail(
-        `Expected login to require onboarding MFA (401 + mfaSetupRequired). Got status ${loginResponse.status} body ${JSON.stringify(loginBody)}`
+        `Expected login to require onboarding MFA (401 + mfaSetupRequired). Got status ${loginResponse.status}`
       );
     }
 
@@ -178,8 +185,7 @@ async function run(): Promise<void> {
     const mfaSetupDurationMs = Date.now() - mfaSetupStartedAt;
 
     if (!mfaSetupResponse.ok) {
-      const text = await mfaSetupResponse.text();
-      fail(`MFA setup failed with status ${mfaSetupResponse.status}: ${text}`);
+      fail(`MFA setup failed with status ${mfaSetupResponse.status}`);
     }
 
     const mfaSetupBody = (await mfaSetupResponse.json()) as {
@@ -188,7 +194,7 @@ async function run(): Promise<void> {
     };
 
     if (!mfaSetupBody.secret) {
-      fail(`MFA setup response missing secret: ${JSON.stringify(mfaSetupBody)}`);
+      fail(`MFA setup response missing secret`);
     }
 
     if (mfaSetupDurationMs > 12_000) {
@@ -215,13 +221,12 @@ async function run(): Promise<void> {
     });
 
     if (!mfaVerifyResponse.ok) {
-      const text = await mfaVerifyResponse.text();
-      fail(`MFA verify failed with status ${mfaVerifyResponse.status}: ${text}`);
+      fail(`MFA verify failed with status ${mfaVerifyResponse.status}`);
     }
 
     const mfaVerifyBody = (await mfaVerifyResponse.json()) as { recoveryCodes?: string[] };
     if (!Array.isArray(mfaVerifyBody.recoveryCodes) || mfaVerifyBody.recoveryCodes.length !== 8) {
-      fail(`Unexpected recovery code payload: ${JSON.stringify(mfaVerifyBody)}`);
+      fail(`Unexpected recovery code count after MFA verification`);
     }
 
     const sessionToken = readCookieToken(

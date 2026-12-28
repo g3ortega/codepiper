@@ -3,6 +3,7 @@
 ## TDD Implementation Complete
 
 All components built following Test-Driven Development:
+
 - **30 tests written first**
 - **All 30 tests passing**
 - **100% code coverage** on provider and overlay settings
@@ -10,16 +11,19 @@ All components built following Test-Driven Development:
 ## Files Created
 
 ### Core Implementation
+
 1. **`package.json`** - Package configuration with workspace dependencies
 2. **`src/overlaySettings.ts`** - Overlay settings generator (59 lines)
 3. **`src/provider.ts`** - ClaudeCodeProvider implementation (236 lines)
 4. **`src/index.ts`** - Package exports
 
 ### Test Suite (TDD)
+
 5. **`src/overlaySettings.test.ts`** - 10 tests for settings generation (164 lines)
 6. **`src/provider.test.ts`** - 20 tests for provider functionality (481 lines)
 
 ### Documentation & Examples
+
 7. **`README.md`** - Comprehensive usage documentation
 8. **`examples/basic-usage.ts`** - Working example demonstrating the provider
 9. **`IMPLEMENTATION.md`** - This summary document
@@ -27,6 +31,7 @@ All components built following Test-Driven Development:
 ## Key Features Implemented
 
 ### 1. Overlay Settings Generation (`overlaySettings.ts`)
+
 - ✅ Generates per-session Claude Code settings files
 - ✅ Configures all hook types: `SessionStart`, `Notification`, `PermissionRequest`, `Stop`
 - ✅ Passes environment variables: `CODEPIPER_UNIX_SOCK`, `CODEPIPER_SESSION`, `CODEPIPER_SECRET`
@@ -35,6 +40,7 @@ All components built following Test-Driven Development:
 - ✅ Unique settings file per session in temp directory
 
 ### 2. Provider Implementation (`provider.ts`)
+
 - ✅ Implements `Provider` interface from `@codepiper/core`
 - ✅ Handles `ANTHROPIC_API_KEY` based on billing mode (scrubs in subscription mode for Max plan, preserves in api mode for pay-per-token); scrubs `CLAUDECODE` to allow nested sessions
 - ✅ **Architecture**: Uses TmuxSession for Claude Code (real TTY), PTYProcess for other providers
@@ -46,6 +52,7 @@ All components built following Test-Driven Development:
 - ✅ Thread-safe session tracking
 
 ### 3. Key Sequences Supported
+
 **Basic**: enter, tab, escape, space, backspace, delete
 
 **Control**: ctrl+a through ctrl+z
@@ -59,6 +66,7 @@ All components built following Test-Driven Development:
 ## Test Coverage Summary
 
 ### Overlay Settings Tests (10 tests)
+
 - ✅ Generates settings with hooks configuration
 - ✅ Configures all hook event types
 - ✅ Passes environment variables correctly
@@ -70,6 +78,7 @@ All components built following Test-Driven Development:
 - ✅ Default output directory handling
 
 ### Provider Tests (20 tests)
+
 - ✅ Provider interface compliance
 - ✅ ANTHROPIC_API_KEY billing mode handling (3 tests)
 - ✅ Session flag passing (--session-id, --settings)
@@ -87,7 +96,9 @@ All components built following Test-Driven Development:
 ## Architecture Compliance
 
 ### Provider Interface ✅
+
 Implements all required methods:
+
 - `startSession(opts: StartSessionOptions): Promise<SessionHandle>`
 - `sendText(sessionId: string, text: string): Promise<void>`
 - `sendKeys(sessionId: string, keys: string[]): Promise<void>`
@@ -95,6 +106,7 @@ Implements all required methods:
 - `onEvent(cb: (evt: ProviderEvent) => void): void`
 
 ### Critical Requirements Met ✅
+
 1. **API Key Handling**: Conditionally handles `ANTHROPIC_API_KEY` based on billing mode (scrubs in subscription, preserves in api)
 2. **PTY Support**: Uses Bun's Terminal API via `PTYProcess` from `@codepiper/daemon`
 3. **Settings Overlay**: Generates per-session configuration files
@@ -117,13 +129,13 @@ import { ClaudeCodeProvider } from "@codepiper/provider-claude-code";
 
 const provider = new ClaudeCodeProvider({
   socketPath: "/tmp/codepiper.sock",
-  enableStatusline: false
+  enableStatusline: false,
 });
 
 const handle = await provider.startSession({
   id: "session-123",
   cwd: "/workspace",
-  env: process.env
+  env: process.env,
 });
 
 await provider.sendText("session-123", "Analyze this repo\n");
@@ -150,14 +162,17 @@ bun test packages/providers/claude-code/ --coverage
 ## Integration Points
 
 ### With Core Package
+
 - Uses `Provider`, `SessionHandle`, `StartSessionOptions`, `ProviderEvent` types
 - Implements `Provider` interface
 
 ### With Daemon Package
+
 - Uses `PTYProcess` for terminal management
 - Leverages Bun PTY API wrapper
 
 ### With CodePiper CLI (Future)
+
 - Settings files reference `codepiper hook-forward` command
 - Settings files reference `codepiper statusline-forward` command (optional)
 - Expects daemon running on Unix socket
@@ -165,19 +180,25 @@ bun test packages/providers/claude-code/ --coverage
 ## Security Considerations
 
 ### Billing Mode Handling
+
 The provider conditionally handles `ANTHROPIC_API_KEY` based on the configured billing mode:
+
 - **subscription** (default): Scrubs the key so sessions use Claude Max plan billing
 - **api**: Preserves the key for pay-per-token billing (required for automated/agentic workflows per Anthropic ToS)
 - Users are responsible for choosing the correct billing mode. See LEGAL_NOTICE.md
 
 ### Per-Session Secrets
+
 Each session gets a unique secret token for hook authentication, preventing:
+
 - Cross-session hook injection
 - Unauthorized event forwarding
 - Replay attacks
 
 ### Settings File Isolation
+
 Settings files are generated per-session in isolated temp directories:
+
 - No settings conflicts between sessions
 - Automatic cleanup on session termination
 - No modification of user's global Claude Code config
@@ -185,6 +206,7 @@ Settings files are generated per-session in isolated temp directories:
 ## References
 
 Implementation follows specifications from:
+
 - [CLAUDE.md](../../../CLAUDE.md) - Project architecture and requirements
 - [Claude Code Hooks](https://code.claude.com/docs/en/hooks) - Hook event types and formats
 - [Claude Code Settings](https://code.claude.com/docs/en/settings) - Settings file structure
@@ -194,6 +216,7 @@ Implementation follows specifications from:
 ## Next Steps
 
 This provider enables:
+
 1. ✅ **Phase 0**: Spawn Claude Code sessions via PTY (COMPLETE)
 2. → **Phase 1**: Hook event ingestion and forwarding to daemon
 3. → **Phase 2**: Transcript tailing integration

@@ -41,9 +41,9 @@ const FRAMES: FrameConfig[] = [
     id: "chat",
     start: 0.52,
     end: 0.68,
-    annotation: "Instruct from any messaging client",
+    annotation: "Chat integration concept",
     subtitle:
-      "OpenClaw bridges chat platforms to CodePiper. Check status. Send prompts. Follow up \u2014 from any chat interface.",
+      "This mockup illustrates an external bridge. CodePiper does not include an OpenClaw connector.",
   },
   {
     id: "terminal",
@@ -57,9 +57,8 @@ const FRAMES: FrameConfig[] = [
     id: "constellation",
     start: 0.84,
     end: 1.0,
-    annotation: "One daemon. Every surface. Zero context loss.",
-    subtitle:
-      "Your sessions live on the daemon. Access them from any device, any surface, at any time.",
+    annotation: "One daemon, multiple clients.",
+    subtitle: "Reconnect from a browser or terminal while the daemon host is running.",
   },
 ];
 

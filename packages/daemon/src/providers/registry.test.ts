@@ -63,10 +63,25 @@ describe("provider registry command builders", () => {
     expect(command).toEqual(["claude", "--resume", "provider-session-9", "--fork-session"]);
   });
 
+  test("launches OpenCode in its own interactive server without provider overlays", () => {
+    const provider = getProviderDefinition("opencode");
+    expect(provider.prepareSession).toBeUndefined();
+    expect(
+      provider.buildCommand({
+        sessionId: "session-1",
+        providerArgs: [],
+        dangerousMode: false,
+        codexHostAccessProfileEnabled: true,
+        terminalFeatures: { codexAppServerSpikeEnabled: true },
+      })
+    ).toEqual(["opencode", "--standalone"]);
+  });
+
   test("lists supported providers and validates provider IDs", () => {
-    expect(listSupportedProviders()).toEqual(["claude-code", "codex"]);
+    expect(listSupportedProviders()).toEqual(["claude-code", "codex", "opencode"]);
     expect(isProviderId("claude-code")).toBe(true);
     expect(isProviderId("codex")).toBe(true);
+    expect(isProviderId("opencode")).toBe(true);
     expect(isProviderId("future-provider")).toBe(false);
   });
 

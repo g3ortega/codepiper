@@ -18,7 +18,7 @@ import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
 import { resolveCodexAppServerSpikeState } from "../providers/codexAppServerScaffold";
-import { getProviderDefinition } from "../providers/registry";
+import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
 import { PTYProcess } from "./ptyProcess";
 import {
@@ -35,6 +35,7 @@ export interface CreateSessionOptions {
   env?: Record<string, string>;
   args?: string[];
   billingMode?: BillingMode;
+  requireApiKey?: boolean;
   dangerousMode?: boolean;
   envSetIds?: string[];
   providerResume?: ProviderResumeTarget;
@@ -84,11 +85,6 @@ type SessionProcess = PTYProcess | TmuxSession;
 
 interface ManagedSession extends SessionHandle {
   process: SessionProcess;
-}
-
-interface TailerContext {
-  db: Database;
-  transcriptPath: string;
 }
 
 const PTY_SPECIAL_KEY_SEQUENCES: Record<string, string> = {
@@ -257,8 +253,6 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
   private tailers = new Map<string, TranscriptTailer>();
-  private saveOffsetIntervals = new Map<string, Timer>();
-  private tailerContexts = new Map<string, TailerContext>();
   private inputQueueBySession = new Map<string, Promise<void>>();
   private codexBannerBufferBySession = new Map<string, string>();
   private db: Database;
@@ -322,6 +316,10 @@ export class SessionManager {
     } = options;
     const dangerousMode = options.dangerousMode === true;
     const providerDefinition = getProviderDefinition(provider);
+    const launchError = getProviderLaunchError(providerDefinition, options);
+    if (launchError) {
+      throw new Error(launchError);
+    }
 
     // Guard against resource exhaustion
     if (this.sessions.size >= MAX_CONCURRENT_SESSIONS) {
@@ -393,6 +391,11 @@ export class SessionManager {
       if (!sessionEnv.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY) {
         sessionEnv.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
       }
+      if (options.requireApiKey && !sessionEnv.ANTHROPIC_API_KEY?.trim()) {
+        throw new Error(
+          "Claude workflow steps require API billing. Configure ANTHROPIC_API_KEY in the daemon environment."
+        );
+      }
       if (!sessionEnv.ANTHROPIC_API_KEY) {
         console.warn(
           `[Session ${sessionId}] billingMode is "api" but ANTHROPIC_API_KEY is not set`
@@ -409,6 +412,10 @@ export class SessionManager {
     if (codexAppServerSpike?.enrolled) {
       // Scaffold marker for future app-server adapter wiring.
       sessionEnv.CODEPIPER_CODEX_APP_SERVER_SPIKE = "1";
+    }
+
+    if (provider === "opencode" && !Bun.which("opencode", { PATH: sessionEnv.PATH, cwd })) {
+      throw new Error("OpenCode CLI was not found on the session PATH. Run codepiper doctor.");
     }
 
     // Handle worktree creation if requested
@@ -527,7 +534,7 @@ export class SessionManager {
       // Auto-accept workspace trust prompt for worktree sessions.
       // New worktree directories trigger Claude Code's "Do you trust this folder?" prompt.
       // Since we created the worktree ourselves, auto-accept by sending Enter after a delay.
-      if (worktreeMetadata) {
+      if (worktreeMetadata && !providerDefinition.capabilities.interactiveOnly) {
         setTimeout(async () => {
           try {
             await (sessionProcess as TmuxSession).sendKey("Enter");
@@ -701,6 +708,11 @@ export class SessionManager {
       );
     }
 
+    const provider = getProviderDefinition(dbSession.provider);
+    if (provider.capabilities.interactiveOnly) {
+      throw new Error(`Open a new ${provider.label} terminal to select a previous conversation.`);
+    }
+
     const metadata = (dbSession.metadata ?? {}) as SessionMetadataShape;
     const launch = metadata.launch;
 
@@ -854,8 +866,6 @@ export class SessionManager {
   async stopSession(sessionId: string): Promise<void> {
     const session = this.requireSession(sessionId);
 
-    await this.stopTranscriptTailer(sessionId);
-
     if (!session.process.closed) {
       try {
         session.process.write("\x04"); // Ctrl+D for graceful exit
@@ -871,6 +881,7 @@ export class SessionManager {
       }
     }
 
+    await this.stopTranscriptTailer(sessionId);
     session.status = "STOPPED";
     session.updatedAt = new Date();
 
@@ -908,8 +919,6 @@ export class SessionManager {
   async killSession(sessionId: string): Promise<void> {
     const session = this.requireSession(sessionId);
 
-    await this.stopTranscriptTailer(sessionId);
-
     if (!session.process.closed) {
       try {
         await session.process.kill("SIGKILL");
@@ -919,6 +928,7 @@ export class SessionManager {
       }
     }
 
+    await this.stopTranscriptTailer(sessionId);
     session.status = "STOPPED";
     session.updatedAt = new Date();
 
@@ -962,7 +972,6 @@ export class SessionManager {
   async stopAll(): Promise<void> {
     const stopPromises = Array.from(this.sessions.keys()).map(async (sessionId) => {
       try {
-        await this.stopTranscriptTailer(sessionId);
         await this.stopSession(sessionId);
       } catch {
         // Ignore errors, continue stopping others
@@ -1437,10 +1446,9 @@ export class SessionManager {
   ): Promise<void> {
     const session = this.requireSession(sessionId);
 
+    await this.startTranscriptTailer(sessionId, transcriptPath, db, eventBus);
     session.transcriptPath = transcriptPath;
     session.updatedAt = new Date();
-
-    await this.startTranscriptTailer(sessionId, transcriptPath, db, eventBus);
   }
 
   hasActiveTailer(sessionId: string): boolean {
@@ -1468,113 +1476,97 @@ export class SessionManager {
     db: Database,
     eventBus: EventBus
   ): Promise<void> {
-    await this.stopTranscriptTailer(sessionId);
+    const { byteOffset, lastLineHash } = db.getTranscriptOffset(sessionId, transcriptPath);
+    const checkpoint = (offset: number, hash: string) =>
+      db.updateTranscriptOffset(sessionId, transcriptPath, {
+        byteOffset: offset,
+        lastLineHash: hash,
+      });
 
-    const { byteOffset } = db.getTranscriptOffset(sessionId, transcriptPath);
+    const ingest = db.db.transaction((lines: readonly string[], offset: number, hash: string) => {
+      const events = [];
+      for (const line of lines) {
+        const event = this.persistTranscriptLine(sessionId, line, db);
+        if (event) events.push(event);
+      }
+      checkpoint(offset, hash);
+      return events;
+    });
 
     const tailer = new TranscriptTailer({
       sessionId,
       transcriptPath,
       initialOffset: byteOffset,
-      onLine: (line, offset) => {
-        this.handleTranscriptLine(sessionId, line, offset, db, eventBus);
+      initialHash: lastLineHash,
+      onReset: checkpoint,
+      onBatch: (lines, offset, hash) => {
+        const events = ingest(lines, offset, hash);
+        for (const event of events) eventBus.emit("session:event", event);
       },
-      onError: (err) => {
-        console.error(`Transcript tailer error for session ${sessionId}:`, err);
+      onError: () => {
+        console.error(
+          `Transcript read or commit failed for session ${sessionId}. The last committed offset was retained.`
+        );
       },
     });
-
-    await tailer.start();
-
+    // Keep a working reader if preparation fails. For the same path the new reader
+    // drains from the checkpoint we just loaded, so the old one must not advance it.
+    const previous = this.tailers.get(sessionId);
+    if (previous) void previous.stop(previous.path !== transcriptPath);
     this.tailers.set(sessionId, tailer);
-    this.tailerContexts.set(sessionId, { db, transcriptPath });
-
-    this.saveOffsetIntervals.set(
-      sessionId,
-      setInterval(() => this.saveTranscriptOffset(sessionId), 1000)
-    );
+    await tailer.start();
   }
 
   async stopTranscriptTailer(sessionId: string): Promise<void> {
-    this.saveTranscriptOffset(sessionId);
-
     const tailer = this.tailers.get(sessionId);
-    if (tailer) {
-      await tailer.stop();
-      this.tailers.delete(sessionId);
-    }
-
-    const interval = this.saveOffsetIntervals.get(sessionId);
-    if (interval) {
-      clearInterval(interval);
-      this.saveOffsetIntervals.delete(sessionId);
-    }
-
-    this.tailerContexts.delete(sessionId);
+    this.tailers.delete(sessionId);
+    await tailer?.stop();
   }
 
-  private handleTranscriptLine(
-    sessionId: string,
-    line: string,
-    _offset: number,
-    db: Database,
-    eventBus: EventBus
-  ): void {
+  private persistTranscriptLine(sessionId: string, line: string, db: Database) {
+    let parsed: Record<string, unknown>;
     try {
-      const parsed = JSON.parse(line);
-      const type = parsed.type || "unknown";
-
-      const eventId = db.insertEvent({
-        sessionId,
-        source: "transcript",
-        type,
-        payload: parsed,
-      });
-
-      // Extract token usage from assistant messages
-      if (type === "assistant" && parsed.message?.usage) {
-        const usage = parsed.message.usage;
-        const promptTokens = usage.input_tokens || 0;
-        const completionTokens = usage.output_tokens || 0;
-        const cacheCreation = usage.cache_creation_input_tokens || 0;
-        const cacheRead = usage.cache_read_input_tokens || 0;
-
-        db.insertTokenUsage({
-          sessionId,
-          eventId,
-          model: parsed.message.model || "unknown",
-          promptTokens,
-          completionTokens,
-          cacheCreationInputTokens: cacheCreation,
-          cacheReadInputTokens: cacheRead,
-          totalTokens: promptTokens + completionTokens + cacheCreation + cacheRead,
-        });
-      }
-
-      eventBus.emit("session:event", {
-        id: eventId,
-        sessionId,
-        type,
-        source: "transcript",
-        timestamp: new Date(),
-        payload: parsed,
-      });
-    } catch (error) {
-      console.error(`Failed to parse transcript line for session ${sessionId}:`, error);
-    }
-  }
-
-  private saveTranscriptOffset(sessionId: string): void {
-    const tailer = this.tailers.get(sessionId);
-    const context = this.tailerContexts.get(sessionId);
-    if (!(tailer && context)) {
+      parsed = JSON.parse(line);
+    } catch {
+      // A malformed but complete record must not block later records. Never log the line.
+      console.warn(`Skipping malformed transcript record for session ${sessionId}`);
       return;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
 
-    context.db.updateTranscriptOffset(sessionId, context.transcriptPath, {
-      byteOffset: tailer.getCurrentOffset(),
-      lastLineHash: null,
-    });
+    const type = typeof parsed.type === "string" && parsed.type ? parsed.type : "unknown";
+    const timestamp = new Date();
+    const record = { sessionId, source: "transcript" as const, type, timestamp, payload: parsed };
+    const id = db.insertEvent(record);
+
+    const message = parsed.message;
+    if (type === "assistant" && message && typeof message === "object" && "usage" in message) {
+      const usage = message.usage;
+      if (usage && typeof usage === "object") {
+        const tokens = (name: string) => {
+          const value = (usage as Record<string, unknown>)[name];
+          return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+        };
+        const promptTokens = tokens("input_tokens");
+        const completionTokens = tokens("output_tokens");
+        const cacheCreationInputTokens = tokens("cache_creation_input_tokens");
+        const cacheReadInputTokens = tokens("cache_read_input_tokens");
+        db.insertTokenUsage({
+          sessionId,
+          eventId: id,
+          timestamp,
+          model:
+            "model" in message && typeof message.model === "string" ? message.model : "unknown",
+          promptTokens,
+          completionTokens,
+          cacheCreationInputTokens,
+          cacheReadInputTokens,
+          totalTokens:
+            promptTokens + completionTokens + cacheCreationInputTokens + cacheReadInputTokens,
+        });
+      }
+    }
+    return { id, ...record };
   }
 
   private cleanupImageDir(sessionId: string): void {
@@ -1712,7 +1704,7 @@ export class SessionManager {
 
   private maybeCaptureCodexProviderSessionIdFromOutput(sessionId: string, data: string): void {
     const session = this.sessions.get(sessionId);
-    if (!session || session.provider !== "codex") {
+    if (session?.provider !== "codex") {
       return;
     }
 

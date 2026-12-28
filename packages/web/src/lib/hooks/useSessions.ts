@@ -1,38 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "../../types/api";
 import { api } from "../api";
+import { applySessionMessage } from "../sessionLibrary";
 import { websocketManager } from "../websocket";
-
-type SessionTopicMessage =
-  | { type: "session_created"; session: Session }
-  | { type: "session_updated"; session: Session }
-  | { type: "session_deleted"; sessionId: string };
-
-function isSessionRecord(value: unknown): value is Session {
-  if (!(value && typeof value === "object")) return false;
-  const candidate = value as Partial<Session>;
-  return (
-    typeof candidate.id === "string" &&
-    typeof candidate.provider === "string" &&
-    typeof candidate.cwd === "string" &&
-    typeof candidate.status === "string" &&
-    typeof candidate.createdAt === "string" &&
-    typeof candidate.updatedAt === "string"
-  );
-}
-
-function isSessionTopicMessage(value: unknown): value is SessionTopicMessage {
-  if (!(value && typeof value === "object")) return false;
-  const message = value as Record<string, unknown>;
-  const type = message.type;
-  if (type === "session_deleted") {
-    return typeof message.sessionId === "string";
-  }
-  if (type === "session_created" || type === "session_updated") {
-    return isSessionRecord(message.session);
-  }
-  return false;
-}
 
 export function useSessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -51,6 +21,13 @@ export function useSessions() {
   // Optimistic local update — instantly reflect status change without waiting for fetch
   const updateSessionStatus = useCallback((sessionId: string, status: Session["status"]) => {
     setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, status } : s)));
+  }, []);
+
+  const updateSessionTags = useCallback(async (sessionId: string, tags: string[]) => {
+    const saved = await api.updateSessionTags(sessionId, tags);
+    setSessions((prev) =>
+      applySessionMessage(prev, { type: "session_tags_updated", sessionId, tags: saved.tags })
+    );
   }, []);
 
   useEffect(() => {
@@ -78,17 +55,7 @@ export function useSessions() {
     fetchSessions();
 
     const unsubscribe = websocketManager.subscribe("sessions", (message) => {
-      if (!isSessionTopicMessage(message)) {
-        return;
-      }
-
-      if (message.type === "session_created") {
-        setSessions((prev) => [...prev, message.session]);
-      } else if (message.type === "session_updated") {
-        setSessions((prev) => prev.map((s) => (s.id === message.session.id ? message.session : s)));
-      } else if (message.type === "session_deleted") {
-        setSessions((prev) => prev.filter((s) => s.id !== message.sessionId));
-      }
+      setSessions((prev) => applySessionMessage(prev, message));
     });
 
     return () => {
@@ -97,5 +64,5 @@ export function useSessions() {
     };
   }, []);
 
-  return { sessions, loading, error, refresh, updateSessionStatus };
+  return { sessions, loading, error, refresh, updateSessionStatus, updateSessionTags };
 }

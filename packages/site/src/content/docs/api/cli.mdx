@@ -1,6 +1,6 @@
 ---
 title: CLI Commands
-description: Complete reference for all CodePiper CLI commands.
+description: Use the CLI to manage the daemon, providers, sessions, workflows and reports.
 section: api
 order: 3
 ---
@@ -20,14 +20,16 @@ codepiper <command> [options]
 Start the daemon process.
 
 ```bash
-codepiper daemon [--web] [--port <port>] [--host <host>]
+codepiper daemon [--web] [--port <port>] [--detach]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--web` | Enable the web dashboard |
 | `--port` | HTTP port (default: 3000) |
-| `--host` | Bind address (default: 127.0.0.1) |
+| `--detach` | Run the daemon in the background |
+
+For the development checkout, `CODEPIPER_CLEANUP_INTERVAL_MINUTES` enables [periodic cleanup](/codepiper/docs/concepts/sessions/#cleanup) when set to an integer from 1 to 1440. The timer is off by default.
 
 ### `daemon stop`
 
@@ -49,24 +51,29 @@ codepiper start -p <provider> -d <directory> [options] [-- <provider-args>]
 
 | Flag | Description |
 |------|-------------|
-| `-p, --provider` | Required. `claude-code` or `codex` |
+| `-p, --provider` | Required. `claude-code`, `codex` or `opencode` (development checkout) |
 | `-d, --dir` | Working directory (default: cwd) |
 | `--billing` | `subscription` (default) or `api` |
-| `--dangerous` | Bypass all policy checks |
+| `--dangerous` | Bypass CodePiper policy checks on supported providers |
 | `--worktree` | Create git worktree |
 | `--create-branch` | Branch name for worktree |
 | `--env-set` | Environment set ID (repeatable) |
 | `--workspace` | Workspace ID |
 | `--validate` | Dry-run without creating |
-| `-- [args]` | Pass-through args to provider |
+| `-- [args]` | Pass-through args to Claude Code or Codex |
+
+OpenCode starts an interactive tmux terminal only. Omit `--dangerous` and extra arguments. See [provider limits](/codepiper/docs/concepts/sessions/#opencode).
 
 ### `sessions`
 
-List all sessions.
+List sessions, optionally narrowing the list by provider and status.
 
 ```bash
 codepiper sessions
+codepiper sessions --provider codex --status RUNNING --format json
 ```
+
+For per-session tags and text search in the development checkout, use the [dashboard](/codepiper/docs/concepts/sessions/#tags-and-search) or [session list API](/codepiper/docs/api/rest/#list-sessions).
 
 ### `stop`
 
@@ -106,7 +113,7 @@ codepiper attach <session-id> [--follow]
 |------|-------------|
 | `--follow` | Read-only mode (no input forwarding) |
 
-Press `Ctrl+B D` to detach without stopping the session.
+Press `Ctrl+C` to exit CLI attach. The `Ctrl+B` then `D` shortcut applies to a direct tmux attachment.
 
 ### `send`
 
@@ -287,7 +294,7 @@ codepiper logs <session-id> [--follow] [--source <hook|transcript|pty>]
 List supported providers and their capabilities.
 
 ```bash
-codepiper providers
+codepiper providers --format json
 ```
 
 ### `doctor`

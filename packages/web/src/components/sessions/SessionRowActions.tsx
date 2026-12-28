@@ -2,6 +2,7 @@ import { MoreHorizontal } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
+import { canResumeProviderSession } from "../../lib/providerCapabilities";
 import type { Session } from "../../types/api";
 import { Button } from "../ui/button";
 import {
@@ -74,7 +75,7 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
 
   const canStop = session.status === "RUNNING" || session.status === "STARTING";
   const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
-  const canResume = session.status === "STOPPED" || session.status === "CRASHED";
+  const canResume = canResumeProviderSession(session);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
 
   return (
@@ -82,9 +83,10 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          size="sm"
+          size="icon"
+          aria-label={`More actions for session ${session.id.slice(0, 8)}`}
           disabled={loading}
-          className="h-7 w-7 p-0 hover:bg-accent"
+          className="min-h-11 min-w-11 hover:bg-accent"
         >
           <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
         </Button>

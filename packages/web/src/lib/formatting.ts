@@ -1,6 +1,7 @@
 import type { Event } from "../types/api";
 
 export interface Message {
+  eventId: number;
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: Date;
@@ -37,6 +38,7 @@ export function extractMessages(events: Event[]): Message[] {
       }
 
       return {
+        eventId: e.id,
         role: (e.type as "user" | "assistant" | "system") || "system",
         content,
         timestamp: new Date(e.timestamp),

@@ -34,6 +34,7 @@ import * as notificationRoutes from "./notificationRoutes";
 import * as policyRoutes from "./policyRoutes";
 import * as policySetRoutes from "./policySetRoutes";
 import * as routes from "./routes";
+import { handleUpdateSessionTags } from "./sessionLibraryRoutes";
 import * as settingsRoutes from "./settingsRoutes";
 import * as terminalRoutes from "./terminalRoutes";
 import * as validationRoutes from "./validationRoutes";
@@ -201,6 +202,7 @@ export function isRealPathWithinBaseDir(baseDir: string, targetPath: string): bo
 
 export interface DaemonServer {
   stop(): Promise<void>;
+  hasPendingRequests(): boolean;
   wsManager: WebSocketManager;
   wsPort: number;
   httpPort: number;
@@ -333,11 +335,16 @@ export async function createServer(
 
   // Define routes
   const routeHandlers: Route[] = [
-    // Health & version
+    // Health, metrics and version
     {
       method: "GET",
       pattern: /^\/health$/,
       handler: async (req, ctx) => routes.handleHealth(req, ctx),
+    },
+    {
+      method: "GET",
+      pattern: /^\/metrics$/,
+      handler: routes.handleMetrics,
     },
     {
       method: "GET",
@@ -370,6 +377,12 @@ export async function createServer(
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/name$/,
       handler: async (req, ctx, sessionId) => routes.handleUpdateSessionName(req, ctx, sessionId),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/tags$/,
+      handler: async (req, ctx, sessionId) =>
+        handleUpdateSessionTags(req, ctx, sessionId, wsManager),
     },
 
     // Session control
@@ -988,6 +1001,8 @@ export async function createServer(
 
   // Server reference (will be set after Bun.serve)
   let serverRef: Server<unknown>;
+  // Bun stops counting a disconnected client before its async handler finishes.
+  let pendingHandlers = 0;
 
   // Create request handler
   const handleRequest = async (req: Request): Promise<Response> => {
@@ -1017,6 +1032,7 @@ export async function createServer(
 
       const match = pathname.match(route.pattern);
       if (match) {
+        pendingHandlers++;
         try {
           // Extract path parameters (exclude full match)
           const params = match.slice(1);
@@ -1030,6 +1046,8 @@ export async function createServer(
           // Log error and return 500 (no internal details in response)
           console.error("Error handling request:", error);
           return Response.json({ error: "Internal server error" }, { status: 500 });
+        } finally {
+          pendingHandlers--;
         }
       }
     }
@@ -1364,6 +1382,11 @@ export async function createServer(
     httpPort: httpServer?.port ?? 0,
     eventBus,
     db,
+    hasPendingRequests() {
+      return (
+        pendingHandlers > 0 || server.pendingRequests > 0 || (httpServer?.pendingRequests ?? 0) > 0
+      );
+    },
     async stop() {
       pushNotifier.stop();
 

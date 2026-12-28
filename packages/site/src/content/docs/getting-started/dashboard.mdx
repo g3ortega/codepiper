@@ -19,17 +19,11 @@ The dashboard is served at `http://127.0.0.1:3000` by default. To use a custom p
 codepiper daemon --web --port 8080
 ```
 
-The daemon also starts a WebSocket server on port 9999 for real-time updates (terminal streaming, live events).
+The dashboard uses [WebSocket](/codepiper/docs/api/websocket/) at `/ws` on the same host and port for terminal output and events.
 
 ## First-Time Setup
 
-On the first visit, the dashboard walks you through a three-step onboarding:
-
-1. **Bootstrap password.** Enter the one-time password printed to the terminal when the daemon started
-2. **Set your password.** Choose a permanent password (minimum 8 characters, hashed with Argon2)
-3. **Configure MFA.** Scan the TOTP QR code with your authenticator app, enter the 6-digit verification code, and save your recovery codes
-
-MFA is mandatory. After setup, every login requires your password plus a TOTP code.
+Sign in with the bootstrap password printed on first interactive web startup. Verify your authenticator code and securely store your recovery codes. [Quick Start](/codepiper/docs/getting-started/quick-start/#complete-onboarding) explains the process.
 
 ## Dashboard Pages
 
@@ -37,9 +31,10 @@ MFA is mandatory. After setup, every login requires your password plus a TOTP co
 
 The main workspace. From here you can:
 
-- **View all sessions** with status indicators (Running, Stopped, Crashed, Waiting)
+- **View sessions** with their status and see which ones need input or permission
 - **Create new sessions** with the provider, directory, billing mode, and env set options
 - **Click into a session** to open the detail view
+- **Edit tags** in the development checkout. Search by display name, ID, directory, provider or tag. Combine search with tag, provider and status filters. See [tags and search](/codepiper/docs/concepts/sessions/#tags-and-search).
 
 #### Session Detail View
 
@@ -51,20 +46,20 @@ Each session has a tabbed interface:
 - **Logs**: Hook events and system events
 - **Events**: Raw event stream with filtering
 
-The terminal sub-tab shows a "live" indicator when the session is actively streaming output.
+The available tabs depend on the provider. Claude Code exposes logs and events. Codex and OpenCode use terminal input preflight and have no Claude Code transcript view.
 
 ### Analytics
 
-Token usage and cost tracking across all sessions:
+Charts combine session counts with available Claude Code usage data.
 
 - **Token usage chart**: Input, output, and cache read tokens over time
 - **Model distribution**: Breakdown by model (Sonnet, Opus, Haiku)
 - **Cache hit rate**: Percentage of tokens served from cache
 - **Cost estimation**: Estimated API cost based on token counts and model pricing
-- **Activity timeline**: Session creation and event density over time
-- **Tool usage**: Most-used tools across all sessions
+- **Activity timeline** shows daily user and assistant message counts
+- **Tool usage** lists the most-used tools in available transcripts
 
-Analytics data is extracted from Claude Code transcripts (JSONL). Codex sessions have limited analytics (PTY output only).
+In the development checkout, select a time range and choose [Export CSV](/codepiper/docs/concepts/analytics/#export-csv) to download the current report. Codex and OpenCode count toward sessions without supplying transcript usage.
 
 ### Policies
 
@@ -80,8 +75,8 @@ See [Permission Policies](/codepiper/docs/concepts/policies/) for details on rul
 
 Create and run multi-session workflows:
 
-- **Workflow editor**: Define workflows in YAML or JSON with session steps, conditionals, parallel execution, and loops
-- **Execution view**: Watch workflow progress in real time, inspect step results
+- **Workflow editor** (development checkout). Create a YAML or JSON definition, or [save an edited copy](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy). The original and its run history stay intact.
+- **Execution view** shows the selected run, refreshes active runs and lets you inspect step results
 - **Execution history**: Past runs with status and logs
 
 ### Settings
@@ -110,26 +105,17 @@ The dashboard binds to `127.0.0.1` by default. For access from other devices:
 ### SSH Tunnel (simplest)
 
 ```bash
-ssh -L 3000:localhost:3000 -L 9999:localhost:9999 your-server
+ssh -L 3000:localhost:3000 your-server
 ```
 
 Then open `http://localhost:3000` on your local machine.
 
-### Reverse Proxy
+### Reverse proxy
 
-For persistent remote access, put Nginx or Caddy in front of the daemon with TLS:
-
-```bash
-# Set these environment variables for the daemon
-TRUST_PROXY_HEADERS=true
-FORCE_SECURE_COOKIES=true
-ALLOWED_ORIGINS=https://codepiper.yourdomain.com
-```
-
-See [Remote Access](/codepiper/docs/guides/remote-access/) for complete configuration examples.
+For persistent remote access, review the [Remote Access guide](/codepiper/docs/guides/remote-access/overview/) before configuring a TLS proxy.
 
 ## What's next
 
 - **[Multi-Device Setup](/codepiper/docs/guides/multi-device/)**: Access sessions from any device
-- **[Remote Access](/codepiper/docs/guides/remote-access/)**: SSH tunnels and reverse proxy configuration
+- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnels and reverse proxy configuration
 - **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and encryption details

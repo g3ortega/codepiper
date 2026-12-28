@@ -1,3 +1,5 @@
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { type ITheme, Terminal } from "@xterm/xterm";
 import {
   ArrowDown,
   ArrowUp,
@@ -21,9 +23,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { type ITheme, Terminal } from "xterm";
-import { WebLinksAddon } from "xterm-addon-web-links";
-import "xterm/css/xterm.css";
+import "@xterm/xterm/css/xterm.css";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useInfiniteEvents } from "@/hooks/useInfiniteEvents";
@@ -59,6 +59,7 @@ import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrat
 interface TerminalViewProps {
   sessionId: string;
   sessionStatus?: string;
+  canResume: boolean;
   supportsConversationView?: boolean;
 }
 
@@ -364,6 +365,7 @@ function parseWsCursor(cursor: WsTerminalCursor): TerminalCursorState | null {
 export function TerminalView({
   sessionId,
   sessionStatus,
+  canResume,
   supportsConversationView = true,
 }: TerminalViewProps) {
   const { theme } = useTheme();
@@ -532,7 +534,7 @@ export function TerminalView({
       `session:${sessionId}:events`,
       (message: WsSessionEventsPayload) => {
         const eventData = message.data;
-        if (!eventData || eventData.type !== "terminal_mode_change") return;
+        if (eventData?.type !== "terminal_mode_change") return;
 
         const mode = isTerminalMode(eventData.mode) ? eventData.mode : "interactive";
         if (mode === "scroll" && Date.now() < suppressScrollModeUntilRef.current) {
@@ -2358,6 +2360,7 @@ export function TerminalView({
             <SessionEndedSplash
               status={sessionStatus || "STOPPED"}
               sessionId={sessionId}
+              canResume={canResume}
               onResume={() => window.location.reload()}
               onRecover={() => window.location.reload()}
               canReviewConversation={conversationViewEnabled}
@@ -2768,12 +2771,14 @@ export function TerminalView({
 function SessionEndedSplash({
   status,
   sessionId,
+  canResume,
   onResume,
   onRecover,
   canReviewConversation,
 }: {
   status: string;
   sessionId: string;
+  canResume: boolean;
   onResume: () => void;
   onRecover: () => void;
   canReviewConversation: boolean;
@@ -2847,15 +2852,23 @@ function SessionEndedSplash({
         >
           {isCrashed ? "Session crashed unexpectedly" : "Session has ended"}
         </p>
+        {!canResume && (
+          <p className="max-w-xs text-xs text-muted-foreground">
+            Recover reconnects to a running tmux session. If it has exited, start a new terminal in
+            the same project.
+          </p>
+        )}
         <div className="mt-3 flex items-center justify-center gap-2">
-          <button
-            type="button"
-            onClick={handleResume}
-            disabled={resuming || recovering}
-            className="px-4 py-1.5 rounded-md text-xs font-mono text-primary border border-primary/30 bg-primary/10 hover:bg-primary/15 disabled:opacity-40 transition-colors"
-          >
-            {resuming ? "Resuming..." : "Resume"}
-          </button>
+          {canResume && (
+            <button
+              type="button"
+              onClick={handleResume}
+              disabled={resuming || recovering}
+              className="px-4 py-1.5 rounded-md text-xs font-mono text-primary border border-primary/30 bg-primary/10 hover:bg-primary/15 disabled:opacity-40 transition-colors"
+            >
+              {resuming ? "Resuming..." : "Resume"}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleRecover}

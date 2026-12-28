@@ -60,6 +60,22 @@ describe("provider capability routes", () => {
             }),
           }),
         }),
+        {
+          id: "opencode",
+          label: "OpenCode",
+          runtime: "tmux",
+          capabilities: {
+            interactiveOnly: true,
+            nativeHooks: false,
+            supportsDangerousMode: false,
+            supportsModelSwitch: false,
+            supportsTranscriptTailing: false,
+            supportsTmuxAdoption: true,
+            policyChannel: "input-preflight",
+            metricsChannel: "none",
+          },
+          launchHints: { dangerousModeFlags: [] },
+        },
       ])
     );
 

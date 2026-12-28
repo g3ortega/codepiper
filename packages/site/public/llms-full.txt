@@ -1,454 +1,128 @@
-# CodePiper — Full Documentation
+# CodePiper reference
 
-> Orchestrate multiple AI coding sessions from a single daemon.
+CodePiper runs supported coding agents in tmux on a host you control. A Bun daemon manages sessions, stores records in SQLite, serves an optional dashboard and provides a local Unix socket for the CLI. The coding agents can still contact their own providers.
 
-CodePiper is an open-source remote orchestrator for managing multiple live interactive coding-agent sessions. Built with Bun + TypeScript. Everything runs locally on your machine — SQLite database, encrypted secrets, session data. No cloud accounts, no telemetry.
+## Choose a version
 
-- GitHub: https://github.com/g3ortega/codepiper
-- Documentation: https://g3ortega.github.io/codepiper/docs/
-- Summary: https://g3ortega.github.io/codepiper/llms.txt
-
----
-
-# Getting Started
-
-## Quick Start
-
-Get CodePiper running and create your first AI coding session in under 5 minutes.
-
-### Prerequisites
-
-- **Bun** v1.3.5 or later (the JavaScript runtime CodePiper is built on)
-- **tmux** v3.0 or later (provides the terminal sessions your agents run inside)
-- **At least one AI coding CLI**: Claude Code or Codex
-
-Check everything with a single command:
+The published npm release is 0.2.1. It supports Claude Code and Codex CLI. Use Bun 1.3.5 or later and tmux 3.0 or later on macOS or Linux. Install the CLI for your chosen provider and sign in on the host.
 
 ```bash
+npm i -g codepiper@0.2.1
 codepiper doctor
-```
-
-### Install
-
-```bash
-npm i -g codepiper
-```
-
-Or install from source:
-
-```bash
-git clone https://github.com/g3ortega/codepiper.git
-cd codepiper
-bun install
-bun link
-```
-
-### Start the daemon
-
-```bash
 codepiper daemon --web
 ```
 
-On first run, you'll see output like this:
-
-```
-✓ Daemon started on /tmp/codepiper.sock
-✓ Web dashboard at http://127.0.0.1:3000
-✓ Bootstrap password: k8f2-mN9x-pL3q
-```
-
-Save the bootstrap password. You'll need it to log in for the first time.
-
-### Complete onboarding
-
-Open `http://localhost:3000` in your browser. You'll be prompted to:
-
-1. **Enter the bootstrap password** printed in your terminal
-2. **Set a permanent password** for future logins
-3. **Set up MFA**: scan the QR code with any authenticator app and enter the verification code
-
-MFA is mandatory.
-
-### Create your first session
-
-From the CLI:
+The development checkout described here is 0.3.0-dev.0. Use a checkout containing those changes for OpenCode, per-session tags and search, analytics CSV, the workflow editor, periodic cleanup and authenticated daemon metrics. Use Bun 1.5.0 and Node.js 24.22.1 for development. From the repository root, run the following commands.
 
 ```bash
-codepiper start -p claude-code -d ~/projects/my-app
+bun install --frozen-lockfile
+bun run build:web
+bun run daemon:web
 ```
 
-From the web dashboard: go to Sessions → Create Session, choose your provider and working directory, click Create.
+From another terminal in that checkout, run `bun run cli providers --format json`. For the source version, substitute `bun run cli` for `codepiper` in the commands below. Check the capabilities reported by the running daemon before selecting a provider.
 
-### Interact with your session
+## Open the dashboard
 
-- **Web terminal**: Click on the session in the dashboard for live terminal view
-- **CLI attach**: `codepiper attach <session-id>`
-- **Send a prompt**: `codepiper send <session-id> "What is this project?"`
+The default address is http://127.0.0.1:3000. On first web startup in an interactive terminal, sign in with the bootstrap password printed by the daemon. Enroll an authenticator app, verify a code, save your recovery codes and change the password in Settings. For a headless host, the local CLI can generate a password with `codepiper auth reset-password --generate`.
 
-### Stop or resume
+The dashboard connects to /ws on the same origin. A browser on another device needs a connection to the host. For example, forward the dashboard port with `ssh -L 3000:localhost:3000 user@host`. With an HTTPS reverse proxy, forward WebSocket upgrades on /ws, allow the exact dashboard origin in CODEPIPER_ALLOWED_ORIGINS and use secure cookies. Only trust forwarded headers from a proxy that controls them.
+
+## Start and interact with a session
+
+Run these commands in a project on the daemon host. Choose one provider and substitute the returned session ID in later commands.
 
 ```bash
+codepiper start -p claude-code -d "$PWD"
+codepiper start -p codex -d "$PWD"
+codepiper sessions
+codepiper send <session-id> "Describe this project"
+codepiper attach <session-id>
 codepiper stop <session-id>
-codepiper start --resume <session-id>
 ```
 
-Sessions persist across daemon restarts.
+Claude Code uses native hooks and JSONL transcripts. It supports model switching, transcript-based usage and workflow extraction. Use subscription mode for interactive work with a subscription. Automated Claude Code workflows require API billing and ANTHROPIC_API_KEY in the daemon environment.
 
----
+Codex uses tmux with input preflight. It has no CodePiper hook stream or transcript token counts. A workflow may launch Codex, but cannot wait for hook events or extract transcript data.
 
-## Installation
+OpenCode is interactive only in the development checkout. Run `codepiper start -p opencode -d "$PWD"` with an OpenCode CLI that supports `opencode --standalone`. CodePiper checks terminal input and does not receive OpenCode hooks, transcripts or token usage. It cannot switch models, pass extra launch arguments, enable dangerous mode, resume or fork provider conversations, or use OpenCode workflow steps.
 
-### System Requirements
+Closing the browser leaves a running terminal on the host. A surviving tmux process can be recovered. Rebooting the host ends that process. Provider conversation resume is a separate operation available for Claude Code and Codex with an appropriate provider session ID.
 
-| Dependency | Minimum Version | Purpose |
-|-----------|----------------|---------|
-| Bun | 1.3.5 | JavaScript runtime |
-| tmux | 3.0 | Terminal session management |
-| At least one AI coding CLI | Latest | The agent that runs inside sessions |
+## Policies and workspaces
 
-### Supported Platforms
+For Claude Code, the daemon evaluates permission requests using enabled policy rules. Actions include allow, deny and ask. Review recorded decisions with `codepiper audit`. For Codex and OpenCode, input preflight checks data sent via CodePiper. It cannot inspect internal tool calls or intercept direct typing into tmux.
 
-| OS | Architecture |
-|----|-------------|
-| macOS (Darwin) | x64 (Intel), arm64 (Apple Silicon) |
-| Linux | x64, arm64 |
+Workspaces group sessions and settings. Environment sets store encrypted variables for selected sessions. Use separate working directories or Git worktrees for agents changing files in parallel. Keep credentials out of saved workflow definitions, prompts and shared logs.
 
-Windows is not currently supported. Use WSL2 for Windows machines.
+## Tags and session search in the development checkout
 
-### Install Bun
+Use the Sessions page to edit a session's tags. The daemon normalizes whitespace and case and removes duplicates. A session accepts up to 12 tags of up to 32 characters each. Commas and control characters are invalid.
 
-```bash
-curl -fsSL https://bun.sh/install | bash
-```
-
-### Install tmux
-
-macOS: `brew install tmux`
-Ubuntu/Debian: `sudo apt update && sudo apt install tmux`
-Fedora/RHEL: `sudo dnf install tmux`
-
-### Install a Provider
-
-Claude Code (recommended):
-```bash
-npm install -g @anthropic-ai/claude-code
-```
-
-Codex CLI:
-```bash
-npm install -g @openai/codex
-```
-
-### Install CodePiper
-
-```bash
-npm i -g codepiper
-```
-
-### Verify Installation
-
-```bash
-codepiper doctor
-```
-
----
-
-## Your First Session
-
-### Creating a Session
-
-```bash
-codepiper start -p claude-code -d ~/projects/my-app
-```
-
-Session options:
-- `--billing api` — pay-per-token (required for automated workflows)
-- `--worktree --create-branch feature/refactor` — git worktree isolation
-- `--env-set my-api-keys` — attach encrypted environment variables
-- `-- --model opus` — pass arguments to the provider
-
-### Interacting
-
-- **Web terminal**: Live xterm.js terminal with image paste support
-- **CLI attach**: `codepiper attach <id>` (Ctrl+B D to detach)
-- **Send text**: `codepiper send <id> "refactor the auth module"`
-- **Send keys**: `codepiper keys <id> ctrl+c`
-- **Send images**: `codepiper send <id> --image screenshot.png "what's wrong?"`
-
-### Session Persistence
-
-Sessions survive daemon restarts, SSH disconnects, laptop lid closes, and client disconnects. The daemon re-adopts orphaned tmux sessions on startup.
-
----
-
-## Web Dashboard
-
-The dashboard is a React SPA served by the daemon at `http://localhost:3000`.
-
-### Pages
-
-- **Sessions**: Create, list, and manage sessions with live terminal view
-- **Analytics**: Token usage charts, model distribution, cache hit rate, cost estimation
-- **Policies**: Create and manage permission rules, view audit log
-- **Workflows**: Define and execute multi-session workflows
-- **Settings**: Daemon config, workspaces, encrypted env sets, auth management
-
-### Mobile PWA
-
-Install as an app from your mobile browser. Push notifications alert you when sessions finish, crash, or need attention.
-
----
-
-# Concepts
-
-## Architecture Overview
-
-CodePiper is a daemon-based orchestrator. A single long-running process manages all sessions, policies, analytics, and state.
-
-```
-CLI ──(unix socket)──▶ Daemon ──(tmux)──▶ Claude Code / Codex
-Web UI ──(HTTP/WS)──▶  (Bun + SQLite)
-```
-
-### Key Services
-
-| Service | Responsibility |
-|---------|---------------|
-| SessionManager | Spawn, stop, resume, and track provider sessions via tmux |
-| PolicyEngine | Evaluate permission requests against rules, auto-handle decisions |
-| WorkflowExecutor | Run multi-step YAML/JSON workflows across sessions |
-| AuthService | Password + TOTP authentication, session tokens, rate limiting |
-| TranscriptTailer | Parse Claude Code JSONL transcripts for token/tool analytics |
-| EventBus | Route events from hooks, transcripts, and PTY to subscribers |
-
-### Why tmux?
-
-- Process isolation: each session runs in its own tmux session
-- Persistence: tmux sessions survive daemon restarts and SSH disconnects
-- Input fidelity: `tmux send-keys` is indistinguishable from physical keyboard input
-- Output capture: `tmux capture-pane` provides terminal state for the web dashboard
-- Universal: works with any provider that runs in a terminal
-
-### Data Flow
-
-Events flow from Claude Code hooks (structured events), transcript tailing (JSONL token/tool data), PTY capture (terminal output), and optional statusline heartbeats. All events are persisted to SQLite before processing ("persist first, process later").
-
-### Permission Auto-Handling
-
-1. Claude Code sends a PermissionRequest via hooks
-2. PolicyEngine evaluates against matching rules
-3. Decision stored in audit log
-4. Allow: daemon sends "1"+Enter to tmux. Deny: "2"+Enter. Ask: surfaces to user.
-
----
-
-## Sessions & Providers
-
-A session is a running instance of an AI coding agent inside a tmux session named `codepiper-<uuid>`.
-
-### Claude Code Provider
-
-Full integration: native hooks, transcript tailing, model switching, dangerous mode, native-hooks policy channel, high analytics fidelity.
-
-### Codex CLI Provider
-
-Simpler integration: no hooks, no transcripts, no model switching, input-preflight policy channel, low analytics fidelity.
-
-### Billing Modes
-
-- **Subscription** (default): Scrubs ANTHROPIC_API_KEY, uses Max plan billing. For interactive use.
-- **API**: Preserves ANTHROPIC_API_KEY, pay-per-token. Required for automated workflows per Anthropic ToS.
-
-### Model Switching (Claude Code)
-
-```bash
-codepiper model <id>         # Check current model
-codepiper model <id> opus    # Switch to Opus
-codepiper model <id> sonnet  # Switch to Sonnet
-```
-
----
-
-## Permission Policies
-
-Control what AI agents can do with rule-based policies. Every decision is logged in an audit trail.
-
-### Rule Structure
-
-```json
-{
-  "action": "allow",
-  "tool": "Read",
-  "reason": "Reading files is always safe"
-}
-```
-
-Actions: `allow`, `deny`, `ask`. Tool field supports glob patterns. Rules are evaluated in priority order; first match wins.
-
-### Common Patterns
-
-- Allow everything except destructive commands
-- Read-only mode (allow Read/Glob/Grep/LS, deny everything else)
-- Review all shell commands, allow everything else
-
-### Policy Sets
-
-Group related policies for easy assignment to sessions.
-
----
+- GET /api/sessions?q=frontend&tag=review&provider=codex&status=RUNNING combines search and filters. Search matches a case-insensitive substring of the display name, session ID, working directory, provider or tags. The tag filter is an exact normalized match.
+- PUT /api/sessions/:id/tags takes a JSON object such as {"tags":["frontend","review"]}. It replaces the list. Use {"tags":[]} to clear it.
 
 ## Workflows
 
-Chain multi-session tasks with YAML/JSON DSL.
+A YAML or JSON definition needs a name and an ordered steps list. This example runs without starting a provider.
 
-### Step Types
-
-- **session**: Spawn a session, send a prompt, wait for condition, extract results
-- **if**: Conditional branching based on previous results
-- **parallel**: Run multiple steps concurrently (wait modes: all, any, none)
-- **foreach**: Loop over a list of items
-- **log**: Output a message
-
-### Wait Conditions
-
-idle_prompt, permission_prompt, stop, event (Claude Code only), timeout (both providers).
-
-### Error Handling
-
-Strategies: fail (default), continue, retry (with configurable attempts and delay).
-
-### Variable Substitution
-
-`${...}` syntax for input variables, step results, and loop variables.
-
----
-
-## Analytics & Tokens
-
-Track token usage from every Claude Code session: prompt tokens, completion tokens, cache creation/read tokens, model distribution, tool usage.
-
-### Cost Estimation
-
-Per-model pricing tables applied to token counts. Separate rates for input, output, cache write, and cache read.
-
-### Cache Hit Rate
-
-```
-cache_hit_rate = cache_read_tokens / (prompt_tokens + cache_creation_tokens + cache_read_tokens)
+```yaml
+name: Review checklist
+steps:
+  - name: announce
+    type: log
+    message: "Preparing a review"
+  - name: topics
+    type: foreach
+    items: "installation,search"
+    step:
+      name: topic
+      type: log
+      message: "Check ${item}"
 ```
 
----
-
-## Security Model
-
-Single-user, self-hosted deployment. Five security layers:
-
-1. **Transport**: Unix socket (CLI) or authenticated HTTP (web)
-2. **Authentication**: Password (Argon2) + TOTP MFA (mandatory)
-3. **Encryption**: AES-256-GCM for stored secrets
-4. **Isolation**: API key scrubbing, session sandboxing
-5. **Auditing**: Full decision trail for all policy actions
-
-### Bootstrap Flow
-
-Start daemon → prints bootstrap password → enter in browser → set password → set up MFA → normal login.
-
-### Remote Access
-
-Recommended: SSH tunnel. For persistent access: reverse proxy with TLS (Nginx or Caddy).
-
----
-
-# Guides
-
-## Multi-Device Setup
-
-The daemon owns your sessions. Every client connects to the same daemon.
-
-- Start from desktop CLI, check from phone, follow up from tablet, attach via SSH
-- Local network: bind to `0.0.0.0`
-- SSH tunnel: `ssh -L 3000:localhost:3000 -L 9999:localhost:9999 your-server`
-- Mobile PWA: install from browser, get push notifications
-
-## Remote Access
-
-Multiple options: SSH tunnel (simplest), Tailscale (zero-config VPN), ngrok (quick public URL), Cloudflare Tunnel (production), Nginx/Caddy reverse proxy.
-
-## Policy Configuration
-
-Create policies via CLI, web dashboard, or API. Use policy sets to group rules. Set default action (ask/deny) for unmatched requests.
-
-## Workflow Authoring
-
-Define workflows in YAML with session steps, conditionals, parallel branches, loops, and variable extraction. Error handling with retry and continue strategies.
-
-## PWA Installation
-
-Install the dashboard as a native-like app from iOS Safari, Android Chrome, or desktop browsers.
-
----
-
-# API Reference
-
-## REST API
-
-The daemon exposes HTTP endpoints over Unix socket (CLI) and HTTP port (web dashboard, prefixed with `/api`).
-
-### Sessions (11 endpoints)
-GET /sessions, POST /sessions, GET /sessions/:id, POST /sessions/:id/stop, POST /sessions/:id/kill, POST /sessions/:id/resume, POST /sessions/:id/send, POST /sessions/:id/keys, GET /sessions/:id/output, POST /sessions/:id/resize, POST /sessions/:id/upload-image
-
-### Policies (5 endpoints)
-GET /policies, POST /policies, GET /policies/:id, PUT /policies/:id, DELETE /policies/:id
-
-### Policy Sets (8 endpoints)
-CRUD + member management + audit log
-
-### Analytics (7 endpoints)
-GET /analytics/overview, /activity-timeline, /token-usage, /tokens-by-model, /sessions-by-provider, /tool-usage, /policy-decisions
-
-### Git (9 endpoints per session)
-Status, branches, log, diff, file, file-raw, diff-stat, stage, unstage
-
-### Workflows (10 endpoints)
-CRUD + execute, executions, cancel
-
-### Auth (11 endpoints)
-Status, setup, login, logout, password, MFA setup/verify, sessions, revoke-all, CLI-only reset operations
-
-### Settings (13 endpoints)
-Daemon settings, workspaces, environment sets
-
-## WebSocket Protocol
-
-WebSocket server on port 9999. Topics: session output, session events, all sessions, workflow execution progress. Supports PTY input over WebSocket.
-
-## CLI Commands
-
-daemon, start, stop, kill, resize, sessions, attach, send, keys, slash, tail, model, policy, policy-set, audit, analytics, providers, workspace, env-set, logs, doctor, workflow, auth, hook-forward (internal).
-
----
-
-# Contributing
-
-## Development Setup
+Save the definition as checklist.yaml and use the IDs printed by each command.
 
 ```bash
-git clone https://github.com/g3ortega/codepiper.git
-cd codepiper
-bun install
-bun run daemon:web  # Start with web dashboard
+codepiper workflow create checklist.yaml
+codepiper workflow run <workflow-id>
+codepiper workflow status <execution-id>
+codepiper workflow logs <execution-id>
 ```
 
-Code quality: Biome (double quotes, semicolons, 2-space indent, 100 char line width).
+A session step needs a name, type, provider and working directory (cwd). Supply prompts and provider arguments where supported. A wait is a list of conditions. A Claude Code Stop event ends a turn. A timeout is a failure deadline. Without a wait the next step can start as soon as prompt delivery finishes. A completed launch cannot establish that the agent completed the requested work.
 
-## Adding a Provider
+Use parallel for independent steps, if to select a branch, foreach to process items and log to record a message. Supply workflow inputs with --var KEY=VALUE. Claude Code transcript extraction maps names to regex or jsonpath rules.
 
-Implement the Provider interface: startSession, sendText, sendKeys, stopSession, onEvent. Optional: switchModel, getCurrentModel. Declare capabilities. Register in the provider registry.
+In the development dashboard, Workflows lets you create YAML or JSON definitions. Select Edit as copy and then Save as new copy to save a new workflow ID. The original definition and its execution history stay intact. Start runs separately.
 
-## Testing
+## Analytics
 
-```bash
-bun test              # All tests
-bun test --coverage   # With coverage
-bun run pre-commit    # Full quality check (lint + typecheck + tests)
-```
+CodePiper reads available Claude Code transcripts for input, output, cache data, model and tool usage. Cost estimates depend on pricing and can differ from a bill. Session counts include providers without token data. Missing usage does not imply a free session.
+
+For CSV in the development dashboard, select a time range under Analytics and choose Export CSV. The browser downloads analytics-<range>.csv. Each row records the range, section, UTC date, name, metric and value. Tokens used counts input and output. Total tokens including cache also counts cache reads and writes.
+
+## Cleanup and metrics in the development checkout
+
+Startup cleanup removes eligible stopped or crashed session records last updated more than 24 hours ago. Periodic cleanup is off by default. Set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440 before starting the daemon. Zero, invalid values and an unset variable disable the timer. This setting controls frequency. The 24-hour age threshold stays the same.
+
+An authenticated GET /api/metrics returns Prometheus text with process uptime, resident memory and stored session and workflow execution counts by status. HTTP requests require a valid session cookie or bearer session token. Unauthenticated requests return 401. On the daemon host, GET /metrics is also available on the Unix socket.
+
+## Interfaces
+
+- CLI commands communicate over the local Unix socket, /tmp/codepiper.sock by default.
+- Dashboard HTTP endpoints use /api. Examples include GET /api/sessions, POST /api/sessions, GET /api/workflows and POST /api/workflows/:id/execute.
+- The dashboard opens an authenticated WebSocket at /ws. Send {"op":"subscribe","topic":"session:<id>:pty"} for terminal output and {"op":"subscribe","topic":"session:<id>:events"} for session events. Use {"op":"subscribe","topic":"sessions"} for lifecycle changes. Replace <id> with a real session ID.
+
+## Develop and verify the site
+
+Use Astro 7 and the workspace TypeScript 6.0.3. From the repository root run `bun run check:site`, `bun test packages/site`, `bun run --cwd packages/site test` and `bun run build:site`. Run `bun run preview:site` to check the Pagefind index. The site and documentation live under /codepiper/.
+
+- Documentation index https://g3ortega.github.io/codepiper/docs/
+- Installation https://g3ortega.github.io/codepiper/docs/getting-started/installation/
+- Provider capabilities https://g3ortega.github.io/codepiper/docs/concepts/sessions/
+- Workflow examples https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/
+- REST API https://g3ortega.github.io/codepiper/docs/api/rest/
+- WebSocket protocol https://g3ortega.github.io/codepiper/docs/api/websocket/
+- CLI https://g3ortega.github.io/codepiper/docs/api/cli/
+- Repository https://github.com/g3ortega/codepiper

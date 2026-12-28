@@ -26,22 +26,26 @@ The daemon sets these environment variables when spawning sessions:
 The command handles all Claude Code hook events:
 
 ### SessionStart
+
 - Fired when a Claude Code session starts
 - Contains `session_id`, `transcript_path`, `cwd`, `model`, etc.
 - No output to stdout (per Claude Code spec to avoid context injection)
 
 ### Notification
+
 - Fired for various notifications (`idle_prompt`, `permission_prompt`, `auth_success`, etc.)
 - Used to update session state in the daemon
 - No output to stdout
 
 ### PermissionRequest
+
 - Fired when Claude Code needs permission to run a tool
 - **Special handling**: Outputs decision JSON to stdout for Claude Code to read
 - Decision can be `allow` or `deny`
 - Can include `updatedInput` or `updatedPermissions`
 
 ### Stop
+
 - Fired when the agent finishes responding
 - Used for orchestration timing
 - No output to stdout
@@ -59,6 +63,7 @@ Following Claude Code hook spec:
 ### SessionStart Event
 
 **Input (stdin):**
+
 ```json
 {
   "event": "SessionStart",
@@ -71,6 +76,7 @@ Following Claude Code hook spec:
 ```
 
 **Posted to daemon:**
+
 ```json
 {
   "event": "SessionStart",
@@ -90,6 +96,7 @@ Following Claude Code hook spec:
 ### PermissionRequest Event
 
 **Input (stdin):**
+
 ```json
 {
   "event": "PermissionRequest",
@@ -103,6 +110,7 @@ Following Claude Code hook spec:
 ```
 
 **Daemon response (allow):**
+
 ```json
 {
   "decision": "allow"
@@ -110,8 +118,9 @@ Following Claude Code hook spec:
 ```
 
 **Output (stdout):**
+
 ```json
-{"decision":"allow"}
+{ "decision": "allow" }
 ```
 
 **Exit code:** 0
@@ -119,6 +128,7 @@ Following Claude Code hook spec:
 ---
 
 **Daemon response (deny):**
+
 ```json
 {
   "decision": "deny",
@@ -127,8 +137,9 @@ Following Claude Code hook spec:
 ```
 
 **Output (stdout):**
+
 ```json
-{"decision":"deny","denialMessage":"Dangerous command blocked"}
+{ "decision": "deny", "denialMessage": "Dangerous command blocked" }
 ```
 
 **Exit code:** 2 (blocks action)
@@ -165,6 +176,7 @@ The command includes comprehensive tests covering:
 - Exit code behavior
 
 Run tests:
+
 ```bash
 bun test packages/cli/src/commands/hook-forward.test.ts
 ```
@@ -181,11 +193,13 @@ bun test packages/cli/src/commands/hook-forward.test.ts
 If hook forwarding fails, check:
 
 1. Is the daemon running?
+
    ```bash
    curl --unix-socket /tmp/codepiper.sock http://localhost/health
    ```
 
 2. Are environment variables set correctly?
+
    ```bash
    echo $CODEPIPER_UNIX_SOCK
    echo $CODEPIPER_SESSION
@@ -193,6 +207,7 @@ If hook forwarding fails, check:
    ```
 
 3. Is the socket path correct and accessible?
+
    ```bash
    ls -la /tmp/codepiper.sock
    ```

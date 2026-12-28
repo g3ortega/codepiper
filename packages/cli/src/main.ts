@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 
+import { SUPPORTED_PROVIDERS } from "@codepiper/core";
+import { version } from "../../../package.json";
 import { runAnalyticsCommand } from "./commands/analytics";
 import { runAttachCommand } from "./commands/attach";
 import { runAuditCommand } from "./commands/audit";
@@ -86,13 +88,15 @@ Internal Commands (called by hooks, not for direct use):
   hook-forward    Forward hook events to daemon
 
 Options:
-  -h, --help  Show help for a command
+  -h, --help     Show help for a command
+  -v, --version  Print the installed CodePiper version
 
 Examples:
   codepiper daemon --detach                              # Start daemon in background
   codepiper daemon stop                                  # Stop daemon
   codepiper start --provider claude-code --dir /path     # Start session
   codepiper start --provider codex --dir /path           # Start Codex session
+  codepiper start --provider opencode --dir /path        # Start OpenCode terminal
   codepiper stop <session-id>                            # Stop session
   codepiper sessions                                     # List sessions
   codepiper attach <session-id>                          # Attach to session
@@ -165,7 +169,7 @@ Environment Variables:
 Start a new session with the specified provider.
 
 Options:
-  -p, --provider <provider>   Provider to use (claude-code, codex)
+  -p, --provider <provider>   Provider to use (${SUPPORTED_PROVIDERS.join(", ")})
   -d, --dir <directory>       Working directory (default: current directory)
   -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
   -b, --billing <mode>        Billing mode: subscription (default) or api
@@ -177,10 +181,14 @@ Options:
   --validate                  Validate configuration before starting
   -- [args...]                Additional arguments to pass to the provider
 
+OpenCode starts an interactive terminal with its own server (--standalone).
+It does not accept --dangerous or extra provider arguments.
+
 Examples:
   codepiper start --provider claude-code
   codepiper start -p claude-code -d /path/to/repo
   codepiper start -p codex -d /path/to/repo
+  codepiper start -p opencode -d /path/to/repo
   codepiper start --provider claude-code --worktree --create-branch feature-x
   codepiper start --provider codex --dangerous
   codepiper start --provider claude-code --env-set prod-keys
@@ -475,7 +483,8 @@ Examples:
 Run diagnostics to check the health of the codepiper installation.
 
 Checks:
-  - Claude Code installation and version
+  - tmux, Claude Code, Codex CLI and OpenCode CLI installations and versions
+  - OpenCode support for --standalone
   - Environment variables (ANTHROPIC_API_KEY warning)
   - Daemon status
 
@@ -531,6 +540,11 @@ async function main(): Promise<void> {
 
   if (args.length === 0 || args[0] === "-h" || args[0] === "--help") {
     printUsage();
+    return;
+  }
+
+  if (args[0] === "--version" || args[0] === "-v") {
+    console.log(version);
     return;
   }
 

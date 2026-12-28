@@ -36,7 +36,7 @@ export interface GitDiffStatEntry {
 interface GitCommandResult {
   stdout: string;
   stderr: string;
-  exitCode: number;
+  exitCode: number | null;
 }
 
 /**
@@ -50,7 +50,9 @@ function runGit(args: string[], cwd?: string): GitCommandResult {
   });
   return {
     stdout: proc.stdout.toString("utf-8").trimEnd(),
-    stderr: proc.stderr.toString("utf-8").trim(),
+    stderr:
+      proc.stderr.toString("utf-8").trim() ||
+      (proc.signalCode ? `git stopped by ${proc.signalCode}` : ""),
     exitCode: proc.exitCode,
   };
 }

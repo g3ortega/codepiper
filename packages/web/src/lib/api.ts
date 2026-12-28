@@ -2,6 +2,7 @@
  * API client for communicating with the daemon
  */
 
+import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
   DaemonSettings,
@@ -37,6 +38,7 @@ import type {
   ValidateSessionResult,
   Workflow,
   WorkflowExecution,
+  WorkflowExecutionStep,
   Workspace,
 } from "@/types/api";
 
@@ -110,8 +112,20 @@ export class ApiClient {
   }
 
   // Sessions
-  async getSessions(): Promise<{ sessions: Session[] }> {
-    return this.request("/sessions");
+  async getSessions(query: SessionListQuery = {}): Promise<{ sessions: Session[] }> {
+    const params = new URLSearchParams();
+    for (const key of ["q", "tag", "provider", "status"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    return this.request(params.size ? `/sessions?${params}` : "/sessions");
+  }
+
+  async updateSessionTags(id: string, tags: string[]): Promise<{ tags: string[] }> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/tags`, {
+      method: "PUT",
+      body: JSON.stringify({ tags }),
+    });
   }
 
   async getSession(id: string): Promise<{ session: Session }> {
@@ -305,7 +319,9 @@ export class ApiClient {
     return this.request(`/policies/${id}`);
   }
 
-  async createPolicy(policy: Partial<Policy>): Promise<{ policy: Policy }> {
+  async createPolicy(
+    policy: Omit<Partial<Policy>, "sessionId"> & { sessionId: string | null }
+  ): Promise<{ policy: Policy }> {
     return this.request("/policies", {
       method: "POST",
       body: JSON.stringify(policy),
@@ -443,7 +459,7 @@ export class ApiClient {
   async getWorkflowExecution(
     workflowId: string,
     execId: string
-  ): Promise<{ execution: WorkflowExecution }> {
+  ): Promise<{ execution: WorkflowExecution; steps: WorkflowExecutionStep[] }> {
     return this.request(`/workflows/${workflowId}/executions/${execId}`);
   }
 

@@ -20,6 +20,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 -- Index for filtering sessions by provider
 CREATE INDEX IF NOT EXISTS idx_sessions_provider ON sessions(provider);
 
+-- Library tags survive runtime metadata changes and follow session retention.
+CREATE TABLE IF NOT EXISTS session_tags (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (session_id, position),
+  UNIQUE (session_id, tag)
+) WITHOUT ROWID;
+
 -- events table
 -- Stores all events from various sources (PTY, hooks, transcript, statusline)
 CREATE TABLE IF NOT EXISTS events (

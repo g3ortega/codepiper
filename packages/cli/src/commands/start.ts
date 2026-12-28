@@ -22,14 +22,6 @@ export interface StartOptions {
 
 export type ParsedStartOptions = StartOptions;
 
-const PROVIDER_ALIASES: Record<string, ProviderId> = {
-  claude: "claude-code",
-  "claude-code": "claude-code",
-  codex: "codex",
-};
-
-const VALID_PROVIDERS: ProviderId[] = [...SUPPORTED_PROVIDERS];
-
 export function parseStartOptions(args: string[]): ParsedStartOptions {
   let provider: string | undefined;
   let dir: string = process.cwd();
@@ -99,9 +91,19 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     throw new Error("--provider is required");
   }
 
-  const resolvedProvider = PROVIDER_ALIASES[provider];
-  if (!(resolvedProvider && VALID_PROVIDERS.includes(resolvedProvider))) {
-    throw new Error(`Invalid provider: ${provider}. Valid options: ${VALID_PROVIDERS.join(", ")}`);
+  const resolvedProvider = provider === "claude" ? "claude-code" : provider;
+  if (!SUPPORTED_PROVIDERS.some((id) => id === resolvedProvider)) {
+    throw new Error(
+      `Invalid provider: ${provider}. Valid options: ${SUPPORTED_PROVIDERS.join(", ")}`
+    );
+  }
+  if (resolvedProvider === "opencode") {
+    if (dangerous) {
+      throw new Error("OpenCode does not support --dangerous in CodePiper.");
+    }
+    if (additionalArgs.length > 0) {
+      throw new Error("OpenCode starts interactively. Remove the extra arguments after --.");
+    }
   }
 
   const parsed: ParsedStartOptions = {
@@ -234,6 +236,12 @@ export async function runStartCommand(args: string[]): Promise<void> {
   console.log(
     `  ${colors.cyan}codepiper attach ${session.id}${colors.reset}     ${colors.dim}# Attach to session${colors.reset}`
   );
+  if (session.provider === "opencode") {
+    console.log(
+      "  In OpenCode, use /models to choose a model or /sessions to reopen a conversation."
+    );
+    return;
+  }
   console.log(
     `  ${colors.cyan}codepiper send ${session.id.slice(0, 8)}... "prompt"${colors.reset}  ${colors.dim}# Send input${colors.reset}`
   );

@@ -1,0 +1,154 @@
+import type { SessionHandle } from "./types";
+
+// The daemon uses Date objects and the dashboard receives ISO strings.
+type Session = Pick<SessionHandle, "id" | "provider" | "cwd" | "status" | "tags" | "metadata"> & {
+  createdAt: Date | string;
+};
+
+export const MAX_SESSION_TAGS = 12;
+export const MAX_SESSION_TAG_LENGTH = 32;
+export const MAX_SESSION_QUERY_LENGTH = 256;
+
+export interface SessionListQuery {
+  q?: string;
+  tag?: string;
+  provider?: string;
+  status?: string;
+}
+
+export class SessionTagError extends Error {}
+
+function searchText(value: string): string {
+  return value.trim().replace(/\s+/gu, " ").toLowerCase().normalize("NFC");
+}
+
+export function normalizeSessionTags(input: unknown): string[] {
+  if (!Array.isArray(input)) {
+    throw new SessionTagError("Supply tags as an array of strings.");
+  }
+  if (input.length > MAX_SESSION_TAGS) {
+    throw new SessionTagError(`Use up to ${MAX_SESSION_TAGS} tags per session.`);
+  }
+
+  const tags = new Set<string>();
+  for (const value of input) {
+    if (typeof value !== "string" || /[,\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(value)) {
+      throw new SessionTagError("Use text without commas or control characters for each tag.");
+    }
+    const tag = searchText(value);
+    if (!tag || /^[\s\p{Default_Ignorable_Code_Point}]+$/u.test(tag)) {
+      throw new SessionTagError("Enter a name for each tag.");
+    }
+    if ([...tag].length > MAX_SESSION_TAG_LENGTH) {
+      throw new SessionTagError(`Use up to ${MAX_SESSION_TAG_LENGTH} characters per tag.`);
+    }
+    tags.add(tag);
+  }
+  return [...tags];
+}
+
+export function filterSessions<T extends Session>(
+  sessions: T[],
+  query: SessionListQuery,
+  displayNames?: Map<string, string>
+): T[] {
+  const search = searchText(query.q ?? "");
+  const tag = searchText(query.tag ?? "");
+  const provider = searchText(query.provider ?? "");
+  const status = query.status?.trim().toUpperCase();
+  // Default labels like "repo [2]" must refer to the entire library even when filtered.
+  const names = search ? (displayNames ?? buildSessionDisplayNameMap(sessions)) : undefined;
+  return sessions.filter((session) => {
+    if (status && session.status !== status) return false;
+    if (provider && searchText(session.provider) !== provider) return false;
+    if (tag && !session.tags?.includes(tag)) return false;
+    if (!search) return true;
+
+    return [
+      session.id,
+      getSessionDisplayName(session, names),
+      session.cwd,
+      session.provider,
+      session.provider.replace(/[-_]/g, " "),
+      ...(session.tags ?? []),
+    ].some((value) => searchText(value).includes(search));
+  });
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function normalizeLabel(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function getSessionCustomName(session: Pick<Session, "metadata">): string | null {
+  if (!isObjectRecord(session.metadata)) {
+    return null;
+  }
+
+  const ui = session.metadata.ui;
+  if (!isObjectRecord(ui) || typeof ui.customName !== "string") {
+    return null;
+  }
+
+  return normalizeLabel(ui.customName);
+}
+
+export function getSessionDefaultLabel(cwd: string): string {
+  const sanitized = cwd.replace(/[\\/]+$/, "");
+  if (!sanitized) {
+    return cwd || "session";
+  }
+
+  const segments = sanitized.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] ?? sanitized;
+}
+
+export function buildSessionDisplayNameMap(sessions: Session[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  const groupedDefaults = new Map<string, string[]>();
+
+  const sorted = [...sessions].sort((a, b) => {
+    const createdDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  for (const session of sorted) {
+    const customName = getSessionCustomName(session);
+    if (customName) {
+      labels.set(session.id, customName);
+      continue;
+    }
+
+    const baseLabel = getSessionDefaultLabel(session.cwd);
+    const group = groupedDefaults.get(baseLabel);
+    if (group) {
+      group.push(session.id);
+    } else {
+      groupedDefaults.set(baseLabel, [session.id]);
+    }
+  }
+
+  for (const [baseLabel, ids] of groupedDefaults) {
+    ids.forEach((id, index) => {
+      labels.set(id, ids.length === 1 ? baseLabel : `${baseLabel} [${index + 1}]`);
+    });
+  }
+
+  return labels;
+}
+
+export function getSessionDisplayName(
+  session: Session,
+  displayNameMap?: Map<string, string>
+): string {
+  return (
+    displayNameMap?.get(session.id) ??
+    getSessionCustomName(session) ??
+    getSessionDefaultLabel(session.cwd)
+  );
+}

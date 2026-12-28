@@ -29,6 +29,7 @@ codepiper start -p claude-code -d /repo -- --verbose
 ```
 
 Options:
+
 - `-p, --provider <provider>` - Provider to use (`claude-code`, `codex`)
 - `-d, --dir <directory>` - Working directory (default: current directory)
 - `-s, --socket <path>` - Daemon socket path (default: /tmp/codepiper.sock)
@@ -52,6 +53,7 @@ codepiper sessions --provider claude-code --status RUNNING
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 - `-f, --format <format>` - Output format (table, json)
 - `-p, --provider <provider>` - Filter by provider
@@ -71,6 +73,7 @@ tmux detach-client -s codepiper-abc123def
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 - `-f, --follow` - Follow mode (read-only, no input)
 
@@ -88,6 +91,7 @@ codepiper send abc123def "partial text" --no-newline
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 - `-n, --newline` - Append newline (default: true)
 - `--no-newline` - Don't append newline
@@ -104,9 +108,11 @@ codepiper keys abc123def up up enter
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 
 Supported keys:
+
 - ctrl+c, ctrl+d, ctrl+r, enter, escape, tab, up, down, left, right
 
 ### slash
@@ -120,6 +126,7 @@ codepiper slash abc123def clear
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 
 ### policy
@@ -133,6 +140,7 @@ codepiper policy default ask
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 
 ### logs
@@ -146,6 +154,7 @@ codepiper logs abc123def --format json
 ```
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 - `-f, --follow` - Follow mode (stream new events)
 - `-n, --tail <count>` - Number of events to show (default: 100)
@@ -259,12 +268,14 @@ codepiper doctor
 ```
 
 Checks:
+
 - Tmux installation and version
 - Claude Code installation and version
 - Environment variables and billing mode status (ANTHROPIC_API_KEY handling)
 - Daemon status
 
 Options:
+
 - `-s, --socket <path>` - Daemon socket path
 
 ## Development
@@ -300,6 +311,7 @@ Each command follows a consistent structure:
 3. **Output** - Formats response for the user
 
 All commands:
+
 - Use `fetch()` with `unix` socket parameter
 - Handle connection errors gracefully
 - Support custom socket paths via `--socket` flag
@@ -307,10 +319,10 @@ All commands:
 
 ### Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CODEPIPER_SOCKET` | `/tmp/codepiper.sock` | Unix socket path for daemon communication |
-| `CODEPIPER_WORKFLOW_LOG_POLL_MS` | `1000` | Poll interval (ms) for `workflow logs --follow` |
+| Variable                         | Default               | Description                                     |
+| -------------------------------- | --------------------- | ----------------------------------------------- |
+| `CODEPIPER_SOCKET`               | `/tmp/codepiper.sock` | Unix socket path for daemon communication       |
+| `CODEPIPER_WORKFLOW_LOG_POLL_MS` | `1000`                | Poll interval (ms) for `workflow logs --follow` |
 
 ### Adding a New Command
 
@@ -338,6 +350,7 @@ const response = await fetch("http://localhost/sessions", {
 ```
 
 Key points:
+
 - URL host is ignored when `unix` option is provided
 - Socket path defaults to `/tmp/codepiper.sock`
 - All endpoints support error responses with `{ error: string }`

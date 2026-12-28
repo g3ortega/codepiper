@@ -3,6 +3,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import { Database } from "../db/db.ts";
 import { WaitConditionPoller } from "./waitConditionPoller.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
@@ -29,6 +30,48 @@ describe("WaitConditionPoller", () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  describe("cancellation", () => {
+    test("does not query for an already aborted wait", async () => {
+      const controller = new AbortController();
+      controller.abort();
+      db.getEventsBySessionId = () => {
+        throw new Error("Unexpected event query");
+      };
+
+      await expect(
+        poller.wait(sessionId, [{ type: "stop" }], controller.signal)
+      ).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    });
+
+    test("interrupts an indefinite wait during the poll delay and removes its listener", async () => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const slowPoller = new WaitConditionPoller(db, 60_000);
+      const pending = slowPoller.wait(sessionId, [{ type: "stop" }], signal);
+      expect(getEventListeners(signal, "abort")).toHaveLength(1);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    }, 1000);
+
+    test("does not retain listeners after polling succeeds or times out", async () => {
+      const { signal } = new AbortController();
+      const fastPoller = new WaitConditionPoller(db, 5);
+      const pending = fastPoller.wait(sessionId, [{ type: "stop" }], signal);
+      db.insertEvent({ sessionId, source: "hook", type: "Stop", payload: {} });
+      await pending;
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+
+      await expect(
+        fastPoller.wait(sessionId, [{ type: "timeout", timeout: 15 }], signal)
+      ).rejects.toThrow(/timeout/i);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    });
   });
 
   describe("idle_prompt condition", () => {

@@ -10,7 +10,7 @@ order: 2
 A session is a running instance of an AI coding agent. Each session:
 
 - Runs inside a **tmux session** named `codepiper-<uuid>`
-- Is backed by a specific **provider** (Claude Code or Codex CLI)
+- Is backed by a specific **provider** (Claude Code, Codex CLI or OpenCode)
 - Has its own working directory, environment, and policy configuration
 - Persists independently of any client connection
 
@@ -18,37 +18,29 @@ Sessions are the primary unit of work in CodePiper. You create them, interact wi
 
 ## Providers
 
-A provider is an adapter that knows how to launch and manage a specific AI coding tool. CodePiper ships with two providers:
+The published npm release supports Claude Code and Codex CLI. The development checkout also includes OpenCode. Run `codepiper providers --format json` against your daemon to see its capabilities.
 
 ### Claude Code
 
-The primary provider with full integration:
-
-| Feature | Support |
-|---------|---------|
-| Native hooks | Yes (SessionStart, Notification, PermissionRequest, Stop) |
-| Transcript tailing | Yes (JSONL with byte-offset crash-safe resumption) |
-| Model switching | Yes (sonnet, opus, haiku, and more) |
-| Dangerous mode | Yes (`--dangerously-skip-permissions`) |
-| Policy handling | Native hooks (automatic tmux keystrokes) |
-| Analytics fidelity | High (token counts, tool usage, model distribution) |
-
-Claude Code sessions use a **settings overlay** pattern: the daemon generates a per-session JSON file that configures hooks to forward events back via `codepiper hook-forward`.
+Use `claude-code` for native permission hooks, transcript tailing, usage reports and mid-session model switching. CodePiper creates a settings overlay for the session and receives authenticated events through `codepiper hook-forward`. The daemon uses Claude Code transcripts for token counts and workflow extraction.
 
 ### Codex CLI
 
-A simpler integration for OpenAI's Codex CLI:
+Use `codex` for a tmux terminal with input preflight. CodePiper can launch, resume and fork Codex conversations when a provider session ID is available. Codex has no CodePiper hook stream or transcript token counts. A workflow can launch Codex, but cannot wait for hook events or extract transcript results.
 
-| Feature | Support |
-|---------|---------|
-| Native hooks | No |
-| Transcript tailing | No |
-| Model switching | No |
-| Dangerous mode | Yes (`--dangerously-bypass-approvals-and-sandbox`) |
-| Policy handling | Input preflight (terminal input blocking) |
-| Analytics fidelity | Low (PTY output only) |
+### OpenCode
 
-Without native hooks, Codex sessions rely on **input preflight** for policy enforcement: the daemon intercepts terminal input and checks it against policies before forwarding to tmux. This means some workflow features (hook-dependent `wait` types, transcript `extract`) are not available.
+In the development checkout, install an OpenCode CLI with `--standalone` support and start a fresh terminal from your project.
+
+```bash
+codepiper start -p opencode -d "$PWD"
+```
+
+CodePiper starts `opencode --standalone` inside tmux. It checks terminal input before forwarding it. It does not receive hooks, tail transcripts, track token usage or switch models for this provider. Provider arguments, dangerous mode, provider resume or fork, and workflow steps are unavailable. A live tmux session can still be recovered. To choose a previous conversation after the terminal exits, open a new terminal and use OpenCode's own controls.
+
+### Input preflight
+
+For Codex and OpenCode the daemon evaluates text and key sequences sent through CodePiper. Direct tmux input goes straight to the terminal. Input checks cannot approve or deny individual tools the provider runs internally. See [permission policies](/codepiper/docs/concepts/policies/#terminal-input-preflight).
 
 ## Creating Sessions
 
@@ -76,7 +68,7 @@ codepiper start -p claude-code -d ~/projects/my-app \
 
 Navigate to **Sessions → Create Session** and fill in:
 
-- **Provider**: Claude Code or Codex
+- **Provider**: Claude Code, Codex or OpenCode (source only)
 - **Working directory**: absolute path on the daemon's machine
 - **Billing mode**: Subscription (default) or API
 - **Workspace**: optional workspace scope
@@ -89,32 +81,32 @@ Navigate to **Sessions → Create Session** and fill in:
 
 | Option | CLI Flag | Description |
 |--------|----------|-------------|
-| Provider | `--provider, -p` | Required. `claude-code` or `codex` |
+| Provider | `--provider, -p` | Required. `claude-code`, `codex` or `opencode` (source only) |
 | Directory | `--dir, -d` | Working directory (default: cwd) |
 | Billing | `--billing` | `subscription` (default) or `api` |
-| Dangerous | `--dangerous` | Bypass all CodePiper policy checks |
+| Dangerous | `--dangerous` | Bypass CodePiper policy checks on supported providers |
 | Worktree | `--worktree` | Create isolated git worktree |
 | Branch | `--create-branch` | New branch name for worktree |
 | Env set | `--env-set` | Encrypted environment set ID (repeatable) |
 | Workspace | `--workspace` | Workspace ID for scoping |
 | Validate | `--validate` | Dry-run without creating |
-| Args | `-- [args]` | Pass-through arguments to provider |
+| Args | `-- [args]` | Pass-through arguments for Claude Code or Codex |
 
 ## Billing Modes
 
-CodePiper enforces two billing modes for compliance:
+For Claude Code, the billing mode controls whether the daemon passes through your Anthropic API key. Other providers use their own accounts and settings.
 
 ### Subscription (default)
 
 - Scrubs `ANTHROPIC_API_KEY` from the session environment
-- The provider uses its built-in Max plan billing
+- Use the account configured in Claude Code
 - Suitable for **interactive use**
 
 ### API
 
 - Preserves `ANTHROPIC_API_KEY` in the session environment
 - The provider bills directly to your API account (pay-per-token)
-- **Required for automated workflows** per Anthropic's Terms of Service
+- **Use API billing for automated Claude Code workflows**
 
 > The `CLAUDECODE` environment variable (which controls session nesting) is always scrubbed regardless of billing mode.
 
@@ -170,16 +162,31 @@ codepiper kill <session-id>
 # (handled via web dashboard or API)
 ```
 
-## Session Persistence
+## Tags and search
 
-Sessions survive everything:
+In the development checkout, open **Sessions**, choose **Edit tags** on a session and enter a comma-separated list such as `review, frontend`. Select **Save tags**. Each session has its own tags. Clear the field and save to remove them.
 
-- **Daemon restart.** The daemon re-adopts orphaned tmux sessions on startup
-- **SSH disconnect.** tmux sessions are detached, not killed
-- **Laptop lid close.** If the daemon is on a server, sessions keep running
-- **Client disconnect.** Sessions are daemon-owned, not client-owned
+The daemon trims spaces, combines repeated whitespace, converts text to lowercase and removes duplicates. Use up to 12 tags of up to 32 characters each. Commas separate tags in the editor and cannot be part of a tag. Control characters are invalid.
 
-The `sessionPreservation` daemon setting controls whether stopped sessions are automatically resumed when the daemon restarts.
+Search matches the session ID, display name, working directory, provider or tags. Click a tag on a session to filter for that exact tag. Click it again to clear the filter. Combine a search with a tag, provider or status filter to narrow the results. This search looks at session metadata. Use terminal search to find text in scrollback. See the [session list API](/codepiper/docs/api/rest/#list-sessions).
+
+## Session persistence
+
+Closing a browser or disconnecting an SSH client leaves tmux running on an awake host. On a normal daemon shutdown, `preserveSessions` determines whether active sessions are detached for later adoption or stopped. A reboot ends live terminals.
+
+Use recovery for a surviving tmux runtime. Resume starts a new provider process from a recorded Claude Code or Codex conversation when the provider ID and history are available. OpenCode only supports recovery of a live terminal.
+
+## Cleanup
+
+At startup, the daemon removes stopped or crashed session records last updated more than 24 hours ago. In the development checkout, periodic cleanup is **off by default**. To check once an hour while the daemon runs, start it with the following environment variable.
+
+```bash
+CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon --web
+```
+
+Choose an integer from `1` to `1440` minutes. Leave it unset or set it to `0` to disable the timer. Invalid values leave the timer off. The interval controls how often cleanup runs. The retention threshold stays at 24 hours.
+
+A periodic pass removes at most 25 eligible records. It skips managed sessions and sessions referenced by pending or running workflow executions, and defers cleanup while requests are in flight. Disabling the timer leaves startup cleanup in place.
 
 ## Model Switching (Claude Code)
 

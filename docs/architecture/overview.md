@@ -3,6 +3,7 @@
 This is the high-signal architecture map for publish-ready development.
 
 Use alongside:
+
 - `AGENTS.md` for invariants and required verification gates.
 - `CLAUDE.md` for subsystem-level deep detail.
 - `docs/api/README.md` for endpoint contracts.
@@ -47,6 +48,7 @@ Use alongside:
 ```
 
 Primary packages:
+
 - `packages/daemon` - lifecycle authority and runtime core.
 - `packages/cli` - user and automation entrypoint.
 - `packages/web` - dashboard UI.
@@ -55,12 +57,12 @@ Primary packages:
 
 ## 2) Runtime Surfaces
 
-| Surface | Transport | Auth | Security gates | Primary client |
-|---------|-----------|------|----------------|----------------|
-| Unix socket | `/tmp/codepiper.sock` | None (local-user trusted) | Owner-only permissions (`0600`) | CLI, scripts |
-| HTTP | `127.0.0.1:<port>/api/*` | Cookie session + MFA | CSRF/origin check, rate limit | Web dashboard |
-| WebSocket | `127.0.0.1:<port>/ws` | Cookie or `Authorization` | Origin gate (CSWSH prevention) | Web dashboard (PTY stream, events) |
-| WebSocket (standalone) | `127.0.0.1:9999/ws` | Cookie or `Authorization` | Origin gate | Dedicated WS clients |
+| Surface                | Transport                | Auth                      | Security gates                  | Primary client                     |
+| ---------------------- | ------------------------ | ------------------------- | ------------------------------- | ---------------------------------- |
+| Unix socket            | `/tmp/codepiper.sock`    | None (local-user trusted) | Owner-only permissions (`0600`) | CLI, scripts                       |
+| HTTP                   | `127.0.0.1:<port>/api/*` | Cookie session + MFA      | CSRF/origin check, rate limit   | Web dashboard                      |
+| WebSocket              | `127.0.0.1:<port>/ws`    | Cookie or `Authorization` | Origin gate (CSWSH prevention)  | Web dashboard (PTY stream, events) |
+| WebSocket (standalone) | `127.0.0.1:9999/ws`      | Cookie or `Authorization` | Origin gate                     | Dedicated WS clients               |
 
 ```text
 Client request path
@@ -96,6 +98,7 @@ Key distinction: Unix socket bypasses all HTTP security middleware (origin, auth
 ## 3) Session Lifecycle Model
 
 Source of truth:
+
 - `packages/daemon/src/sessions/sessionManager.ts`
 - `packages/daemon/src/main.ts`
 
@@ -108,7 +111,8 @@ sequenceDiagram
   participant D as SQLite
   C->>R: POST /sessions
   R->>S: createSession(...)
-  S->>T: start provider command
+  S->>T: reserve the terminal with a placeholder
+  S->>T: launch the provider once with respawn-pane
   T-->>S: runtime handle (pid/session metadata)
   S->>D: persist session + lifecycle events
   S-->>R: session payload
@@ -135,10 +139,12 @@ stateDiagram-v2
 ## 4) Provider Capability Contract
 
 Source of truth:
+
 - `packages/daemon/src/providers/registry.ts`
 - `GET /providers` in `packages/daemon/src/api/routes.ts`
 
 Contract fields:
+
 - `nativeHooks`
 - `supportsDangerousMode`
 - `supportsModelSwitch`
@@ -156,6 +162,7 @@ daemon registry -> /providers response -> web capability helpers
 ```
 
 Rule:
+
 - Feature exposure must be capability-driven, never provider-name-driven.
 
 ## 5) Security Boundaries
@@ -199,6 +206,7 @@ Layer 5: Data protection
 ```
 
 Security invariants:
+
 - Never log secrets.
 - Preserve subscription/API billing isolation semantics.
 - Preserve `allow|deny|ask` compatibility behavior.
@@ -206,18 +214,19 @@ Security invariants:
 ## 6) Data and Persistence
 
 Source of truth:
+
 - `packages/daemon/src/db/schema.sql`
 - `packages/daemon/src/db/db.ts`
 
-| Domain | Tables | Purpose |
-|--------|--------|---------|
-| Core | `sessions`, `events`, `transcript_offsets` | Session lifecycle, hook/transcript events, JSONL byte offsets |
-| Policy | `policies`, `policy_decisions`, `policy_sets`, `policy_set_members`, `session_policy_sets` | Rules, M:N set membership, audit log |
-| Workflows | `workflows`, `workflow_executions`, `workflow_steps` | DSL definitions and execution state |
-| Analytics | `token_usage`, `model_switches`, `transcript_content` | Token tracking, model history, transcript storage |
-| Settings | `workspaces`, `env_sets`, `daemon_settings` | Workspace config, encrypted env vars, global toggles |
-| Auth | `auth_config`, `auth_sessions` | Password/MFA config, session tokens |
-| Notifications | `session_notifications`, `push_subscriptions`, `session_notification_prefs` | Inbox, VAPID subscriptions, per-session prefs |
+| Domain        | Tables                                                                                     | Purpose                                                       |
+| ------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Core          | `sessions`, `session_tags`, `events`, `transcript_offsets`                                 | Session lifecycle, hook/transcript events, JSONL byte offsets |
+| Policy        | `policies`, `policy_decisions`, `policy_sets`, `policy_set_members`, `session_policy_sets` | Rules, M:N set membership, audit log                          |
+| Workflows     | `workflows`, `workflow_executions`, `workflow_steps`                                       | DSL definitions and execution state                           |
+| Analytics     | `token_usage`, `model_switches`, `transcript_content`                                      | Token tracking, model history, transcript storage             |
+| Settings      | `workspaces`, `env_sets`, `daemon_settings`                                                | Workspace config, encrypted env vars, global toggles          |
+| Auth          | `auth_config`, `auth_sessions`                                                             | Password/MFA config, session tokens                           |
+| Notifications | `session_notifications`, `push_subscriptions`, `session_notification_prefs`                | Inbox, VAPID subscriptions, per-session prefs                 |
 
 ```text
 Write paths into SQLite
@@ -226,13 +235,13 @@ CLI/API request ──> route handler ──> db.createSession() / db.insertEven
                                           |
 Hook event ──> hooks.ts ──> db.insertEvent() + policyEngine.evaluate()
                                           |
-Transcript tailer ──> db.upsertTranscriptOffset() + db.insertTokenUsage()
+Transcript batch ──> transaction(events, usage, accepted offset + digest)
                                           |
                                           v
                                      SQLite (WAL mode)
 ```
 
-Design principle: **persist first, process later** — all state is written to SQLite before in-memory processing to ensure crash-safe recovery.
+The [transcript reader](../../packages/daemon/src/sessions/TRANSCRIPT_TAILING.md) publishes events after SQLite commits. A live tmux process and a browser replay buffer have different lifetimes. Neither is part of that transaction. See the [development review](refresh.md) for recovery behavior and limits.
 
 ## 7) Extensibility Playbooks
 
@@ -247,6 +256,7 @@ Design principle: **persist first, process later** — all state is written to S
 7. Add daemon/web/CLI tests.
 
 See:
+
 - `docs/features/provider-extensibility.md`
 - `docs/features/provider-capability-matrix.md`
 
@@ -257,11 +267,13 @@ See:
 3. Verify contrast on dashboard + notifications + terminal surfaces.
 
 See:
+
 - `docs/features/theme-system.md`
 
 ## 8) Publish Readiness Checks
 
 Before publish:
+
 - Capability metadata is consistent between daemon and web.
 - Unsupported provider surfaces are hidden/disabled.
 - README/setup docs match runtime and package behavior.

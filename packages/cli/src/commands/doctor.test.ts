@@ -3,6 +3,7 @@ import {
   checkClaudeInstallation,
   checkCodexInstallation,
   checkDaemon,
+  checkOpenCodeInstallation,
   checkTmux,
   evaluatePlatform,
   parseDoctorOptions,
@@ -13,7 +14,7 @@ const originalFetch = globalThis.fetch;
 /** Build a mock Bun.spawn result with the given exit code and stdout content. */
 function mockSpawnResult(exitCode: number, stdout = "", stderr = "") {
   return {
-    exited: Promise.resolve(),
+    exited: Promise.resolve(exitCode),
     exitCode: Promise.resolve(exitCode),
     stdout: {
       async *[Symbol.asyncIterator]() {
@@ -117,6 +118,40 @@ describe("doctor command", () => {
       );
 
       expect(result.version).toBe("codex-cli 0.101.0");
+    });
+  });
+
+  describe("checkOpenCodeInstallation", () => {
+    test("reports OpenCode only when the private server option is available", async () => {
+      const path = "/usr/local/bin/opencode";
+      const version = "opencode v2.3.0";
+      const result = await withMockSpawn(
+        [
+          mockSpawnResult(0, path),
+          mockSpawnResult(0, version),
+          mockSpawnResult(0, "  --standalone    Run with a private server"),
+        ],
+        () => checkOpenCodeInstallation()
+      );
+      expect(result).toEqual({ installed: true, path, version });
+    });
+
+    test("reports an unsupported CLI without falling back to a shared server", async () => {
+      const result = await withMockSpawn(
+        [
+          mockSpawnResult(0, "/bin/opencode"),
+          mockSpawnResult(0, "older"),
+          mockSpawnResult(0, "--help"),
+        ],
+        () => checkOpenCodeInstallation()
+      );
+      expect(result.installed).toBe(false);
+      if (!result.installed) expect(result.error).toContain("--standalone");
+    });
+
+    test("reports a missing OpenCode binary", async () => {
+      const result = await withMockSpawn([mockSpawnResult(1)], () => checkOpenCodeInstallation());
+      expect(result.installed).toBe(false);
     });
   });
 

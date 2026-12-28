@@ -1,180 +1,90 @@
 ---
 title: Installation
-description: System requirements, platform-specific setup, and verification for CodePiper.
+description: Choose the published CLI or the development checkout, then verify your runtime and provider.
 section: getting-started
 order: 2
 ---
 
-## System Requirements
+## System requirements
 
-CodePiper runs on **macOS** and **Linux** with the following dependencies:
+CodePiper runs on macOS and Linux on x64 and arm64. On Windows, use a Linux environment under WSL2. Run the daemon, tmux and the provider CLI in the same environment.
 
-| Dependency | Minimum Version | Purpose |
-|-----------|----------------|---------|
-| [Bun](https://bun.sh) | 1.3.5 | JavaScript runtime |
-| [tmux](https://github.com/tmux/tmux) | 3.0 | Terminal session management |
-| At least one AI coding CLI | Latest | The agent that runs inside sessions |
+| Component | npm 0.2.1 | Development checkout |
+| --- | --- | --- |
+| [Bun](https://bun.sh) | 1.3.5 or later | Use 1.5.0 for workspace installs and tests |
+| [tmux](https://github.com/tmux/tmux/wiki/Installing) | 3.0 or later recommended | 3.0 or later recommended |
+| Node.js | npm for installation | Use 24.22.1 for web and documentation builds |
+| Provider | Claude Code or Codex CLI | Claude Code, Codex CLI or interactive OpenCode |
 
-### Supported Platforms
-
-| OS | Architecture |
-|----|-------------|
-| macOS (Darwin) | x64 (Intel), arm64 (Apple Silicon) |
-| Linux | x64, arm64 |
-
-> Windows is not currently supported. Use WSL2 with a Linux distribution for Windows machines.
-
-## Install Bun
-
-If you don't have Bun installed:
-
-```bash
-curl -fsSL https://bun.sh/install | bash
-```
-
-Verify the version:
-
-```bash
-bun --version
-# Should output 1.3.5 or higher
-```
+Bun runs CodePiper even when you install the CLI through npm. Check it with `bun --version`.
 
 ## Install tmux
 
-### macOS
+Use the package manager on the daemon host.
 
 ```bash
+# macOS
 brew install tmux
-```
 
-### Ubuntu / Debian
-
-```bash
+# Debian or Ubuntu
 sudo apt update && sudo apt install tmux
-```
 
-### Fedora / RHEL
-
-```bash
+# Fedora
 sudo dnf install tmux
 ```
 
-Verify the version:
+Run `tmux -V` to check the installed version.
 
-```bash
-tmux -V
-# Should output tmux 3.0 or higher
-```
+## Install a provider
 
-> CodePiper works with tmux 2.x but some features may behave differently. tmux 3.0+ is recommended.
+Choose at least one provider. Follow its installation and sign-in instructions, then confirm the command works in the shell that starts the daemon.
 
-## Install a Provider
+| Provider | Check | CodePiper ID |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/overview) | `claude --version` | `claude-code` |
+| [Codex CLI](https://developers.openai.com/codex/cli/) | `codex --version` | `codex` |
+| [OpenCode](https://opencode.ai/docs/) (source only) | `opencode --version` | `opencode` |
 
-You need at least one AI coding CLI installed on your system.
-
-### Claude Code (recommended)
-
-```bash
-npm install -g @anthropic-ai/claude-code
-```
-
-Verify:
-
-```bash
-claude --version
-```
-
-### Codex CLI
-
-```bash
-npm install -g @openai/codex
-```
-
-Verify:
-
-```bash
-codex --version
-```
-
-You can install both. CodePiper lets you choose the provider when creating each session.
+OpenCode must support `opencode --standalone`. CodePiper launches that interactive terminal without additional provider arguments. It does not collect OpenCode hooks, transcripts or token usage.
 
 ## Install CodePiper
 
-### From npm (recommended)
+### From npm
+
+Install the published release for Claude Code or Codex CLI.
 
 ```bash
-npm i -g codepiper
-```
-
-### From source
-
-```bash
-git clone https://github.com/g3ortega/codepiper.git
-cd codepiper
-bun install
-bun link
-```
-
-The `bun link` step makes the `codepiper` command available globally.
-
-## Verify Installation
-
-Run the built-in diagnostics:
-
-```bash
+npm i -g codepiper@0.2.1
 codepiper doctor
 ```
 
-This checks:
+### From source
 
-- **Platform**: OS and architecture compatibility
-- **Bun version**: Meets minimum requirement
-- **tmux version**: Installed and 3.0+
-- **Provider binaries**: Whether `claude` and/or `codex` are found in PATH
-- **API key status**: Whether `ANTHROPIC_API_KEY` is set (needed for API billing mode)
-- **Daemon status**: Whether the daemon is currently running
+Use a checkout containing the development changes. Inspect the version in its root `package.json` before building. The default branch and the npm release can differ from the checkout described here.
 
-A healthy output looks like this:
+From the repository root, install the locked dependencies and build the dashboard.
 
-```
-✓ Platform: darwin arm64
-✓ Bun: 1.3.5
-✓ tmux: 3.5
-✓ claude: found
-✓ codex: found
-✓ ANTHROPIC_API_KEY: set
-✗ Daemon: not running
+```bash
+bun install --frozen-lockfile
+bun run build:web
+bun run cli doctor
+bun run daemon:web
 ```
 
-The daemon not running is expected if you haven't started it yet.
+Open another terminal in the same checkout to list the daemon's providers.
+
+```bash
+bun run cli providers --format json
+```
+
+The examples in this documentation use `codepiper`. From source, substitute `bun run cli` or use `bun link` if you want the global command to point at your checkout.
+
+## Verify installation
+
+Run `codepiper doctor` on the host. Check that tmux and your chosen provider are on the daemon's `PATH`. A stopped daemon is expected before the first launch. After startup, `codepiper providers --format json` reports the integrations the running daemon supports.
 
 ## Updating
 
-### npm install
+For an npm installation, check the available version with `npm view codepiper version` before updating. For a source installation, rebuild the dashboard after updating the checkout and installing its locked dependencies. Restart the daemon when you are ready. A running tmux session may be adopted again, but a previous process cannot survive a host reboot.
 
-```bash
-npm update -g codepiper
-```
-
-### From source
-
-```bash
-cd codepiper
-git pull
-bun install
-```
-
-After updating, restart the daemon if it's running:
-
-```bash
-codepiper daemon stop
-codepiper daemon --web
-```
-
-The daemon will re-adopt any running tmux sessions from the previous version.
-
-## What's next
-
-- **[Quick Start](/codepiper/docs/getting-started/quick-start/)**: Zero-to-session in under 5 minutes
-- **[Your First Session](/codepiper/docs/getting-started/first-session/)**: Deep dive into session creation and interaction
-- **[Troubleshooting](/codepiper/docs/guides/troubleshooting/)**: Common issues and fixes
+Continue with [Quick Start](/codepiper/docs/getting-started/quick-start/#start-the-daemon) to sign in and open a session.

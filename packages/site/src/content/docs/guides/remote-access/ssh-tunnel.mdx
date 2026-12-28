@@ -7,7 +7,7 @@ order: 4.1
 
 ## Overview
 
-SSH tunneling forwards CodePiper's ports through an encrypted SSH connection. No server configuration, no domain, no TLS setup. Works immediately if you can SSH into the machine running CodePiper.
+SSH tunneling forwards the dashboard port through an encrypted SSH connection. No server configuration, no domain, no TLS setup. Works immediately if you can SSH into the machine running CodePiper.
 
 | | |
 |---|---|
@@ -18,10 +18,10 @@ SSH tunneling forwards CodePiper's ports through an encrypted SSH connection. No
 
 ## Quick Start
 
-Forward both CodePiper ports through a single SSH connection:
+Forward the dashboard port. The browser uses the same tunnel for `/ws`.
 
 ```bash
-ssh -L 3000:localhost:3000 -L 9999:localhost:9999 user@your-server
+ssh -L 3000:localhost:3000 user@your-server
 ```
 
 Then open `http://localhost:3000` locally. The tunnel is active as long as the SSH session is open.
@@ -35,7 +35,6 @@ Host codepiper-tunnel
   HostName your-server.example.com
   User deploy
   LocalForward 3000 localhost:3000
-  LocalForward 9999 localhost:9999
   ServerAliveInterval 60
   ServerAliveCountMax 3
 ```

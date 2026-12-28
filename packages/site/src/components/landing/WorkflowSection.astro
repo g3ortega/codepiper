@@ -1,11 +1,14 @@
 ---
+import { Code } from "astro-expressive-code/components";
+import workflow from "../../examples/implement-review-test.yaml?raw";
+
 const steps = [
   { name: "implement", status: "Done", color: "#10b981", progress: 100 },
   { name: "review", status: "Done", color: "#10b981", progress: 100 },
   { name: "test", status: "Running", color: "#06b6d4", progress: 65 },
 ];
 
-const stepTypes = ["session", "parallel", "if / else", "foreach", "log", "wait"];
+const stepTypes = ["session", "parallel", "if", "foreach", "log"];
 ---
 
 <section class="py-24 px-4 reveal">
@@ -15,39 +18,18 @@ const stepTypes = ["session", "parallel", "if / else", "foreach", "log", "wait"]
         Chain sessions into <span class="text-primary">workflows</span>.
       </h2>
       <p class="mt-4 text-lg text-muted max-w-2xl mx-auto">
-        Define multi-step automations in YAML. Sequential, parallel, conditional, and loop steps.
+        Write steps in YAML or JSON. The development dashboard lets you edit a workflow and save a copy with its own run history.
       </p>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <!-- YAML example -->
-      <div class="rounded-xl border border-border bg-card/60 backdrop-blur-sm overflow-hidden">
-        <div class="px-4 py-2.5 border-b border-border flex items-center gap-2">
-          <span class="text-xs text-muted-foreground font-mono">workflow.yaml</span>
-        </div>
-        <pre class="p-4 text-[13px] leading-relaxed font-mono overflow-x-auto">
-<code><span class="text-muted-foreground">name:</span> <span class="text-emerald">implement-review-test</span>
-<span class="text-muted-foreground">steps:</span>
-  - <span class="text-muted-foreground">name:</span> <span class="text-foreground">implement</span>
-    <span class="text-muted-foreground">type:</span> <span class="text-primary">session</span>
-    <span class="text-muted-foreground">provider:</span> <span class="text-foreground">claude-code</span>
-    <span class="text-muted-foreground">prompt:</span> <span class="text-amber">"Add auth module with MFA"</span>
-    <span class="text-muted-foreground">wait:</span> <span class="text-secondary">[idle]</span>
-
-  - <span class="text-muted-foreground">name:</span> <span class="text-foreground">review</span>
-    <span class="text-muted-foreground">type:</span> <span class="text-primary">session</span>
-    <span class="text-muted-foreground">prompt:</span> <span class="text-amber">"Review the auth changes"</span>
-    <span class="text-muted-foreground">wait:</span> <span class="text-secondary">[stop]</span>
-
-  - <span class="text-muted-foreground">name:</span> <span class="text-foreground">test</span>
-    <span class="text-muted-foreground">type:</span> <span class="text-primary">session</span>
-    <span class="text-muted-foreground">prompt:</span> <span class="text-amber">"Run the test suite"</span>
-    <span class="text-muted-foreground">wait:</span> <span class="text-secondary">[stop]</span></code></pre>
+      <div class="min-w-0">
+        <Code code={workflow} lang="yaml" title="workflow.yaml" />
       </div>
 
       <!-- Execution visualization -->
       <div class="rounded-xl border border-border bg-card/60 backdrop-blur-sm p-6">
-        <div class="text-xs text-muted-foreground font-mono mb-6 uppercase tracking-wide">Execution</div>
+        <div class="text-xs text-muted-foreground font-mono mb-6 uppercase tracking-wide">Example execution</div>
 
         <div class="space-y-6">
           {steps.map((step, i) => (
@@ -84,6 +66,14 @@ const stepTypes = ["session", "parallel", "if / else", "foreach", "log", "wait"]
             <div class="text-lg font-semibold text-primary font-mono">847K</div>
           </div>
         </div>
+        <p class="mt-8 border-t border-border pt-6 text-sm text-muted leading-relaxed">
+          This example uses Claude Code with API billing. Supply the project directory with
+          <code class="font-mono text-foreground">--var project="$PWD"</code>.
+          A Stop event ends each turn. Check the test output to see which tests passed.
+        </p>
+        <a class="mt-5 inline-block text-sm text-primary underline underline-offset-4" href="/codepiper/docs/guides/workflow-authoring/">
+          Try a workflow without an API key
+        </a>
       </div>
     </div>
 

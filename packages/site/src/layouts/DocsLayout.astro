@@ -3,6 +3,7 @@ import SearchModal from "@/components/docs/SearchModal.astro";
 import SidebarNav from "@/components/docs/SidebarNav.astro";
 import NavBar from "@/components/shared/NavBar.astro";
 import StructuredData from "@/components/shared/StructuredData.astro";
+import { checkoutVersion, installCommand, publishedVersion } from "@/release";
 import BaseLayout from "./BaseLayout.astro";
 
 interface Props {
@@ -46,13 +47,12 @@ const howToData = isQuickStart
       "@context": "https://schema.org",
       "@type": "HowTo",
       name: "Get started with CodePiper",
-      description: "Set up CodePiper and create your first AI coding session in under 5 minutes.",
-      totalTime: "PT5M",
+      description: "Set up CodePiper and create your first coding session.",
       step: [
         {
           "@type": "HowToStep",
           name: "Install CodePiper",
-          text: "Install CodePiper globally with npm: npm i -g codepiper",
+          text: `Install the published CLI with ${installCommand}.`,
         },
         {
           "@type": "HowToStep",
@@ -62,7 +62,7 @@ const howToData = isQuickStart
         {
           "@type": "HowToStep",
           name: "Complete onboarding",
-          text: "Open localhost:3000, enter the bootstrap password, set a permanent password, and configure MFA.",
+          text: "Open localhost:3000, sign in with the bootstrap password, and verify your authenticator code.",
         },
         {
           "@type": "HowToStep",
@@ -195,7 +195,7 @@ const nextPage =
         <!-- Mobile search button -->
         <button
           class="w-full flex items-center gap-2 px-3 py-2 mb-4 rounded-lg border border-border bg-card/50 text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-          onclick="window.__openDocsSearch?.(); document.getElementById('docs-sidebar-overlay')?.classList.add('hidden'); document.body.style.overflow = '';"
+          data-docs-search id="docs-mobile-search"
         >
           <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8" />
@@ -219,7 +219,7 @@ const nextPage =
       <button
         id="docs-search-trigger"
         class="w-full flex items-center gap-2 px-3 py-2 mb-6 rounded-lg border border-border bg-card/50 text-sm text-muted-foreground hover:text-foreground hover:border-muted-foreground/30 transition-colors cursor-pointer"
-        onclick="window.__openDocsSearch?.()"
+        data-docs-search
       >
         <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8" />
@@ -238,7 +238,10 @@ const nextPage =
     <main id="main-content" class="flex-1 min-w-0 px-4 md:px-8 py-8 lg:py-12" data-pagefind-body>
       <div class="max-w-3xl mx-auto">
         <div class="mb-10">
-          <h1 class="text-h1 font-bold tracking-tight text-foreground">
+          <p class="text-sm text-muted mb-3" data-pagefind-ignore>
+            Source {checkoutVersion} · <a class="text-primary hover:underline" href="/codepiper/docs/getting-started/installation/#install-codepiper">npm {publishedVersion}</a>
+          </p>
+          <h1 data-pagefind-meta="title" class="text-h1 font-bold tracking-tight text-foreground">
             {title}
           </h1>
           {description && (
@@ -254,7 +257,7 @@ const nextPage =
 
         <!-- Previous / Next navigation -->
         {(prevPage || nextPage) && (
-          <nav class="mt-16 pt-8 border-t border-border flex items-center justify-between gap-4">
+          <nav data-pagefind-ignore class="mt-16 pt-8 border-t border-border flex items-center justify-between gap-4">
             {prevPage ? (
               <a href={prevPage.href} class="group flex items-center gap-2 text-sm text-muted hover:text-foreground transition-colors">
                 <svg class="w-4 h-4 transition-transform group-hover:-translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -323,6 +326,7 @@ const nextPage =
 
   toggle?.addEventListener("click", openSidebar);
   close?.addEventListener("click", closeSidebar);
+  document.getElementById("docs-mobile-search")?.addEventListener("click", closeSidebar);
   overlay?.addEventListener("click", (e) => {
     if (e.target === overlay) closeSidebar();
   });
@@ -359,6 +363,7 @@ const nextPage =
     font-size: 0.85em;
     color: var(--color-foreground);
     font-weight: 400;
+    overflow-wrap: anywhere;
   }
   .docs-prose :where(code):not(:where(pre *))::before,
   .docs-prose :where(code):not(:where(pre *))::after {
@@ -391,7 +396,9 @@ const nextPage =
 
   /* Tables */
   .docs-prose :where(table) {
-    width: 100%;
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
     border-collapse: collapse;
     font-size: 0.875rem;
   }

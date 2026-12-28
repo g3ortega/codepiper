@@ -50,7 +50,7 @@ A policy contains one or more **rules**. Each rule specifies conditions and an a
     {
       "action": "allow",
       "tool": "Read",
-      "reason": "Reading files is always safe"
+      "reason": "Allow file reads in this project"
     },
     {
       "action": "deny",
@@ -87,7 +87,7 @@ Tool and argument patterns support glob syntax:
 | `"Bash"` | Exactly "Bash" |
 | `"*"` | Any tool |
 | `"Write"` | Exactly "Write" |
-| `"!Bash"` | Anything except "Bash" |
+| `["*", "!Bash"]` | Any tool except "Bash". The first pattern includes tools and the second excludes Bash. |
 | `["Read", "Glob", "Grep"]` | Any of these three tools |
 
 ## Creating Policies
@@ -167,16 +167,15 @@ codepiper policy default ask
 codepiper policy default deny
 ```
 
-## Codex Provider Behavior
+## Terminal input preflight
 
-Codex doesn't support native hooks, so policy enforcement works differently:
+Codex and OpenCode (source checkout) use input preflight. The daemon checks `terminal_input` and `terminal_keys` before sending text or keys through CodePiper to tmux.
 
-- The daemon intercepts **terminal input** before forwarding it to the tmux session
-- If a matching rule exists with `ask` action, the input is **blocked**
-- If the default action is `ask` with no explicit match, input is **allowed**
-- `allow` and `deny` rules work the same as with Claude Code
+- An explicit `allow` rule permits the input. A `deny` rule blocks it.
+- An explicit `ask` rule blocks input because these providers cannot show a CodePiper approval prompt.
+- When no rule matches, the `ask` fallback permits input. The `deny` fallback blocks it.
 
-This means Codex sessions have less granular policy control than Claude Code sessions.
+These checks apply to input sent through CodePiper. Direct tmux keystrokes and tool calls inside the provider are outside this channel.
 
 ## Audit Log
 

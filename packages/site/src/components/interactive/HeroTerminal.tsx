@@ -18,10 +18,7 @@ const SEQUENCE: TerminalLine[] = [
   { type: "output", text: "ID        PROVIDER     STATUS   AGE", delay: 300 },
   { type: "output", text: "a1b2c3d4  claude-code  RUNNING  12s", delay: 100 },
   { type: "blank", text: "", delay: 600 },
-  { type: "command", text: "codepiper daemon --web", delay: 800 },
-  { type: "blank", text: "", delay: 200 },
-  { type: "output", text: "\u2713 Web dashboard at http://localhost:3000", delay: 400 },
-  { type: "output", text: "\u2713 WebSocket streaming on port 9999", delay: 200 },
+  { type: "command", text: "codepiper attach a1b2c3d4", delay: 800 },
 ];
 
 const TYPING_SPEED = 60;
@@ -115,7 +112,7 @@ export default function HeroTerminal() {
           className="ml-2 text-xs"
           style={{ color: "rgba(156, 163, 175, 0.6)", fontFamily: '"DM Mono", monospace' }}
         >
-          Terminal · codepiper
+          Example terminal · daemon running
         </span>
       </div>
 

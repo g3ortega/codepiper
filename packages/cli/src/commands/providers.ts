@@ -1,25 +1,9 @@
+import type { ProviderInfo } from "@codepiper/core";
 import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 import { colors, table } from "../lib/format";
 
 type OutputFormat = "table" | "json";
-
-interface ProviderCapabilities {
-  nativeHooks: boolean;
-  supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
-  supportsTranscriptTailing: boolean;
-  supportsTmuxAdoption: boolean;
-  policyChannel: "native-hooks" | "input-preflight" | "none";
-  metricsChannel: "transcript" | "pty" | "none";
-}
-
-interface ProviderInfo {
-  id: string;
-  label: string;
-  runtime: "tmux" | "pty";
-  capabilities: ProviderCapabilities;
-}
 
 export interface ProvidersOptions {
   socket: string;
@@ -99,6 +83,11 @@ function printProviderTable(providers: ProviderInfo[]): void {
 
   console.log(`${colors.bold}Available Providers${colors.reset}\n`);
   console.log(table(["ID", "RUNTIME", "HOOKS", "POLICY", "METRICS", "MODEL", "DANGEROUS"], rows));
+  for (const provider of providers) {
+    if (provider.capabilities.interactiveOnly) {
+      console.log(`\n${provider.label} supports new interactive terminals only.`);
+    }
+  }
 }
 
 export async function runProvidersCommand(args: string[]): Promise<void> {

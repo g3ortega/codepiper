@@ -4,10 +4,13 @@
 
 import type { EventBus } from "@codepiper/core";
 import { SessionNotFoundError } from "@codepiper/core";
+import { filterSessions } from "@codepiper/core/src/sessionLibrary";
+import { version } from "../../../../package.json";
 import type { Database, EventSource } from "../db/db";
 import type { PushNotifier } from "../notifications/pushNotifier";
 import {
   getProviderDefinition,
+  getProviderLaunchError,
   isProviderId,
   listProviderDefinitions,
   listSupportedProviders,
@@ -17,6 +20,8 @@ import type { PolicyEngine } from "../sessions/policyEngine";
 import type { SessionManager } from "../sessions/sessionManager";
 import { handleHookEvent } from "./hooks";
 import { enforceInputPolicyPreflight } from "./inputPolicy";
+import { renderMetrics } from "./metrics";
+import { parseSessionListQuery } from "./sessionLibraryRoutes";
 import {
   validateArgs,
   validateCwd,
@@ -144,9 +149,25 @@ export async function handleHealth(_req: Request, ctx: RouteContext): Promise<Re
   });
 }
 
+export async function handleMetrics(
+  _req: Request,
+  ctx: Pick<RouteContext, "db">
+): Promise<Response> {
+  try {
+    return new Response(renderMetrics(ctx.db), {
+      headers: {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return Response.json({ error: "Metrics unavailable" }, { status: 500 });
+  }
+}
+
 export async function handleVersion(_req: Request, _ctx: RouteContext): Promise<Response> {
   return Response.json({
-    version: "0.1.0",
+    version,
     bun: Bun.version,
   });
 }
@@ -163,14 +184,17 @@ export async function handleListProviders(_req: Request, _ctx: RouteContext): Pr
   });
 }
 
-export async function handleListSessions(_req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleListSessions(req: Request, ctx: RouteContext): Promise<Response> {
+  const query = parseSessionListQuery(req);
+  if (query instanceof Response) return query;
+
   // Merge in-memory (active) sessions with DB (stopped/crashed) sessions
   const activeSessions = ctx.sessionManager.listSessions();
   const activeIds = new Set(activeSessions.map((s) => s.id));
   const dbSessions = ctx.db.listSessions().filter((s) => !activeIds.has(s.id));
 
   // Health check DB-only sessions that claim to be active
-  const adoptedSessions: any[] = [];
+  const adoptedSessions: typeof dbSessions = [];
   const remainingDbSessions: typeof dbSessions = [];
 
   for (const session of dbSessions) {
@@ -197,9 +221,11 @@ export async function handleListSessions(_req: Request, ctx: RouteContext): Prom
     }
   }
 
-  return Response.json({
-    sessions: [...activeSessions, ...adoptedSessions, ...remainingDbSessions],
-  });
+  const tags = ctx.db.listSessionTags();
+  const sessions = [...activeSessions, ...adoptedSessions, ...remainingDbSessions].map(
+    (session) => ({ ...session, tags: tags.get(session.id) ?? [] })
+  );
+  return Response.json({ sessions: filterSessions(sessions, query) });
 }
 
 export async function handleCreateSession(req: Request, ctx: RouteContext): Promise<Response> {
@@ -269,14 +295,9 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   if (body.dangerousMode !== undefined && typeof body.dangerousMode !== "boolean") {
     return Response.json({ error: "dangerousMode must be a boolean" }, { status: 400 });
   }
-  if (
-    body.dangerousMode === true &&
-    providerDefinition.capabilities.supportsDangerousMode !== true
-  ) {
-    return Response.json(
-      { error: `dangerousMode is not supported for provider ${providerDefinition.id}` },
-      { status: 400 }
-    );
+  const launchError = getProviderLaunchError(providerDefinition, body);
+  if (launchError) {
+    return Response.json({ error: launchError }, { status: 400 });
   }
 
   // Validate optional envSetIds (if provided)

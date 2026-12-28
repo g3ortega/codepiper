@@ -166,7 +166,10 @@ export async function enforceInputPolicyPreflight(
     return { allowed: true, sessionExists: true, provider: session.provider };
   }
 
-  if (isDangerousModeMetadata(session.metadata)) {
+  if (
+    providerDefinition.capabilities.supportsDangerousMode &&
+    isDangerousModeMetadata(session.metadata)
+  ) {
     return { allowed: true, sessionExists: true, provider: session.provider };
   }
 

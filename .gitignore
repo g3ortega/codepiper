@@ -16,3 +16,7 @@ packages/web/vite.config.d.ts
 
 # Astro generated files
 **/.astro/
+
+# Local dashboard browser run artifacts
+packages/web/playwright-report/
+packages/web/test-results/

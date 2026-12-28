@@ -2,16 +2,17 @@
  * WorkflowRunner - executes workflow definitions
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import type { EventBus } from "@codepiper/core";
 import type { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
+import { getProviderDefinition } from "../providers/registry";
 import type { SessionManager } from "../sessions/sessionManager";
 import { ContextManager } from "./contextManager";
 import { ResultExtractor } from "./resultExtractor";
 import { WaitConditionPoller } from "./waitConditionPoller";
 import type {
   ConditionalStep,
-  LogStep,
   LoopStep,
   ParallelStep,
   SessionStep,
@@ -27,11 +28,22 @@ export interface WorkflowRunnerOptions {
   eventBus: EventBus;
 }
 
+interface WorkflowRun {
+  execution: WorkflowExecution;
+  controller: AbortController;
+  // Detached loop iterations can have the same step name but distinct database IDs.
+  activeSteps: Map<number, StepResult>;
+  // A failed attempt can leave a live session behind during a retry delay.
+  unfinishedSessions: Set<string>;
+}
+
+const STOP_GRACE_MS = 1000;
+
 export class WorkflowRunner {
   private sessionManager: SessionManager;
   private database: Database;
   private eventBus: EventBus;
-  private executions: Map<string, WorkflowExecution>;
+  private executions: Map<string, WorkflowRun>;
   private poller: WaitConditionPoller;
   private extractor: ResultExtractor;
 
@@ -68,8 +80,6 @@ export class WorkflowRunner {
       stepResults: new Map(),
     };
 
-    this.executions.set(execId, execution);
-
     // Create execution in database if this is a new execution (not passed from API)
     if (isNewExecution) {
       const workflowDb = createWorkflowDb(this.database);
@@ -81,22 +91,24 @@ export class WorkflowRunner {
       });
     }
 
-    // Execute workflow asynchronously
-    this.executeWorkflow(execId, workflow).catch((error) => {
-      const exec = this.executions.get(execId);
-      if (exec && exec.status === "running") {
-        exec.status = "failed";
-        exec.error = error instanceof Error ? error.message : String(error);
-        exec.completedAt = new Date();
-
-        // Update database
-        const workflowDb = createWorkflowDb(this.database);
-        workflowDb.updateExecution(execId, {
-          status: "failed",
-          errorMessage: exec.error,
-          completedAt: exec.completedAt,
-        });
-      }
+    const run: WorkflowRun = {
+      execution,
+      controller: new AbortController(),
+      activeSteps: new Map(),
+      unfinishedSessions: new Set(),
+    };
+    this.executions.set(execId, run);
+    this.executeWorkflow(run, workflow).catch((error) => {
+      if (execution.status !== "running") return;
+      run.unfinishedSessions.clear();
+      execution.status = "failed";
+      execution.error = error instanceof Error ? error.message : String(error);
+      execution.completedAt = new Date();
+      createWorkflowDb(this.database).updateExecution(execId, {
+        status: "failed",
+        errorMessage: execution.error,
+        completedAt: execution.completedAt,
+      });
     });
 
     return execId;
@@ -106,48 +118,74 @@ export class WorkflowRunner {
    * Get execution by ID
    */
   getExecution(executionId: string): WorkflowExecution | undefined {
-    return this.executions.get(executionId);
+    return this.executions.get(executionId)?.execution;
   }
 
   /**
    * List all executions
    */
   listExecutions(): WorkflowExecution[] {
-    return Array.from(this.executions.values());
+    return Array.from(this.executions.values(), (run) => run.execution);
   }
 
   /**
    * Cancel running execution
    */
   async cancel(executionId: string): Promise<void> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
+    const run = this.executions.get(executionId);
+    if (!run) {
       throw new Error(`Execution ${executionId} not found`);
     }
 
+    const { execution, controller, activeSteps, unfinishedSessions } = run;
     if (execution.status !== "running") {
       throw new Error(`Execution ${executionId} is not running`);
     }
 
-    execution.status = "cancelled";
-    execution.completedAt = new Date();
-
-    // Update database
+    const completedAt = new Date();
     const workflowDb = createWorkflowDb(this.database);
-    workflowDb.updateExecution(executionId, {
-      status: "cancelled",
-      completedAt: execution.completedAt,
-    });
-
-    // Stop any running sessions
-    for (const [_stepName, stepResult] of execution.stepResults) {
-      if (stepResult.sessionId && stepResult.status === "running") {
-        try {
-          await this.sessionManager.stopSession(stepResult.sessionId);
-        } catch {
-          // Ignore errors during cleanup
-        }
+    this.database.db.transaction(() => {
+      workflowDb.updateExecution(executionId, { status: "cancelled", completedAt });
+      for (const [stepId, step] of activeSteps) {
+        workflowDb.updateStep(stepId, {
+          status: "skipped",
+          startedAt: step.startedAt,
+          completedAt,
+        });
       }
+    })();
+
+    execution.status = "cancelled";
+    execution.completedAt = completedAt;
+    for (const result of activeSteps.values()) {
+      result.status = "skipped";
+      result.completedAt = completedAt;
+    }
+    activeSteps.clear();
+    controller.abort();
+
+    // A stuck provider must not delay sibling stops or hold the API request open.
+    if (!unfinishedSessions.size) return;
+    const stops = Array.from(unfinishedSessions, (id) => this.stopSession(id));
+    unfinishedSessions.clear();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(stops),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STOP_GRACE_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async stopSession(id: string): Promise<void> {
+    try {
+      await this.sessionManager.stopSession(id);
+    } catch {
+      // A session may already have exited independently.
     }
   }
 
@@ -160,7 +198,7 @@ export class WorkflowRunner {
     const startTime = Date.now();
 
     while (true) {
-      const execution = this.executions.get(executionId);
+      const execution = this.getExecution(executionId);
       if (!execution) {
         throw new Error(`Execution ${executionId} not found`);
       }
@@ -180,450 +218,257 @@ export class WorkflowRunner {
   /**
    * Execute workflow steps
    */
-  private async executeWorkflow(executionId: string, workflow: WorkflowDefinition): Promise<void> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
-    }
-
+  private async executeWorkflow(run: WorkflowRun, workflow: WorkflowDefinition): Promise<void> {
+    const { execution, controller } = run;
     const workflowDb = createWorkflowDb(this.database);
     const contextManager = new ContextManager();
-
-    // Initialize context with variables
     for (const [key, value] of Object.entries(execution.context)) {
       contextManager.set(key, value);
     }
 
-    // Update execution status to running in database
-    workflowDb.updateExecution(executionId, {
-      status: "running",
-    });
-
-    try {
-      // Execute steps sequentially
-      for (const step of workflow.steps) {
-        // Check if execution was cancelled
-        if (execution.status === "cancelled") {
-          return;
-        }
-
-        await this.executeStepWithErrorHandling(executionId, step, contextManager);
-      }
-
-      // Workflow completed successfully
-      execution.status = "completed";
-      execution.completedAt = new Date();
-
-      // Update database
-      workflowDb.updateExecution(executionId, {
-        status: "completed",
-        completedAt: execution.completedAt,
-      });
-    } catch (error) {
-      if (execution.status !== "cancelled") {
-        execution.status = "failed";
-        execution.error = error instanceof Error ? error.message : String(error);
-        execution.completedAt = new Date();
-
-        // Update database
-        workflowDb.updateExecution(executionId, {
-          status: "failed",
-          errorMessage: execution.error,
-          completedAt: execution.completedAt,
-        });
-      }
+    workflowDb.updateExecution(execution.id, { status: "running" });
+    for (const step of workflow.steps) {
+      await this.executeStepWithErrorHandling(run, step, contextManager);
     }
+
+    controller.signal.throwIfAborted();
+    run.unfinishedSessions.clear();
+    execution.status = "completed";
+    execution.completedAt = new Date();
+    workflowDb.updateExecution(execution.id, {
+      status: "completed",
+      completedAt: execution.completedAt,
+    });
   }
 
-  /**
-   * Execute a workflow step and apply session error strategy when configured.
-   */
   private async executeStepWithErrorHandling(
-    executionId: string,
+    run: WorkflowRun,
     step: WorkflowStep,
     contextManager: ContextManager
-  ): Promise<StepResult> {
-    if (step.type !== "session") {
-      const result = await this.executeStep(executionId, step, contextManager);
-      if (result.status === "failed") {
-        throw new Error(`Step ${step.name} failed: ${result.error}`);
-      }
-      return result;
-    }
-
-    const maxAttempts = step.onError === "retry" ? Math.max(1, step.retry?.maxAttempts ?? 1) : 1;
-    const retryDelayMs = Math.max(0, step.retry?.delay ?? 0);
+  ): Promise<void> {
+    const { signal } = run.controller;
+    const strategy = step.type === "session" ? step.onError : undefined;
+    const retry = step.type === "session" && strategy === "retry" ? step.retry : undefined;
+    const maxAttempts = Math.max(1, retry?.maxAttempts ?? 1);
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const execution = this.executions.get(executionId);
-      if (!execution || execution.status === "cancelled") {
-        return {
-          status: "skipped",
-          startedAt: new Date(),
-          completedAt: new Date(),
-        };
-      }
+      signal.throwIfAborted();
+      const result = await this.executeStep(run, step, contextManager);
+      signal.throwIfAborted();
+      if (result.status !== "failed" || strategy === "continue") return;
 
-      const stepResult = await this.executeSessionStep(executionId, step, contextManager);
-      if (stepResult.status !== "failed") {
-        return stepResult;
+      if (strategy !== "retry") {
+        throw new Error(`Step ${step.name} failed: ${result.error}`);
       }
-
-      if (step.onError === "continue") {
-        return stepResult;
-      }
-
-      if (step.onError === "retry" && attempt < maxAttempts) {
-        if (retryDelayMs > 0) {
-          await this.sleep(retryDelayMs);
-        }
-        continue;
-      }
-
-      if (step.onError === "retry") {
+      if (attempt === maxAttempts) {
         throw new Error(
-          `Step ${step.name} failed after ${maxAttempts} attempt(s): ${stepResult.error}`
+          `Step ${step.name} failed after ${maxAttempts} attempt(s): ${result.error}`
         );
       }
-
-      throw new Error(`Step ${step.name} failed: ${stepResult.error}`);
+      if (retry && retry.delay > 0) {
+        await delay(retry.delay, undefined, { signal });
+      }
     }
 
     throw new Error(`Step ${step.name} failed unexpectedly`);
   }
 
   /**
-   * Execute a workflow step by type.
+   * All step types share the same terminal transitions. Cancellation already
+   * finalized active records, so a late result must never write them again.
    */
   private async executeStep(
-    executionId: string,
+    run: WorkflowRun,
     step: WorkflowStep,
     contextManager: ContextManager
   ): Promise<StepResult> {
-    switch (step.type) {
-      case "session":
-        return this.executeSessionStep(executionId, step, contextManager);
-      case "if":
-        return this.executeConditionalStep(executionId, step, contextManager);
-      case "parallel":
-        return this.executeParallelStep(executionId, step, contextManager);
-      case "foreach":
-        return this.executeLoopStep(executionId, step, contextManager);
-      case "log":
-        return this.executeLogStep(executionId, step, contextManager);
-      default:
-        return {
-          status: "failed",
-          error: `Unsupported step type: ${(step as { type: string }).type}`,
-          startedAt: new Date(),
-          completedAt: new Date(),
-        };
-    }
-  }
-
-  /**
-   * Execute a session step.
-   */
-  private async executeSessionStep(
-    executionId: string,
-    step: SessionStep,
-    contextManager: ContextManager
-  ): Promise<StepResult> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
-    }
-
+    const { execution, controller, activeSteps } = run;
     const workflowDb = createWorkflowDb(this.database);
-
-    // Initialize step result
-    const stepResult: StepResult = {
-      status: "running",
-      startedAt: new Date(),
-    };
-    execution.stepResults.set(step.name, stepResult);
-
-    // Create step record in database
+    const stepResult: StepResult = { status: "running", startedAt: new Date() };
     const stepId = workflowDb.createStep({
-      executionId,
+      executionId: execution.id,
       stepName: step.name,
       status: "running",
     });
+    execution.stepResults.set(step.name, stepResult);
+    activeSteps.set(stepId, stepResult);
 
     try {
-      // Substitute variables in cwd and prompt
-      const cwd = contextManager.substitute(step.cwd);
-      const prompt = step.prompt ? contextManager.substitute(step.prompt) : undefined;
-
-      // Create session
-      const session = await this.sessionManager.createSession({
-        provider: step.provider,
-        cwd,
-        env: step.env,
-        args: step.args,
-      });
-
-      stepResult.sessionId = session.id;
-
-      // Update step with sessionId
-      workflowDb.updateStep(stepId, {
-        sessionId: session.id,
-        startedAt: stepResult.startedAt,
-      });
-
-      // Send prompt if provided
-      if (prompt) {
-        await this.sessionManager.sendText(session.id, prompt);
-        await this.sessionManager.sendKeys(session.id, ["enter"]);
+      let data: StepResult["extractedData"];
+      switch (step.type) {
+        case "session":
+          data = await this.executeSessionStep(run, step, contextManager, stepId, stepResult);
+          break;
+        case "if":
+          data = await this.executeConditionalStep(run, step, contextManager);
+          break;
+        case "parallel":
+          data = await this.executeParallelStep(run, step, contextManager);
+          break;
+        case "foreach":
+          data = await this.executeLoopStep(run, step, contextManager);
+          break;
+        case "log":
+          data = { message: contextManager.substitute(step.message) };
+          break;
+        default:
+          throw new Error(`Unsupported step type: ${(step as { type: string }).type}`);
       }
 
-      // Wait for conditions if provided
-      if (step.wait && step.wait.length > 0) {
-        await this.poller.wait(session.id, step.wait);
-      }
-
-      // Extract results if configured
-      if (step.extract) {
-        const extractedData: Record<string, any> = {};
-
-        for (const [key, config] of Object.entries(step.extract)) {
-          const value = await this.extractor.extract(session.id, config);
-          extractedData[key] = value;
-
-          this.setStepContextValue(contextManager, execution, step.name, key, value);
-        }
-
-        stepResult.extractedData = extractedData;
-      }
-
-      // Mark step as completed
+      controller.signal.throwIfAborted();
       stepResult.status = "completed";
       stepResult.completedAt = new Date();
-
-      // Update step in database
+      if (data) stepResult.extractedData = data;
       workflowDb.updateStep(stepId, {
         status: "completed",
         completedAt: stepResult.completedAt,
-        result: stepResult.extractedData ? JSON.stringify(stepResult.extractedData) : undefined,
+        result: data ? JSON.stringify(data) : undefined,
       });
-      return stepResult;
+      if (stepResult.sessionId) run.unfinishedSessions.delete(stepResult.sessionId);
     } catch (error) {
+      controller.signal.throwIfAborted();
       stepResult.status = "failed";
       stepResult.error = error instanceof Error ? error.message : String(error);
       stepResult.completedAt = new Date();
-
-      // Update step in database
       workflowDb.updateStep(stepId, {
         status: "failed",
         errorMessage: stepResult.error,
         completedAt: stepResult.completedAt,
       });
-      return stepResult;
+    } finally {
+      activeSteps.delete(stepId);
     }
+    return stepResult;
+  }
+
+  private async executeSessionStep(
+    run: WorkflowRun,
+    step: SessionStep,
+    contextManager: ContextManager,
+    stepId: number,
+    stepResult: StepResult
+  ): Promise<StepResult["extractedData"]> {
+    const { signal } = run.controller;
+    const cwd = contextManager.substitute(step.cwd);
+    const prompt = step.prompt ? contextManager.substitute(step.prompt) : undefined;
+
+    if (getProviderDefinition(step.provider).capabilities.interactiveOnly) {
+      throw new Error(`Provider ${step.provider} only supports interactive terminals.`);
+    }
+
+    const session = await this.sessionManager.createSession({
+      provider: step.provider,
+      ...(step.provider === "claude-code"
+        ? { billingMode: "api" as const, requireApiKey: true }
+        : {}),
+      cwd,
+      env: step.env,
+      args: step.args,
+    });
+
+    // Creation cannot be interrupted. A late handle was invisible to cancel().
+    if (signal.aborted) {
+      void this.stopSession(session.id);
+      signal.throwIfAborted();
+    }
+    stepResult.sessionId = session.id;
+    if (run.execution.status === "running") run.unfinishedSessions.add(session.id);
+    createWorkflowDb(this.database).updateStep(stepId, {
+      sessionId: session.id,
+      startedAt: stepResult.startedAt,
+    });
+
+    if (prompt) {
+      await this.sessionManager.sendText(session.id, prompt);
+      signal.throwIfAborted();
+      await this.sessionManager.sendKeys(session.id, ["enter"]);
+      signal.throwIfAborted();
+    }
+
+    if (step.wait?.length) {
+      await this.poller.wait(session.id, step.wait, signal);
+      signal.throwIfAborted();
+    }
+
+    if (!step.extract) return;
+    const extractedData: Record<string, unknown> = {};
+    for (const [key, config] of Object.entries(step.extract)) {
+      const value = await this.extractor.extract(session.id, config);
+      signal.throwIfAborted();
+      extractedData[key] = value;
+      this.setStepContextValue(contextManager, run.execution, step.name, key, value);
+    }
+    return extractedData;
   }
 
   private async executeConditionalStep(
-    executionId: string,
+    run: WorkflowRun,
     step: ConditionalStep,
     contextManager: ContextManager
-  ): Promise<StepResult> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
+  ) {
+    const matched = this.evaluateCondition(step.condition, contextManager);
+    const selectedBranch = matched ? step.then : (step.else ?? []);
+    for (const childStep of selectedBranch) {
+      await this.executeStepWithErrorHandling(run, childStep, contextManager);
     }
-
-    const workflowDb = createWorkflowDb(this.database);
-    const stepResult: StepResult = {
-      status: "running",
-      startedAt: new Date(),
-    };
-    execution.stepResults.set(step.name, stepResult);
-
-    const stepId = workflowDb.createStep({
-      executionId,
-      stepName: step.name,
-      status: "running",
-    });
-
-    try {
-      const conditionMatched = this.evaluateCondition(step.condition, contextManager);
-      const selectedBranch = conditionMatched ? step.then : (step.else ?? []);
-      const branchName = conditionMatched ? "then" : "else";
-
-      for (const childStep of selectedBranch) {
-        await this.executeStepWithErrorHandling(executionId, childStep, contextManager);
-      }
-
-      stepResult.status = "completed";
-      stepResult.completedAt = new Date();
-      stepResult.extractedData = {
-        branch: branchName,
-        matched: conditionMatched,
-      };
-
-      workflowDb.updateStep(stepId, {
-        status: "completed",
-        completedAt: stepResult.completedAt,
-        result: JSON.stringify(stepResult.extractedData),
-      });
-
-      return stepResult;
-    } catch (error) {
-      stepResult.status = "failed";
-      stepResult.error = error instanceof Error ? error.message : String(error);
-      stepResult.completedAt = new Date();
-
-      workflowDb.updateStep(stepId, {
-        status: "failed",
-        errorMessage: stepResult.error,
-        completedAt: stepResult.completedAt,
-      });
-
-      return stepResult;
-    }
+    return { branch: matched ? "then" : "else", matched };
   }
 
   private async executeParallelStep(
-    executionId: string,
+    run: WorkflowRun,
     step: ParallelStep,
     contextManager: ContextManager
-  ): Promise<StepResult> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
+  ) {
+    const waitFor = step.waitFor ?? "all";
+    const branches = step.steps.map((childStep) =>
+      this.executeParallelBranch(run, childStep, contextManager)
+    );
+
+    // Branches report errors as values and remain cancellable while the workflow runs.
+    if (waitFor === "none") {
+      return { waitFor, launched: branches.length };
     }
 
-    const workflowDb = createWorkflowDb(this.database);
-    const stepResult: StepResult = {
-      status: "running",
-      startedAt: new Date(),
-    };
-    execution.stepResults.set(step.name, stepResult);
-
-    const stepId = workflowDb.createStep({
-      executionId,
-      stepName: step.name,
-      status: "running",
-    });
-
-    try {
-      const waitFor = step.waitFor ?? "all";
-      const branchPromises = step.steps.map((childStep) =>
-        this.executeParallelBranch(executionId, childStep, contextManager)
-      );
-
-      if (waitFor === "none") {
-        // Fire-and-forget branch execution: workflow continues immediately.
-        for (const promise of branchPromises) {
-          void promise.catch(() => {
-            // Branch errors are intentionally decoupled from parent step completion.
-          });
-        }
-
-        stepResult.status = "completed";
-        stepResult.completedAt = new Date();
-        stepResult.extractedData = {
-          waitFor,
-          launched: step.steps.length,
-        };
-
-        workflowDb.updateStep(stepId, {
-          status: "completed",
-          completedAt: stepResult.completedAt,
-          result: JSON.stringify(stepResult.extractedData),
-        });
-
-        return stepResult;
-      }
-
-      if (waitFor === "any") {
-        try {
-          const winner = await Promise.any(
-            branchPromises.map(async (promise) => {
-              const result = await promise;
-              if (result.status === "completed") {
-                return result;
-              }
-              throw new Error(result.error ?? `${result.stepName} failed`);
-            })
-          );
-
-          stepResult.status = "completed";
-          stepResult.completedAt = new Date();
-          stepResult.extractedData = {
-            waitFor,
-            winner: winner.stepName,
-            launched: step.steps.length,
-          };
-
-          workflowDb.updateStep(stepId, {
-            status: "completed",
-            completedAt: stepResult.completedAt,
-            result: JSON.stringify(stepResult.extractedData),
-          });
-
-          return stepResult;
-        } catch {
-          const settled = await Promise.all(branchPromises);
-          const failed = settled.filter((result) => result.status === "failed");
-          throw new Error(
-            `Parallel step ${step.name} failed: no branch completed successfully (${failed
-              .map((branch) => branch.stepName)
-              .join(", ")})`
-          );
-        }
-      }
-
-      // waitFor === "all" (default)
-      const childResults = await Promise.all(branchPromises);
-      const completedCount = childResults.filter((result) => result.status === "completed").length;
-      const failed = childResults.filter((result) => result.status === "failed");
-
-      if (failed.length > 0) {
+    if (waitFor === "any") {
+      try {
+        const winner = await Promise.any(
+          branches.map(async (promise) => {
+            const result = await promise;
+            if (result.status === "completed") return result;
+            throw new Error(result.error ?? `${result.stepName} failed`);
+          })
+        );
+        return { waitFor, winner: winner.stepName, launched: branches.length };
+      } catch {
+        run.controller.signal.throwIfAborted();
+        const settled = await Promise.all(branches);
         throw new Error(
-          `Parallel branches failed: ${failed
-            .map((branch) => `${branch.stepName} (${branch.error ?? "unknown error"})`)
-            .join(", ")}`
+          `Parallel step ${step.name} failed: no branch completed successfully (${settled
+            .map((branch) => branch.stepName)
+            .join(", ")})`
         );
       }
-
-      stepResult.status = "completed";
-      stepResult.completedAt = new Date();
-      stepResult.extractedData = {
-        waitFor,
-        completed: completedCount,
-        failed: failed.length,
-      };
-
-      workflowDb.updateStep(stepId, {
-        status: "completed",
-        completedAt: stepResult.completedAt,
-        result: JSON.stringify(stepResult.extractedData),
-      });
-
-      return stepResult;
-    } catch (error) {
-      stepResult.status = "failed";
-      stepResult.error = error instanceof Error ? error.message : String(error);
-      stepResult.completedAt = new Date();
-
-      workflowDb.updateStep(stepId, {
-        status: "failed",
-        errorMessage: stepResult.error,
-        completedAt: stepResult.completedAt,
-      });
-
-      return stepResult;
     }
+
+    const results = await Promise.all(branches);
+    const failed = results.filter((result) => result.status === "failed");
+    if (failed.length > 0) {
+      throw new Error(
+        `Parallel branches failed: ${failed
+          .map((branch) => `${branch.stepName} (${branch.error ?? "unknown error"})`)
+          .join(", ")}`
+      );
+    }
+    return { waitFor, completed: results.length, failed: 0 };
   }
 
   private async executeParallelBranch(
-    executionId: string,
+    run: WorkflowRun,
     childStep: WorkflowStep,
     contextManager: ContextManager
   ): Promise<{ stepName: string; status: "completed" | "failed"; error?: string }> {
     try {
-      await this.executeStepWithErrorHandling(executionId, childStep, contextManager);
+      await this.executeStepWithErrorHandling(run, childStep, contextManager);
       return { stepName: childStep.name, status: "completed" };
     } catch (error) {
       return {
@@ -634,141 +479,29 @@ export class WorkflowRunner {
     }
   }
 
-  private async executeLoopStep(
-    executionId: string,
-    step: LoopStep,
-    contextManager: ContextManager
-  ): Promise<StepResult> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
-    }
-
-    const workflowDb = createWorkflowDb(this.database);
-    const stepResult: StepResult = {
-      status: "running",
-      startedAt: new Date(),
-    };
-    execution.stepResults.set(step.name, stepResult);
-
-    const stepId = workflowDb.createStep({
-      executionId,
-      stepName: step.name,
-      status: "running",
-    });
-
+  private async executeLoopStep(run: WorkflowRun, step: LoopStep, contextManager: ContextManager) {
     const previousContext = contextManager.getAllContext();
-
     try {
       const items = this.resolveLoopItems(step.items, contextManager);
-      const iterationStepNames: string[] = [];
-
+      const stepNames: string[] = [];
       for (let index = 0; index < items.length; index++) {
-        const item = items[index];
-        contextManager.set("item", item);
+        run.controller.signal.throwIfAborted();
+        contextManager.set("item", items[index]);
         contextManager.set("index", index);
-
         const iterationStep: WorkflowStep = {
           ...step.step,
           name: `${step.step.name}[${index}]`,
         };
-        iterationStepNames.push(iterationStep.name);
-
-        await this.executeStepWithErrorHandling(executionId, iterationStep, contextManager);
+        stepNames.push(iterationStep.name);
+        await this.executeStepWithErrorHandling(run, iterationStep, contextManager);
       }
 
-      this.setStepContextValue(contextManager, execution, step.name, "results", items);
-
-      stepResult.status = "completed";
-      stepResult.completedAt = new Date();
-      stepResult.extractedData = {
-        iterations: items.length,
-        stepNames: iterationStepNames,
-      };
-
-      workflowDb.updateStep(stepId, {
-        status: "completed",
-        completedAt: stepResult.completedAt,
-        result: JSON.stringify(stepResult.extractedData),
-      });
-
-      return stepResult;
-    } catch (error) {
-      stepResult.status = "failed";
-      stepResult.error = error instanceof Error ? error.message : String(error);
-      stepResult.completedAt = new Date();
-
-      workflowDb.updateStep(stepId, {
-        status: "failed",
-        errorMessage: stepResult.error,
-        completedAt: stepResult.completedAt,
-      });
-
-      return stepResult;
+      run.controller.signal.throwIfAborted();
+      this.setStepContextValue(contextManager, run.execution, step.name, "results", items);
+      return { iterations: items.length, stepNames };
     } finally {
-      if ("item" in previousContext) {
-        contextManager.set("item", previousContext.item);
-      } else {
-        contextManager.set("item", undefined);
-      }
-
-      if ("index" in previousContext) {
-        contextManager.set("index", previousContext.index);
-      } else {
-        contextManager.set("index", undefined);
-      }
-    }
-  }
-
-  private async executeLogStep(
-    executionId: string,
-    step: LogStep,
-    contextManager: ContextManager
-  ): Promise<StepResult> {
-    const execution = this.executions.get(executionId);
-    if (!execution) {
-      throw new Error(`Execution ${executionId} not found`);
-    }
-
-    const workflowDb = createWorkflowDb(this.database);
-    const stepResult: StepResult = {
-      status: "running",
-      startedAt: new Date(),
-    };
-    execution.stepResults.set(step.name, stepResult);
-
-    const stepId = workflowDb.createStep({
-      executionId,
-      stepName: step.name,
-      status: "running",
-    });
-
-    try {
-      const message = contextManager.substitute(step.message);
-
-      stepResult.status = "completed";
-      stepResult.completedAt = new Date();
-      stepResult.extractedData = { message };
-
-      workflowDb.updateStep(stepId, {
-        status: "completed",
-        completedAt: stepResult.completedAt,
-        result: JSON.stringify(stepResult.extractedData),
-      });
-
-      return stepResult;
-    } catch (error) {
-      stepResult.status = "failed";
-      stepResult.error = error instanceof Error ? error.message : String(error);
-      stepResult.completedAt = new Date();
-
-      workflowDb.updateStep(stepId, {
-        status: "failed",
-        errorMessage: stepResult.error,
-        completedAt: stepResult.completedAt,
-      });
-
-      return stepResult;
+      contextManager.set("item", previousContext.item);
+      contextManager.set("index", previousContext.index);
     }
   }
 
@@ -961,9 +694,5 @@ export class WorkflowRunner {
 
     // Keep dotted-path compatibility for older callers.
     execution.context[`steps.${stepName}.${key}`] = value;
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }

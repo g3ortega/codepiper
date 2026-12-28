@@ -5,12 +5,15 @@ This directory contains the workflow execution engine for Phase 4 of the CodePip
 ## Components
 
 ### Core Types (`workflowTypes.ts`)
+
 TypeScript type definitions for the workflow system.
 
 ### Wait Condition Poller (`waitConditionPoller.ts`)
+
 Polls database events to check if wait conditions are satisfied.
 
 **Supported Conditions:**
+
 - `idle_prompt` - Session waiting for user input
 - `permission_prompt` - Session needs permission approval
 - `stop` - Agent turn completed
@@ -18,24 +21,30 @@ Polls database events to check if wait conditions are satisfied.
 - `timeout` - Maximum wait time
 
 ### Result Extractor (`resultExtractor.ts`)
+
 Extracts structured data from transcript events.
 
 **Extraction Methods:**
+
 - **Regex** - Pattern matching with capture groups
 - **JSONPath** - Query JSON content using JSONPath syntax
 
 ### Context Manager (`contextManager.ts`)
+
 Manages workflow variables and substitution.
 
 **Features:**
+
 - Store and retrieve variables
 - Nested path access (`user.name`, `data.items.0`)
 - Variable substitution (`${variable}`)
 
 ### Workflow Runner (`workflowRunner.ts`)
+
 Main execution engine that orchestrates workflow steps.
 
 **Capabilities:**
+
 - Sequential step execution
 - Session management (spawn, prompt, wait)
 - Result extraction and context passing
@@ -76,14 +85,14 @@ const workflow = {
       cwd: "/path/to/repo",
       prompt: "Implement the login feature",
       wait: [
-        { type: "idle_prompt", timeout: 300000 } // 5 min
+        { type: "idle_prompt", timeout: 300000 }, // 5 min
       ],
       extract: {
         files: {
           type: "regex",
-          pattern: "Created file: (.+)"
-        }
-      }
+          pattern: "Created file: (.+)",
+        },
+      },
     },
     {
       name: "reviewer",
@@ -91,17 +100,15 @@ const workflow = {
       provider: "claude-code",
       cwd: "/path/to/repo",
       prompt: "Review the following files: ${steps.developer.files}",
-      wait: [
-        { type: "stop" }
-      ],
+      wait: [{ type: "stop" }],
       extract: {
         feedback: {
           type: "jsonpath",
-          path: "$.review.feedback"
-        }
-      }
-    }
-  ]
+          path: "$.review.feedback",
+        },
+      },
+    },
+  ],
 };
 
 // Start execution
@@ -259,23 +266,27 @@ bun test packages/daemon/src/workflows/workflowRunner.test.ts
 ## Architecture Notes
 
 ### Execution Model
+
 - Workflows execute asynchronously in background
 - `start()` returns immediately with execution ID
 - Poll `getExecution()` for status or use `waitForCompletion()`
 - Executions stored in-memory (database persistence pending)
 
 ### Step Execution
+
 - Steps execute sequentially (parallel not yet implemented)
 - Each step spawns a new session
 - Sessions remain active after step completion
 - Manual cleanup required (or implement auto-cleanup)
 
 ### Event Integration
+
 - Wait conditions poll database events
 - Events inserted by hooks (SessionStart, Stop, Notification)
 - Transcript events parsed and stored by TranscriptTailer
 
 ### Future Work
+
 - Parallel step execution
 - Conditional branching (if/then/else)
 - Loop steps (foreach)

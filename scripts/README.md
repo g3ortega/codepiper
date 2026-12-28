@@ -11,12 +11,18 @@ This directory contains test scripts and utilities for the CodePiper project.
 ## Test Scripts
 
 ### Validation Tests
+
 - `critical-analysis.ts` - Comprehensive critical path testing
 - `input-validation.ts` - API input validation tests
 - `session-cleanup.ts` - Database cleanup verification
 - `stress-test.ts` - Stress testing and resource leak detection
 
 ### Integration Tests
+
+- `bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions and checks recovery after a daemon restart. It uses a private socket, home and database. No provider account is needed.
+- `bun run test:opencode-offline` checks an actual OpenCode terminal on macOS. See [terminal recovery](#terminal-recovery).
+- `bun run test:onboarding-smoke` exercises first-run onboarding against a separate loopback daemon. The temporary test home is removed on exit.
+
 - `e2e-claude-code.ts` - End-to-end Claude Code integration test
 - `e2e.ts` - General end-to-end test
 - `sqlite-eventbus-integration.ts` - SQLite EventBus integration test
@@ -82,3 +88,13 @@ bash scripts/utils/cleanup-zombie-sessions.sh
 # Permission test
 bash scripts/utils/E2E_PERMISSION_TEST.sh
 ```
+
+## Terminal recovery
+
+Use `bun run test:terminal-smoke` for the portable check. Every provider executable in that run is an isolated shell fixture. Each reply must include the pane PID and a counter that survives the daemon restart.
+
+Use `bun run test:opencode-offline` on macOS for a separate, opt-in integration check with the native OpenCode executable. This command was exercised with OpenCode 2.3.0 and tmux 3.8a. It needs `/usr/bin/sandbox-exec`, a directly executable native binary on `PATH` and free space for a temporary copy. An npm shim is insufficient. The test exits if its prerequisites are missing.
+
+The optional check starts a private tmux server and a CodePiper daemon with temporary storage. It copies the provider into that directory and runs it with an empty environment apart from explicit paths and terminal settings. The macOS sandbox blocks access to `/Users` for the provider and limits outgoing IP connections to localhost so the CLI can reach its private server. These restrictions apply to the test fixture only.
+
+It waits for the English input prompt, types `checkpoint` through the session API, stops the daemon while preserving the pane, restarts and appends ` kept`. Both the resulting draft and the pane PID must match. It sends no Enter key and checks that no pane remains after stopping the session. No provider authentication, inference, billing or model behavior is exercised. If a new release changes the welcome screen, verify the prompt before updating the readiness assertion.

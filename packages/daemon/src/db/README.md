@@ -5,6 +5,7 @@ SQLite-based persistence layer for the CodePiper daemon.
 ## Overview
 
 The database layer provides crash-safe storage for:
+
 - **Sessions**: CLI session metadata and state
 - **Events**: Structured events from various sources (PTY, hooks, transcript, statusline)
 - **Transcript Offsets**: Byte offsets for resumable transcript tailing
@@ -21,18 +22,21 @@ The database layer provides crash-safe storage for:
 ### Schema
 
 **sessions**
+
 - Stores session lifecycle state (STARTING → RUNNING → STOPPED)
 - PTY dimensions (cols/rows) for attachment
 - Provider-specific metadata as JSON
 - Indexed by status and provider for fast filtering
 
 **events**
+
 - All events share common structure: sessionId, timestamp, source, type, payload
 - Source types: `pty`, `hook`, `transcript`, `statusline`
 - Indexed by session_id for efficient querying
 - Supports "since" queries for polling/streaming
 
 **transcript_offsets**
+
 - Enables crash-safe transcript tailing
 - Composite primary key: (session_id, path)
 - Stores byte offset and optional line hash for deduplication
@@ -84,14 +88,11 @@ const events = db.getEventsBySessionId("session-123", {
   source: "hook",
 });
 
-// Manage transcript offsets
-db.updateTranscriptOffset("session-123", "/tmp/transcript.jsonl", {
-  byteOffset: 1024,
-  lastLineHash: "abc123",
-});
-
+// Read the accepted checkpoint for this session and path.
 const offset = db.getTranscriptOffset("session-123", "/tmp/transcript.jsonl");
 ```
+
+[SessionManager](../sessions/TRANSCRIPT_TAILING.md) writes the offset inside the event and usage transaction. The legacy `lastLineHash` field now holds a versioned digest of the entire accepted prefix. Never set the offset to an arbitrary file size.
 
 ### Migrations
 
@@ -173,6 +174,7 @@ bun run packages/daemon/src/db/example.ts
 ### Indexes
 
 The schema includes strategic indexes for common query patterns:
+
 - `idx_sessions_status` - Fast filtering by status
 - `idx_sessions_provider` - Fast filtering by provider
 - `idx_events_session_id` - Event queries by session

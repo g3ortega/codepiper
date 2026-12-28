@@ -1,20 +1,22 @@
 import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import packageJson from "../../package.json" with { type: "json" };
 
-const WEB_BUILD_ID = process.env.CODEPIPER_WEB_BUILD_ID ?? process.env.npm_package_version ?? "dev";
+const WEB_BUILD_ID = process.env.CODEPIPER_WEB_BUILD_ID ?? packageJson.version;
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   define: {
     __CODEPIPER_WEB_BUILD_ID__: JSON.stringify(WEB_BUILD_ID),
   },
   // Load .env from monorepo root so VITE_* config is shared with daemon/CLI runtime.
-  envDir: path.resolve(__dirname, "../.."),
+  envDir: path.resolve(import.meta.dirname, "../.."),
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
   server: {
@@ -33,34 +35,17 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: (id) => {
-          if (id.includes("node_modules/react") || id.includes("node_modules/react-router-dom")) {
-            return "react-vendor";
-          }
-
-          if (id.includes("node_modules/recharts")) {
-            return "chart-vendor";
-          }
-
-          if (
-            id.includes("node_modules/xterm") ||
-            id.includes("node_modules/xterm-addon-fit") ||
-            id.includes("node_modules/xterm-addon-web-links")
-          ) {
-            return "terminal-vendor";
-          }
-
-          if (id.includes("node_modules/@monaco-editor/react")) {
-            return "monaco-react";
-          }
-
-          if (id.includes("node_modules/monaco-editor")) {
-            return "monaco-core";
-          }
-
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-vendor",
+              test: /node_modules\/(?:react|react-dom|react-router|react-router-dom)\//,
+            },
+            { name: "chart-vendor", test: /node_modules\/recharts\// },
+            { name: "terminal-vendor", test: /node_modules\/@xterm\// },
+          ],
         },
       },
     },

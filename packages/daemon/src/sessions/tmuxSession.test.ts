@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { type TerminalCursor, TmuxSession } from "./tmuxSession";
 
 async function waitForCondition(
-  predicate: () => boolean,
+  predicate: () => boolean | Promise<boolean>,
   options?: { timeoutMs?: number; intervalMs?: number }
 ): Promise<boolean> {
   const timeoutMs = options?.timeoutMs ?? 4000;
@@ -13,7 +15,7 @@ async function waitForCondition(
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    if (predicate()) {
+    if (await predicate()) {
       return true;
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
@@ -24,35 +26,143 @@ async function waitForCondition(
 
 describe("TmuxSession", () => {
   let sessions: TmuxSession[] = [];
-  const testDir = "/tmp/codepiper-tmux-tests";
+  let testDir: string;
+  let savedEnv: Record<string, string | undefined>;
+  let restoreSpawn: () => void;
 
   beforeEach(async () => {
-    // Ensure test directory exists
-    await fs.mkdir(testDir, { recursive: true });
+    testDir = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "cp-tmux-")));
+    savedEnv = Object.fromEntries(
+      ["TMUX", "TMUX_TMPDIR", "HOME", "PATH"].map((key) => [key, process.env[key]])
+    );
+    delete process.env.TMUX;
+    process.env.TMUX_TMPDIR = testDir;
+    process.env.HOME = testDir;
+
+    // Bun can inherit its startup environment when spawn has no explicit env.
+    // Only real tmux calls in this suite may use the fixture socket and PATH.
+    const isolatedSpawn = new Proxy(Bun.spawn, {
+      apply(target, receiver, args) {
+        if (args[0]?.[0] === "tmux") {
+          args[1] = { ...args[1], env: { ...process.env } };
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    const spy = spyOn(Bun, "spawn").mockImplementation(isolatedSpawn);
+    restoreSpawn = () => spy.mockRestore();
   });
 
   afterEach(async () => {
-    // Cleanup all test sessions
-    for (const session of sessions) {
-      try {
-        if (!session.closed) {
-          await session.kill("SIGKILL");
-        }
-      } catch {
-        // Best effort cleanup
-      }
-    }
-    sessions = [];
-
-    // Cleanup test directory
     try {
+      for (const session of sessions) {
+        if (!session.closed) await session.kill("SIGKILL");
+      }
+    } finally {
+      sessions = [];
+      restoreSpawn();
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       await fs.rm(testDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors
     }
   });
 
+  async function traceTmux(failure: "first" | "always" | "after-launch" | "none") {
+    const real = Bun.which("tmux");
+    if (!real) throw new Error("tmux is required");
+    await fs.symlink(real, path.join(testDir, "real-tmux"));
+    const wrapper = `#!/bin/sh
+set -eu
+dir=\${0%/*}
+echo "$1" >> "$dir/calls"
+case "${failure}:$1" in
+  first:new-session)
+    if test ! -f "$dir/retried"; then
+      touch "$dir/retried"
+      echo 'server exited unexpectedly' >&2
+      exit 1
+    fi ;;
+  always:new-session)
+    echo 'server exited unexpectedly' >&2
+    exit 1 ;;
+  first:kill-session)
+    "$dir/real-tmux" "$@"
+    touch "$dir/removed"
+    exit 0 ;;
+  after-launch:respawn-pane)
+    "$dir/real-tmux" "$@"
+    echo 'server exited unexpectedly' >&2
+    exit 1 ;;
+esac
+exec "$dir/real-tmux" "$@"
+`;
+    await fs.writeFile(path.join(testDir, "tmux"), wrapper, { mode: 0o700 });
+    process.env.PATH = `${testDir}:${process.env.PATH}`;
+    return async () => (await fs.readFile(path.join(testDir, "calls"), "utf8")).trim().split("\n");
+  }
+
   describe("Session Creation", () => {
+    test("retries a retiring server before launching an immediate command exactly once", async () => {
+      const calls = await traceTmux("first");
+      const exits: number[] = [];
+      let removedBeforeExit = false;
+      const session = new TmuxSession({
+        sessionName: "retry-once",
+        command: ["sh", "-c", "echo once >> launches; exit 42"],
+        cwd: testDir,
+        env: {},
+        onExit: (code) => {
+          removedBeforeExit = existsSync(path.join(testDir, "removed"));
+          exits.push(code);
+        },
+      });
+      sessions.push(session);
+      await session.create();
+      expect(await waitForCondition(() => session.closed)).toBe(true);
+      expect(exits).toEqual([42]);
+      expect(removedBeforeExit).toBe(true);
+      expect(await fs.readFile(path.join(testDir, "launches"), "utf8")).toBe("once\n");
+      const commands = await calls();
+      expect(commands.filter((action) => action === "new-session")).toHaveLength(2);
+      expect(commands.filter((action) => action === "respawn-pane")).toHaveLength(1);
+    });
+
+    test("bounds retries if no server can reserve a pane", async () => {
+      const calls = await traceTmux("always");
+      const session = new TmuxSession({
+        sessionName: "no-server",
+        command: ["sleep", "60"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await expect(session.create()).rejects.toThrow("server exited unexpectedly");
+      expect(await calls()).toEqual(["new-session", "new-session", "new-session"]);
+    });
+
+    test("cleans up a lost launch reply without running the command twice", async () => {
+      const calls = await traceTmux("after-launch");
+      const session = new TmuxSession({
+        sessionName: "lost-reply",
+        command: ["sleep", "60"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await expect(session.create()).rejects.toThrow("server exited unexpectedly");
+      const commands = await calls();
+      expect(commands.filter((action) => action === "new-session")).toHaveLength(1);
+      expect(commands.filter((action) => action === "respawn-pane")).toHaveLength(1);
+      expect(commands.at(-1)).toBe("kill-session");
+      const probe = Bun.spawn(["tmux", "has-session", "-t", "=lost-reply"], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      expect(await probe.exited).toBe(1);
+    });
+
     test("creates session with correct name", async () => {
       const sessionName = `test-create-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({
@@ -174,6 +284,7 @@ describe("TmuxSession", () => {
 
     test("throws error when session creation fails", async () => {
       // Create a real session first, then try to create a duplicate (guaranteed failure)
+      const calls = await traceTmux("none");
       const dupName = `test-dup-${randomUUID().slice(0, 8)}`;
       const first = new TmuxSession({
         sessionName: dupName,
@@ -190,9 +301,11 @@ describe("TmuxSession", () => {
         cwd: testDir,
         env: {},
       });
-      sessions.push(duplicate);
-
-      await expect(duplicate.create()).rejects.toThrow();
+      await expect(duplicate.create()).rejects.toThrow("duplicate session");
+      expect(first.closed).toBe(false);
+      expect(await first.capturePane()).toBeString();
+      expect((await calls()).filter((action) => action === "new-session")).toHaveLength(2);
+      expect((await calls()).filter((action) => action === "respawn-pane")).toHaveLength(1);
     });
   });
 
@@ -411,7 +524,7 @@ describe("TmuxSession", () => {
 
       // Send Ctrl+C
       await session.sendKey("C-c");
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await waitForCondition(() => session.closed);
 
       expect(session.closed).toBe(true);
     });
@@ -436,7 +549,7 @@ describe("TmuxSession", () => {
       sessions.push(session);
 
       await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await waitForCondition(() => session.closed);
 
       expect(session.closed).toBe(true);
       expect(exitCode).toBe(0);
@@ -444,24 +557,22 @@ describe("TmuxSession", () => {
 
     test("detects command failure exit", async () => {
       const sessionName = `test-fail-exit-${randomUUID().slice(0, 8)}`;
-      let exitCalled = false;
+      const exits: number[] = [];
 
       const session = new TmuxSession({
         sessionName,
         command: ["bash", "-c", "sleep 0.3 && exit 42"],
         cwd: testDir,
         env: {},
-        onExit: () => {
-          exitCalled = true;
-        },
+        onExit: (code) => exits.push(code),
       });
       sessions.push(session);
 
       await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 2500));
+      await waitForCondition(() => session.closed);
 
       expect(session.closed).toBe(true);
-      expect(exitCalled).toBe(true);
+      expect(exits).toEqual([42]);
     });
   });
 
@@ -613,14 +724,13 @@ describe("TmuxSession", () => {
       await session.create();
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Generate lots of output to fill scrollback
-      for (let i = 0; i < 50; i++) {
-        await session.sendKey(`echo line-${i}`);
-        await session.sendKey("Enter");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
-      const content = await session.capturePane();
+      await session.sendKey('printf "line-%s\\n" {0..49}');
+      await session.sendKey("Enter");
+      let content = "";
+      await waitForCondition(async () => {
+        content = await session.capturePane();
+        return content.includes("line-49");
+      });
 
       // Should see both early and late lines
       expect(content).toContain("line-0");
@@ -674,6 +784,40 @@ describe("TmuxSession", () => {
   });
 
   describe("Cleanup and Resource Management", () => {
+    test("uses healthy captures for exit status and delivers final output before exit", async () => {
+      const calls = await traceTmux("none");
+      const events: string[] = [];
+      let ready = false;
+      const session = new TmuxSession({
+        sessionName: "stream-status",
+        command: ["sh", "-c", "echo ready; read line; echo finished; exit 27"],
+        cwd: testDir,
+        env: {},
+        onData: (data) => {
+          if (data.includes("ready")) ready = true;
+          if (data.includes("finished") && !events.includes("finished")) events.push("finished");
+        },
+        onExit: (code) => events.push(`exit ${code}`),
+      });
+      sessions.push(session);
+      await session.create();
+
+      expect(await waitForCondition(() => ready)).toBe(true);
+      const first = (await calls()).length;
+      // Seven captures span at least one 500 ms watchdog tick, even on a fast machine.
+      expect(
+        await waitForCondition(
+          async () =>
+            (await calls()).slice(first).filter((action) => action === "capture-pane").length >= 7
+        )
+      ).toBe(true);
+      expect((await calls()).slice(first)).not.toContain("display-message");
+
+      await session.sendKey("Enter");
+      expect(await waitForCondition(() => session.closed)).toBe(true);
+      expect(events).toEqual(["finished", "exit 27"]);
+    });
+
     test("cleans up all timers on exit", async () => {
       const sessionName = `test-cleanup-${randomUUID().slice(0, 8)}`;
       let exitCalled = false;
@@ -693,7 +837,7 @@ describe("TmuxSession", () => {
       await session.create();
 
       // Wait for natural exit
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await waitForCondition(() => session.closed);
 
       expect(session.closed).toBe(true);
       expect(exitCalled).toBe(true);
@@ -703,31 +847,29 @@ describe("TmuxSession", () => {
 
     test("stops output polling when session killed externally", async () => {
       const sessionName = `test-external-kill-${randomUUID().slice(0, 8)}`;
-      let exitCalled = false;
-
+      const exits: number[] = [];
       const session = new TmuxSession({
         sessionName,
         command: ["sleep", "3600"],
         cwd: testDir,
         env: {},
         onData: () => {},
-        onExit: () => {
-          exitCalled = true;
-        },
+        onExit: (code) => exits.push(code),
       });
       sessions.push(session);
-
       await session.create();
 
-      // Kill session externally via tmux command
-      const proc = Bun.spawn(["tmux", "kill-session", "-t", sessionName]);
-      await proc.exited;
-
-      // Wait for monitoring to detect exit
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-
-      expect(session.closed).toBe(true);
-      expect(exitCalled).toBe(true);
+      const errors = spyOn(console, "error");
+      try {
+        const proc = Bun.spawn(["tmux", "kill-session", "-t", sessionName]);
+        expect(await proc.exited).toBe(0);
+        await waitForCondition(() => session.closed);
+        expect(session.closed).toBe(true);
+        expect(exits).toEqual([1]);
+        expect(errors.mock.calls.some(([msg]) => String(msg).includes(sessionName))).toBe(false);
+      } finally {
+        errors.mockRestore();
+      }
     });
   });
 });

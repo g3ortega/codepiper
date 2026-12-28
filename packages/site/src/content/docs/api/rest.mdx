@@ -1,6 +1,6 @@
 ---
 title: REST API
-description: Complete reference for the CodePiper HTTP API. Sessions, policies, workflows, analytics, auth, and more.
+description: Session filters and tags, provider capabilities, workflows, dashboard authentication and daemon metrics.
 section: api
 order: 1
 ---
@@ -10,9 +10,9 @@ order: 1
 The CodePiper API is served over two transports:
 
 - **Unix socket** (`/tmp/codepiper.sock`) for CLI communication. No authentication required (the OS enforces access control via file permissions).
-- **HTTP** (default port 3000, when started with `--web`) for the web dashboard. All endpoints are prefixed with `/api` and require a valid session cookie.
+- **HTTP** (default port 3000, when started with `--web`) for the web dashboard. For REST paths such as `/sessions`, add the `/api` prefix once. Protected routes require a valid dashboard session. WebSocket upgrades use `/ws` directly.
 
-Request and response bodies use JSON. All endpoints return standard HTTP status codes.
+Request and response bodies generally use JSON. Metrics return Prometheus text. The CLI-only authentication routes are unavailable over HTTP.
 
 ## Sessions
 
@@ -22,7 +22,27 @@ Request and response bodies use JSON. All endpoints return standard HTTP status 
 GET /sessions
 ```
 
-Returns all sessions with their current status.
+Returns a `sessions` array. In the development checkout, each list item includes `tags`. You can combine the following filters, each at most once.
+
+| Query parameter | Match |
+| --- | --- |
+| `q` | Case-insensitive substring of display name, ID, working directory, provider or a tag |
+| `tag` | Exact normalized tag |
+| `provider` | Provider ID, for example `opencode` |
+| `status` | Session status, for example `RUNNING` |
+
+For example, `GET /api/sessions?q=frontend&tag=review&status=RUNNING` returns matching running sessions. Query values can contain up to 256 characters. The `tag` filter must also be a valid tag. Duplicate filters, values over the length limit and invalid tags return `400`. An unmatched provider or status returns an empty list.
+
+### Replace session tags
+
+```http
+PUT /api/sessions/:id/tags
+Content-Type: application/json
+
+{"tags":["frontend","review"]}
+```
+
+In the development checkout, send the **entire** tag list. Send `{"tags":[]}` to clear it. A successful response contains the normalized `tags` array. Invalid tags return `400` and a missing session returns `404`. See [tag limits and normalization](/codepiper/docs/concepts/sessions/#tags-and-search).
 
 ### Create Session
 
@@ -32,15 +52,17 @@ POST /sessions
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `provider` | string | Yes | `claude-code` or `codex` |
+| `provider` | string | Yes | `claude-code`, `codex` or `opencode` (source only) |
 | `cwd` | string | Yes | Absolute path to working directory |
 | `billingMode` | string | No | `subscription` (default) or `api` |
-| `dangerousMode` | boolean | No | Bypass all policy checks |
+| `dangerousMode` | boolean | No | Bypass CodePiper policy checks for supported providers |
 | `worktree` | boolean | No | Create a git worktree |
 | `createBranch` | string | No | Branch name for worktree |
 | `envSetIds` | string[] | No | Encrypted environment set IDs |
 | `workspaceId` | string | No | Workspace scope |
-| `args` | string[] | No | Pass-through arguments to provider |
+| `args` | string[] | No | Provider arguments for Claude Code or Codex |
+
+OpenCode starts a fresh interactive terminal. It rejects extra arguments, `dangerousMode: true` and `providerResume`.
 
 ### Get Session
 
@@ -70,7 +92,15 @@ Force kill. Terminates the tmux session immediately.
 POST /sessions/:id/resume
 ```
 
-Resume a stopped session.
+Start a new Claude Code or Codex session from an available provider conversation. OpenCode cannot resume a stopped terminal through this route.
+
+### Recover a live terminal
+
+```
+POST /sessions/:id/recover
+```
+
+Re-adopt an existing tmux runtime. This can also recover a live OpenCode terminal.
 
 ### Send Text
 
@@ -260,6 +290,8 @@ Returns the merged, priority-ordered list of all rules that apply to this sessio
 
 ## Session Policies
 
+OpenCode starts a fresh interactive terminal. It rejects extra arguments, `dangerousMode: true` and `providerResume`.
+
 ### Get Session Policy
 
 ```
@@ -288,7 +320,7 @@ Query parameters: `source` (filter by event source), `limit`, `offset`.
 POST /hooks/claude
 ```
 
-Internal endpoint used by `codepiper hook-forward` to send Claude Code hook events to the daemon.
+Internal endpoint used by `codepiper hook-forward`. Claude Code hook delivery requires the per-session `X-CodePiper-Secret` header.
 
 ## Analytics
 
@@ -448,6 +480,8 @@ POST   /workflows
 GET    /workflows/:id
 DELETE /workflows/:id
 ```
+
+The development dashboard saves edits by creating a copy with `POST /workflows`. The original definition and history keep their original ID.
 
 ### Execute
 
@@ -612,6 +646,25 @@ DELETE /env-sets/:id
 ```
 GET /health
 ```
+
+### Daemon metrics
+
+The development checkout exposes **authenticated** `GET /api/metrics` on the web dashboard. Use a valid session cookie or bearer session token. An unauthenticated HTTP request receives `401`. On the host, `GET /metrics` uses the existing local Unix socket permissions.
+
+```bash
+curl --unix-socket /tmp/codepiper.sock http://localhost/metrics
+```
+
+The response uses Prometheus text format 0.0.4 and `Cache-Control: no-store`. The following gauges describe the daemon and its database.
+
+| Metric | Meaning |
+| --- | --- |
+| `codepiper_process_uptime_seconds` | Seconds since the daemon process started |
+| `codepiper_process_resident_memory_bytes` | Resident memory of the daemon process in bytes |
+| `codepiper_sessions` | Stored sessions grouped by `status` |
+| `codepiper_workflow_executions` | Stored workflow executions grouped by `status` |
+
+The response omits session IDs, paths, names and tags. For token usage, see [Analytics](/codepiper/docs/concepts/analytics/).
 
 ### Version
 

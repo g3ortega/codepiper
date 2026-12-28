@@ -37,7 +37,7 @@ export function TokenUsageChart({ data }: TokenUsageChartProps) {
           <CardTitle className="text-base">Token Usage Over Time</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex h-[280px] items-center justify-center text-sm text-muted-foreground/50">
+          <div className="flex h-28 items-center justify-center text-sm text-muted-foreground">
             No token data yet
           </div>
         </CardContent>
@@ -80,7 +80,7 @@ export function TokenUsageChart({ data }: TokenUsageChartProps) {
               axisLine={false}
               tickFormatter={(v) => {
                 const d = new Date(v);
-                return `${d.getMonth() + 1}/${d.getDate()}`;
+                return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
               }}
             />
             <YAxis
@@ -99,7 +99,9 @@ export function TokenUsageChart({ data }: TokenUsageChartProps) {
                 fontSize: "12px",
                 color: "hsl(var(--foreground))",
               }}
-              formatter={(value: number | undefined) => formatNumber(value ?? 0)}
+              formatter={(value) =>
+                typeof value === "number" ? formatNumber(value) : String(value ?? "—")
+              }
               labelFormatter={(v) => `Date: ${v}`}
             />
             <Area
@@ -140,7 +142,7 @@ export function TokenUsageChart({ data }: TokenUsageChartProps) {
             />
           </AreaChart>
         </ResponsiveContainer>
-        <div className="mt-3 flex justify-center gap-5 text-xs">
+        <div className="mt-3 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs">
           {Object.entries(COLORS).map(([key, color]) => (
             <div key={key} className="flex items-center gap-1.5">
               <div className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />

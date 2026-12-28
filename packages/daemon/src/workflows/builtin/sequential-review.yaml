@@ -14,7 +14,7 @@ steps:
     prompt: "Implement ${FEATURE}"
     wait:
       - type: idle_prompt
-        timeout: 300000  # 5 minutes
+        timeout: 300000 # 5 minutes
     extract:
       files_created:
         type: regex

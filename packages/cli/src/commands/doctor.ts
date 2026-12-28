@@ -109,6 +109,22 @@ export async function checkCodexInstallation(): Promise<CodexCheckResult> {
   return checkCommand("codex", ["codex", "--version"]);
 }
 
+export async function checkOpenCodeInstallation() {
+  const result = await checkCommand("opencode", ["opencode", "--version"]);
+  if (!result.installed) return result;
+
+  try {
+    const help = Bun.spawn([result.path, "--help"], { stdout: "pipe", stderr: "ignore" });
+    const output = await readStream(help.stdout);
+    if ((await help.exited) === 0 && /(?:^|\s)--standalone(?:\s|$)/.test(output)) {
+      return result;
+    }
+  } catch {
+    return { installed: false, error: "Could not read opencode --help" } as const;
+  }
+  return { installed: false, error: "OpenCode CLI must support --standalone" } as const;
+}
+
 export async function checkTmux(): Promise<TmuxCheckResult> {
   const result = await checkCommand("tmux", ["tmux", "-V"]);
   if (!result.installed) return result;
@@ -172,13 +188,13 @@ function checkEnvironment(): {
   if (apiKeySet) {
     return {
       apiKeySet: true,
-      info: 'ANTHROPIC_API_KEY detected. Sessions with billingMode "api" will use API billing. Default sessions will scrub this key and use subscription billing.',
+      info: 'ANTHROPIC_API_KEY detected. Claude Code sessions with billingMode "api" use API billing. Default sessions omit this key.',
     };
   }
 
   return {
     apiKeySet: false,
-    info: "ANTHROPIC_API_KEY not set. All sessions use subscription billing. Set it if you need API billing for automated use.",
+    info: "ANTHROPIC_API_KEY not set. Claude Code defaults to subscription billing.",
   };
 }
 
@@ -227,7 +243,8 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
   console.log("Checking provider binaries...");
   const claudeCheck = await checkClaudeInstallation();
   const codexCheck = await checkCodexInstallation();
-  const hasAnyProvider = claudeCheck.installed || codexCheck.installed;
+  const openCodeCheck = await checkOpenCodeInstallation();
+  const hasAnyProvider = claudeCheck.installed || codexCheck.installed || openCodeCheck.installed;
 
   if (claudeCheck.installed) {
     printCheckResult("Claude Code installed", "ok", `Found at ${claudeCheck.path}`);
@@ -247,6 +264,20 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
   } else {
     printCheckResult("Codex CLI check", hasAnyProvider ? "warning" : "error", codexCheck.error);
     console.log("  Install Codex CLI: https://developers.openai.com/codex");
+  }
+
+  if (openCodeCheck.installed) {
+    printCheckResult("OpenCode CLI installed", "ok", `Found at ${openCodeCheck.path}`);
+    if (openCodeCheck.version) {
+      printCheckResult("OpenCode CLI version", "ok", openCodeCheck.version);
+    }
+  } else {
+    printCheckResult(
+      "OpenCode CLI check",
+      hasAnyProvider ? "warning" : "error",
+      openCodeCheck.error
+    );
+    console.log("  Install OpenCode CLI from https://opencode.ai/docs/");
   }
 
   if (!hasAnyProvider) {

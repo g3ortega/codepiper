@@ -4,13 +4,14 @@ Planned work and known improvements for CodePiper.
 
 ## Web Dashboard
 
-- [ ] E2E tests (Playwright)
+- [x] E2E tests (Playwright)
 - [ ] Virtual scrolling for large session lists (if needed beyond pagination)
-- [ ] Accessibility audit (keyboard navigation, ARIA, screen reader)
-- [ ] Export analytics to CSV
-- [ ] Workflow execution sequence visualization
-- [ ] Monaco editor for workflow YAML/JSON editing
-- [ ] Visual policy rule builder
+- [x] Cover responsive dashboard navigation, keyboard access and large text with browser tests
+- [ ] Conduct a screen reader audit across settings, terminal, dialogs and workflow editing
+- [x] Export analytics to CSV
+- [x] Workflow execution sequence visualization
+- [x] Monaco editor for workflow YAML/JSON editing
+- [x] Visual policy rule builder with ordered conditions and a preview
 
 ## Notifications
 
@@ -18,33 +19,39 @@ Planned work and known improvements for CodePiper.
 
 ## Session Management
 
-- [ ] Configurable cleanup schedule (periodic, not just on daemon startup)
+- [x] Configurable cleanup schedule (periodic, not just on daemon startup)
 - [ ] Per-session "writable roots" (restrict file access scope)
 - [ ] Denylist patterns for `.env`, secrets, credentials
-- [ ] Session tagging and search
+- [x] Session tagging and search
 
 ## Infrastructure
 
-- [ ] `/metrics` endpoint for Prometheus monitoring
+- [x] `/metrics` endpoint for Prometheus monitoring
 - [x] Health check includes zombie session count
 - [ ] Docker containerization
 - [x] CI quality + security pipeline (GitHub Actions)
 - [x] Production deployment guide
-- [ ] Release workflow dry-run + first publish validation
+- [x] Verify the local tarball, installed CLI version and daemon imports
+- [ ] Rehearse the next release workflow and validate published artifacts afterward
 - [x] Linux arm64 CI smoke path
 - [x] npm Trusted Publishing (OIDC) migration (remove long-lived NPM token)
 - [x] CONTRIBUTING.md
 
 ## Testing
 
-- [ ] E2E tests with real Claude Code instance (requires API key)
-- [ ] Load testing for concurrent sessions
+- [x] Verify an interrupted transcript before and after commit using a child process and SQLite
+- [ ] E2E tests with a real Claude Code instance (requires API billing)
+- [x] Check an unsent draft in a standalone OpenCode 2.3.0 terminal across a daemon restart on macOS
+- [ ] Run a signed-in OpenCode session on supported platforms and document the verified CLI versions
+- [x] Run concurrent terminal lifecycle and recovery checks with six local stand-ins
+- [ ] Measure sustained load at target concurrency with a representative workload
 
 ## Performance
 
 - [ ] Tmux control mode for structured output (replace capture-pane polling)
-- [ ] WebSocket-based terminal streaming (replace HTTP polling)
-- [ ] Reduce process spawns per poll tick (currently ~10/sec/session)
+- [x] Stream terminal snapshots to the dashboard over WebSocket with sequence-based replay
+- [x] Collect exit status during normal tmux captures instead of spawning a watchdog per healthy tick
+- [ ] Measure tmux CPU and process counts under mixed interactive and idle sessions on Linux and macOS
 - [ ] Connection pooling for multi-session scenarios
 
 ## Documentation

@@ -9,15 +9,18 @@ This directory contains pre-built workflow examples that demonstrate various orc
 **Pattern:** Sequential multi-agent workflow
 
 A three-step code review workflow:
+
 1. **Developer** - Implements a feature
 2. **Reviewer** - Reviews the code and provides feedback
 3. **Fixer** - Applies review feedback
 
 **Variables:**
+
 - `CWD` - Working directory (required)
 - `FEATURE` - Feature description (required)
 
 **Usage:**
+
 ```bash
 codepiper workflow create packages/daemon/src/workflows/builtin/sequential-review.yaml
 codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var FEATURE="user authentication"
@@ -28,6 +31,7 @@ codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var FEATURE="user
 **Pattern:** Parallel execution with synthesis
 
 Research a topic from multiple sources simultaneously:
+
 1. **Parallel Research Phase:**
    - `research-docs` - Official documentation
    - `research-code` - Codebase analysis
@@ -36,10 +40,12 @@ Research a topic from multiple sources simultaneously:
    - Combines all findings into comprehensive guide
 
 **Variables:**
+
 - `CWD` - Working directory (required)
 - `TOPIC` - Research topic (required)
 
 **Usage:**
+
 ```bash
 codepiper workflow create packages/daemon/src/workflows/builtin/parallel-research.yaml
 codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var TOPIC="React hooks"
@@ -50,15 +56,18 @@ codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var TOPIC="React 
 **Pattern:** Conditional branching
 
 Automated test-fix-retest workflow:
+
 1. **Run Tests** - Execute test suite
 2. **Conditional Check:**
    - If tests fail → Fix tests → Rerun tests
    - If tests pass → Success
 
 **Variables:**
+
 - `CWD` - Working directory (required)
 
 **Usage:**
+
 ```bash
 codepiper workflow create packages/daemon/src/workflows/builtin/test-and-fix.yaml
 codepiper workflow run <workflow-id> --var CWD=/path/to/repo
@@ -67,6 +76,7 @@ codepiper workflow run <workflow-id> --var CWD=/path/to/repo
 ## Workflow Patterns
 
 ### Sequential
+
 Steps execute one after another. Each step can pass results to the next.
 
 ```yaml
@@ -79,6 +89,7 @@ steps:
 ```
 
 ### Parallel
+
 Multiple steps execute concurrently, with results combined later.
 
 ```yaml
@@ -94,6 +105,7 @@ steps:
 ```
 
 ### Conditional
+
 Steps execute based on runtime conditions.
 
 ```yaml

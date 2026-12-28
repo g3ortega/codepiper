@@ -8,6 +8,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus } from "@codepiper/core";
+import { version } from "../../../../package.json";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import { SessionManager } from "../sessions/sessionManager";
@@ -264,7 +265,7 @@ describe("DaemonServer", () => {
 
       expect(response.status).toBe(200);
       const data = await response.json();
-      expect(data).toHaveProperty("version");
+      expect(data.version).toBe(version);
       expect(data).toHaveProperty("bun");
     });
 

@@ -4,15 +4,17 @@ System architecture, design decisions, and architectural patterns for CodePiper.
 
 ## Documents
 
+- [Development review and failure cases](refresh.md)
 - **[Overview](overview.md)** - High-level system architecture
 - **[Enhancements](enhancements.md)** - Current architecture hardening backlog for publish readiness
 
 ## Key Components
 
 ### Core Architecture
+
 - **Daemon** - Long-running process managing sessions
 - **CLI Client** - Command-line interface for user interaction
-- **Providers** - Pluggable session providers (currently Claude Code and Codex via tmux)
+- **Providers** - Pluggable session providers (Claude Code, Codex and interactive OpenCode via tmux)
 - **Event Bus** - SQLite-based event distribution system
 
 ### Data Flow
@@ -36,6 +38,7 @@ Web dashboard ──> HTTP /api ────┘        |                |
 5. WebSocket fans out real-time PTY output and session events to connected clients.
 
 ### Key Design Decisions
+
 - **Tmux-based provider runtime** - real PTY behavior and recovery/adoption semantics
 - **SQLite-backed event bus + persistence** - minimal runtime dependencies
 - **Unix socket first API** - local-first, secure by default

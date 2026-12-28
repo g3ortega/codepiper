@@ -275,7 +275,7 @@ describe("TranscriptTailer - Performance Tests", () => {
       console.log(`Median latency: ${latencies[Math.floor(latencies.length / 2)]?.toFixed(2)}ms`);
       console.log(`Sample size: ${latencies.length}`);
 
-      expect(latencies.length).toBeGreaterThan(50); // Should have captured most writes
+      expect(latencies).toHaveLength(100);
       expect(p95Latency).toBeLessThan(10);
     });
 
@@ -344,7 +344,7 @@ describe("TranscriptTailer - Performance Tests", () => {
       console.log(`Concurrent P95 latency: ${p95Latency?.toFixed(2)}ms`);
       console.log(`Total samples: ${allLatencies.length}`);
 
-      expect(allLatencies.length).toBeGreaterThan(50);
+      expect(allLatencies).toHaveLength(90);
       expect(p95Latency).toBeLessThan(10);
     });
   });

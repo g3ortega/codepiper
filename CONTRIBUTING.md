@@ -20,7 +20,7 @@ codepiper doctor
 
 Core runtime prerequisites:
 
-- Bun `>=1.3.5`
+- Bun `1.5.0` and Node `24.22.1` match the development checks. The published CLI has a separate runtime minimum.
 - tmux `>=3.0`
 - Claude Code and/or Codex CLI (depending on provider you test)
 
@@ -44,8 +44,19 @@ bun run typecheck:strict
 bun test
 bun run --cwd packages/web lint
 bun run --cwd packages/web build
+bun run test:onboarding-smoke
+bun run --cwd packages/site test
+bun run check:site
+bun run build:site
 bun run security:secrets
 bun run pack:check:fast
+```
+
+For the browser checks, install Chromium through the local Playwright binary or point `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` at your local Chromium installation. Build the web and site packages first. The tests use local fixtures.
+
+```sh
+bun run --cwd packages/web test:e2e
+bun run --cwd packages/site test:e2e
 ```
 
 For dependency security validation (requires registry access):

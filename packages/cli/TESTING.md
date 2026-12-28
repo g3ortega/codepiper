@@ -41,6 +41,7 @@ bun test packages/cli/src/main.test.ts
 ## Test Coverage by Command
 
 ### start (13 tests)
+
 - ✓ Parsing basic options with required flags
 - ✓ Using current directory as default
 - ✓ Parsing provider aliases
@@ -56,6 +57,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling invalid JSON response
 
 ### sessions (11 tests)
+
 - ✓ Parsing default options
 - ✓ Parsing socket path
 - ✓ Parsing output format
@@ -69,6 +71,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon error response
 
 ### send (13 tests)
+
 - ✓ Parsing session ID and text
 - ✓ Requiring session ID
 - ✓ Requiring text
@@ -84,6 +87,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon connection error
 
 ### keys (10 tests)
+
 - ✓ Parsing session ID and keys
 - ✓ Parsing multiple keys
 - ✓ Requiring session ID
@@ -96,6 +100,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon connection error
 
 ### slash (10 tests)
+
 - ✓ Parsing session ID and command
 - ✓ Requiring session ID
 - ✓ Requiring command
@@ -108,6 +113,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon connection error
 
 ### policy (11 tests)
+
 - ✓ Parsing session ID for get
 - ✓ Requiring session ID
 - ✓ Parsing set action with rules
@@ -121,6 +127,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling validation error
 
 ### logs (14 tests)
+
 - ✓ Parsing session ID
 - ✓ Requiring session ID
 - ✓ Parsing socket path
@@ -137,6 +144,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon connection error
 
 ### attach (7 tests)
+
 - ✓ Parsing session ID from first argument
 - ✓ Requiring session ID
 - ✓ Parsing socket path
@@ -146,6 +154,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Parsing short follow flag
 
 ### doctor (8 tests)
+
 - ✓ Parsing default options
 - ✓ Parsing socket path
 - ✓ Detecting claude binary in PATH
@@ -156,6 +165,7 @@ bun test packages/cli/src/main.test.ts
 - ✓ Handling daemon error response
 
 ### main (6 tests)
+
 - ✓ Shows help when no arguments provided
 - ✓ Shows help with --help flag
 - ✓ Shows help with -h flag
@@ -168,6 +178,7 @@ bun test packages/cli/src/main.test.ts
 ### 1. Argument Parsing Tests
 
 Every command has tests for:
+
 - Valid argument combinations
 - Required arguments
 - Default values
@@ -175,6 +186,7 @@ Every command has tests for:
 - Invalid inputs
 
 Example:
+
 ```typescript
 test("parses basic options with required flags", () => {
   const args = ["--provider", "claude-code", "--dir", "/path/to/repo"];
@@ -188,6 +200,7 @@ test("parses basic options with required flags", () => {
 ### 2. HTTP Request Tests
 
 Commands that make HTTP requests test:
+
 - Correct URL construction
 - Request method
 - Request headers
@@ -195,6 +208,7 @@ Commands that make HTTP requests test:
 - Unix socket parameter
 
 Example:
+
 ```typescript
 test("sends POST request to daemon with correct payload", async () => {
   const mockFetch = mock(async (url: string, options: any) => {
@@ -213,11 +227,13 @@ test("sends POST request to daemon with correct payload", async () => {
 ### 3. Error Handling Tests
 
 All commands test:
+
 - Daemon connection errors (ENOENT)
 - HTTP error responses (4xx, 5xx)
 - Invalid response formats
 
 Example:
+
 ```typescript
 test("handles daemon connection error", async () => {
   const mockFetch = mock(async () => {
@@ -226,9 +242,7 @@ test("handles daemon connection error", async () => {
 
   global.fetch = mockFetch as any;
 
-  await expect(
-    startSession(options)
-  ).rejects.toThrow("Failed to connect to daemon");
+  await expect(startSession(options)).rejects.toThrow("Failed to connect to daemon");
 });
 ```
 
@@ -314,6 +328,7 @@ async function runCLI(args: string[]): Promise<{
 ```
 
 This ensures:
+
 - CLI entry point works
 - Command routing functions
 - Help text displays correctly
@@ -369,9 +384,11 @@ describe("integration tests", () => {
       format: "table",
     });
 
-    expect(sessions).toContainEqual(expect.objectContaining({
-      id: session.id,
-    }));
+    expect(sessions).toContainEqual(
+      expect.objectContaining({
+        id: session.id,
+      })
+    );
   });
 });
 ```
@@ -394,6 +411,7 @@ test("sessions response matches schema", async () => {
 ### Tests Failing with Connection Errors
 
 If you see real connection attempts in unit tests:
+
 - Verify mocks are set up correctly
 - Check that `global.fetch` is being replaced
 - Ensure mocks run before the actual function call
@@ -401,6 +419,7 @@ If you see real connection attempts in unit tests:
 ### Flaky Tests
 
 If tests are intermittent:
+
 - Check for race conditions in async tests
 - Ensure proper cleanup in `afterEach`
 - Verify mocks are reset between tests
@@ -408,6 +427,7 @@ If tests are intermittent:
 ### Slow Tests
 
 If tests are slow:
+
 - Profile with `bun test --inspect`
 - Check for unnecessary async waits
 - Consider parallelizing independent tests

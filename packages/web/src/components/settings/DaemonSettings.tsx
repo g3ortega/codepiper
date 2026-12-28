@@ -116,11 +116,7 @@ function getDefaultTerminalFeatures(): DaemonTerminalFeaturesSettings {
 
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type PushSubscriptionSyncReason =
-  | "unsupported"
-  | "permission_denied"
-  | "missing_key"
-  | "missing_keys"
-  | "not_subscribed";
+  "unsupported" | "permission_denied" | "missing_key" | "missing_keys" | "not_subscribed";
 type PushSubscriptionSyncResult =
   | { status: "synced" }
   | { status: "skipped"; reason: PushSubscriptionSyncReason }

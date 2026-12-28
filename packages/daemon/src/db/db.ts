@@ -2,6 +2,7 @@ import { Database as BunDatabase, type SQLQueryBindings } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
+import { normalizeSessionTags } from "@codepiper/core/src/sessionLibrary";
 
 /**
  * Event source types
@@ -537,6 +538,8 @@ export interface IDatabase {
   updateSession(id: string, params: UpdateSessionParams): void;
   deleteSession(id: string): void;
   listSessions(options?: ListSessionsOptions): SessionHandle[];
+  listSessionTags(): Map<string, string[]>;
+  replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined;
   cleanupOldSessions(olderThanMs: number): number;
 
   // Event operations
@@ -913,6 +916,36 @@ export class Database implements IDatabase {
     const rows = stmt.all(...values) as any[];
 
     return rows.map((row) => this.mapRowToSessionHandle(row));
+  }
+
+  listSessionTags(): Map<string, string[]> {
+    const rows = this.db
+      .query<{ session_id: string; tag: string }, []>(
+        "SELECT session_id, tag FROM session_tags ORDER BY session_id, position"
+      )
+      .all();
+    const tags = new Map<string, string[]>();
+    for (const { session_id, tag } of rows) {
+      const existing = tags.get(session_id);
+      if (existing) existing.push(tag);
+      else tags.set(session_id, [tag]);
+    }
+    return tags;
+  }
+
+  replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined {
+    const normalized = normalizeSessionTags(tags);
+    return this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id)) return undefined;
+      this.db.query("DELETE FROM session_tags WHERE session_id = ?").run(id);
+      const insert = this.db.query(
+        "INSERT INTO session_tags (session_id, position, tag) VALUES (?, ?, ?)"
+      );
+      normalized.forEach((tag, position) => {
+        insert.run(id, position, tag);
+      });
+      return normalized;
+    })();
   }
 
   /**

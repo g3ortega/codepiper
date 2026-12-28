@@ -17,7 +17,7 @@ interface UseInfiniteEventsResult {
   loadingMore: boolean;
   hasMore: boolean;
   loadMore: () => void;
-  sentinelRef: RefObject<HTMLDivElement>;
+  sentinelRef: RefObject<HTMLDivElement | null>;
 }
 
 const PAGE_SIZE = 50;

@@ -7,7 +7,9 @@ order: 2
 
 ## Quick Setup
 
-Create a policy that auto-approves safe operations and blocks destructive ones:
+These examples match native **Claude Code** permission requests. Codex and OpenCode only support [terminal input preflight](/codepiper/docs/concepts/policies/#terminal-input-preflight).
+
+The sample policy checks a few command patterns and allows selected read operations. Review the files accessible to the session before using it. A pattern only covers matching input and cannot block every way to perform an operation.
 
 ```bash
 codepiper policy create \
@@ -16,9 +18,9 @@ codepiper policy create \
   --rules '[
     {"action":"deny","tool":"Bash","args":{"command":"rm -rf*"},"reason":"Block recursive delete"},
     {"action":"deny","tool":"Bash","args":{"command":"git push --force*"},"reason":"Block force push"},
-    {"action":"allow","tool":"Read","reason":"Reading is always safe"},
-    {"action":"allow","tool":"Glob","reason":"File search is safe"},
-    {"action":"allow","tool":"Grep","reason":"Content search is safe"},
+    {"action":"allow","tool":"Read","reason":"Allow file reads in this project"},
+    {"action":"allow","tool":"Glob","reason":"Allow finding files"},
+    {"action":"allow","tool":"Grep","reason":"Allow searching file contents"},
     {"action":"ask","tool":"*","reason":"Review everything else"}
   ]'
 ```
@@ -57,7 +59,7 @@ If a field is omitted, it matches everything.
 |---------|---------|
 | `"Bash"` | Exactly "Bash" |
 | `"*"` | Any value |
-| `"!Bash"` | Anything except "Bash" |
+| `["*", "!Bash"]` | Any tool except "Bash". The first pattern includes tools and the second excludes Bash. |
 | `["Read", "Glob", "Grep"]` | Any of these three |
 | `"npm *"` | Strings starting with "npm " |
 | `"*/secret/*"` | Paths containing "/secret/" |

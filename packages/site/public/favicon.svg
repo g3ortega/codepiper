@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <title>CodePiper</title>
   <rect width="32" height="32" rx="8" fill="#0e1016"/>
   <path d="M8 12h4v2H8v-2zm0 4h4v2H8v-2zm0 4h4v2H8v-2z" fill="#06b6d4" opacity="0.6"/>
   <path d="M14 10h10v2H14v-2zm0 4h8v2h-8v-2zm0 4h10v2H14v-2zm0 4h6v2h-6v-2z" fill="#06b6d4"/>

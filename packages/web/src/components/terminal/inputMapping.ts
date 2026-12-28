@@ -1,6 +1,5 @@
 export type TerminalKeyboardDispatch =
-  | { kind: "key"; key: string }
-  | { kind: "text"; text: string };
+  { kind: "key"; key: string } | { kind: "text"; text: string };
 
 const SPECIAL_KEY_MAP: Record<string, string> = {
   Enter: "enter",

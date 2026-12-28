@@ -3,10 +3,12 @@
 Local guidance for `packages/cli/src/commands/*`.
 
 ## Scope
+
 - Applies to CLI command behavior, daemon API integration, output/error UX, and command-level compatibility.
 - Follow root `AGENTS.md` first; this file adds command-surface constraints.
 
 ## Local Invariants
+
 - Preserve CLI/API contract compatibility for existing commands and flags unless intentionally changed.
 - Keep daemon Unix-socket interaction behavior stable (error handling, connection failures, response parsing).
 - `hook-forward` invariants:
@@ -20,15 +22,18 @@ Local guidance for `packages/cli/src/commands/*`.
 - Never print secrets in CLI logs/errors.
 
 ## Change Expectations
+
 1. Reproduce command behavior change with exact command examples.
 2. Make the smallest safe fix.
 3. Add/update command tests in the same change.
 4. If API contract assumptions change, coordinate updates in `packages/daemon/src/api/*` and docs.
 
 ## Verification (Minimum)
+
 - `bun test packages/cli/src/commands`
 
 ## Verification (When Relevant)
+
 - Hook-forward changes:
   - `bun test packages/cli/src/commands/hook-forward.test.ts`
 - Logs changes:

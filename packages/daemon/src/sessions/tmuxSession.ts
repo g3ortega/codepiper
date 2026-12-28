@@ -52,9 +52,20 @@ export interface TmuxSessionOptions {
   outputLogPath?: string; // Path to log all session output
 }
 
+class TmuxCommandError extends Error {
+  constructor(
+    readonly command: string,
+    readonly code: number,
+    readonly detail: string
+  ) {
+    super(`tmux ${command} failed (exit ${code}): ${detail}`);
+  }
+}
+
 interface PaneSnapshot {
   content: string;
   cursor: TerminalCursor | null;
+  exitCode: number | null;
 }
 
 export class TmuxSession {
@@ -69,6 +80,7 @@ export class TmuxSession {
   private onExitCallback?: (exitCode: number, signal: string | null) => void;
   private pollTimeout?: Timer;
   private monitorInterval?: Timer;
+  private pendingExit?: Promise<void>;
   private lastContent = "";
   private consecutiveUnchanged = 0;
   private consecutiveErrors = 0;
@@ -82,6 +94,7 @@ export class TmuxSession {
   private onModeChangeCallback?: (mode: TerminalMode) => void;
   private pollCount = 0;
   private lastPollTime = 0;
+  private lastCaptureStatus = Number.NEGATIVE_INFINITY;
   private lastCursor: TerminalCursor | null = null;
   private cursorMarkerSeq = 0;
 
@@ -135,20 +148,6 @@ export class TmuxSession {
    * Create and start the tmux session
    */
   async create(): Promise<void> {
-    // Build tmux command arguments
-    const args = [
-      "new-session",
-      "-d", // detached
-      "-s",
-      this.sessionName,
-      "-x",
-      this.cols.toString(),
-      "-y",
-      this.rows.toString(),
-      "-c",
-      this.cwd, // working directory
-    ];
-
     // Execute command under a clean environment to avoid inheriting
     // potentially sensitive variables from the tmux server process.
     // Include safe fallbacks so direct TmuxSession usage (tests, tools)
@@ -172,34 +171,38 @@ export class TmuxSession {
       envArgs.push(`${key}=${value}`);
     }
 
-    // Use env -i so only explicitly provided vars are visible to the session process.
-    args.push("env", "-i", ...envArgs, ...this.command);
+    await this.reserveSession();
+    const target = `=${this.sessionName}:`;
+    try {
+      // Capture even an immediate exit. The real command must never be retried.
+      await this.runTmux(["set-option", "-t", target, "remain-on-exit", "on"]);
+      await this.runTmux([
+        "respawn-pane",
+        "-k",
+        "-t",
+        target,
+        "-c",
+        this.cwd,
+        "env",
+        "-i",
+        ...envArgs,
+        ...this.command,
+      ]);
+    } catch (error) {
+      await this.killTmuxSession().catch(() => 1);
+      throw error;
+    }
 
-    // Create tmux session
-    await this.runTmux(args);
-
-    // Wait for session to be responsive
-    await this.waitForSession();
-
-    // Configure session options (best-effort — don't fail create on these)
     try {
       await this.runTmux([
         "set-option",
         "-t",
-        this.sessionName,
+        target,
         "history-limit",
         this.historyLimit.toString(),
       ]);
     } catch {
       // history-limit is best-effort
-    }
-
-    // Keep session alive after process exits so we can read the real exit code
-    // via #{pane_dead_status} before cleaning up
-    try {
-      await this.runTmux(["set-option", "-t", this.sessionName, "remain-on-exit", "on"]);
-    } catch {
-      // remain-on-exit is best-effort
     }
 
     // Get the PID of the process running in tmux
@@ -223,6 +226,44 @@ export class TmuxSession {
 
     // Monitor session for exit
     this.monitorSessionExit();
+  }
+
+  private async reserveSession(): Promise<void> {
+    // A client can reach the previous server just as its final session exits.
+    // A lost reply is ambiguous. Only repeat a disposable, time-limited placeholder.
+    const args = [
+      "new-session",
+      "-d",
+      "-s",
+      this.sessionName,
+      "-x",
+      String(this.cols),
+      "-y",
+      String(this.rows),
+      "-c",
+      this.cwd,
+      "env",
+      "-i",
+      "PATH=/bin:/usr/bin",
+      "sleep",
+      "30",
+    ];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.runTmux(args);
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof TmuxCommandError) ||
+          error.code !== 1 ||
+          error.detail !== "server exited unexpectedly" ||
+          attempt >= 2
+        ) {
+          throw error;
+        }
+        await Bun.sleep(25 * 2 ** attempt);
+      }
+    }
   }
 
   /**
@@ -338,11 +379,14 @@ export class TmuxSession {
   }
 
   private async pollOutput(): Promise<void> {
-    if (this._closed) return;
+    if (this._closed || this.pendingExit) return;
     this.lastPollTime = Date.now();
+    let exitCode: number | null = null;
 
     try {
-      const { content, cursor } = await this.capturePaneSnapshot();
+      const snapshot = await this.capturePaneSnapshot();
+      const { content, cursor } = snapshot;
+      exitCode = snapshot.exitCode;
       if (this._closed) return; // Session killed during capture
 
       this.consecutiveErrors = 0; // Reset on success
@@ -386,25 +430,25 @@ export class TmuxSession {
           });
         }
 
-        this.onDataCallback?.(content, cursor ?? undefined);
+        if (!this._closed) this.onDataCallback?.(content, cursor ?? undefined);
       } else {
         this.consecutiveUnchanged++;
       }
     } catch (err) {
       if (!this._closed) {
+        if (err instanceof TmuxCommandError || this.consecutiveErrors > 0) {
+          await this.checkSessionAlive();
+          if (this._closed) return;
+        }
         this.consecutiveErrors++;
         console.error(
           `Output polling error for ${this.sessionName} (${this.consecutiveErrors} consecutive):`,
           err
         );
-
-        // After 2+ consecutive errors, session is likely gone — check immediately
-        if (this.consecutiveErrors >= 2) {
-          this.checkSessionAlive();
-        }
       }
     }
 
+    if (exitCode !== null) return this.finishDeadPane(exitCode);
     this.schedulePoll();
   }
 
@@ -464,28 +508,40 @@ export class TmuxSession {
    * Quick check if session is still alive. Triggers exit handling if not.
    * Called from polling error path for faster detection of externally killed sessions.
    */
-  private checkSessionAlive(): void {
-    const proc = Bun.spawn(["tmux", "has-session", "-t", this.sessionName], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    proc.exited.then((code) => {
-      if (code !== 0 && !this._closed) {
-        this.handleSessionExit(1, null);
-      }
-    });
+  private async checkSessionAlive(): Promise<void> {
+    try {
+      const proc = Bun.spawn(["tmux", "has-session", "-t", `=${this.sessionName}`], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      if ((await proc.exited) !== 0 && !this.pendingExit) this.handleSessionExit(1, null);
+    } catch (error) {
+      if (!this._closed) console.error(`Unable to check tmux session ${this.sessionName}:`, error);
+    }
   }
 
-  /**
-   * Monitor tmux session and detect when it exits.
-   * Uses pane_dead + pane_dead_status to capture real exit codes.
-   * Requires remain-on-exit=on (set in create/adopt) so the session
-   * persists after the process dies, giving us time to read the status.
-   */
+  private async finishDeadPane(exitCode: number): Promise<void> {
+    if (this._closed) return;
+    // The exit callback can immediately reuse the session name or remove its socket directory.
+    this.pendingExit ??= this.killTmuxSession()
+      .catch(() => 1)
+      .then(() => this.handleSessionExit(exitCode, null));
+    return this.pendingExit;
+  }
+
+  private readPaneStatus(dead?: string, status?: string): number | null {
+    if (dead !== "1") return null;
+    const code = Number.parseInt(status ?? "", 10);
+    return Number.isNaN(code) ? 1 : code;
+  }
+
   private monitorSessionExit(): void {
     this.monitorInterval = setInterval(async () => {
+      // Streaming captures already carry pane status. Retain a watchdog for
+      // sessions without a viewer and for slow or failed captures.
+      if (this._closed || this.pendingExit || performance.now() - this.lastCaptureStatus < 750)
+        return;
       try {
-        // Check if the pane process is dead (more precise than session gone)
         const info = await this.runTmux([
           "display-message",
           "-t",
@@ -494,32 +550,14 @@ export class TmuxSession {
           "#{pane_dead}:#{pane_dead_status}",
         ]);
         const [dead, status] = info.trim().split(":");
-        if (dead === "1") {
-          const exitCode = Number.parseInt(status ?? "1", 10);
-          // Kill the dead session (remain-on-exit keeps it alive)
-          this.killTmuxSession().catch(() => {
-            // best-effort cleanup of dead session
-          });
-          this.handleSessionExit(Number.isNaN(exitCode) ? 1 : exitCode, null);
-        }
-        return;
+        const code = this.readPaneStatus(dead, status);
+        if (code !== null) await this.finishDeadPane(code);
+        if (dead === "1" || dead === "0") return;
       } catch {
-        // display-message failed — session may be gone entirely
+        // A missing pane can also mean the whole session has gone.
       }
-
-      // Fallback: check if session exists at all
-      const proc = Bun.spawn(["tmux", "has-session", "-t", this.sessionName], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-
-      const exitCode = await proc.exited;
-
-      if (exitCode !== 0) {
-        // Session no longer exists — assume non-zero exit
-        this.handleSessionExit(1, null);
-      }
-    }, 500); // Check twice per second for responsive exit detection
+      if (!this._closed) await this.checkSessionAlive();
+    }, 500);
   }
 
   /**
@@ -674,6 +712,7 @@ export class TmuxSession {
    * Flushes pending writes, attempts graceful shutdown, then kills.
    */
   async kill(signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
+    if (this.pendingExit) return this.pendingExit;
     if (this._closed) {
       return;
     }
@@ -724,20 +763,15 @@ export class TmuxSession {
    * Internal: kill the tmux session and return exit code
    */
   private async killTmuxSession(): Promise<number> {
-    const proc = Bun.spawn(["tmux", "kill-session", "-t", this.sessionName], {
+    const proc = Bun.spawn(["tmux", "kill-session", "-t", `=${this.sessionName}`], {
       stdout: "ignore",
-      stderr: "pipe",
+      stderr: "ignore",
     });
-
+    const timeout = setTimeout(() => proc.kill("SIGKILL"), 5000);
     try {
-      return await Promise.race([
-        proc.exited,
-        new Promise<number>((_, reject) =>
-          setTimeout(() => reject(new Error("Kill timeout")), 5000)
-        ),
-      ]);
-    } catch {
-      return 1; // Timeout or other error
+      return await proc.exited;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -784,22 +818,25 @@ export class TmuxSession {
       "-t",
       this.sessionName,
       "-p",
-      `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}`,
+      `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}:#{pane_dead}:#{pane_dead_status}`,
     ]);
 
     let cursor: TerminalCursor | null = null;
+    let exitCode: number | null = null;
     const lines = raw.split("\n");
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const line = (lines[i] ?? "").replace(/\r$/, "");
       if (!line.startsWith(`${marker}:`)) {
         continue;
       }
-      const [xRaw, yRaw, visibleRaw] = line.slice(marker.length + 1).split(":");
+      const [xRaw, yRaw, visibleRaw, dead, status] = line.slice(marker.length + 1).split(":");
       const parsedCursor = this.parseCursorParts(xRaw, yRaw, visibleRaw);
       if (!parsedCursor) {
         continue;
       }
       cursor = parsedCursor;
+      if (dead === "0" || dead === "1") this.lastCaptureStatus = performance.now();
+      exitCode = this.readPaneStatus(dead, status);
       lines.splice(i, 1); // Remove only validated marker metadata line
       break;
     }
@@ -807,6 +844,7 @@ export class TmuxSession {
     return {
       content: this.normalizeCapturedContent(lines.join("\n")),
       cursor,
+      exitCode,
     };
   }
 
@@ -1065,7 +1103,7 @@ export class TmuxSession {
     ]);
 
     if (exitCode !== 0) {
-      throw new Error(`tmux ${args[0]} failed (exit ${exitCode}): ${stderr.trim()}`);
+      throw new TmuxCommandError(args[0] ?? "", exitCode, stderr.trim());
     }
 
     return stdout;

@@ -44,9 +44,9 @@ You'll get a session ID back:
 2. Navigate to **Sessions** in the sidebar
 3. Click **Create Session**
 4. Fill in the form:
-   - **Provider**: Claude Code or Codex
+   - **Provider**: Claude Code, Codex or OpenCode (development checkout)
    - **Working directory**: Absolute path to your project
-   - **Billing mode**: Subscription (default) or API
+   - **Claude Code billing mode**: Subscription (default) or API
 5. Click **Create**
 
 The session appears in the list and starts immediately.
@@ -94,7 +94,7 @@ Jump into the session's terminal from any shell:
 codepiper attach a1b2c3d4
 ```
 
-This gives you a live, interactive connection. Keyboard input is forwarded directly to the tmux session. Press `Ctrl+B D` to detach without stopping the session.
+This gives you a live, interactive connection. Keyboard input is forwarded directly to the tmux session. Press `Ctrl+C` to exit CLI attach. For a direct tmux attachment, use `Ctrl+B` then `D`.
 
 For read-only monitoring:
 
@@ -146,7 +146,7 @@ codepiper tail a1b2c3d4 --follow
 
 ### View Events
 
-Watch hook events and system events:
+Watch Claude Code hook events:
 
 ```bash
 codepiper logs a1b2c3d4 --follow --source hook
@@ -170,7 +170,7 @@ Gracefully stop a session:
 codepiper stop a1b2c3d4
 ```
 
-The agent receives a stop signal and the tmux session is preserved. You can resume later.
+Stopping ends the running session. To leave it running, close the browser or detach instead.
 
 ### Kill
 
@@ -184,7 +184,7 @@ This terminates the tmux session immediately.
 
 ### Resume
 
-Resume a stopped session (via the web dashboard or API). The daemon re-attaches to the existing tmux session and restarts event ingestion.
+Resume uses the provider conversation ID to start a new Claude Code or Codex process. To re-adopt a live tmux session, use recovery. For a stopped OpenCode terminal, start a new one and use the provider’s own conversation picker.
 
 ### Model Switching (Claude Code)
 
@@ -199,14 +199,7 @@ codepiper model a1b2c3d4 haiku        # Switch to Haiku
 
 ## Session Persistence
 
-Sessions survive everything:
-
-- **Daemon restarts.** The daemon re-adopts orphaned tmux sessions on startup
-- **SSH disconnects.** tmux sessions are detached, not killed
-- **Laptop lid close.** If the daemon is on a server, sessions keep running
-- **Client disconnects.** Sessions are daemon-owned, not client-owned
-
-Stop your laptop, reboot, restart the daemon. Your sessions are still there.
+Client disconnects leave tmux running on an awake host. Shutdown and recovery depend on the [session preservation setting](/codepiper/docs/concepts/sessions/#session-persistence).
 
 ## Git Integration
 

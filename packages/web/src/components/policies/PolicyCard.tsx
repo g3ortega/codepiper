@@ -34,9 +34,9 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
   return (
     <>
       <div className="rounded-xl border border-border bg-card/80 backdrop-blur-sm p-5 hover:bg-accent/30 transition-colors">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-3">
-            <h3 className="text-sm font-semibold">{policy.name}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h3 className="text-sm font-semibold [overflow-wrap:anywhere]">{policy.name}</h3>
             <Badge variant={policy.enabled ? "success" : "secondary"}>
               {policy.enabled ? "Active" : "Disabled"}
             </Badge>
@@ -59,6 +59,7 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
               variant="ghost"
               size="sm"
               className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+              aria-label={`Edit policy ${policy.name}`}
               onClick={() => setEditing(true)}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -67,6 +68,7 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
               variant="ghost"
               size="sm"
               className="h-7 w-7 p-0 text-muted-foreground hover:text-red-400"
+              aria-label={`Delete policy ${policy.name}`}
               onClick={handleDelete}
               disabled={deleting}
             >
@@ -82,7 +84,10 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
             Rules ({policy.rules.length})
           </p>
           {policy.rules.map((rule) => (
-            <div key={rule.id} className="flex items-center gap-2 text-sm">
+            <div
+              key={rule.id}
+              className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]"
+            >
               <Badge
                 variant={
                   rule.action === "allow"

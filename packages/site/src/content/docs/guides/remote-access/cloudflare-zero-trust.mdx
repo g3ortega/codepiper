@@ -58,7 +58,7 @@ Configure:
 - **Application name:** `CodePiper Dashboard`
 - **Session duration:** 24 hours (how long before re-authentication)
 - **Application domain:** `codepiper.yourdomain.com`
-- Add a second hostname: `codepiper-ws.yourdomain.com` (so the WebSocket endpoint is also protected)
+- Protect the entire hostname, including `/ws` and `/api`.
 
 ## Step 3: Create an Access Policy
 
@@ -121,9 +121,9 @@ Cloudflare Access issues a JWT token as a `CF_Authorization` cookie after login.
 Same as [Cloudflare Tunnel](/codepiper/docs/guides/remote-access/cloudflare-tunnel/#daemon-environment):
 
 ```bash
-TRUST_PROXY_HEADERS=true \
-FORCE_SECURE_COOKIES=true \
-ALLOWED_ORIGINS=https://codepiper.yourdomain.com \
+CODEPIPER_TRUST_PROXY_HEADERS=1 \
+CODEPIPER_FORCE_SECURE_COOKIES=1 \
+CODEPIPER_ALLOWED_ORIGINS=https://codepiper.yourdomain.com \
 codepiper daemon --web
 ```
 

@@ -4,10 +4,10 @@
 
 Security fixes are applied to the latest development line.
 
-| Version | Supported |
-|---------|-----------|
-| `main`  | Yes |
-| older branches/tags | No |
+| Version             | Supported |
+| ------------------- | --------- |
+| `main`              | Yes       |
+| older branches/tags | No        |
 
 ## Reporting a Vulnerability
 

@@ -45,6 +45,7 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
       setCreating(true);
       await api.createPolicy({
         id: crypto.randomUUID(),
+        sessionId: null,
         name: form.name,
         description: form.description || undefined,
         priority: form.priority,
@@ -65,22 +66,22 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button className="bg-cyan-600 hover:bg-cyan-700 text-white border-0">
+        <Button className="min-h-11 bg-cyan-600 hover:bg-cyan-700 text-white border-0">
           <Plus className="h-4 w-4 mr-1.5" />
           New Policy
         </Button>
       </DialogTrigger>
-      <DialogContent className="border-border bg-popover max-w-2xl max-h-[85vh] overflow-y-auto mx-4 sm:mx-auto">
+      <DialogContent className="min-w-0 !max-w-2xl grid-cols-1 max-h-[94dvh] overflow-y-auto !gap-3 !p-4 sm:!p-5 border-border bg-popover">
         <DialogHeader>
           <DialogTitle>Create Policy</DialogTitle>
-          <DialogDescription className="text-muted-foreground/60">
-            Define permission rules for tool access control.
+          <DialogDescription className="text-muted-foreground">
+            This global policy can apply to all sessions when enabled.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-4 py-4">
+        <div className="grid grid-cols-1 gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="grid gap-2">
+            <div className="grid grid-cols-1 gap-1.5">
               <label
                 htmlFor="create-policy-name"
                 className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -92,10 +93,10 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
                 placeholder="My Policy"
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                className="border-border bg-muted/30 text-sm placeholder:text-muted-foreground/30"
+                className="min-h-11 border-border bg-muted/30 text-base sm:text-sm"
               />
             </div>
-            <div className="grid gap-2">
+            <div className="grid grid-cols-1 gap-1.5">
               <label
                 htmlFor="create-policy-priority"
                 className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -109,12 +110,12 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
                 onChange={(e) =>
                   setForm((f) => ({ ...f, priority: parseInt(e.target.value, 10) || 0 }))
                 }
-                className="border-border bg-muted/30 text-sm font-mono"
+                className="min-h-11 border-border bg-muted/30 text-base sm:text-sm font-mono"
               />
             </div>
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid grid-cols-1 gap-1.5">
             <label
               htmlFor="create-policy-desc"
               className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -126,7 +127,7 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
               placeholder="Optional description"
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-              className="border-border bg-muted/30 text-sm placeholder:text-muted-foreground/30"
+              className="min-h-11 border-border bg-muted/30 text-base sm:text-sm"
             />
           </div>
 
@@ -138,27 +139,34 @@ export function CreatePolicyDialog({ onCreated }: CreatePolicyDialogProps) {
               onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
               className="rounded border-border"
             />
-            <label htmlFor="enabled" className="text-sm text-muted-foreground">
+            <label
+              htmlFor="enabled"
+              className="flex items-center min-h-11 text-sm text-muted-foreground"
+            >
               Enabled
             </label>
           </div>
 
-          <RuleEditor rules={form.rules} onChange={(rules) => setForm((f) => ({ ...f, rules }))} />
+          <RuleEditor
+            disabled={creating}
+            rules={form.rules}
+            onChange={(rules) => setForm((f) => ({ ...f, rules }))}
+          />
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 sm:gap-0">
           <Button
             variant="outline"
             onClick={() => setOpen(false)}
             disabled={creating}
-            className="border-border"
+            className="min-h-11 border-border"
           >
             Cancel
           </Button>
           <Button
             onClick={handleCreate}
             disabled={creating}
-            className="bg-cyan-600 hover:bg-cyan-700 text-white border-0"
+            className="min-h-11 bg-cyan-600 hover:bg-cyan-700 text-white border-0"
           >
             {creating ? "Creating..." : "Create Policy"}
           </Button>

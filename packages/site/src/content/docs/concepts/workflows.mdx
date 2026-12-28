@@ -1,235 +1,74 @@
 ---
 title: Workflows
-description: Chain multi-session tasks with CodePiper's workflow DSL. Sequential, parallel, conditional, and loop steps with variable extraction.
+description: How CodePiper runs YAML and JSON definitions, waits for events and passes results between steps.
 section: concepts
 order: 4
 ---
 
-## Overview
+## Definitions and runs
 
-Workflows let you orchestrate multiple AI coding sessions as a single coordinated task. Define a sequence of steps in YAML or JSON, and CodePiper handles session creation, prompt delivery, wait conditions, result extraction, and error recovery.
+A workflow definition has a `name` and an ordered `steps` list. Running it creates an execution with its own ID, input variables and step results. A second run keeps the same workflow ID and gets a new execution ID.
 
-Use workflows for:
+In the development checkout, the dashboard editor **saves changes as a copy**. The copy gets a new workflow ID. Previous runs stay with the original definition. Saving a definition does not start a run.
 
-- Multi-step code generation pipelines
-- Automated testing across multiple projects
-- Parallel refactoring with branch isolation
-- Conditional logic based on intermediate results
+## Step types
 
-## Step Types
+| Type | What it does |
+| --- | --- |
+| `session` | Starts a provider in `cwd` and optionally sends a `prompt`, waits and extracts values. |
+| `if` | Evaluates a `condition` and runs the `then` or optional `else` list. |
+| `parallel` | Starts the nested `steps` concurrently. |
+| `foreach` | Repeats a single `step` for each entry in `items`. |
+| `log` | Records the substituted `message` as a step result. |
 
-Workflows are built from five step types.
+Give steps distinct names. Put independent work in `parallel` and choose `waitFor`. With `all` the runner waits for all branches. With `any` it continues after the first successful branch. With `none` it continues immediately. Other branches may still be running when later steps begin.
 
-### session
+A `foreach` can use a comma-separated string, a JSON array encoded as text or a variable that resolves to an array. In its body, `${item}` is the value and `${index}` is the zero-based position.
 
-Spawns a new provider session, optionally sends a prompt, waits for a condition, and extracts results.
+## Provider capabilities
 
-```yaml
-steps:
-  - name: implement
-    type: session
-    provider: claude-code
-    cwd: ~/projects/my-app
-    prompt: "Implement the auth module with Argon2 hashing"
-    wait:
-      type: idle_prompt
-      timeout: 300000
-    extract:
-      - key: files_changed
-        type: regex
-        pattern: "Created: (.+)"
-```
+| Provider | Session steps | Event waits | Transcript extraction |
+| --- | --- | --- | --- |
+| Claude Code | Yes, use API billing for automation | Yes | Yes |
+| Codex CLI | Yes | No | No |
+| OpenCode (source checkout) | No, interactive terminals only | No | No |
 
-### if
+Provide an existing absolute directory on the daemon host in each session step. An omitted `wait` lets the runner advance after launch and prompt delivery. A completed step by itself does not establish that the agent finished the requested task.
 
-Conditional branching based on previous step results or variables.
+## Wait conditions
 
-```yaml
-steps:
-  - name: check-tests
-    type: if
-    condition: "${steps.run-tests.exit_code} === 0"
-    then:
-      - name: deploy
-        type: session
-        provider: claude-code
-        prompt: "Deploy to staging"
-    else:
-      - name: fix
-        type: session
-        provider: claude-code
-        prompt: "Fix the failing tests"
-```
+`wait` is a **list** on a session step. The first matching event releases the wait. Times are in milliseconds. The shortest configured timeout bounds the whole list.
 
-Conditions support comparison operators: `===`, `!==`, `==`, `!=`, `>`, `<`, `>=`, `<=`.
+| Type | Signal |
+| --- | --- |
+| `idle_prompt` | An idle notification |
+| `permission_prompt` | A request for permission, which may still need an answer |
+| `stop` | A Claude Code Stop event |
+| `event` | An event matching the supplied `eventType` |
+| `timeout` | A deadline that fails the wait when it expires |
 
-### parallel
+A timeout by itself never signals success. Codex can use a deadline, but it cannot supply a hook event. Omit the wait when you only need to launch a Codex session. The validator rejects hook waits and transcript extraction for Codex and rejects OpenCode session steps entirely.
 
-Run multiple steps concurrently.
+## Result extraction
 
-```yaml
-steps:
-  - name: multi-refactor
-    type: parallel
-    waitFor: all
-    steps:
-      - name: refactor-auth
-        type: session
-        provider: claude-code
-        cwd: ~/projects/my-app
-        prompt: "Refactor the auth module"
-      - name: refactor-api
-        type: session
-        provider: claude-code
-        cwd: ~/projects/my-app
-        prompt: "Refactor the API layer"
-```
+`extract` maps names to extraction rules. A `regex` rule uses `pattern` and returns a captured value, several captures or the full match. A `jsonpath` rule uses `path` and requires valid JSON in the collected transcript content. An absent match can produce `null`. Check extracted data before relying on it.
 
-Wait modes:
+Reference the result as `${steps.review.count}` for an extraction named `count` on a step named `review`. Use `${project}` for a variable supplied by `--var project=...`. See the [working examples](/codepiper/docs/guides/workflow-authoring/#use-a-claude-code-result).
 
-| Mode | Behavior |
-|------|----------|
-| `all` | Wait for every branch to complete |
-| `any` | Continue when the first branch succeeds |
-| `none` | Fire and forget (don't wait) |
+## Error handling
 
-### foreach
+The default `onError: fail` stops execution on failure. Choose `continue` only when later steps can run without the result. For `retry`, set `retry.maxAttempts` to the total number of attempts and `retry.delay` to the delay in milliseconds. A retry can start a new session and repeat side effects.
 
-Loop over a list of items.
+## Execution lifecycle
 
-```yaml
-steps:
-  - name: test-each
-    type: foreach
-    items: "${files}"
-    step:
-      name: test-file
-      type: session
-      provider: claude-code
-      prompt: "Run tests for ${item}"
-```
-
-Inside the loop body, `${item}` is the current value and `${index}` is the zero-based position.
-
-Items can be an array, a comma-separated string, or a JSON array from a previous step's extraction.
-
-### log
-
-Output a message (useful for debugging or progress tracking).
-
-```yaml
-steps:
-  - name: status
-    type: log
-    message: "Auth module created ${steps.implement.files_changed} files"
-```
-
-## Wait Conditions
-
-Session steps can wait for specific events before proceeding to the next step.
-
-| Type | Description | Provider Support |
-|------|-------------|-----------------|
-| `idle_prompt` | Agent is idle, waiting for input | Claude Code only |
-| `permission_prompt` | Permission request resolved | Claude Code only |
-| `stop` | Session has stopped | Claude Code only |
-| `event` | Specific event type received | Claude Code only |
-| `timeout` | Maximum time in milliseconds | Both |
-
-> Codex sessions don't support hook-based wait types (`idle_prompt`, `permission_prompt`, `stop`, `event`) or result extraction. These are validated at workflow creation time and rejected if the step uses the Codex provider.
-
-## Result Extraction
-
-Extract data from session output to use in later steps.
-
-```yaml
-extract:
-  - key: test_result
-    type: regex
-    pattern: "Tests: (\\d+) passed, (\\d+) failed"
-  - key: coverage
-    type: jsonpath
-    path: "$.coverage.total"
-```
-
-Extraction types:
-
-| Type | Description |
-|------|-------------|
-| `regex` | Match a regular expression against session output |
-| `jsonpath` | Extract from JSON output using JSONPath syntax |
-| `xpath` | Extract from XML output using XPath |
-
-Extracted values are stored in the execution context and accessible via `${steps.<step-name>.<key>}`.
-
-## Error Handling
-
-Each session step can define an error strategy:
-
-```yaml
-steps:
-  - name: risky-step
-    type: session
-    provider: claude-code
-    prompt: "Try something experimental"
-    onError: retry
-    retry:
-      attempts: 3
-      delay: 5000
-```
-
-| Strategy | Behavior |
-|----------|----------|
-| `fail` | Stop the entire workflow (default) |
-| `continue` | Ignore the error and proceed to the next step |
-| `retry` | Retry the step with configurable attempts and delay |
-
-## Variable Substitution
-
-Variables use `${...}` syntax and can reference:
-
-- **Input variables**: Passed at execution time via `--var KEY=VALUE`
-- **Step results**: `${steps.<step-name>.<extracted-key>}`
-- **Loop variables**: `${item}` and `${index}` inside `foreach` blocks
-
-## Execution Lifecycle
-
-Workflows and their steps go through these states:
-
-| Entity | States |
-|--------|--------|
-| Workflow execution | `pending` → `running` → `completed` / `failed` / `cancelled` |
-| Individual step | `pending` → `running` → `completed` / `failed` / `skipped` |
-
-Cancel a running workflow:
+Executions can be `pending`, `running`, `completed`, `failed` or `cancelled`. Use the **execution ID** to inspect a run or request cancellation.
 
 ```bash
+codepiper workflow status <execution-id>
+codepiper workflow logs <execution-id> --follow
 codepiper workflow cancel <execution-id>
 ```
 
-This gracefully stops any running sessions and marks remaining steps as skipped.
+The active runner attempts to stop running sessions on cancellation. Check `codepiper sessions` for remaining work. Cancellation cannot undo file edits or actions already taken.
 
-## CLI Usage
-
-```bash
-# Create a workflow from a YAML file
-codepiper workflow create workflow.yaml
-
-# List all workflows
-codepiper workflow list
-
-# Run a workflow with variables
-codepiper workflow run <workflow-id> --var branch=main --var target=staging
-
-# Check execution status
-codepiper workflow status <execution-id>
-
-# Follow execution logs
-codepiper workflow logs <execution-id> --follow
-```
-
-## What's next
-
-- **[Workflow Authoring](/codepiper/docs/guides/workflow-authoring/)**: Practical patterns and examples
-- **[Sessions & Providers](/codepiper/docs/concepts/sessions/)**: Provider capabilities that affect workflows
-- **[Analytics](/codepiper/docs/concepts/analytics/)**: Track token usage across workflow executions
+Continue with [Workflow Authoring](/codepiper/docs/guides/workflow-authoring/) or compare [session providers](/codepiper/docs/concepts/sessions/#providers).

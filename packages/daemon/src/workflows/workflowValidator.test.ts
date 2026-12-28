@@ -114,6 +114,16 @@ describe("validateWorkflow", () => {
     expect(errors).toHaveLength(0);
   });
 
+  test("rejects OpenCode workflow steps even without a hook-based wait", () => {
+    const errors = validateWorkflow({
+      name: "Interactive terminals",
+      steps: [{ name: "open", type: "session", provider: "opencode", cwd: "/tmp" }],
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].path).toBe("steps.open.provider");
+    expect(errors[0].message).toContain("interactive");
+  });
+
   test("should reject invalid provider", () => {
     const workflow: WorkflowDefinition = {
       name: "Invalid Provider",
@@ -130,6 +140,7 @@ describe("validateWorkflow", () => {
     const errors = validateWorkflow(workflow);
     expect(errors.length).toBeGreaterThan(0);
     expect(errors[0].message).toContain("provider");
+    expect(errors[0].message).not.toContain("opencode");
   });
 
   test("should reject hook-based wait conditions for codex provider", () => {

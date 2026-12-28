@@ -104,6 +104,26 @@ describe("session create/resume/recover routes", () => {
     );
   });
 
+  test("rejects unsupported OpenCode options before session creation", async () => {
+    const ctx = createContext({});
+    for (const options of [
+      { dangerousMode: true },
+      { args: ["--auto"] },
+      { args: ["run", "test"] },
+      { providerResume: { providerSessionId: "previous" } },
+      { providerResume: { providerSessionId: "previous", mode: "fork" } },
+    ]) {
+      const request = new Request("http://localhost/sessions", {
+        method: "POST",
+        body: JSON.stringify({ provider: "opencode", cwd: process.cwd(), ...options }),
+      });
+      const response = await handleCreateSession(request, ctx);
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toContain(Object.keys(options)[0]);
+    }
+    expect(ctx.sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
   test("rejects invalid providerResume.mode", async () => {
     const ctx = createContext({});
 

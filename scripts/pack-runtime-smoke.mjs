@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -145,6 +145,14 @@ function main() {
     };
 
     console.log("[pack:smoke] verifying installed CLI entrypoint...");
+    const version = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8")).version;
+    const installedVersion = run(cliCommand, ["--version"], { env: commandEnv, cwd: prefixDir });
+    if (installedVersion.stdout.trim() !== version)
+      fail("Installed CLI version does not match the package");
+    run("bun", ["--no-install", "-e", 'await import("./packages/daemon/src/api/server.ts")'], {
+      cwd: installedPackageRoot,
+      env: commandEnv,
+    });
     run(cliCommand, ["--help"], { env: commandEnv });
     run(cliCommand, ["daemon", "--help"], { env: commandEnv });
     run(cliCommand, ["providers", "--help"], { env: commandEnv });

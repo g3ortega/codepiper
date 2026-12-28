@@ -1,0 +1,95 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildSessionDisplayNameMap,
+  filterSessions,
+  MAX_SESSION_TAG_LENGTH,
+  MAX_SESSION_TAGS,
+  normalizeSessionTags,
+  SessionTagError,
+} from "./sessionLibrary";
+import type { SessionHandle } from "./types";
+
+describe("session tags", () => {
+  test("normalizes whitespace, case and composed Unicode in the original order", () => {
+    expect(
+      normalizeSessionTags(["  NEXT   Week ", "Café", "CAFE\u0301", "next week", "紧急"])
+    ).toEqual(["next week", "café", "紧急"]);
+    expect(normalizeSessionTags([])).toEqual([]);
+  });
+
+  test("enforces the submitted count and counts Unicode code points after normalization", () => {
+    const atLimit = "📎".repeat(MAX_SESSION_TAG_LENGTH);
+    expect(normalizeSessionTags([atLimit])).toEqual([atLimit]);
+    expect(() => normalizeSessionTags([`${atLimit}a`])).toThrow(SessionTagError);
+    const tags = Array.from({ length: MAX_SESSION_TAGS }, (_, i) => `label ${i}`);
+    expect(normalizeSessionTags(tags)).toEqual(tags);
+    expect(() => normalizeSessionTags([...tags, "label 0"])).toThrow(SessionTagError);
+  });
+
+  test("rejects malformed entries rather than silently dropping or splitting them", () => {
+    for (const value of [
+      null,
+      "tag",
+      [false],
+      [{}],
+      ["  "],
+      ["\u200b"],
+      ["a,b"],
+      ["a\nb"],
+      ["ends\t"],
+      ["ab\u0000cd"],
+      ["\ud800"],
+      ["\u202eabcd"],
+    ]) {
+      expect(() => normalizeSessionTags(value)).toThrow(SessionTagError);
+    }
+  });
+});
+
+describe("session library filters", () => {
+  const base: SessionHandle = {
+    id: "39d0-first",
+    createdAt: new Date(1),
+    updatedAt: new Date(2),
+    provider: "claude-code",
+    cwd: "/work/100%_real/repo",
+    status: "STOPPED",
+    tags: ["review", "on hold"],
+  };
+  const sessions = [
+    { ...base, id: "second", provider: "codex", createdAt: new Date(2), tags: ["preview"] },
+    base,
+    {
+      ...base,
+      id: "third",
+      cwd: "/other",
+      metadata: { ui: { customName: "Alpha Team" }, unrelated: "unsearchable" },
+      tags: [],
+    },
+  ];
+
+  test("resolves numbered names across the full list before filtering and handles browser dates", () => {
+    const web = sessions.map((session) => ({
+      ...session,
+      createdAt: session.createdAt.toISOString(),
+    }));
+    expect(buildSessionDisplayNameMap(web)).toEqual(buildSessionDisplayNameMap(sessions));
+    expect(filterSessions(web, { q: "REPO [2]", provider: "codeX" })).toEqual([web[0]]);
+    expect(filterSessions(web, { q: "repo [1]", tag: "preview" })).toEqual([]);
+    expect(filterSessions(web, { q: "alpha team" })).toEqual([web[2]]);
+  });
+
+  test("combines exact filters and searches only visible fields with literal matching", () => {
+    expect(filterSessions(sessions, {})).toEqual(sessions);
+    expect(filterSessions(sessions, { q: "39D0" })).toEqual([base]);
+    expect(filterSessions(sessions, { q: "%_" })).toEqual(sessions.slice(0, 2));
+    expect(filterSessions(sessions, { q: "unsearchable" })).toEqual([]);
+    expect(filterSessions(sessions, { q: "review" })).toEqual(sessions.slice(0, 2));
+    expect(
+      filterSessions(sessions, { q: " CLAUDE CODE ", status: "stopped", tag: " On  HOLD " })
+    ).toEqual([base]);
+    expect(filterSessions(sessions, { tag: "review", status: "running" })).toEqual([]);
+    expect(filterSessions(sessions, { provider: "claude" })).toEqual([]);
+    expect(filterSessions(sessions, { tag: "all" })).toEqual([]);
+  });
+});

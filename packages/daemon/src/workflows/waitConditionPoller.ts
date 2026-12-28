@@ -2,6 +2,7 @@
  * WaitConditionPoller - polls database for wait condition satisfaction
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import type { Database } from "../db/db.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
 
@@ -18,9 +19,10 @@ export class WaitConditionPoller {
    * Wait for any of the given conditions to be satisfied
    * @param sessionId - Session to monitor
    * @param conditions - Array of conditions to check
-   * @throws Error if timeout occurs or conditions array is empty
+   * @param signal - Interrupt the wait when its workflow is cancelled
+   * @throws Error if aborted, timed out or conditions array is empty
    */
-  async wait(sessionId: string, conditions: WaitCondition[]): Promise<void> {
+  async wait(sessionId: string, conditions: WaitCondition[], signal?: AbortSignal): Promise<void> {
     if (conditions.length === 0) {
       throw new Error("At least one wait condition is required");
     }
@@ -29,6 +31,7 @@ export class WaitConditionPoller {
     const minTimeout = this.getMinTimeout(conditions);
 
     while (true) {
+      signal?.throwIfAborted();
       // Check timeout
       if (minTimeout !== Infinity && Date.now() - startTime > minTimeout) {
         throw new Error(`Wait condition timeout after ${minTimeout}ms for session ${sessionId}`);
@@ -36,14 +39,13 @@ export class WaitConditionPoller {
 
       // Check each condition
       for (const condition of conditions) {
-        const satisfied = await this.checkCondition(sessionId, condition);
-        if (satisfied) {
+        if (this.checkCondition(sessionId, condition)) {
           return; // Condition met, resolve
         }
       }
 
       // Poll interval delay
-      await new Promise((resolve) => setTimeout(resolve, this.pollInterval));
+      await delay(this.pollInterval, undefined, { signal });
     }
   }
 
@@ -59,7 +61,7 @@ export class WaitConditionPoller {
   /**
    * Check if a specific condition is satisfied
    */
-  private async checkCondition(sessionId: string, condition: WaitCondition): Promise<boolean> {
+  private checkCondition(sessionId: string, condition: WaitCondition): boolean {
     switch (condition.type) {
       case "idle_prompt":
         return this.checkNotification(sessionId, "idle_prompt");

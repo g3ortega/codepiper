@@ -81,7 +81,6 @@ describe("Transcript Crash Recovery", () => {
 
     // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
-    await new Promise((resolve) => setTimeout(resolve, 1200)); // Wait for periodic save
 
     // Verify events processed
     const storedEvents1 = db.getEventsBySessionId(sessionId, { source: "transcript" });
@@ -135,7 +134,7 @@ describe("Transcript Crash Recovery", () => {
     await sessionManager2.stopAll();
   });
 
-  it("should handle crash mid-parse", async () => {
+  it("persists complete batches before a graceful stop", async () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
@@ -168,19 +167,11 @@ describe("Transcript Crash Recovery", () => {
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // Crash (no save on purpose - simulate instant crash)
-    const tailer = sessionManager.tailers.get(sessionId);
-    if (tailer) {
-      await tailer.stop();
-      sessionManager.tailers.delete(sessionId);
-    }
-
-    // Clear save interval without triggering save
-    const interval = sessionManager.saveOffsetIntervals.get(sessionId);
-    if (interval) {
-      clearInterval(interval);
-      sessionManager.saveOffsetIntervals.delete(sessionId);
-    }
+    // A second reader must see a committed checkpoint before any graceful stop.
+    expect(db.getTranscriptOffset(sessionId, transcriptPath).byteOffset).toBe(
+      Buffer.byteLength('{"type":"event1"}\n{"type":"event2"}\n')
+    );
+    await sessionManager.stopTranscriptTailer(sessionId);
 
     // Append more events
     appendFileSync(transcriptPath, `${JSON.stringify({ type: "event3" })}\n`);
@@ -202,11 +193,9 @@ describe("Transcript Crash Recovery", () => {
     await sessionManager2.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 200));
 
-    // All events should be present (might have duplicates due to crash mid-parse)
     const events = db.getEventsBySessionId(sessionId, { source: "transcript" });
 
-    // Should have at least 3 events
-    expect(events.length).toBeGreaterThanOrEqual(3);
+    expect(events.map((event) => event.type)).toEqual(["event1", "event2", "event3"]);
 
     // Event 3 should definitely be there
     expect(events.some((e) => e.type === "event3")).toBe(true);
@@ -254,7 +243,6 @@ describe("Transcript Crash Recovery", () => {
 
       // Start tailer
       await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
-      await new Promise((resolve) => setTimeout(resolve, 1200)); // Wait for save
 
       // Stop cleanly
       await sessionManager.stopTranscriptTailer(sessionId);

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { parseStartOptions, startSession } from "./start";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { parseStartOptions, runStartCommand, startSession } from "./start";
 
 const originalFetch = globalThis.fetch;
 
@@ -33,6 +33,24 @@ describe("start command", () => {
 
       const args3 = ["--provider", "codex"];
       expect(parseStartOptions(args3).provider).toBe("codex");
+    });
+
+    test("parses a new OpenCode terminal in the selected working directory", () => {
+      const options = parseStartOptions(["-p", "opencode", "-d", "/tmp/new project"]);
+      expect(options).toEqual({
+        provider: "opencode",
+        dir: "/tmp/new project",
+        socket: "/tmp/codepiper.sock",
+      });
+    });
+
+    test("rejects OpenCode policy bypass and extra arguments before connecting", () => {
+      expect(() => parseStartOptions(["-p", "opencode", "--dangerous"])).toThrow("--dangerous");
+      for (const args of [["--auto"], ["run", "some text"], ["--prompt", "some text"]]) {
+        expect(() => parseStartOptions(["-p", "opencode", "--", ...args])).toThrow(
+          "extra arguments"
+        );
+      }
     });
 
     test("validates provider value", () => {
@@ -76,6 +94,25 @@ describe("start command", () => {
   });
 
   describe("startSession", () => {
+    test("starts OpenCode without a prompt and points to its terminal controls", async () => {
+      const cwd = "/tmp/demo project";
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      globalThis.fetch = mock(async (_url: string, options: RequestInit) => {
+        expect(JSON.parse(String(options.body))).toEqual({ provider: "opencode", cwd });
+        return Response.json({ session: { id: "demo", provider: "opencode", cwd } });
+      }) as typeof fetch;
+      try {
+        await runStartCommand(["-p", "opencode", "-d", cwd]);
+        const output = log.mock.calls.flat().join("\n");
+        expect(output).toContain("codepiper attach demo");
+        expect(output).toContain("/models");
+        expect(output).toContain("/sessions");
+        expect(output).not.toContain("codepiper logs");
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     test("sends POST request to daemon with correct payload", async () => {
       const mockFetch = mock(async (url: string, options: any) => {
         expect(url).toBe("http://localhost/sessions");

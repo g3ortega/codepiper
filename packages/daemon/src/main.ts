@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { EventBusAdapter, SQLiteEventBus } from "@codepiper/core";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
+import { SESSION_RETENTION_MS, startSessionCleanup } from "./maintenance";
 import { SessionManager } from "./sessions/sessionManager";
 
 const DEFAULT_SOCKET_PATH = "/tmp/codepiper.sock";
@@ -295,8 +296,7 @@ async function main() {
   console.log(`Database initialized: ${dbPath === ":memory:" ? "in-memory" : dbPath}`);
 
   // Clean up old STOPPED/CRASHED sessions on startup (older than 24 hours)
-  const cleanupAgeMs = 24 * 60 * 60 * 1000; // 24 hours
-  const cleaned = db.cleanupOldSessions(cleanupAgeMs);
+  const cleaned = db.cleanupOldSessions(SESSION_RETENTION_MS);
   if (cleaned > 0) {
     console.log(`Cleaned up ${cleaned} old session(s) from database`);
   }
@@ -420,6 +420,7 @@ async function main() {
   let shutdownInProgress = false;
   let restartRequested = false;
   let server: DaemonServer | null = null;
+  let stopSessionCleanup: (() => void) | undefined;
 
   const spawnReplacementDaemon = (): boolean => {
     const runtimeBin = process.argv[0];
@@ -447,6 +448,7 @@ async function main() {
   const shutdown = async (mode: "stop" | "restart" = "stop") => {
     if (shutdownInProgress) return;
     shutdownInProgress = true;
+    stopSessionCleanup?.();
 
     console.log(`\n${mode === "restart" ? "Restarting daemon..." : "Shutting down..."}`);
     let restartSpawned = false;
@@ -509,6 +511,13 @@ async function main() {
 
   // Write PID only after startup succeeds to avoid stale/clobbered pid files.
   writePidFile(process.pid);
+
+  stopSessionCleanup = startSessionCleanup({
+    db,
+    sessionManager,
+    hasPendingRequests: server.hasPendingRequests,
+    intervalMinutes: process.env.CODEPIPER_CLEANUP_INTERVAL_MINUTES,
+  });
 
   const bannerLines = [
     "",

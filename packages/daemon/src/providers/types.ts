@@ -1,44 +1,12 @@
-import type { ProviderId } from "@codepiper/core";
+import type { ProviderInfo } from "@codepiper/core";
 
-export type ProviderPolicyChannel = "native-hooks" | "input-preflight" | "none";
-export type ProviderMetricsChannel = "transcript" | "pty" | "none";
-
-export interface ProviderCapabilities {
-  nativeHooks: boolean;
-  supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
-  supportsTranscriptTailing: boolean;
-  supportsTmuxAdoption: boolean;
-  policyChannel: ProviderPolicyChannel;
-  metricsChannel: ProviderMetricsChannel;
-}
-
-export interface ProviderResumeCommandHints {
-  /**
-   * Command template for standard resume mode.
-   * Use "{id}" placeholder for provider session id interpolation.
-   */
-  resume: string;
-  /**
-   * Optional command template for fork resume mode.
-   */
-  fork?: string;
-  /**
-   * Optional UI placeholder for provider session ids.
-   */
-  idPlaceholder?: string;
-}
-
-export interface ProviderLaunchHints {
-  /**
-   * Provider-native dangerous mode flags expected to be applied by daemon.
-   */
-  dangerousModeFlags: string[];
-  /**
-   * Optional resume/fork command preview templates for UI.
-   */
-  resumeCommands?: ProviderResumeCommandHints;
-}
+export type {
+  ProviderCapabilities,
+  ProviderLaunchHints,
+  ProviderMetricsChannel,
+  ProviderPolicyChannel,
+  ProviderResumeCommandHints,
+} from "@codepiper/core";
 
 export interface ProviderPrepareSessionArgs {
   sessionId: string;
@@ -71,12 +39,7 @@ export interface ProviderBuildCommandArgs {
   };
 }
 
-export interface ProviderDefinition {
-  id: ProviderId;
-  label: string;
-  runtime: "tmux" | "pty";
-  capabilities: ProviderCapabilities;
-  launchHints?: ProviderLaunchHints;
+export interface ProviderDefinition extends ProviderInfo {
   prepareSession?: (args: ProviderPrepareSessionArgs) => Promise<ProviderPrepareSessionResult>;
   buildCommand: (args: ProviderBuildCommandArgs) => string[];
 }

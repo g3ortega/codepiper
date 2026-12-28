@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { listProviders, parseProvidersOptions } from "./providers";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { listProviders, parseProvidersOptions, runProvidersCommand } from "./providers";
 
 const originalFetch = globalThis.fetch;
 
@@ -29,6 +29,35 @@ describe("providers command", () => {
   });
 
   describe("listProviders", () => {
+    test("explains interactive-only providers without changing JSON output", async () => {
+      const providers = [
+        {
+          id: "opencode",
+          label: "OpenCode",
+          runtime: "tmux",
+          capabilities: {
+            interactiveOnly: true,
+            policyChannel: "input-preflight",
+            metricsChannel: "none",
+          },
+        },
+      ];
+      globalThis.fetch = mock(async () => Response.json({ providers })) as typeof fetch;
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await runProvidersCommand([]);
+        expect(log.mock.calls.flat().join("\n")).toContain(
+          "OpenCode supports new interactive terminals only."
+        );
+        log.mockClear();
+        await runProvidersCommand(["--format", "json"]);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(log.mock.calls[0][0])).toEqual(providers);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     test("returns providers from daemon", async () => {
       globalThis.fetch = mock(async (url: string, options: any) => {
         expect(url).toBe("http://localhost/providers");

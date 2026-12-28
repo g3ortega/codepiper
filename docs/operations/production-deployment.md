@@ -6,12 +6,12 @@ This guide is for Linux/macOS hosts running CodePiper for day-to-day use with re
 
 CodePiper target matrix:
 
-| OS | Architecture | Status |
-|----|--------------|--------|
-| Linux | `x64` | Supported |
-| Linux | `arm64` | Supported |
-| macOS | `arm64` | Supported |
-| macOS | `x64` | Supported |
+| OS    | Architecture | Status    |
+| ----- | ------------ | --------- |
+| Linux | `x64`        | Supported |
+| Linux | `arm64`      | Supported |
+| macOS | `arm64`      | Supported |
+| macOS | `x64`        | Supported |
 
 Notes:
 

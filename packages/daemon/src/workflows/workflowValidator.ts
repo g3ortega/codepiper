@@ -4,8 +4,11 @@
  * Validates workflow structure, dependencies, and configurations
  */
 
-import { type KnownProviderId, SUPPORTED_PROVIDERS } from "@codepiper/core";
-import { getProviderDefinition } from "../providers/registry";
+import {
+  getProviderDefinition,
+  isProviderId,
+  listProviderDefinitions,
+} from "../providers/registry";
 import type {
   ConditionalStep,
   ExtractConfig,
@@ -18,7 +21,9 @@ import type {
   WorkflowValidationError,
 } from "./workflowTypes";
 
-const VALID_PROVIDERS: readonly KnownProviderId[] = [...SUPPORTED_PROVIDERS];
+const VALID_PROVIDERS = listProviderDefinitions()
+  .filter((provider) => !provider.capabilities.interactiveOnly)
+  .map((provider) => provider.id);
 const VALID_WAIT_TYPES = ["idle_prompt", "permission_prompt", "stop", "event", "timeout"];
 const VALID_EXTRACT_TYPES = ["regex", "jsonpath", "xpath"];
 const VALID_ERROR_STRATEGIES = ["continue", "fail", "retry"];
@@ -28,10 +33,6 @@ const WAIT_TYPES_REQUIRING_HOOKS = new Set<WaitCondition["type"]>([
   "stop",
   "event",
 ]);
-
-function isKnownProviderId(value: string): value is KnownProviderId {
-  return VALID_PROVIDERS.includes(value as KnownProviderId);
-}
 
 /**
  * Validate a workflow definition
@@ -134,7 +135,7 @@ function validateStep(step: WorkflowStep, path: string): WorkflowValidationError
 function validateSessionStep(step: SessionStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
   const providerCapabilities =
-    step.provider && isKnownProviderId(step.provider)
+    step.provider && isProviderId(step.provider)
       ? getProviderDefinition(step.provider).capabilities
       : undefined;
 
@@ -145,9 +146,15 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
       path: `${path}.provider`,
       stepName: step.name,
     });
-  } else if (!isKnownProviderId(step.provider)) {
+  } else if (!providerCapabilities) {
     errors.push({
       message: `Invalid provider: ${step.provider}. Must be one of: ${VALID_PROVIDERS.join(", ")}`,
+      path: `${path}.provider`,
+      stepName: step.name,
+    });
+  } else if (providerCapabilities.interactiveOnly) {
+    errors.push({
+      message: `Provider ${step.provider} only supports interactive terminals.`,
       path: `${path}.provider`,
       stepName: step.name,
     });

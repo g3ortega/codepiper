@@ -14,7 +14,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
-import { describeProvider, FALLBACK_PROVIDER_OPTIONS } from "../../lib/providerCapabilities";
+import {
+  describeProvider,
+  FALLBACK_PROVIDER_OPTIONS,
+  getProviderCapabilityLabels,
+} from "../../lib/providerCapabilities";
 import { getProviderPresentation } from "../../lib/providerPresentation";
 import { cn } from "../../lib/utils";
 import type {
@@ -117,7 +121,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
   // Form state
   const [provider, setProvider] = useState<ProviderId>("claude-code");
   const [dangerousMode, setDangerousMode] = useState(false);
-  const [sessionMode, setSessionMode] = useState<"new" | "resume">("new");
+  const [requestedSessionMode, setSessionMode] = useState<"new" | "resume">("new");
   const [providerSessionId, setProviderSessionId] = useState("");
   const [providerResumeMode, setProviderResumeMode] = useState<"resume" | "fork">("resume");
   const [cwdMode, setCwdMode] = useState<"type" | "workspace">("type");
@@ -199,6 +203,8 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
   }, [open]);
 
   const selectedProvider = providerOptions.find((option) => option.id === provider);
+  const interactiveOnly = selectedProvider?.capabilities.interactiveOnly === true;
+  const sessionMode = interactiveOnly ? "new" : requestedSessionMode;
   const supportsDangerousMode = selectedProvider?.capabilities.supportsDangerousMode === true;
   const providerLaunchHints = selectedProvider?.launchHints;
   const providerResumeCommands = providerLaunchHints?.resumeCommands;
@@ -326,7 +332,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
     }
 
     try {
-      const parsedArgs = parseArgsInput(args);
+      const parsedArgs = parseArgsInput(interactiveOnly ? "" : args);
       if (parsedArgs.error) {
         toast.error(parsedArgs.error);
         return;
@@ -337,7 +343,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
         provider,
         cwd: effectiveCwd,
         args: parsedArgs.args.length > 0 ? parsedArgs.args : undefined,
-        dangerousMode,
+        dangerousMode: supportsDangerousMode && dangerousMode,
         envSetIds: selectedEnvSetIds.size > 0 ? Array.from(selectedEnvSetIds) : undefined,
         providerResume:
           sessionMode === "resume"
@@ -421,38 +427,15 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
         </DialogHeader>
 
         <div className="space-y-5 py-2">
-          <div className="grid gap-2">
-            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+          <fieldset className="min-w-0">
+            <legend className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
               Provider *
-            </span>
-            <div className="grid gap-2">
+            </legend>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,5rem),1fr))] gap-2">
               {providerOptions.map((option) => {
-                const providerVisual = getProviderPresentation(option.id);
-                const ProviderIcon = providerVisual.icon;
+                const visual = getProviderPresentation(option.id);
+                const ProviderIcon = visual.icon;
                 const isSelected = provider === option.id;
-                const capabilityPills = [
-                  {
-                    label: option.capabilities.nativeHooks ? "Native Hooks" : "No Native Hooks",
-                    active: option.capabilities.nativeHooks,
-                  },
-                  {
-                    label:
-                      option.capabilities.policyChannel === "input-preflight"
-                        ? "Input Preflight Policy"
-                        : "Hook Policy Channel",
-                    active: option.capabilities.policyChannel !== "none",
-                  },
-                  {
-                    label:
-                      option.capabilities.metricsChannel === "transcript"
-                        ? "Transcript Metrics"
-                        : option.capabilities.metricsChannel === "pty"
-                          ? "PTY Metrics"
-                          : "No Metrics",
-                    active: option.capabilities.metricsChannel !== "none",
-                  },
-                ];
-
                 return (
                   <button
                     key={option.id}
@@ -460,74 +443,51 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
                     aria-pressed={isSelected}
                     onClick={() => setProvider(option.id)}
                     className={cn(
-                      "group rounded-xl border p-3 text-left transition-all",
+                      "relative flex min-w-0 flex-col items-center gap-1.5 rounded-xl border px-1 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                       isSelected
-                        ? "border-primary/45 bg-gradient-to-r from-primary/14 via-primary/6 to-transparent shadow-[0_8px_20px_rgba(0,0,0,0.12)]"
-                        : "border-border/80 bg-muted/20 hover:border-border hover:bg-muted/35"
+                        ? "border-primary bg-primary/5 text-foreground"
+                        : "border-border bg-muted/20 hover:border-primary/50 hover:bg-muted/35"
                     )}
                   >
-                    <div className="flex items-start gap-3">
-                      <div
-                        className={cn(
-                          "mt-0.5 inline-flex h-8 w-8 items-center justify-center rounded-lg border",
-                          providerVisual.className
-                        )}
-                      >
-                        <ProviderIcon className="h-4 w-4" />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-semibold text-foreground">
-                            {option.label}
-                          </span>
-                          <span className="rounded-full border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide text-muted-foreground">
-                            {option.runtime}
-                          </span>
-                          {option.capabilities.nativeHooks && (
-                            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
-                              Recommended
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {describeProvider(option)}
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {capabilityPills.map((pill) => (
-                            <span
-                              key={`${option.id}-${pill.label}`}
-                              className={cn(
-                                "rounded-full border px-1.5 py-0.5 text-[10px]",
-                                pill.active
-                                  ? "border-primary/25 bg-primary/10 text-primary"
-                                  : "border-border/70 bg-background/60 text-muted-foreground"
-                              )}
-                            >
-                              {pill.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "mt-1 inline-flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
-                          isSelected
-                            ? "border-primary/50 bg-primary/15 text-primary"
-                            : "border-border/70 text-transparent group-hover:border-primary/25"
-                        )}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      </div>
-                    </div>
+                    <span
+                      className={cn(
+                        "inline-flex size-7 items-center justify-center rounded-lg border",
+                        visual.className
+                      )}
+                    >
+                      <ProviderIcon className="size-4" aria-hidden="true" />
+                    </span>
+                    <span className="max-w-full [overflow-wrap:anywhere]">{option.label}</span>
+                    {isSelected && (
+                      <CheckCircle2
+                        className="absolute top-1.5 right-1.5 size-3.5 text-primary"
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
-          </div>
+            {selectedProvider && (
+              <div aria-live="polite" className="mt-2 space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  {describeProvider(selectedProvider)}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {getProviderCapabilityLabels(selectedProvider).map((label) => (
+                    <span
+                      key={label}
+                      className="rounded-full border border-border bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </fieldset>
 
-          <div className="grid gap-2">
+          <div className={interactiveOnly ? "hidden" : "grid gap-2"}>
             <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               Session Mode
             </span>
@@ -598,6 +558,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
 
             {cwdMode === "type" ? (
               <Input
+                aria-label="Working directory"
                 placeholder="/path/to/project"
                 value={cwd}
                 onChange={(e) => setCwd(e.target.value)}
@@ -635,6 +596,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
                   Provider Session ID *
                 </span>
                 <Input
+                  aria-label="Provider session ID"
                   placeholder={providerResumeCommands?.idPlaceholder ?? "provider session id"}
                   value={providerSessionId}
                   onChange={(e) => setProviderSessionId(e.target.value)}
@@ -806,7 +768,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
             </div>
           )}
 
-          <div className="border border-border rounded-lg overflow-hidden">
+          <div hidden={interactiveOnly} className="border border-border rounded-lg overflow-hidden">
             <button
               type="button"
               onClick={() => setAdvancedExpanded(!advancedExpanded)}
@@ -832,6 +794,7 @@ export function CreateSessionDialog({ onSessionCreated, children }: CreateSessio
                     Arguments (optional)
                   </span>
                   <Input
+                    aria-label="Provider arguments"
                     placeholder="--model opus --verbose"
                     value={args}
                     onChange={(e) => setArgs(e.target.value)}

@@ -1,0 +1,26 @@
+name: implement-review-test
+steps:
+  - name: implement
+    type: session
+    provider: claude-code
+    cwd: "${project}"
+    prompt: "Add a search field to the header."
+    wait:
+      - type: stop
+        timeout: 600000
+  - name: review
+    type: session
+    provider: claude-code
+    cwd: "${project}"
+    prompt: "Review the changes for accessibility."
+    wait:
+      - type: stop
+        timeout: 300000
+  - name: test
+    type: session
+    provider: claude-code
+    cwd: "${project}"
+    prompt: "Run the test suite and report failures."
+    wait:
+      - type: stop
+        timeout: 300000

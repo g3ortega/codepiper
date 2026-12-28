@@ -177,6 +177,19 @@ describe("SessionManager", () => {
       }
     });
 
+    test("rejects a Claude workflow without API billing before launching a provider", async () => {
+      await expect(
+        manager.createSession({
+          provider: "claude-code",
+          cwd: tempDir,
+          billingMode: "api",
+          requireApiKey: true,
+          env: { ANTHROPIC_API_KEY: "   " },
+        })
+      ).rejects.toThrow("Claude workflow steps require API billing");
+      expect(db.listSessions()).toEqual([]);
+    });
+
     test("should scrub ANTHROPIC_API_KEY in subscription mode (default)", async () => {
       const session = await manager.createSession({
         provider: "claude-code" as ProviderId,

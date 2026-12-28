@@ -456,12 +456,18 @@ export function Header() {
   return (
     <>
       <header className={cn("relative z-[80] border-b border-border pt-safe", headerSurfaceClass)}>
-        <div className="flex h-12 items-center justify-between px-4 md:px-6">
+        <div className="flex min-h-[48px] items-center justify-between gap-[8px] px-[12px] md:min-h-12 md:px-6">
           {/* Mobile: brand name, Desktop: empty (sidebar has logo) */}
-          <div className="flex items-center gap-2.5">
-            <a href="/" className="md:hidden flex items-center gap-2">
-              <img src="/piper.svg" alt="CodePiper" className="h-7 w-7" />
-              <span className="text-sm font-semibold tracking-wide">CodePiper</span>
+          <div className="@container flex min-w-0 flex-1 items-center">
+            <a
+              href="/"
+              aria-label="CodePiper dashboard"
+              className="flex min-h-[44px] min-w-[44px] items-center gap-[8px] md:hidden"
+            >
+              <img src="/piper.svg" alt="" className="size-7 max-h-[40px] max-w-[40px] shrink-0" />
+              <span className="hidden text-sm font-semibold tracking-wide @[7.5rem]:inline">
+                CodePiper
+              </span>
             </a>
 
             {/* Connection status — desktop only */}
@@ -491,12 +497,12 @@ export function Header() {
           </div>
 
           {/* Right side */}
-          <div className="flex items-center gap-2">
-            {/* Mobile connection indicator — just a dot */}
+          <div className="flex shrink-0 items-center gap-[4px] md:gap-2">
             <div className="md:hidden">
+              <span className="sr-only">{wsConnected ? "Connected" : "Disconnected"}</span>
               <div
                 className={cn(
-                  "w-2 h-2 rounded-full",
+                  "size-[8px] rounded-full",
                   wsConnected
                     ? "bg-emerald-500 dark:bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.5)]"
                     : "bg-red-500 dark:bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.5)]"
@@ -508,9 +514,14 @@ export function Header() {
               <button
                 type="button"
                 aria-haspopup="dialog"
+                aria-label={
+                  counts.totalUnread
+                    ? `Notifications, ${counts.totalUnread} unread`
+                    : "Notifications"
+                }
                 aria-expanded={inboxOpen}
                 onClick={() => setInboxOpen((current) => !current)}
-                className="relative h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
+                className="relative size-[44px] md:size-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
                 title={
                   counts.totalUnread > 0
                     ? `${counts.totalUnread} unread notification${counts.totalUnread === 1 ? "" : "s"}`
@@ -527,13 +538,14 @@ export function Header() {
               <NotificationInboxPanel open={inboxOpen} onClose={() => setInboxOpen(false)} />
             </div>
 
-            <ThemeMenuButton />
+            <ThemeMenuButton className="max-md:h-[44px] max-md:w-[44px]" />
 
             {/* Sign out */}
             <button
               type="button"
               onClick={logout}
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
+              className="size-[44px] md:size-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
+              aria-label="Sign out"
               title="Sign out"
             >
               <LogOut className="h-4 w-4" />

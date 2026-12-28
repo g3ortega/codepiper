@@ -16,26 +16,16 @@ This means you can:
 - Follow up from your tablet on the couch
 - Attach via SSH from a completely different machine
 
-## Local Network Access
+## Local network access
 
-If your devices are on the same network (home WiFi, office LAN), the simplest approach is to bind the daemon to your local IP:
-
-```bash
-codepiper daemon --web --host 0.0.0.0
-```
-
-Then open `http://<your-machine-ip>:3000` from any device on the network.
-
-> This exposes the dashboard to your local network. Make sure you trust all devices on it.
-
-The WebSocket server (port 9999) must also be reachable for live terminal updates. Both ports need to be accessible.
+The daemon listens on the host's loopback interface. To reach it from another machine, forward the connection through SSH or configure a trusted [reverse proxy](/codepiper/docs/guides/remote-access/overview/).
 
 ## SSH Tunnel (Recommended)
 
 For accessing a remote server securely:
 
 ```bash
-ssh -L 3000:localhost:3000 -L 9999:localhost:9999 your-server
+ssh -L 3000:localhost:3000 your-server
 ```
 
 Then open `http://localhost:3000` on your local machine. The tunnel encrypts everything and requires no additional configuration.
@@ -46,7 +36,6 @@ For persistent tunnels, add to your `~/.ssh/config`:
 Host codepiper
   HostName your-server.example.com
   LocalForward 3000 localhost:3000
-  LocalForward 9999 localhost:9999
 ```
 
 Then just `ssh codepiper` to establish the tunnel.
@@ -92,6 +81,6 @@ Or open an interactive SSH session and use the CLI as normal.
 
 ## What's next
 
-- **[Remote Access](/codepiper/docs/guides/remote-access/)**: SSH tunnels and reverse proxy configurations
+- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnels and reverse proxy configurations
 - **[Web Dashboard](/codepiper/docs/getting-started/dashboard/)**: Full dashboard walkthrough
 - **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access control

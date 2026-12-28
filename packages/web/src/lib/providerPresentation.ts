@@ -1,4 +1,4 @@
-import { Bot, BrainCircuit, Cpu, type LucideIcon } from "lucide-react";
+import { Bot, BrainCircuit, Cpu, type LucideIcon, SquareTerminal } from "lucide-react";
 
 interface ProviderPresentation {
   label: string;
@@ -21,6 +21,13 @@ const PROVIDER_PRESENTATION: Record<string, ProviderPresentation> = {
     className:
       "border-sky-500/25 bg-gradient-to-r from-sky-500/15 via-cyan-500/10 to-transparent text-sky-700 dark:text-sky-300",
     dotClassName: "bg-sky-500/85",
+  },
+  opencode: {
+    label: "OpenCode",
+    icon: SquareTerminal,
+    className:
+      "border-emerald-500/25 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-transparent text-emerald-700 dark:text-emerald-300",
+    dotClassName: "bg-emerald-500/85",
   },
 };
 

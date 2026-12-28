@@ -58,17 +58,25 @@ export function EditPolicyDialog({ policy, open, onOpenChange, onSaved }: EditPo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="border-border bg-popover max-w-2xl max-h-[85vh] overflow-y-auto">
+      <DialogContent className="min-w-0 !max-w-2xl grid-cols-1 max-h-[94dvh] overflow-y-auto !gap-3 !p-4 sm:!p-5 border-border bg-popover">
         <DialogHeader>
           <DialogTitle>Edit Policy</DialogTitle>
-          <DialogDescription className="text-muted-foreground/60">
-            Modify the permission rules for this policy.
+          <DialogDescription className="text-muted-foreground">
+            {policy.sessionId ? (
+              <>
+                This policy applies only to session{" "}
+                <bdi className="font-mono [overflow-wrap:anywhere]">{policy.sessionId}</bdi> when
+                enabled.
+              </>
+            ) : (
+              "This global policy can apply to all sessions when enabled."
+            )}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-4 py-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-1.5">
               <label
                 htmlFor="edit-policy-name"
                 className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -79,10 +87,10 @@ export function EditPolicyDialog({ policy, open, onOpenChange, onSaved }: EditPo
                 id="edit-policy-name"
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                className="border-border bg-muted/30 text-sm"
+                className="min-h-11 border-border bg-muted/30 text-base sm:text-sm"
               />
             </div>
-            <div className="grid gap-2">
+            <div className="grid grid-cols-1 gap-1.5">
               <label
                 htmlFor="edit-policy-priority"
                 className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -96,12 +104,12 @@ export function EditPolicyDialog({ policy, open, onOpenChange, onSaved }: EditPo
                 onChange={(e) =>
                   setForm((f) => ({ ...f, priority: parseInt(e.target.value, 10) || 0 }))
                 }
-                className="border-border bg-muted/30 text-sm font-mono"
+                className="min-h-11 border-border bg-muted/30 text-base sm:text-sm font-mono"
               />
             </div>
           </div>
 
-          <div className="grid gap-2">
+          <div className="grid grid-cols-1 gap-1.5">
             <label
               htmlFor="edit-policy-desc"
               className="text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -112,7 +120,7 @@ export function EditPolicyDialog({ policy, open, onOpenChange, onSaved }: EditPo
               id="edit-policy-desc"
               value={form.description}
               onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-              className="border-border bg-muted/30 text-sm"
+              className="min-h-11 border-border bg-muted/30 text-base sm:text-sm"
             />
           </div>
 
@@ -124,27 +132,34 @@ export function EditPolicyDialog({ policy, open, onOpenChange, onSaved }: EditPo
               onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
               className="rounded border-border"
             />
-            <label htmlFor="edit-enabled" className="text-sm text-muted-foreground">
+            <label
+              htmlFor="edit-enabled"
+              className="flex items-center min-h-11 text-sm text-muted-foreground"
+            >
               Enabled
             </label>
           </div>
 
-          <RuleEditor rules={form.rules} onChange={(rules) => setForm((f) => ({ ...f, rules }))} />
+          <RuleEditor
+            disabled={saving}
+            rules={form.rules}
+            onChange={(rules) => setForm((f) => ({ ...f, rules }))}
+          />
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 sm:gap-0">
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={saving}
-            className="border-border"
+            className="min-h-11 border-border"
           >
             Cancel
           </Button>
           <Button
             onClick={handleSave}
             disabled={saving}
-            className="bg-cyan-600 hover:bg-cyan-700 text-white border-0"
+            className="min-h-11 bg-cyan-600 hover:bg-cyan-700 text-white border-0"
           >
             {saving ? "Saving..." : "Save Changes"}
           </Button>

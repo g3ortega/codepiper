@@ -1,34 +1,23 @@
-import {
-  BarChart3,
-  GitBranch,
-  LayoutDashboard,
-  Monitor,
-  Plus,
-  Settings,
-  Shield,
-} from "lucide-react";
+import { Monitor, Plus } from "lucide-react";
 import { useMemo } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useNotifications } from "@/contexts/NotificationContext";
+import { resolveBuildId } from "@/lib/serviceWorker";
 import { buildSessionDisplayNameMap, getSessionDisplayName } from "@/lib/sessionPresentation";
 import { useSessions } from "../../lib/hooks/useSessions";
 import { cn, isActiveSession, needsAttention } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
+import { type NavigationItem, navigation } from "./navigation";
 
-const navBefore = [
-  { name: "Dashboard", href: "/", icon: LayoutDashboard },
-  { name: "Sessions", href: "/sessions", icon: Monitor },
-];
-
-const navAfter = [
-  { name: "Analytics", href: "/analytics", icon: BarChart3 },
-  { name: "Workflows", href: "/workflows", icon: GitBranch },
-  { name: "Policies", href: "/policies", icon: Shield },
-];
+const navBefore = [navigation.dashboard, navigation.sessions];
+const navAfter = [navigation.analytics, navigation.workflows, navigation.policies];
 
 function NavTooltip({ label }: { label: string }) {
   return (
-    <span className="absolute left-full ml-2.5 px-2.5 py-1 rounded-md bg-popover border border-border text-xs font-medium text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20">
+    <span
+      aria-hidden="true"
+      className="absolute left-full ml-2.5 px-2.5 py-1 rounded-md bg-popover border border-border text-xs font-medium text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20"
+    >
       {label}
     </span>
   );
@@ -36,24 +25,25 @@ function NavTooltip({ label }: { label: string }) {
 
 function NavItem({
   item,
-  sessionCount,
-  attentionCount,
-  unreadCount,
+  sessionCount = 0,
+  attentionCount = 0,
+  unreadCount = 0,
 }: {
-  item: { name: string; href: string; icon: React.ComponentType<{ className?: string }> };
-  sessionCount: number;
-  attentionCount: number;
-  unreadCount: number;
+  item: NavigationItem;
+  sessionCount?: number;
+  attentionCount?: number;
+  unreadCount?: number;
 }) {
   const displayCount = unreadCount > 0 ? unreadCount : sessionCount;
 
   return (
     <NavLink
       to={item.href}
+      aria-label={item.name}
       end={item.href === "/"}
       className={({ isActive }) =>
         cn(
-          "group relative flex items-center justify-center w-10 h-10 rounded-lg transition-all duration-200",
+          "group relative flex items-center justify-center w-10 h-10 rounded-lg transition-all duration-200 focus-visible:outline-2 focus-visible:outline-ring",
           isActive
             ? "text-cyan-400 bg-cyan-500/[0.12]"
             : "text-muted-foreground hover:text-foreground hover:bg-accent/50"
@@ -91,6 +81,7 @@ function NavItem({
 }
 
 export function Sidebar() {
+  const buildId = resolveBuildId();
   const navigate = useNavigate();
   const location = useLocation();
   const currentSessionId = location.pathname.match(/^\/sessions\/([^/]+)/)?.[1];
@@ -118,7 +109,7 @@ export function Sidebar() {
         type="button"
         onClick={() => navigate("/")}
         className="py-4 relative group cursor-pointer"
-        title="Dashboard"
+        aria-label="CodePiper dashboard"
       >
         <img
           src="/piper.svg"
@@ -132,6 +123,7 @@ export function Sidebar() {
         <CreateSessionDialog>
           <button
             type="button"
+            aria-label="New Session"
             className="w-9 h-9 rounded-lg bg-cyan-500/10 text-cyan-400/70 hover:bg-cyan-500/20 hover:text-cyan-400 flex items-center justify-center transition-all duration-200 border border-cyan-500/10 hover:border-cyan-500/20"
           >
             <Plus className="h-4 w-4" />
@@ -144,7 +136,7 @@ export function Sidebar() {
       <div className="w-6 border-t border-border/60 mb-1" />
 
       {/* Main Navigation */}
-      <nav className="flex-1 flex flex-col items-center gap-0.5 py-1 relative">
+      <nav aria-label="Primary" className="flex-1 flex flex-col items-center gap-0.5 py-1 relative">
         {navBefore.map((item) => (
           <NavItem
             key={item.href}
@@ -190,7 +182,7 @@ export function Sidebar() {
                       {unreadCount > 99 ? "99+" : unreadCount}
                     </span>
                   )}
-                  <span className="absolute left-full ml-2.5 px-2.5 py-1.5 rounded-md bg-popover border border-border text-xs text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20 max-w-[200px]">
+                  <span className="absolute left-full ml-2.5 px-2.5 py-1.5 rounded-md bg-popover border border-border text-xs text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20 max-w-[200px]">
                     <span className="font-medium text-emerald-400">{displayName}</span>
                     {unreadCount > 0 && (
                       <span className="block text-[10px] text-amber-400 mt-0.5">
@@ -209,52 +201,20 @@ export function Sidebar() {
         )}
 
         {navAfter.map((item) => (
-          <NavItem
-            key={item.href}
-            item={item}
-            sessionCount={0}
-            attentionCount={0}
-            unreadCount={0}
-          />
+          <NavItem key={item.href} item={item} />
         ))}
+        <div className="mt-auto pt-1">
+          <NavItem item={navigation.settings} />
+        </div>
       </nav>
 
-      {/* Bottom section */}
-      <div className="flex flex-col items-center gap-1 pb-3">
-        {/* Settings */}
-        <NavLink
-          to="/settings"
-          className={({ isActive }) =>
-            cn(
-              "group relative flex items-center justify-center w-10 h-10 rounded-lg transition-all duration-200",
-              isActive
-                ? "text-cyan-400 bg-cyan-500/[0.12]"
-                : "text-muted-foreground hover:text-foreground hover:bg-accent/50"
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              {isActive && (
-                <div className="absolute -left-[6px] top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-gradient-to-b from-cyan-400 to-cyan-600 shadow-[0_0_8px_rgba(6,182,212,0.4)]" />
-              )}
-              <Settings
-                className={cn(
-                  "h-[18px] w-[18px] transition-colors",
-                  isActive ? "text-cyan-400" : "text-muted-foreground group-hover:text-foreground"
-                )}
-              />
-              <NavTooltip label="Settings" />
-            </>
-          )}
-        </NavLink>
-
-        {/* Status */}
-        <div className="flex flex-col items-center gap-1 pt-1">
-          <div className="w-2 h-2 rounded-full bg-cyan-500 shadow-[0_0_6px_rgba(6,182,212,0.5)] pulse-live" />
-          <span className="text-[9px] text-muted-foreground/50 font-mono">0.1</span>
-        </div>
-      </div>
+      <span
+        title={`Build ${buildId}`}
+        className="max-w-[50px] truncate py-3 font-mono text-[10px] text-muted-foreground"
+      >
+        <span className="sr-only">Build </span>
+        {buildId}
+      </span>
     </aside>
   );
 }

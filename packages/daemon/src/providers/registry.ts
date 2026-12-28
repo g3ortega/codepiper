@@ -1,7 +1,7 @@
 import { type KnownProviderId, type ProviderId, SUPPORTED_PROVIDERS } from "@codepiper/core";
 import { generateOverlaySettings } from "@codepiper/provider-claude-code";
 import { buildCodexCommand } from "./codexAppServerScaffold";
-import type { ProviderDefinition } from "./types";
+import type { ProviderDefinition, ProviderResumeTarget } from "./types";
 
 const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
   "claude-code": {
@@ -88,7 +88,44 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       return buildCodexCommand(args);
     },
   },
+  opencode: {
+    id: "opencode",
+    label: "OpenCode",
+    runtime: "tmux",
+    capabilities: {
+      interactiveOnly: true,
+      nativeHooks: false,
+      supportsDangerousMode: false,
+      supportsModelSwitch: false,
+      supportsTranscriptTailing: false,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+      metricsChannel: "none",
+    },
+    launchHints: { dangerousModeFlags: [] },
+    buildCommand() {
+      // Keep the server local to this terminal instead of joining a shared service.
+      return ["opencode", "--standalone"];
+    },
+  },
 };
+
+export function getProviderLaunchError(
+  provider: ProviderDefinition,
+  options: { args?: string[]; dangerousMode?: boolean; providerResume?: ProviderResumeTarget }
+): string | undefined {
+  if (options.dangerousMode && !provider.capabilities.supportsDangerousMode) {
+    return `dangerousMode is not supported for provider ${provider.id}`;
+  }
+  if (provider.capabilities.interactiveOnly) {
+    if (options.args?.length) {
+      return `${provider.label} starts interactively. Remove provider arguments (args).`;
+    }
+    if (options.providerResume !== undefined) {
+      return `providerResume is not supported for ${provider.label}. Open a new terminal to select a conversation.`;
+    }
+  }
+}
 
 export function listSupportedProviders(): KnownProviderId[] {
   return [...SUPPORTED_PROVIDERS];

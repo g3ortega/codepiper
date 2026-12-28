@@ -50,7 +50,14 @@ export function ThemeMenuButton({ className }: { className?: string }) {
           <ThemeSwatch color={theme.ui.primary} className="h-3.5 w-3.5 border-border/80" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className={cn("w-72 border-border/70", menuSurfaceClass)}>
+      <DropdownMenuContent
+        align="end"
+        collisionPadding={12}
+        className={cn(
+          "w-[min(18rem,calc(100vw-24px))] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto border-border/70",
+          menuSurfaceClass
+        )}
+      >
         <DropdownMenuLabel className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground font-semibold">
           Theme
         </DropdownMenuLabel>

@@ -3,6 +3,7 @@ import Footer from "@/components/shared/Footer.astro";
 import NavBar from "@/components/shared/NavBar.astro";
 import ScrollProgress from "@/components/shared/ScrollProgress.astro";
 import StructuredData from "@/components/shared/StructuredData.astro";
+import { checkoutVersion, installCommand, publishedVersion } from "@/release";
 import BaseLayout from "./BaseLayout.astro";
 
 interface Props {
@@ -34,7 +35,7 @@ const faqPage = {
       name: "What is CodePiper?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "CodePiper is an open-source remote orchestrator for managing multiple live interactive AI coding-agent sessions. It lets you spawn, monitor, and control Claude Code and Codex CLI sessions from a single daemon with a web dashboard, CLI, or raw tmux.",
+        text: "CodePiper is an open-source remote orchestrator for managing multiple live interactive AI coding-agent sessions. Use the dashboard, CLI or tmux to work with Claude Code and Codex CLI. The development checkout also supports interactive OpenCode terminals.",
       },
     },
     {
@@ -42,7 +43,7 @@ const faqPage = {
       name: "How does CodePiper multi-device access work?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "Sessions run inside tmux on your machine and persist independently of any client. Start a session on your laptop, check progress from your phone's browser, respond from an iPad, or attach from raw tmux on a server. Close the lid and your agents keep going.",
+        text: "Sessions run inside tmux on your machine and persist independently of any client. Start a session on your laptop, check progress from your phone's browser, respond from an iPad, or attach from raw tmux on a server. The daemon host must stay awake and connected.",
       },
     },
     {
@@ -50,7 +51,7 @@ const faqPage = {
       name: "What AI coding tools does CodePiper support?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "CodePiper currently supports Claude Code (with native hooks, transcript tailing, and model switching) and Codex CLI (via tmux integration). The open provider interface can be extended for any TUI-based AI coding tool.",
+        text: `CodePiper ${publishedVersion} supports Claude Code and Codex CLI. The ${checkoutVersion} source checkout adds interactive OpenCode terminals. Only Claude Code provides native hooks, transcript usage and model switching.`,
       },
     },
     {
@@ -58,7 +59,7 @@ const faqPage = {
       name: "Is CodePiper free and open source?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "Yes. CodePiper is free and open source, built with Bun and TypeScript. Everything runs locally on your machine — SQLite database, encrypted secrets, session data. No cloud accounts or telemetry required.",
+        text: "Yes. CodePiper is free and open source, built with Bun and TypeScript. The daemon stores its database locally. Your provider may require an account and charge for usage.",
       },
     },
     {
@@ -66,7 +67,7 @@ const faqPage = {
       name: "How do I install CodePiper?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "Install globally with npm: 'npm i -g codepiper'. You need Bun v1.3.5+, tmux v3.0+, and at least one AI coding CLI (Claude Code or Codex). Run 'codepiper doctor' to verify your setup.",
+        text: `Run ${installCommand} for the published release. Install Bun 1.3.5 or later, tmux 3.0 or later and a provider CLI, then run codepiper doctor.`,
       },
     },
   ],

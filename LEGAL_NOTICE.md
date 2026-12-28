@@ -12,7 +12,7 @@ This software integrates with third-party AI services (including but not limited
 
 2. **Billing and usage**: You are responsible for understanding and managing your billing relationship with third-party providers. This software supports multiple billing modes — choosing the correct mode for your use case is your responsibility.
 
-3. **Automated access**: If you use this software for automated, programmatic, or non-human-driven workflows, you MUST use API key billing (not consumer subscription plans) as required by Anthropic's Terms of Service. The relevant clause states: *"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, [you may not] access the Services through automated or non-human means, whether through a bot, script, or otherwise."*
+3. **Automated access**: If you use this software for automated, programmatic, or non-human-driven workflows, you MUST use API key billing (not consumer subscription plans) as required by Anthropic's Terms of Service. The relevant clause states: _"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, [you may not] access the Services through automated or non-human means, whether through a bot, script, or otherwise."_
 
 4. **Rate limits and fair use**: You are responsible for staying within the usage limits of your chosen plan. Excessive automated usage on consumer plans may result in account suspension by the service provider.
 

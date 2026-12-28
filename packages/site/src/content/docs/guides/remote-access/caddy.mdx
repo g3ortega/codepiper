@@ -26,8 +26,7 @@ order: 4.7
 
 ```
 codepiper.example.com {
-    reverse_proxy /ws 127.0.0.1:9999
-    reverse_proxy * 127.0.0.1:3000
+    reverse_proxy 127.0.0.1:3000
 }
 ```
 
@@ -36,9 +35,9 @@ That's it. Caddy automatically obtains and renews certificates.
 ## Daemon Environment
 
 ```bash
-TRUST_PROXY_HEADERS=true \
-FORCE_SECURE_COOKIES=true \
-ALLOWED_ORIGINS=https://codepiper.example.com \
+CODEPIPER_TRUST_PROXY_HEADERS=1 \
+CODEPIPER_FORCE_SECURE_COOKIES=1 \
+CODEPIPER_ALLOWED_ORIGINS=https://codepiper.example.com \
 codepiper daemon --web
 ```
 

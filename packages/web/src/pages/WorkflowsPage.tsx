@@ -1,78 +1,148 @@
 import { GitBranch } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { WorkflowEditor } from "@/components/workflows/WorkflowEditor";
+import { WorkflowRuns } from "@/components/workflows/WorkflowRuns";
+import { WorkflowSequence } from "@/components/workflows/WorkflowSequence";
+import { isWorkflowId } from "@/components/workflows/workflowDefinition";
 import { api } from "@/lib/api";
-import { formatRelativeTime } from "@/lib/utils";
+import { cn, formatRelativeTime } from "@/lib/utils";
 import type { Workflow } from "@/types/api";
 
 export function WorkflowsPage() {
-  const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [workflows, setWorkflows] = useState<Workflow[] | "loading" | "failed">("loading");
+  const [selectedId, setSelectedId] = useState<string>();
+  const selected = Array.isArray(workflows)
+    ? (workflows.find((workflow) => workflow.id === selectedId) ?? workflows[0])
+    : undefined;
 
   useEffect(() => {
-    const load = async () => {
-      try {
-        const response = await api.getWorkflows();
-        setWorkflows(response.workflows);
-      } catch (_err) {
-        toast.error("Failed to load workflows");
-      } finally {
-        setLoading(false);
+    if (workflows !== "loading") return;
+    let active = true;
+    api.getWorkflows().then(
+      (response) => {
+        if (active) setWorkflows(response.workflows);
+      },
+      () => {
+        if (active) setWorkflows("failed");
       }
+    );
+    return () => {
+      active = false;
     };
-    load();
-  }, []);
+  }, [workflows]);
+
+  function onSaved(workflow: Workflow) {
+    setWorkflows((current) => [workflow, ...(Array.isArray(current) ? current : [])]);
+    setSelectedId(workflow.id);
+    toast.success(`Saved workflow ${workflow.id}`);
+  }
 
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto">
-      <div className="flex justify-between items-center mb-4 md:mb-6">
+    <div className="mx-auto max-w-7xl p-4 md:p-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Workflows</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Orchestrate multi-step session automations
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">Workflows</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Define steps and follow each run.</p>
         </div>
+        {Array.isArray(workflows) && <WorkflowEditor workflows={workflows} onSaved={onSaved} />}
       </div>
 
-      {loading ? (
-        <div className="flex justify-center items-center h-64">
-          <div className="flex items-center gap-3 text-muted-foreground">
-            <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-            <span className="text-sm">Loading workflows...</span>
-          </div>
+      {workflows === "loading" ? (
+        <p role="status" className="py-12 text-center text-sm text-muted-foreground">
+          Loading workflows…
+        </p>
+      ) : workflows === "failed" ? (
+        <div className="rounded-xl border bg-card p-5">
+          <p role="alert">Could not load workflows.</p>
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3 min-h-11"
+            onClick={() => setWorkflows("loading")}
+          >
+            Try again
+          </Button>
         </div>
-      ) : workflows.length === 0 ? (
-        <div className="flex flex-col items-center justify-center h-64 rounded-xl border border-border bg-card/80">
-          <GitBranch className="h-10 w-10 text-muted-foreground/20 mb-3" />
-          <p className="text-sm text-muted-foreground mb-1">No workflows defined</p>
-          <p className="text-xs text-muted-foreground/60">
-            Create workflows via the CLI:{" "}
-            <code className="bg-muted/50 px-1.5 py-0.5 rounded text-[11px] font-mono border border-border">
-              codepiper workflow create
-            </code>
+      ) : !selected ? (
+        <div className="flex min-h-56 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card/80 p-5 text-center">
+          <GitBranch aria-hidden="true" className="h-8 w-8 text-muted-foreground" />
+          <h2 className="font-semibold">No workflows yet</h2>
+          <p className="text-sm text-muted-foreground">
+            Choose New workflow to start with a sample log step.
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {workflows.map((wf) => (
-            <div
-              key={wf.id}
-              className="rounded-xl border border-border bg-card/80 backdrop-blur-sm p-5 hover:bg-accent/50 transition-colors"
+        <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(14rem,1fr)_minmax(0,3fr)]">
+          <label className="block min-w-0 space-y-1.5 lg:hidden">
+            <span className="text-sm font-medium">Saved workflows</span>
+            <select
+              className="block min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-base"
+              value={selected.id}
+              onChange={(event) => setSelectedId(event.target.value)}
             >
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold">{wf.name}</h3>
-                <span className="text-[10px] font-mono text-muted-foreground/50 bg-muted/50 px-1.5 py-0.5 rounded border border-border">
-                  {wf.id}
+              {workflows.map((workflow) => (
+                <option key={workflow.id} value={workflow.id}>
+                  {workflow.name} · {workflow.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <section aria-label="Saved workflows" className="hidden min-w-0 space-y-2 lg:block">
+            {workflows.map((workflow) => (
+              <button
+                type="button"
+                key={workflow.id}
+                aria-pressed={workflow.id === selected.id}
+                onClick={() => setSelectedId(workflow.id)}
+                className={cn(
+                  "w-full rounded-lg border p-3 text-start [overflow-wrap:anywhere] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                  workflow.id === selected.id ? "border-primary bg-accent" : "border-border bg-card"
+                )}
+              >
+                <span dir="auto" className="block text-sm font-medium">
+                  {workflow.name}
                 </span>
+                <span className="mt-1 block font-mono text-xs text-muted-foreground">
+                  {workflow.id}
+                </span>
+              </button>
+            ))}
+          </section>
+
+          <article
+            key={selected.id}
+            className="min-w-0 space-y-5 rounded-xl border border-border bg-card/80 p-4 md:p-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">
+                <h2 dir="auto" className="text-lg font-semibold">
+                  {selected.name}
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  <code>{selected.id}</code> · Created {formatRelativeTime(selected.createdAt)}
+                </p>
+                {selected.description && (
+                  <p dir="auto" className="mt-2 text-sm text-muted-foreground">
+                    {selected.description}
+                  </p>
+                )}
               </div>
-              {wf.description && (
-                <p className="text-sm text-muted-foreground mb-3">{wf.description}</p>
-              )}
-              <p className="text-[11px] text-muted-foreground/50">
-                Created {formatRelativeTime(wf.createdAt)}
-              </p>
+              <WorkflowEditor original={selected} workflows={workflows} onSaved={onSaved} />
             </div>
-          ))}
+
+            <div className="grid gap-5 border-t pt-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+              <WorkflowSequence definition={selected.definition} />
+              {isWorkflowId(selected.id) ? (
+                <WorkflowRuns workflow={selected} />
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Edit as a copy with a supported ID to run this workflow.
+                </p>
+              )}
+            </div>
+          </article>
         </div>
       )}
     </div>

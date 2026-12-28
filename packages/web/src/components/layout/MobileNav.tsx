@@ -1,20 +1,104 @@
-import { LayoutDashboard, Monitor, Plus, Settings, Shield } from "lucide-react";
-import { useMemo } from "react";
+import { Check, Ellipsis, Monitor, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { buildSessionDisplayNameMap, getSessionDisplayName } from "@/lib/sessionPresentation";
 import { useSessions } from "../../lib/hooks/useSessions";
 import { cn, isActiveSession, needsAttention } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
+import { type NavigationItem, navigation } from "./navigation";
 
-const tabs = [
-  { name: "Home", href: "/", icon: LayoutDashboard },
-  { name: "Sessions", href: "/sessions", icon: Monitor },
-  { name: "new", href: "#new", icon: Plus }, // placeholder — handled specially
-  { name: "Policies", href: "/policies", icon: Shield },
-  { name: "More", href: "/settings", icon: Settings },
-];
+const morePages = [navigation.analytics, navigation.workflows, navigation.settings];
+
+const tabClass =
+  "relative flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg text-[clamp(11px,0.6875rem,4.25vw)] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+const selectedClass =
+  "text-primary before:absolute before:top-0 before:h-0.5 before:w-5 before:rounded-full before:bg-primary";
+
+function MobileLink({ item, count = 0 }: { item: NavigationItem; count?: number }) {
+  const name = item === navigation.dashboard ? "Home" : item.name;
+  return (
+    <NavLink
+      to={item.href}
+      end={item.href === "/"}
+      aria-label={name}
+      className={({ isActive }) =>
+        cn(tabClass, isActive ? selectedClass : "text-muted-foreground active:text-foreground")
+      }
+    >
+      <span className="relative">
+        <item.icon className="h-5 w-5" aria-hidden="true" />
+        {count > 0 && (
+          <span className="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-cyan-500 px-1 text-[9px] font-bold leading-none text-cyan-950">
+            {count > 99 ? "99+" : count}
+          </span>
+        )}
+      </span>
+      {name}
+    </NavLink>
+  );
+}
+
+function MoreMenu() {
+  const [open, setOpen] = useState(false);
+  const { pathname } = useLocation();
+  const current = morePages.find((page) => page.href === pathname);
+
+  // The menu is portalled outside the mobile bar, so the desktop breakpoint must close it.
+  useEffect(() => {
+    if (!open) return;
+    const desktop = window.matchMedia("(min-width: 48rem)");
+    const close = () => setOpen(false);
+    desktop.addEventListener("change", close);
+    return () => desktop.removeEventListener("change", close);
+  }, [open]);
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger
+        className={cn(
+          tabClass,
+          current ? selectedClass : "text-muted-foreground",
+          open && "text-primary"
+        )}
+      >
+        <Ellipsis className="h-5 w-5" aria-hidden="true" />
+        More
+        {current && <span className="sr-only">Current page: {current.name}</span>}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-[min(13rem,calc(100vw-24px))] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-xl p-[6px] shadow-xl"
+      >
+        {morePages.map((page) => (
+          <DropdownMenuItem
+            key={page.href}
+            asChild
+            className="min-h-[48px] gap-[10px] rounded-lg px-[12px]"
+          >
+            <NavLink to={page.href}>
+              <page.icon className="size-[20px] shrink-0" aria-hidden="true" />
+              {page.name}
+              {page === current && (
+                <Check className="ml-auto size-[16px] shrink-0 text-primary" aria-hidden="true" />
+              )}
+            </NavLink>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 interface MobileNavProps {
   keyboardOpen?: boolean;
@@ -43,6 +127,8 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
 
   return (
     <nav
+      aria-label="Primary"
+      inert={keyboardOpen}
       className={cn(
         "md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-border pb-safe transition-transform duration-200 ease-out",
         navSurfaceClass,
@@ -99,53 +185,20 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
         </div>
       )}
 
-      <div className="flex items-center justify-around h-14">
-        {tabs.map((tab) => {
-          // Special "New Session" center button
-          if (tab.name === "new") {
-            return (
-              <CreateSessionDialog key="new-session">
-                <button
-                  type="button"
-                  className="flex items-center justify-center w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-500 to-violet-600 text-white shadow-lg shadow-cyan-500/25 active:scale-95 transition-transform"
-                >
-                  <Plus className="h-5 w-5" />
-                </button>
-              </CreateSessionDialog>
-            );
-          }
-
-          return (
-            <NavLink
-              key={tab.href}
-              to={tab.href}
-              end={tab.href === "/"}
-              className={({ isActive }) =>
-                cn(
-                  "relative flex flex-col items-center justify-center gap-0.5 w-14 h-14 transition-colors",
-                  isActive ? "text-cyan-400" : "text-muted-foreground active:text-foreground"
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <div className="absolute top-0 left-1/2 -translate-x-1/2 w-5 h-[2px] rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(6,182,212,0.5)]" />
-                  )}
-                  <div className="relative">
-                    <tab.icon className="h-5 w-5" />
-                    {tab.name === "Sessions" && sessionBadgeCount > 0 && (
-                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] rounded-full bg-cyan-500 text-[9px] font-bold text-cyan-950 flex items-center justify-center px-1 leading-none">
-                        {sessionBadgeCount > 99 ? "99+" : sessionBadgeCount}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[10px] font-medium">{tab.name}</span>
-                </>
-              )}
-            </NavLink>
-          );
-        })}
+      <div className="grid h-14 grid-cols-5 items-center px-1">
+        <MobileLink item={navigation.dashboard} />
+        <MobileLink item={navigation.sessions} count={sessionBadgeCount} />
+        <CreateSessionDialog>
+          <button
+            type="button"
+            aria-label="New Session"
+            className="flex size-[44px] items-center justify-center justify-self-center rounded-2xl bg-gradient-to-br from-cyan-500 to-violet-600 text-white shadow-lg shadow-cyan-500/25 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-95"
+          >
+            <Plus className="size-5 max-h-[28px] max-w-[28px]" aria-hidden="true" />
+          </button>
+        </CreateSessionDialog>
+        <MobileLink item={navigation.policies} />
+        {!keyboardOpen && <MoreMenu />}
       </div>
     </nav>
   );

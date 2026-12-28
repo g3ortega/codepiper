@@ -18,7 +18,7 @@ export function ToolUsageChart({ data }: ToolUsageChartProps) {
           <CardTitle className="text-base">Tool Usage</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex h-[280px] items-center justify-center text-sm text-muted-foreground/50">
+          <div className="flex h-28 items-center justify-center text-sm text-muted-foreground">
             No tool usage data yet
           </div>
         </CardContent>
@@ -59,7 +59,7 @@ export function ToolUsageChart({ data }: ToolUsageChartProps) {
                 fontSize: "12px",
                 color: "hsl(var(--foreground))",
               }}
-              formatter={(value: number | undefined) => [`${value ?? 0} calls`, "Usage"]}
+              formatter={(value) => [`${value ?? 0} calls`, "Usage"]}
             />
             <Bar dataKey="count" fill="#06b6d4" radius={[0, 4, 4, 0]} maxBarSize={24} />
           </BarChart>

@@ -37,8 +37,8 @@ export function LogsView({ sessionId }: LogsViewProps) {
 
   return (
     <div className="space-y-2 p-3 md:p-4">
-      {messages.map((message, idx) => (
-        <MessageCard key={`${message.timestamp.getTime()}-${idx}`} message={message} />
+      {messages.map((message) => (
+        <MessageCard key={message.eventId} message={message} />
       ))}
 
       {/* Sentinel for infinite scroll */}

@@ -54,6 +54,13 @@ const NODES: Record<string, NodeDef> = {
     icon: "M16 18l2-2-2-2M8 18l-2-2 2-2M13.5 6l-3 12",
     group: "provider",
   },
+  opencode: {
+    x: 860,
+    y: 220,
+    label: "OpenCode",
+    icon: "M4 4h16v16H4zM8 9l3 3-3 3M13 15h3",
+    group: "provider",
+  },
   sqlite: {
     x: 478,
     y: 408,
@@ -81,6 +88,7 @@ const EDGES: EdgeDef[] = [
   { from: "daemon", to: "tmux", label: "sessions", labelDy: -22 },
   { from: "tmux", to: "claude" },
   { from: "tmux", to: "codex" },
+  { from: "tmux", to: "opencode" },
   { from: "daemon", to: "sqlite", label: "persist", labelDx: 32 },
 ];
 
@@ -135,7 +143,7 @@ const DAEMON_H = 54;
 
 function getNodeHalfSize(id: string): { hw: number; hh: number } {
   if (id === "daemon") return { hw: DAEMON_W / 2, hh: DAEMON_H / 2 };
-  if (id === "claude" || id === "codex") return { hw: PROVIDER_W / 2, hh: NODE_H / 2 };
+  if (NODES[id]?.group === "provider") return { hw: PROVIDER_W / 2, hh: NODE_H / 2 };
   return { hw: NODE_W / 2, hh: NODE_H / 2 };
 }
 
@@ -435,7 +443,7 @@ export default function ArchitectureDiagram() {
         {Object.entries(NODES).map(([id, node]) => {
           const colors = GROUP_COLORS[node.group];
           const isDaemon = id === "daemon";
-          const isProvider = id === "claude" || id === "codex";
+          const isProvider = NODES[id]?.group === "provider";
           const w = isDaemon ? daemonW : isProvider ? providerW : nodeW;
           const h = isDaemon ? daemonH : nodeH;
 

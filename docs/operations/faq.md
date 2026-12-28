@@ -21,8 +21,8 @@ Direct Windows support is not primary yet. Use WSL for Windows environments.
 
 Current release target matrix:
 
-| OS | Architectures |
-|----|---------------|
+| OS    | Architectures  |
+| ----- | -------------- |
 | Linux | `x64`, `arm64` |
 | macOS | `arm64`, `x64` |
 

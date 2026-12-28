@@ -4,17 +4,17 @@ Daemon settings are global, persisted in `daemon_settings` (single row) and expo
 
 ## Available Settings
 
-| Setting | Type | Default | Purpose |
-|---|---|---:|---|
-| `preserveSessions` | boolean | `false` | Keep active tmux sessions alive across daemon restarts |
-| `defaultPolicyAction` | `"ask" \| "deny"` | `"ask"` | Fallback action when no permission policy rule matches |
-| `forwardSshAuthSock` | boolean | `true` | Forward `SSH_AUTH_SOCK` and `SSH_AGENT_PID` to new sessions |
-| `codexHostAccessProfileEnabled` | boolean | `false` | Launch new Codex sessions with host-access runtime profile (`--sandbox danger-full-access -a on-request`) |
-| `terminalFeatures.wsPtyPasteEnabled` | boolean | `true` | Enable WebSocket `pty_paste` transport |
-| `terminalFeatures.latencyProbesEnabled` | boolean | `true` | Enable terminal latency metrics collection |
-| `terminalFeatures.diagnosticsPanelEnabled` | boolean | `false` | Enable hidden terminal diagnostics overlay |
-| `terminalFeatures.codexAppServerSpikeEnabled` | boolean | `false` | Enable Codex app-server spike enrollment metadata (runtime scaffold, no transport switch yet) |
-| `terminalFeatures.*CanaryPercent` | integer `0..100` | `100/100/0` | Legacy rollout fields retained for compatibility (dashboard uses boolean toggles only) |
+| Setting                                       | Type              |     Default | Purpose                                                                                                   |
+| --------------------------------------------- | ----------------- | ----------: | --------------------------------------------------------------------------------------------------------- |
+| `preserveSessions`                            | boolean           |     `false` | Keep active tmux sessions alive across daemon restarts                                                    |
+| `defaultPolicyAction`                         | `"ask" \| "deny"` |     `"ask"` | Fallback action when no permission policy rule matches                                                    |
+| `forwardSshAuthSock`                          | boolean           |      `true` | Forward `SSH_AUTH_SOCK` and `SSH_AGENT_PID` to new sessions                                               |
+| `codexHostAccessProfileEnabled`               | boolean           |     `false` | Launch new Codex sessions with host-access runtime profile (`--sandbox danger-full-access -a on-request`) |
+| `terminalFeatures.wsPtyPasteEnabled`          | boolean           |      `true` | Enable WebSocket `pty_paste` transport                                                                    |
+| `terminalFeatures.latencyProbesEnabled`       | boolean           |      `true` | Enable terminal latency metrics collection                                                                |
+| `terminalFeatures.diagnosticsPanelEnabled`    | boolean           |     `false` | Enable hidden terminal diagnostics overlay                                                                |
+| `terminalFeatures.codexAppServerSpikeEnabled` | boolean           |     `false` | Enable Codex app-server spike enrollment metadata (runtime scaffold, no transport switch yet)             |
+| `terminalFeatures.*CanaryPercent`             | integer `0..100`  | `100/100/0` | Legacy rollout fields retained for compatibility (dashboard uses boolean toggles only)                    |
 
 ## Policies And Restrictions
 

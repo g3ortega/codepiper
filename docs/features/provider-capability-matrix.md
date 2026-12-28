@@ -1,33 +1,48 @@
-# Provider Capability Matrix (Codex vs Claude Code)
+# Provider capability matrix
 
-This matrix clarifies what is currently available per provider in CodePiper.
+Use `codepiper providers` to see the daemon's supported providers. Run `codepiper doctor` on the daemon host to check the installed CLIs.
 
-## Session and Runtime Capabilities
+## Session and runtime capabilities
 
-| Capability | Claude Code | Codex | Notes |
-|------------|-------------|-------|-------|
-| Runtime transport | Yes | Yes | Both run inside tmux sessions (`codepiper-<session-id>`). |
-| Native hook events | Yes | No | Claude uses native hooks (`SessionStart`, `Notification`, `PermissionRequest`, `Stop`). |
-| Policy channel | `native-hooks` | `input-preflight` | Codex is enforced on send/keys/ws input preflight path. |
-| Dangerous mode support | Yes | Yes | Provider-native dangerous flags are applied for both providers. |
-| Provider resume by session ID | Yes | Yes | Resume/fork mode supported for both providers. |
-| Tmux recover (adopt active runtime) | Yes | Yes | Both support tmux re-adoption when runtime is alive. |
-| Transcript tailing | Yes | No | Claude transcript JSONL path supports richer structured ingestion. |
-| Model switch API | Yes | No | `GET/PUT /sessions/:id/model` is provider-capability gated. |
-| Token/cost analytics fidelity | High | Partial | Claude is transcript-driven; Codex metrics are PTY-derived. |
-| Session detail `logs/events` tabs | Yes | No | Web UI hides unsupported tabs when provider lacks hook/transcript channels. |
+| Capability                            | Claude Code    | Codex             | OpenCode          |
+| ------------------------------------- | -------------- | ----------------- | ----------------- |
+| Provider ID                           | `claude-code`  | `codex`           | `opencode`        |
+| Terminal                              | tmux           | tmux              | tmux              |
+| Recover a live tmux session           | Yes            | Yes               | Yes               |
+| Native hook events                    | Yes            | No                | No                |
+| Policy channel                        | `native-hooks` | `input-preflight` | `input-preflight` |
+| Dangerous mode                        | Yes            | Yes               | No                |
+| Extra provider arguments              | Yes            | Yes               | No                |
+| Resume or fork by provider session ID | Yes            | Yes               | No                |
+| Transcript tailing                    | Yes            | No                | No                |
+| CodePiper model switching             | Yes            | No                | No                |
+| Metrics channel                       | `transcript`   | `pty` (partial)   | `none`            |
+| Conversation, logs and events views   | Yes            | No                | No                |
 
-## Workflow Compatibility
+## Run OpenCode
 
-| Workflow Feature | Claude Code | Codex | Notes |
-|------------------|-------------|-------|-------|
-| Session steps | Yes | Yes | Core workflow execution works for both. |
-| Wait conditions based on native hook events | Yes | Limited | Hook-dependent wait types are rejected for Codex sessions. |
-| Transcript extraction (`extract`) | Yes | No | Codex currently does not provide transcript-based extraction channel. |
-| Retry / conditional / parallel orchestration | Yes | Yes | Control-flow features are provider-agnostic. |
+Install the [OpenCode CLI](https://opencode.ai/docs/cli/) on the daemon host. Its `opencode --help` must list `--standalone`. Make sure the daemon can find the executable on its `PATH`.
 
-## Practical Guidance
+```sh
+codepiper start -p opencode -d /path/to/repo
+codepiper attach <session-id>
+```
 
-- Use **Claude Code** when you need native hook-driven approvals, transcript extraction, and model switching.
-- Use **Codex** when you prefer Codex runtime flow with preflight policy enforcement and tmux-managed session control.
-- For mixed-provider workflows, design steps so Codex branches do not depend on hook-derived wait/extract semantics.
+In the dashboard, choose **New Session**, select **OpenCode**, then choose the working directory. CodePiper starts `opencode --standalone` there with a private server for that terminal. OpenCode manages its own configuration, sign-in and permission prompts. CodePiper sends no startup prompt or approval keystroke.
+
+Use [OpenCode's terminal commands](https://opencode.ai/docs/cli/tui/) to select a model with `/models` or return to a conversation with `/sessions`. **Recover** reconnects to a live tmux process after a daemon restart. If the process has exited, start a new OpenCode terminal in the same project and use `/sessions`.
+
+The session API accepts `{"provider":"opencode","cwd":"/absolute/project/path"}`. It returns `400` for nonempty `args`, `providerResume`, or `dangerousMode: true`. A model switch through CodePiper returns `409`. Session counts are available, but CodePiper does not report OpenCode token usage or cost.
+
+## Policy and workflow limits
+
+For Codex and OpenCode, CodePiper checks text, keys and pasted input sent through its HTTP or WebSocket API. An explicit `deny` or `ask` rule blocks dispatch. The default `ask` action allows input when no rule matches. These checks cover terminal input. They do not inspect the provider's tool calls or a direct tmux attachment.
+
+| Workflow feature                              | Claude Code | Codex | OpenCode |
+| --------------------------------------------- | ----------- | ----- | -------- |
+| Session steps                                 | Yes         | Yes   | No       |
+| Wait for hook events                          | Yes         | No    | No       |
+| Transcript extraction                         | Yes         | No    | No       |
+| Retry, conditional and parallel session steps | Yes         | Yes   | No       |
+
+Use timeout waits for Codex steps. OpenCode is interactive only. The daemon rejects OpenCode workflow steps before launch.

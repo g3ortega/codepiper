@@ -1,50 +1,31 @@
 # CodePiper
 
-> Orchestrate multiple AI coding sessions from a single daemon.
+> Run coding-agent terminals on a host you control. Use the CLI or the web dashboard to follow a session, send input and reconnect while the host stays awake.
 
-CodePiper is an open-source remote orchestrator for managing multiple live interactive coding-agent sessions. Built with Bun + TypeScript. Everything runs locally on your machine.
+The published npm package is CodePiper 0.2.1. Install it with `npm i -g codepiper@0.2.1` for Claude Code or Codex CLI. The source checkout documented here is 0.3.0-dev.0. Its OpenCode terminal, per-session tags and search, CSV export, workflow editor, periodic cleanup and daemon metrics are development features.
 
-## Key Features
+## Start here
 
-- **Multi-Session Control**: Start, stop, attach, resume, and send text to any number of concurrent sessions from CLI or web dashboard
-- **Web Dashboard**: Real-time terminal view, conversation rendering, analytics, and session management
-- **Permission Policies**: Auto-approve or deny tool use via glob pattern rules with full audit log
-- **Multi-Device Access**: Start on your laptop, monitor from your phone, respond from your iPad, attach from raw tmux
-- **Workflow Orchestration**: Chain multi-session tasks via YAML/JSON DSL with sequential, parallel, conditional, and loop steps
-- **Token Analytics**: Track token usage, model distribution, cache efficiency, and estimated cost across all sessions
-- **Git Integration**: Browse diffs, stage files, view commit history from the session's git tab
-- **Worktree Isolation**: Spawn sessions in git worktrees with auto-branch creation for parallel agents
-- **Secure & Local-First**: SQLite database, encrypted secrets, no cloud accounts, no telemetry, MFA built in
+- [Quick start](https://g3ortega.github.io/codepiper/docs/getting-started/quick-start/) covers the dashboard and first sign-in.
+- [Installation](https://g3ortega.github.io/codepiper/docs/getting-started/installation/) distinguishes npm and source dependencies.
+- [Dashboard](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/) covers session controls, workspaces, analytics and workflows.
+- [Sessions and providers](https://g3ortega.github.io/codepiper/docs/concepts/sessions/) explains provider capabilities, tags, search, recovery and cleanup.
 
-## Supported Providers
+## Use CodePiper
 
-- **Claude Code**: Native hooks, transcript tailing, model switching
-- **Codex CLI**: tmux integration with input-preflight policy enforcement
+- [Workflows](https://g3ortega.github.io/codepiper/docs/concepts/workflows/) explains session steps, waits, conditions and loops.
+- [Workflow authoring](https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/) includes a provider-free example and how to save a copy.
+- [Analytics](https://g3ortega.github.io/codepiper/docs/concepts/analytics/) explains transcript data and CSV export.
+- [Permission policies](https://g3ortega.github.io/codepiper/docs/concepts/policies/) distinguishes Claude Code hooks from terminal input preflight.
+- [Remote access](https://g3ortega.github.io/codepiper/docs/guides/remote-access/overview/) covers connecting other devices to your own daemon.
 
-## Quick Start
+## Reference
 
-```bash
-npm i -g codepiper
-codepiper daemon --web
-# Open http://localhost:3000, complete onboarding
-codepiper start -p claude-code -d ~/projects/my-app
-```
-
-## Documentation
-
-- Quick Start: https://g3ortega.github.io/codepiper/docs/getting-started/quick-start/
-- Installation: https://g3ortega.github.io/codepiper/docs/getting-started/installation/
-- Architecture: https://g3ortega.github.io/codepiper/docs/concepts/architecture/
-- Sessions & Providers: https://g3ortega.github.io/codepiper/docs/concepts/sessions/
-- Permission Policies: https://g3ortega.github.io/codepiper/docs/concepts/policies/
-- Workflows: https://g3ortega.github.io/codepiper/docs/concepts/workflows/
-- Security Model: https://g3ortega.github.io/codepiper/docs/concepts/security/
-- REST API: https://g3ortega.github.io/codepiper/docs/api/rest/
-- WebSocket Protocol: https://g3ortega.github.io/codepiper/docs/api/websocket/
-- CLI Commands: https://g3ortega.github.io/codepiper/docs/api/cli/
-
-## Links
-
-- GitHub: https://github.com/g3ortega/codepiper
-- Documentation: https://g3ortega.github.io/codepiper/docs/
-- Full docs for LLMs: https://g3ortega.github.io/codepiper/llms-full.txt
+- [CLI](https://g3ortega.github.io/codepiper/docs/api/cli/)
+- [REST API and authenticated metrics](https://g3ortega.github.io/codepiper/docs/api/rest/)
+- [WebSocket protocol](https://g3ortega.github.io/codepiper/docs/api/websocket/)
+- [Architecture](https://g3ortega.github.io/codepiper/docs/concepts/architecture/)
+- [Security](https://g3ortega.github.io/codepiper/docs/concepts/security/)
+- [Development setup](https://g3ortega.github.io/codepiper/docs/contributing/development/)
+- [Full text reference](https://g3ortega.github.io/codepiper/llms-full.txt)
+- [Repository](https://github.com/g3ortega/codepiper)

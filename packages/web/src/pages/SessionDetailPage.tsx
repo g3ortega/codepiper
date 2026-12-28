@@ -28,6 +28,7 @@ import { useNotifications } from "../contexts/NotificationContext";
 import { api } from "../lib/api";
 import { useSessions } from "../lib/hooks/useSessions";
 import {
+  canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
   FALLBACK_PROVIDER_OPTIONS,
   getProviderInfo,
@@ -355,7 +356,7 @@ export function SessionDetailPage() {
 
   const canStop = session.status === "RUNNING" || session.status === "STARTING";
   const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
-  const canResume = session.status === "STOPPED" || session.status === "CRASHED";
+  const canResume = canResumeProviderSession(session, providerOptions);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
   const isActive = session.status === "RUNNING" || session.status === "STARTING";
   const sessionUnreadCount = counts.bySession[session.id] ?? 0;
@@ -542,6 +543,7 @@ export function SessionDetailPage() {
               <TerminalView
                 sessionId={session.id}
                 sessionStatus={session.status}
+                canResume={canResume}
                 supportsConversationView={supportsConversationView}
               />
             </TabsContent>

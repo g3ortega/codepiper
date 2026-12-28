@@ -2,37 +2,16 @@
  * API types matching the daemon's API responses
  */
 
-export type KnownProviderId = "claude-code" | "codex";
-export type ProviderId = KnownProviderId | (string & {});
+import type { ProviderId } from "@codepiper/core";
 
-export interface ProviderCapabilities {
-  nativeHooks: boolean;
-  supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
-  supportsTranscriptTailing: boolean;
-  supportsTmuxAdoption: boolean;
-  policyChannel: "native-hooks" | "input-preflight" | "none";
-  metricsChannel: "transcript" | "pty" | "none";
-}
-
-export interface ProviderResumeCommandHints {
-  resume: string;
-  fork?: string;
-  idPlaceholder?: string;
-}
-
-export interface ProviderLaunchHints {
-  dangerousModeFlags: string[];
-  resumeCommands?: ProviderResumeCommandHints;
-}
-
-export interface ProviderInfo {
-  id: ProviderId;
-  label: string;
-  runtime: "tmux" | "pty";
-  capabilities: ProviderCapabilities;
-  launchHints?: ProviderLaunchHints;
-}
+export type {
+  KnownProviderId,
+  ProviderCapabilities,
+  ProviderId,
+  ProviderInfo,
+  ProviderLaunchHints,
+  ProviderResumeCommandHints,
+} from "@codepiper/core";
 
 export interface HealthStatus {
   status: string;
@@ -43,6 +22,7 @@ export interface Session {
   id: string;
   provider: ProviderId;
   cwd: string;
+  tags?: string[];
   status: "STARTING" | "RUNNING" | "NEEDS_PERMISSION" | "NEEDS_INPUT" | "STOPPED" | "CRASHED";
   createdAt: string;
   updatedAt: string;
@@ -253,7 +233,20 @@ export interface WorkflowExecution {
   startedAt: string;
   completedAt?: string;
   error?: string;
+  errorMessage?: string;
   context?: Record<string, unknown>;
+}
+
+export interface WorkflowExecutionStep {
+  id: number;
+  executionId: string;
+  stepName: string;
+  sessionId?: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  startedAt?: string;
+  completedAt?: string;
+  result?: unknown;
+  errorMessage?: string;
 }
 
 export interface Workspace {

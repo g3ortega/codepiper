@@ -1,13 +1,13 @@
 ---
 title: Cloudflare Tunnel
-description: Expose CodePiper through Cloudflare's edge network with automatic TLS, no open ports, and unlimited bandwidth.
+description: Expose CodePiper through Cloudflare's edge network with an HTTPS endpoint for the dashboard and terminal.
 section: guides
 order: 4.4
 ---
 
 ## Overview
 
-[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (via `cloudflared`) creates an encrypted tunnel from your machine to Cloudflare's edge. No open ports, no firewall changes, free with unlimited bandwidth.
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (via `cloudflared`) creates an encrypted tunnel from your machine to Cloudflare's edge. The tunnel initiates outbound connections from the daemon host.
 
 | | |
 |---|---|
@@ -70,7 +70,6 @@ Note the tunnel UUID from the output (e.g., `a1b2c3d4-e5f6-7890-abcd-ef123456789
 
 ```bash
 cloudflared tunnel route dns codepiper codepiper.yourdomain.com
-cloudflared tunnel route dns codepiper codepiper-ws.yourdomain.com
 ```
 
 This creates CNAME records in Cloudflare DNS pointing to your tunnel.
@@ -87,10 +86,6 @@ ingress:
   # Web dashboard
   - hostname: codepiper.yourdomain.com
     service: http://localhost:3000
-
-  # WebSocket endpoint
-  - hostname: codepiper-ws.yourdomain.com
-    service: http://localhost:9999
 
   # Catch-all (required — must be last)
   - service: http_status:404
@@ -117,12 +112,12 @@ Open `https://codepiper.yourdomain.com` in your browser. The dashboard should lo
 cloudflared tunnel ingress validate
 
 # Test which rule matches a URL
-cloudflared tunnel ingress rule https://codepiper-ws.yourdomain.com/ws
+cloudflared tunnel ingress rule https://codepiper.yourdomain.com/ws
 ```
 
 ## WebSocket Support
 
-Cloudflare Tunnel supports WebSocket connections transparently. Use `http://` (not `ws://`) as the service scheme in your config — the WebSocket upgrade handshake passes through automatically. Clients connect using `wss://` since Cloudflare terminates TLS.
+The same host serves the dashboard and [WebSocket connections](https://developers.cloudflare.com/network/websockets/). Use `http://` (not `ws://`) as the service scheme in your config — the WebSocket upgrade handshake passes through automatically. Clients connect using `wss://` since Cloudflare terminates TLS.
 
 ## Run as a System Service
 
@@ -139,9 +134,9 @@ sudo launchctl start com.cloudflare.cloudflared
 ## Daemon Environment
 
 ```bash
-TRUST_PROXY_HEADERS=true \
-FORCE_SECURE_COOKIES=true \
-ALLOWED_ORIGINS=https://codepiper.yourdomain.com \
+CODEPIPER_TRUST_PROXY_HEADERS=1 \
+CODEPIPER_FORCE_SECURE_COOKIES=1 \
+CODEPIPER_ALLOWED_ORIGINS=https://codepiper.yourdomain.com \
 codepiper daemon --web
 ```
 

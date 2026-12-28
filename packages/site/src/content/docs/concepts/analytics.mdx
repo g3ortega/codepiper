@@ -1,15 +1,21 @@
 ---
 title: Analytics & Tokens
-description: Track token usage, model distribution, cache efficiency, and estimated cost across all sessions.
+description: Export a dashboard report and interpret token counts and cost estimates from Claude Code transcripts.
 section: concepts
 order: 5
 ---
 
 ## Overview
 
-CodePiper tracks token usage from every Claude Code session and aggregates it into dashboards and CLI reports. This gives you visibility into how much your agents are consuming, which models they're using, and how well caching is working.
+The daemon reads token counts and model details from available **Claude Code JSONL transcripts**. Session counts include other providers, but Codex terminal output does not provide transcript token counts. OpenCode reports no usage. Missing usage data does not imply a free session.
 
-Analytics data comes from **Claude Code transcript tailing**. The daemon parses JSONL transcripts in real time, extracting token counts per request. Codex sessions have limited analytics (PTY output only, no token-level data).
+## Export CSV
+
+In the development checkout, open **Analytics**, choose a time range and select **Export CSV** after the report loads. The browser downloads `analytics-<range>.csv`, for example `analytics-7d.csv`. If loading fails, retry before exporting.
+
+The file has one row per metric, with columns for range, section, UTC date, name, metric and value. It covers the overview, daily activity, token usage, model totals, top tools and session counts by provider. Active sessions use `now` because that count describes the current state. **Tokens used** adds input and output. **Total tokens including cache** also includes cache reads and writes.
+
+Use [daemon metrics](/codepiper/docs/api/rest/#daemon-metrics) for process health and stored session counts by status.
 
 ## What's Tracked
 
@@ -31,7 +37,7 @@ Cache hit rate measures how effectively prompt caching is reducing your token co
 cache_hit_rate = cache_read_tokens / (prompt_tokens + cache_creation_tokens + cache_read_tokens)
 ```
 
-A high cache hit rate (70%+) means most of your input tokens are being served from cache, significantly reducing both latency and cost on cached models.
+A higher value means a larger share of the input came from cache. Pricing depends on the provider and model.
 
 ## Cost Estimation
 
@@ -39,7 +45,7 @@ CodePiper estimates costs using per-model pricing tables:
 
 - Each request's tokens are multiplied by the model's per-million-token rates
 - Separate rates for input, output, cache write, and cache read
-- The estimate covers all supported Claude models (Opus, Sonnet, Haiku across versions)
+- Estimates depend on the pricing entries available to this version of the daemon
 
 > Cost estimates are approximate. Actual billing depends on your Anthropic plan and any volume discounts.
 
@@ -57,15 +63,15 @@ Breakdown of token usage by model. Shows which models your sessions are spending
 
 ### Activity Timeline
 
-Daily message counts (user and assistant) across all sessions. Useful for understanding usage patterns and peak activity.
+The timeline shows daily user and assistant message counts from available transcripts.
 
 ### Tool Usage
 
-Top 15 most-used tools across all sessions. Extracted from assistant message events in transcripts.
+The report counts tool invocations in assistant messages from available Claude Code transcripts.
 
 ### Sessions by Provider
 
-Distribution of sessions between Claude Code and Codex.
+Session counts by provider, including OpenCode in the development checkout.
 
 ## CLI Reports
 
@@ -94,15 +100,15 @@ The `--days` flag accepts `1` (today), `7`, `30`, or `0` (all time).
 The analytics pipeline works as follows:
 
 1. Claude Code writes JSONL transcript entries as the session runs
-2. The **TranscriptTailer** reads the file with byte-offset tracking (crash-safe, no data loss on restart)
+2. The **TranscriptTailer** reads the file with byte-offset tracking
 3. Token counts, model info, and tool usage are extracted from each entry
 4. Data is persisted to the `token_usage` and `events` tables in SQLite
 5. The analytics endpoints aggregate this data with SQL queries filtered by time range
 
-All processing happens locally. No data leaves your machine.
+The daemon aggregates these records locally. Provider network traffic and optional push delivery are separate.
 
 ## What's next
 
 - **[Architecture](/codepiper/docs/concepts/architecture/)**: How the transcript tailer and event bus work
 - **[Sessions & Providers](/codepiper/docs/concepts/sessions/)**: Provider-specific analytics capabilities
-- **[Workflows](/codepiper/docs/concepts/workflows/)**: Track token usage across workflow executions
+- [Workflows](/codepiper/docs/concepts/workflows/) explains which providers support transcript extraction.

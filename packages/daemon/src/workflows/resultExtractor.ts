@@ -97,7 +97,8 @@ export class ResultExtractor {
       const parsed = JSON.parse(content);
 
       // Apply JSONPath query
-      const results = JSONPath({ path: config.path, json: parsed });
+      const results = JSONPath({ path: config.path, json: parsed, wrap: true });
+      if (!Array.isArray(results)) throw new Error("Expected a list of JSONPath matches");
 
       if (results.length === 0) {
         return null;

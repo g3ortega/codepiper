@@ -1,122 +1,101 @@
-import { ChevronLeft, ChevronRight, Monitor } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { filterSessions, type SessionListQuery } from "@codepiper/core/src/sessionLibrary";
+import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { ProviderBadge } from "../components/sessions/ProviderBadge";
 import { SessionFilters } from "../components/sessions/SessionFilters";
 import { SessionRowActions } from "../components/sessions/SessionRowActions";
+import { SessionTagEditor, type TagEdit } from "../components/sessions/SessionTagEditor";
 import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
 import { useSessions } from "../lib/hooks/useSessions";
 import { getProviderPresentation } from "../lib/providerPresentation";
 import { buildSessionDisplayNameMap, getSessionDisplayName } from "../lib/sessionPresentation";
-import { formatRelativeTime, getStatusColor, truncate } from "../lib/utils";
+import { cn, formatRelativeTime, getStatusColor } from "../lib/utils";
 
 const PAGE_SIZE = 15;
+const ROW_COLUMNS =
+  "lg:grid lg:grid-cols-[minmax(0,1fr)_7rem_8.5rem_3.5rem_6rem_5rem_8rem] gap-x-3 items-center px-4 py-3";
+const STATUS_PRIORITY: Record<string, number> = {
+  RUNNING: 0,
+  STARTING: 1,
+  NEEDS_PERMISSION: 2,
+  NEEDS_INPUT: 3,
+  STOPPED: 4,
+  CRASHED: 5,
+};
+
+function getStatusVariant(status: string) {
+  switch (getStatusColor(status)) {
+    case "green":
+      return "success";
+    case "yellow":
+      return "warning";
+    case "red":
+      return "destructive";
+    case "blue":
+    case "cyan":
+      return "default";
+    default:
+      return "secondary";
+  }
+}
 
 export function SessionsPage() {
-  const navigate = useNavigate();
-  const { sessions, loading, error, updateSessionStatus } = useSessions();
+  const { sessions, loading, error, updateSessionStatus, updateSessionTags } = useSessions();
   const { counts } = useNotifications();
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [providerFilter, setProviderFilter] = useState("all");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [query, setQuery] = useState<SessionListQuery>({});
+  const [edit, setEdit] = useState<TagEdit | null>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(sessions), [sessions]);
 
-  const filteredSessions = useMemo(() => {
-    const statusPriority: Record<string, number> = {
-      RUNNING: 0,
-      STARTING: 1,
-      NEEDS_PERMISSION: 2,
-      NEEDS_INPUT: 3,
-      STOPPED: 4,
-      CRASHED: 5,
-    };
-
-    return sessions
-      .filter((session) => {
-        if (statusFilter !== "all" && session.status !== statusFilter) {
-          return false;
-        }
-
-        if (providerFilter !== "all" && session.provider !== providerFilter) {
-          return false;
-        }
-
-        if (searchQuery) {
-          const query = searchQuery.toLowerCase();
-          const displayName = getSessionDisplayName(session, sessionDisplayNames).toLowerCase();
-          return (
-            session.id.toLowerCase().includes(query) ||
-            displayName.includes(query) ||
-            session.cwd.toLowerCase().includes(query) ||
-            session.provider.toLowerCase().includes(query)
-          );
-        }
-
-        return true;
-      })
-      .sort((a, b) => {
-        const aPriority = statusPriority[a.status] ?? 99;
-        const bPriority = statusPriority[b.status] ?? 99;
-        if (aPriority !== bPriority) return aPriority - bPriority;
-
-        const aTime = new Date(a.createdAt).getTime();
-        const bTime = new Date(b.createdAt).getTime();
-        return bTime - aTime;
-      });
-  }, [sessions, statusFilter, providerFilter, searchQuery, sessionDisplayNames]);
+  const filteredSessions = useMemo(
+    () =>
+      filterSessions(sessions, query, sessionDisplayNames).sort((a, b) => {
+        const priority = (STATUS_PRIORITY[a.status] ?? 99) - (STATUS_PRIORITY[b.status] ?? 99);
+        return priority || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }),
+    [sessions, query, sessionDisplayNames]
+  );
 
   const totalPages = Math.max(1, Math.ceil(filteredSessions.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
-  const paginatedSessions = filteredSessions.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE
-  );
+  const start = (safePage - 1) * PAGE_SIZE;
+  const paginatedSessions = filteredSessions.slice(start, start + PAGE_SIZE);
   const providerOptions = useMemo(() => {
-    const providerSet = new Set(sessions.map((session) => session.provider));
-    return Array.from(providerSet)
+    const providers = new Set(sessions.map((session) => session.provider));
+    if (query.provider) providers.add(query.provider);
+    return Array.from(providers)
       .sort((a, b) => a.localeCompare(b))
-      .map((provider) => ({
-        value: provider,
-        label: getProviderPresentation(provider).label,
-      }));
-  }, [sessions]);
+      .map((provider) => ({ value: provider, label: getProviderPresentation(provider).label }));
+  }, [sessions, query.provider]);
+  const tagOptions = useMemo(() => {
+    const tags = new Set(sessions.flatMap((session) => session.tags ?? []));
+    // Keep the filter visible even if the last matching session loses its tag.
+    if (query.tag) tags.add(query.tag);
+    return Array.from(tags).sort((a, b) => a.localeCompare(b));
+  }, [sessions, query.tag]);
 
-  useEffect(() => {
-    if (providerFilter === "all") {
-      return;
-    }
-    const stillExists = providerOptions.some((option) => option.value === providerFilter);
-    if (!stillExists) {
-      setProviderFilter("all");
-    }
-  }, [providerFilter, providerOptions]);
+  function changeFilters(next: SessionListQuery) {
+    setQuery(next);
+    setCurrentPage(1);
+  }
 
-  const getStatusVariant = (
-    status: string
-  ): "default" | "secondary" | "destructive" | "outline" | "success" | "warning" => {
-    const color = getStatusColor(status);
-    switch (color) {
-      case "green":
-        return "success";
-      case "yellow":
-        return "warning";
-      case "red":
-        return "destructive";
-      case "blue":
-      case "cyan":
-        return "default";
-      default:
-        return "secondary";
-    }
-  };
+  function clearFilters() {
+    changeFilters({});
+    search.current?.focus();
+  }
 
   if (error) {
     return (
       <div className="p-4 md:p-8 max-w-7xl mx-auto">
-        <div className="rounded-xl border border-red-500/20 bg-red-500/[0.05] p-4 text-red-400 text-sm">
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/20 bg-red-500/[0.05] p-4 text-red-400 text-sm"
+        >
           Error loading sessions: {error}
         </div>
       </div>
@@ -125,8 +104,7 @@ export function SessionsPage() {
 
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex justify-between items-center mb-4 md:mb-6">
+      <div className="flex flex-wrap gap-2 justify-between items-center mb-4 md:mb-6">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Sessions</h1>
           <p className="text-sm text-muted-foreground mt-1 hidden sm:block">
@@ -138,27 +116,24 @@ export function SessionsPage() {
         </div>
       </div>
 
-      {/* Filters */}
       <SessionFilters
-        statusFilter={statusFilter}
-        providerFilter={providerFilter}
+        query={query}
+        tagOptions={tagOptions}
         providerOptions={providerOptions}
-        searchQuery={searchQuery}
-        onStatusChange={(v) => {
-          setStatusFilter(v);
-          setCurrentPage(1);
-        }}
-        onProviderChange={(v) => {
-          setProviderFilter(v);
-          setCurrentPage(1);
-        }}
-        onSearchChange={(v) => {
-          setSearchQuery(v);
-          setCurrentPage(1);
-        }}
+        searchRef={search}
+        onChange={changeFilters}
+        onClear={clearFilters}
       />
 
-      {/* Content */}
+      {edit && (
+        <SessionTagEditor
+          edit={edit}
+          onSave={updateSessionTags}
+          onClose={() => setEdit(null)}
+          focusSearch={() => search.current?.focus()}
+        />
+      )}
+
       {loading ? (
         <div className="flex justify-center items-center h-64">
           <div className="flex items-center gap-3 text-muted-foreground">
@@ -167,164 +142,188 @@ export function SessionsPage() {
           </div>
         </div>
       ) : filteredSessions.length === 0 ? (
-        <div className="flex flex-col items-center justify-center h-64 rounded-xl border border-border bg-card/80">
-          <Monitor className="h-10 w-10 text-muted-foreground/20 mb-3" />
-          <p className="text-sm text-muted-foreground mb-1">No sessions found</p>
-          {sessions.length === 0 && (
-            <p className="text-xs text-muted-foreground/60">
-              Create your first session to get started
+        <div className="flex flex-col gap-2 items-center justify-center min-h-48 rounded-xl border border-border bg-card/80 p-4 text-center">
+          <Monitor aria-hidden="true" className="h-10 w-10 text-muted-foreground/40" />
+          {sessions.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Create your first session to get started.
             </p>
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {query.q?.trim()
+                  ? `No sessions match “${query.q}” with these filters.`
+                  : "No sessions match these filters."}
+              </p>
+              <Button type="button" variant="outline" onClick={clearFilters}>
+                Show all sessions
+              </Button>
+            </>
           )}
         </div>
       ) : (
-        <>
-          {/* Desktop: Table layout */}
-          <div className="hidden md:block rounded-xl border border-border overflow-hidden bg-card/80 backdrop-blur-sm">
-            <div className="grid grid-cols-[1fr_130px_110px_92px_1.3fr_100px_60px] gap-4 px-5 py-3 border-b border-border text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-              <div>ID</div>
-              <div>Provider</div>
-              <div>Status</div>
-              <div>Unread</div>
-              <div>Session</div>
-              <div>Created</div>
-              <div className="text-right">Actions</div>
-            </div>
+        <div className="lg:rounded-xl lg:border lg:border-border lg:overflow-hidden lg:bg-card/80">
+          <div
+            aria-hidden="true"
+            className={cn(
+              ROW_COLUMNS,
+              "hidden border-b border-border text-[11px] font-medium text-muted-foreground uppercase tracking-wider"
+            )}
+          >
+            <div>Session</div>
+            <div>Provider</div>
+            <div>Status</div>
+            <div>Unread</div>
+            <div>ID</div>
+            <div>Created</div>
+            <div className="text-right">Actions</div>
+          </div>
+          <ul aria-label="Sessions" className="space-y-2 lg:space-y-0">
             {paginatedSessions.map((session) => {
               const unreadCount = counts.bySession[session.id] ?? 0;
-              const displayName = getSessionDisplayName(session, sessionDisplayNames);
+              const name = getSessionDisplayName(session, sessionDisplayNames);
+              const shortId = session.id.slice(0, 8);
               return (
-                // biome-ignore lint/a11y/useKeyWithClickEvents: row click navigation
-                // biome-ignore lint/a11y/noStaticElementInteractions: row click navigation
-                <div
+                <li
                   key={session.id}
-                  className="grid grid-cols-[1fr_130px_110px_92px_1.3fr_100px_60px] gap-4 px-5 py-3 items-center border-b border-border/60 last:border-0 hover:bg-accent/50 cursor-pointer transition-colors"
-                  onClick={() => navigate(`/sessions/${session.id}`)}
+                  className={cn(
+                    ROW_COLUMNS,
+                    "relative flex flex-wrap gap-y-2 rounded-xl border border-border bg-card/80 lg:rounded-none lg:border-0 lg:border-b lg:last:border-b-0 lg:bg-transparent hover:bg-accent/50 transition-colors"
+                  )}
                 >
-                  <div className="font-mono text-sm text-foreground">{truncate(session.id, 8)}</div>
-                  <div>
-                    <ProviderBadge provider={session.provider} compact />
-                  </div>
-                  <div>
-                    <Badge variant={getStatusVariant(session.status)}>{session.status}</Badge>
-                  </div>
-                  <div>
-                    {unreadCount > 0 ? (
-                      <Badge variant="warning" className="font-mono">
-                        {unreadCount > 99 ? "99+" : unreadCount}
-                      </Badge>
-                    ) : (
-                      <span className="text-xs text-muted-foreground/35">0</span>
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm text-foreground truncate">{displayName}</div>
-                    <div className="text-[11px] text-muted-foreground truncate">
-                      {truncate(session.cwd, 50)}
+                  <div className="min-w-0 flex-1 basis-32">
+                    <Link
+                      to={`/sessions/${session.id}`}
+                      aria-label={`Open ${name} (${shortId})`}
+                      className="block text-sm font-medium text-foreground truncate after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                    >
+                      <bdi>{name}</bdi>
+                    </Link>
+                    <div title={session.cwd} className="text-xs text-muted-foreground truncate">
+                      {session.cwd}
                     </div>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    {formatRelativeTime(session.createdAt)}
-                  </div>
-                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation wrapper */}
-                  {/* biome-ignore lint/a11y/noStaticElementInteractions: stop propagation wrapper */}
-                  <div className="text-right" onClick={(e) => e.stopPropagation()}>
+                  <div className="relative flex flex-wrap items-center justify-end ml-auto lg:order-last">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Edit tags for ${name} (${shortId})`}
+                      aria-haspopup="dialog"
+                      onClick={(event) => setEdit({ session, name, trigger: event.currentTarget })}
+                      className="min-h-11 gap-1 px-2 text-xs scroll-mb-36"
+                    >
+                      <Tags className="h-4 w-4" aria-hidden="true" />
+                      Tags
+                    </Button>
                     <SessionRowActions session={session} onStatusChange={updateSessionStatus} />
                   </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Mobile: Card layout */}
-          <div className="md:hidden space-y-2">
-            {paginatedSessions.map((session) => {
-              const unreadCount = counts.bySession[session.id] ?? 0;
-              const displayName = getSessionDisplayName(session, sessionDisplayNames);
-              return (
-                // biome-ignore lint/a11y/useKeyWithClickEvents: card click navigation
-                // biome-ignore lint/a11y/noStaticElementInteractions: card click navigation
-                <div
-                  key={session.id}
-                  className="rounded-xl border border-border bg-card/80 p-3.5 active:bg-accent/50 cursor-pointer transition-colors"
-                  onClick={() => navigate(`/sessions/${session.id}`)}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-2">
-                      <ProviderBadge provider={session.provider} compact />
-                      <Badge variant={getStatusVariant(session.status)} className="text-[10px]">
-                        {session.status}
-                      </Badge>
-                      {unreadCount > 0 && (
-                        <Badge variant="warning" className="text-[10px] font-mono">
-                          {unreadCount > 99 ? "99+" : unreadCount} unread
+                  <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 lg:contents">
+                    <ProviderBadge
+                      provider={session.provider}
+                      compact
+                      className="justify-self-start"
+                    />
+                    <Badge
+                      variant={getStatusVariant(session.status)}
+                      className="justify-self-start [overflow-wrap:anywhere]"
+                    >
+                      {session.status}
+                    </Badge>
+                    <div className={unreadCount ? "" : "hidden lg:block"}>
+                      {unreadCount ? (
+                        <Badge variant="warning" className="font-mono">
+                          {unreadCount > 99 ? "99+" : unreadCount}
+                          <span className="ml-1 lg:sr-only">unread</span>
                         </Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          0<span className="sr-only"> unread</span>
+                        </span>
                       )}
-                      <span className="font-mono text-sm text-foreground">
-                        {truncate(session.id, 8)}
-                      </span>
                     </div>
-                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: stop propagation wrapper */}
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: stop propagation wrapper */}
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <SessionRowActions session={session} onStatusChange={updateSessionStatus} />
+                    <span className="font-mono text-xs text-muted-foreground">
+                      <span className="sr-only">ID </span>
+                      {shortId}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      <span className="sr-only">Created </span>
+                      {formatRelativeTime(session.createdAt)}
+                    </span>
+                  </div>
+                  {Boolean(session.tags?.length) && (
+                    <div className="flex w-full flex-wrap gap-x-1.5 gap-y-1 lg:col-span-full lg:row-start-2">
+                      {session.tags?.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-label={`Filter by tag ${tag}`}
+                          aria-pressed={query.tag === tag}
+                          onClick={() =>
+                            changeFilters({ ...query, tag: query.tag === tag ? "" : tag })
+                          }
+                          className="relative min-w-11 min-h-11 sm:min-h-7 max-w-full rounded-md border border-border bg-muted/70 px-2 py-1 text-xs text-foreground hover:border-primary aria-pressed:border-primary aria-pressed:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+                        >
+                          <bdi>{tag}</bdi>
+                        </button>
+                      ))}
                     </div>
-                  </div>
-                  <div className="text-sm text-foreground truncate mb-0.5">{displayName}</div>
-                  <div className="text-xs text-muted-foreground truncate font-mono mb-1">
-                    {truncate(session.cwd, 45)}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground/60">
-                    {formatRelativeTime(session.createdAt)}
-                  </div>
-                </div>
+                  )}
+                </li>
               );
             })}
-          </div>
-        </>
+          </ul>
+        </div>
       )}
 
-      {/* Footer: count + pagination */}
-      <div className="mt-4 flex items-center justify-between">
-        <div className="text-xs text-muted-foreground">
-          {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredSessions.length)}{" "}
-          of {filteredSessions.length}
-          {filteredSessions.length !== sessions.length && (
-            <span className="text-muted-foreground/40"> ({sessions.length} total)</span>
-          )}
-        </div>
+      <div className="mt-4 flex flex-wrap gap-2 items-center justify-between">
+        <output aria-live="polite" className="text-xs text-muted-foreground">
+          {!loading &&
+            (filteredSessions.length > 1
+              ? `${start + 1}–${start + paginatedSessions.length} of ${filteredSessions.length} sessions`
+              : filteredSessions.length
+                ? "1 session"
+                : "0 sessions")}
+          {filteredSessions.length !== sessions.length && ` (${sessions.length} total)`}
+        </output>
         {totalPages > 1 && (
-          <div className="flex items-center gap-1">
-            <button
+          <nav aria-label="Session pages" className="flex flex-wrap items-center gap-1">
+            <Button
               type="button"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              variant="ghost"
+              size="icon"
+              aria-label="Previous page"
+              onClick={() => setCurrentPage(safePage - 1)}
               disabled={safePage <= 1}
-              className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/60 disabled:opacity-20 disabled:cursor-not-allowed transition-colors"
             >
               <ChevronLeft className="h-4 w-4" />
-            </button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-              <button
-                type="button"
-                key={page}
-                onClick={() => setCurrentPage(page)}
-                className={`h-7 min-w-[28px] px-1.5 flex items-center justify-center rounded-md text-xs font-mono transition-colors ${
-                  page === safePage
-                    ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20"
-                    : "text-muted-foreground hover:text-foreground hover:bg-accent/60"
-                }`}
+            </Button>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              Page
+              <select
+                className="min-h-11 min-w-11 rounded-md border border-border bg-background px-2 text-base text-foreground sm:text-sm"
+                value={safePage}
+                onChange={(event) => setCurrentPage(Number(event.target.value))}
               >
-                {page}
-              </button>
-            ))}
-            <button
+                {Array.from({ length: totalPages }, (_, index) => index + 1).map((page) => (
+                  <option key={page} value={page}>
+                    {page}
+                  </option>
+                ))}
+              </select>
+              of {totalPages}
+            </label>
+            <Button
               type="button"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              variant="ghost"
+              size="icon"
+              aria-label="Next page"
+              onClick={() => setCurrentPage(safePage + 1)}
               disabled={safePage >= totalPages}
-              className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/60 disabled:opacity-20 disabled:cursor-not-allowed transition-colors"
             >
               <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+            </Button>
+          </nav>
         )}
       </div>
     </div>

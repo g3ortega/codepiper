@@ -119,6 +119,51 @@ describe("input preflight policy for no-hook providers", () => {
     expect(decisions[0].decision).toBe("deny");
   });
 
+  test("enforces OpenCode input policies even with stale dangerous mode metadata", async () => {
+    const sessionId = crypto.randomUUID();
+    db.createSession({
+      id: sessionId,
+      provider: "opencode",
+      cwd: "/tmp",
+      status: "RUNNING",
+      metadata: { security: { dangerousMode: true } },
+    });
+    db.createPolicy({
+      id: "opencode-policy",
+      name: "Check terminal input",
+      enabled: true,
+      priority: 100,
+      sessionId,
+      rules: [
+        { id: "block-text", action: "deny", tool: "terminal_input" },
+        { id: "ask-keys", action: "ask", tool: "terminal_keys" },
+      ],
+    });
+    const ctx = createContext(mock(async () => {}));
+    const text = await handleSendText(
+      new Request("http://localhost/send", {
+        method: "POST",
+        body: JSON.stringify({ text: "test" }),
+      }),
+      ctx,
+      sessionId
+    );
+    const keys = await handleSendKeys(
+      new Request("http://localhost/keys", {
+        method: "POST",
+        body: JSON.stringify({ keys: ["enter"] }),
+      }),
+      ctx,
+      sessionId
+    );
+    expect(text.status).toBe(403);
+    expect(keys.status).toBe(409);
+    expect((await keys.json()).provider).toBe("opencode");
+    expect(ctx.sessionManager.sendText).not.toHaveBeenCalled();
+    expect(ctx.sessionManager.sendKeys).not.toHaveBeenCalled();
+    expect(db.getPolicyDecisionsBySessionId(sessionId)).toHaveLength(2);
+  });
+
   test("skips input preflight policy when dangerous mode is enabled", async () => {
     const sessionId = crypto.randomUUID();
     db.createSession({

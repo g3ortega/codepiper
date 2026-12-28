@@ -4,12 +4,13 @@ import BaseLayout from "@/layouts/BaseLayout.astro";
 ---
 
 <BaseLayout
+  noindex
   title="404 · Page Not Found"
   description="The page you're looking for doesn't exist."
 >
   <NavBar />
 
-  <main id="main-content" class="min-h-screen flex flex-col items-center justify-center px-4 -mt-16">
+  <main data-pagefind-ignore id="main-content" class="min-h-screen flex flex-col items-center justify-center px-4 -mt-16">
     <div
       class="w-full max-w-lg rounded-xl overflow-hidden"
       style="background: rgba(22, 27, 34, 0.8); backdrop-filter: blur(20px); border: 1px solid rgba(6, 182, 212, 0.15); box-shadow: 0 0 40px -10px rgba(6, 182, 212, 0.1), 0 25px 50px -12px rgba(0, 0, 0, 0.4);"

@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderInfo } from "../types/api";
 import {
+  canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
+  describeProvider,
   FALLBACK_PROVIDER_OPTIONS,
+  getProviderCapabilityLabels,
   getProviderInfo,
   getSessionDetailTabsByCapabilities,
   getSessionDetailTabsForProvider,
   supportsSessionHistoryViews,
 } from "./providerCapabilities";
+import { getProviderPresentation } from "./providerPresentation";
 
 describe("providerCapabilities", () => {
   test("uses fallback provider definitions when API metadata is unavailable", () => {
@@ -20,12 +24,40 @@ describe("providerCapabilities", () => {
     ]);
   });
 
+  test("offers OpenCode as an interactive terminal with live recovery only", () => {
+    const provider = getProviderInfo("opencode");
+    expect(provider.label).toBe("OpenCode");
+    expect(getProviderPresentation(provider.id).label).toBe(provider.label);
+    expect(provider.capabilities).toEqual({
+      interactiveOnly: true,
+      nativeHooks: false,
+      supportsDangerousMode: false,
+      supportsModelSwitch: false,
+      supportsTranscriptTailing: false,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+      metricsChannel: "none",
+    });
+    expect(provider.launchHints).toEqual({ dangerousModeFlags: [] });
+    expect(describeProvider(provider)).toContain("interactive terminal");
+    expect(getProviderCapabilityLabels(provider)).toEqual([
+      "No native hooks",
+      "Input checks",
+      "No metrics",
+    ]);
+    expect(getSessionDetailTabsForProvider("opencode")).toEqual(["terminal", "git", "policies"]);
+    expect(canResumeProviderSession({ provider: "opencode", status: "STOPPED" })).toBe(false);
+    expect(canResumeProviderSession({ provider: "codex", status: "CRASHED" })).toBe(true);
+    expect(canResumeProviderSession({ provider: "claude-code", status: "RUNNING" })).toBe(false);
+  });
+
   test("formats unknown providers and defaults to safe capabilities", () => {
     const unknown = getProviderInfo("new-provider");
     expect(unknown.id).toBe("new-provider");
     expect(unknown.label).toBe("New Provider");
     expect(unknown.capabilities.nativeHooks).toBe(false);
     expect(unknown.capabilities.supportsTranscriptTailing).toBe(false);
+    expect(getProviderCapabilityLabels(unknown)).toContain("No policy checks");
   });
 
   test("returns full session-detail tabs when hooks/transcript capabilities are available", () => {

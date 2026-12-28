@@ -72,6 +72,7 @@ Spawns a CLI session (Claude Code).
 ```
 
 **Fields:**
+
 - `provider`: `claude-code`
 - `cwd`: Working directory (required)
 - `args`: Additional CLI arguments
@@ -107,7 +108,7 @@ Executes multiple steps concurrently.
 ```yaml
 - name: parallel-tasks
   type: parallel
-  waitFor: all  # all | any | none
+  waitFor: all # all | any | none
   steps:
     - name: task1
       type: session
@@ -151,17 +152,17 @@ Wait conditions control when a step completes and the workflow continues.
 
 ```yaml
 wait:
-  - type: idle_prompt    # Session waiting for input
+  - type: idle_prompt # Session waiting for input
     timeout: 30000
 
-  - type: permission_prompt  # Session needs approval
+  - type: permission_prompt # Session needs approval
 
-  - type: stop  # Turn completed (Stop hook fired)
+  - type: stop # Turn completed (Stop hook fired)
 
-  - type: event  # Custom event
+  - type: event # Custom event
     eventType: "custom-event"
 
-  - type: timeout  # Time-based
+  - type: timeout # Time-based
     timeout: 60000
 ```
 
@@ -192,12 +193,14 @@ extract:
 Use `${variable}` syntax to reference variables and step results.
 
 **Supported Patterns:**
+
 - `${variable}` - Global variable
 - `${steps.stepName.field}` - Step result field
 - `${steps.stepName.extractedData.key}` - Extracted data
 - `${CWD}`, `${FEATURE}` - Environment-style variables
 
 **Examples:**
+
 ```yaml
 prompt: "Process ${FEATURE} in ${steps.previous.result}"
 condition: "${steps.test.status} == 'success'"
@@ -220,9 +223,9 @@ const workflow = parseWorkflowFromYaml(yamlString);
 // Substitute variables
 const context: WorkflowContext = {
   steps: {
-    step1: { status: "completed", extractedData: { result: "success" } }
+    step1: { status: "completed", extractedData: { result: "success" } },
   },
-  variables: { name: "value" }
+  variables: { name: "value" },
 };
 const result = substituteVariables("Status: ${steps.step1.status}", context);
 ```

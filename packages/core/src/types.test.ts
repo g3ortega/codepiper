@@ -10,9 +10,8 @@ import {
 describe("Core Types", () => {
   describe("ProviderId", () => {
     it("should accept known provider IDs", () => {
-      const validIds: KnownProviderId[] = ["claude-code", "codex"];
-      expect(validIds).toHaveLength(SUPPORTED_PROVIDERS.length);
-      expect(SUPPORTED_PROVIDERS).toEqual(["claude-code", "codex"]);
+      const validIds: KnownProviderId[] = ["claude-code", "codex", "opencode"];
+      expect(SUPPORTED_PROVIDERS).toEqual(validIds);
     });
 
     it("allows forward-compatible provider IDs in API-facing types", () => {

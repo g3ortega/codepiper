@@ -17,7 +17,7 @@ import { ClaudeCodeProvider } from "@codepiper/provider-claude-code";
 
 const provider = new ClaudeCodeProvider({
   socketPath: "/tmp/codepiper.sock",
-  enableStatusline: false // optional
+  enableStatusline: false, // optional
 });
 
 // Start a session
@@ -25,7 +25,7 @@ const handle = await provider.startSession({
   id: "my-session-123",
   cwd: "/path/to/workspace",
   env: process.env,
-  args: ["--verbose"] // optional Claude Code flags
+  args: ["--verbose"], // optional Claude Code flags
 });
 
 // Send text input
@@ -64,6 +64,7 @@ Users are responsible for choosing the correct billing mode. See LEGAL_NOTICE.md
 ## Key Sequences
 
 Supported key names:
+
 - **Basic**: `enter`, `tab`, `escape`, `space`, `backspace`, `delete`
 - **Control**: `ctrl+a` through `ctrl+z`
 - **Arrows**: `up`, `down`, `left`, `right`

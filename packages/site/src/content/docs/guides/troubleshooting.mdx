@@ -99,13 +99,17 @@ codepiper daemon --web --port 8080
 
 ## Session Issues
 
+### OpenCode is missing or refuses to start
+
+The npm 0.2.1 release does not include OpenCode. Run `codepiper providers --format json` against the running daemon. For a [source installation](/codepiper/docs/getting-started/installation/#from-source), rebuild the dashboard, restart the matching daemon and verify that `opencode` on its PATH supports `--standalone`. Remove extra provider arguments and dangerous mode.
+
 ### Session stuck in "Starting"
 
 The provider binary might not be found or tmux failed to create the session.
 
 ```bash
 # Verify provider is installed
-which claude    # or: which codex
+which claude    # or: which codex / which opencode
 
 # Check tmux sessions directly
 tmux list-sessions
@@ -116,7 +120,7 @@ codepiper kill <session-id>
 
 ### Session crashed immediately
 
-Check the session events for error details:
+Check terminal output. For Claude Code, inspect hook events as well.
 
 ```bash
 codepiper logs <session-id> --source hook
@@ -126,7 +130,7 @@ Common causes:
 
 - **Missing API key**: API billing mode requires `ANTHROPIC_API_KEY` in the environment or an env set
 - **Invalid working directory**: The path must exist on the daemon's machine
-- **Provider error**: The Claude Code or Codex CLI itself failed (check the terminal output)
+- **Provider error**: The selected provider CLI failed (check the terminal output)
 
 ### Can't attach to session
 
@@ -181,15 +185,15 @@ The daemon rate-limits login attempts per IP. Wait a few minutes and try again, 
 
 ### WebSocket connection fails
 
-The WebSocket server runs on a separate port (default 9999). Make sure:
+The dashboard opens `/ws` on the same host and port as the page. Check the request in the browser's network panel.
 
-- Port 9999 is not blocked by a firewall
-- If using SSH tunnel, both ports are forwarded: `-L 3000:localhost:3000 -L 9999:localhost:9999`
-- If using a reverse proxy, the `/ws` location is configured with `Upgrade` and `Connection` headers
+- For SSH, forward the dashboard port with `-L 3000:localhost:3000`.
+- For a reverse proxy, make sure the proxy forwards the WebSocket upgrade on `/ws`.
+- For HTTPS, check the authenticated session cookie and ensure `CODEPIPER_ALLOWED_ORIGINS` includes the exact dashboard origin.
 
 ### Dashboard loads but terminal is blank
 
-This means the HTTP connection works but WebSocket doesn't. Check the browser console for WebSocket errors and verify port 9999 is accessible.
+Check for a successful upgrade on `/ws` and confirm that the session is still running with `codepiper sessions`. See the [WebSocket guide](/codepiper/docs/api/websocket/) for the terminal subscription format.
 
 ## Getting Help
 
@@ -203,4 +207,4 @@ If you're stuck:
 
 - **[Installation](/codepiper/docs/getting-started/installation/)**: System requirements and setup
 - **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access details
-- **[Remote Access](/codepiper/docs/guides/remote-access/)**: SSH tunnel and reverse proxy config
+- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnel and reverse proxy config

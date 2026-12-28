@@ -1,66 +1,109 @@
+import {
+  MAX_SESSION_QUERY_LENGTH,
+  type SessionListQuery,
+} from "@codepiper/core/src/sessionLibrary";
 import { Search } from "lucide-react";
+import { type Ref, useId } from "react";
+import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 
 interface SessionFiltersProps {
-  statusFilter: string;
-  providerFilter: string;
+  query: SessionListQuery;
   providerOptions: Array<{ value: string; label: string }>;
-  searchQuery: string;
-  onStatusChange: (value: string) => void;
-  onProviderChange: (value: string) => void;
-  onSearchChange: (value: string) => void;
+  tagOptions: string[];
+  searchRef: Ref<HTMLInputElement>;
+  onChange: (query: SessionListQuery) => void;
+  onClear: () => void;
 }
 
+const selectClass =
+  "min-w-0 w-full h-11 rounded-md border border-border bg-background px-2 text-base text-foreground sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
 export function SessionFilters({
-  statusFilter,
-  providerFilter,
+  query,
   providerOptions,
-  searchQuery,
-  onStatusChange,
-  onProviderChange,
-  onSearchChange,
+  tagOptions,
+  searchRef,
+  onChange,
+  onClear,
 }: SessionFiltersProps) {
+  const searchId = useId();
   return (
-    <div className="flex flex-col sm:flex-row gap-2 sm:gap-3 mb-4 md:mb-6">
-      <div className="flex-1 relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/40" />
-        <Input
-          placeholder="Search sessions..."
-          value={searchQuery}
-          onChange={(e) => onSearchChange(e.target.value)}
-          className="w-full pl-9 border-border bg-muted/30 placeholder:text-muted-foreground/30"
-        />
-      </div>
-
-      <Select value={statusFilter} onValueChange={onStatusChange}>
-        <SelectTrigger className="sm:w-[160px] border-border bg-muted/30 text-xs sm:text-sm">
-          <SelectValue placeholder="Status" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All Statuses</SelectItem>
-          <SelectItem value="RUNNING">Running</SelectItem>
-          <SelectItem value="STARTING">Starting</SelectItem>
-          <SelectItem value="STOPPED">Stopped</SelectItem>
-          <SelectItem value="CRASHED">Crashed</SelectItem>
-          <SelectItem value="NEEDS_PERMISSION">Needs Permission</SelectItem>
-          <SelectItem value="NEEDS_INPUT">Needs Input</SelectItem>
-        </SelectContent>
-      </Select>
-
-      <Select value={providerFilter} onValueChange={onProviderChange}>
-        <SelectTrigger className="sm:w-[170px] border-border bg-muted/30 text-xs sm:text-sm">
-          <SelectValue placeholder="Provider" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All Providers</SelectItem>
+    <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-[minmax(0,1fr)_10rem_10rem_10rem_auto] items-end text-xs font-medium text-muted-foreground">
+      <label
+        htmlFor={searchId}
+        className="grid gap-1.5 col-span-2 min-w-0 sm:col-span-4 xl:col-span-1"
+      >
+        Search sessions
+        <span className="relative">
+          <Search aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4" />
+          <Input
+            id={searchId}
+            ref={searchRef}
+            type="search"
+            placeholder="Name, ID, folder, provider or tag"
+            maxLength={MAX_SESSION_QUERY_LENGTH}
+            value={query.q ?? ""}
+            onChange={(e) => onChange({ ...query, q: e.target.value })}
+            className="min-w-0 min-h-11 pl-9 border-border text-foreground text-base sm:text-sm"
+          />
+        </span>
+      </label>
+      <label className="grid gap-1.5 min-w-0">
+        Status
+        <select
+          className={selectClass}
+          value={query.status ?? ""}
+          onChange={(e) => onChange({ ...query, status: e.target.value })}
+        >
+          <option value="">All statuses</option>
+          <option value="RUNNING">Running</option>
+          <option value="STARTING">Starting</option>
+          <option value="STOPPED">Stopped</option>
+          <option value="CRASHED">Crashed</option>
+          <option value="NEEDS_PERMISSION">Needs permission</option>
+          <option value="NEEDS_INPUT">Needs input</option>
+        </select>
+      </label>
+      <label className="grid gap-1.5 min-w-0">
+        Provider
+        <select
+          className={selectClass}
+          value={query.provider ?? ""}
+          onChange={(e) => onChange({ ...query, provider: e.target.value })}
+        >
+          <option value="">All providers</option>
           {providerOptions.map((provider) => (
-            <SelectItem key={provider.value} value={provider.value}>
+            <option key={provider.value} value={provider.value}>
               {provider.label}
-            </SelectItem>
+            </option>
           ))}
-        </SelectContent>
-      </Select>
+        </select>
+      </label>
+      <label className="grid gap-1.5 min-w-0">
+        Tag
+        <select
+          className={selectClass}
+          value={query.tag ?? ""}
+          onChange={(e) => onChange({ ...query, tag: e.target.value })}
+        >
+          <option value="">All tags</option>
+          {tagOptions.map((tag) => (
+            <option key={tag} value={tag}>
+              {tag}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Button
+        type="button"
+        variant="ghost"
+        className="min-h-11 px-2 text-foreground"
+        disabled={!Object.values(query).some(Boolean)}
+        onClick={onClear}
+      >
+        Clear filters
+      </Button>
     </div>
   );
 }

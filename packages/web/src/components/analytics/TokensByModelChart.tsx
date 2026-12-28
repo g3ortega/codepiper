@@ -35,7 +35,7 @@ export function TokensByModelChart({ data }: TokensByModelChartProps) {
           <CardTitle className="text-base">Tokens by Model</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex h-[280px] items-center justify-center text-sm text-muted-foreground/50">
+          <div className="flex h-28 items-center justify-center text-sm text-muted-foreground">
             No model data yet
           </div>
         </CardContent>
@@ -55,7 +55,7 @@ export function TokensByModelChart({ data }: TokensByModelChartProps) {
         <CardTitle className="text-base">Tokens by Model</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="flex items-center gap-6">
+        <div className="flex flex-col items-center gap-6 sm:flex-row">
           <ResponsiveContainer width={180} height={180}>
             <PieChart>
               <Pie
@@ -81,11 +81,13 @@ export function TokensByModelChart({ data }: TokensByModelChartProps) {
                   fontSize: "12px",
                   color: "hsl(var(--foreground))",
                 }}
-                formatter={(value: number | undefined) => formatNumber(value ?? 0)}
+                formatter={(value) =>
+                  typeof value === "number" ? formatNumber(value) : String(value ?? "—")
+                }
               />
             </PieChart>
           </ResponsiveContainer>
-          <div className="flex-1 space-y-2.5">
+          <div className="min-w-0 w-full flex-1 space-y-2.5">
             {pieData.map((item, idx) => {
               const used = item.usedTokens;
               const pct = total > 0 ? ((used / total) * 100).toFixed(1) : "0";
@@ -96,8 +98,10 @@ export function TokensByModelChart({ data }: TokensByModelChartProps) {
                     style={{ backgroundColor: COLORS[idx % COLORS.length] }}
                   />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-mono truncate">{shortenModelName(item.model)}</div>
-                    <div className="text-[10px] text-muted-foreground/60">
+                    <div className="text-xs font-mono [overflow-wrap:anywhere]">
+                      {shortenModelName(item.model)}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
                       {formatNumber(used)} tokens ({pct}%)
                       {(item.cache_read ?? 0) > 0 && (
                         <span> &middot; {formatNumber(item.cache_read)} cached</span>

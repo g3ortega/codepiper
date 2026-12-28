@@ -16,9 +16,10 @@ This file provides guidance to Claude Code when working with code in this reposi
 > sessions orchestrated by CodePiper, building CodePiper. Inception-style self-hosting is not
 > the default workflow, but when it happens, it's a powerful dogfooding loop.
 
-Currently supports **Claude Code** and **Codex CLI** via tmux integration.
+Supports **Claude Code**, **Codex CLI** and interactive **OpenCode** in tmux. See the [provider matrix](docs/features/provider-capability-matrix.md).
 
 Key capabilities:
+
 - Spawn and resume multiple concurrent provider sessions
 - Web dashboard with real-time terminal view, conversation rendering, and analytics
 - Permission policy engine with auto-approval/denial via tmux keystrokes
@@ -38,16 +39,16 @@ packages/
 ├── daemon/            # Long-running process: API server, DB, sessions, workflows, auth
 ├── cli/               # CLI client (user-facing commands + internal hook-forward)
 ├── providers/
-│   └── claude-code/   # Claude Code overlay/settings provider (Codex is registry-defined in daemon)
+│   └── claude-code/   # Claude Code overlay/settings provider (Codex and OpenCode are defined in the daemon registry)
 └── web/               # React dashboard (Vite + Tailwind + shadcn/ui + Recharts + xterm.js)
 ```
 
 ### Daemon (`packages/daemon/`)
 
 - **API server**: HTTP over Unix socket (`/tmp/codepiper.sock`) + optional HTTP port for web dashboard
-- **Database**: SQLite via `bun:sqlite` — 22 tables with foreign key constraints
+- **Database**: SQLite via `bun:sqlite` with foreign key constraints
 - **Sessions**: Provider registry with tmux runtime and per-provider capabilities
-- **WebSocket**: Streaming events and terminal output on port 9999
+- **WebSocket**: Dashboard events and terminal output at same-origin `/ws`, plus the separate listener on port 9999 by default
 - **Auth**: Single-user password + TOTP MFA with rate limiting
 - **Analytics**: Token tracking, cost estimation, model distribution
 
@@ -56,7 +57,7 @@ packages/
 ```typescript
 interface Provider {
   id: ProviderId;
-  startSession(opts: { id, cwd, env, args?, model?, billingMode? }): Promise<SessionHandle>;
+  startSession(opts: { id; cwd; env; args?; model?; billingMode? }): Promise<SessionHandle>;
   sendText(sessionId, text): Promise<void>;
   sendKeys(sessionId, keys): Promise<void>;
   stopSession(sessionId): Promise<void>;
@@ -67,25 +68,30 @@ interface Provider {
 ```
 
 Implemented providers:
+
 - `claude-code`: native hooks + transcript tailing + model switching
 - `codex`: no native hooks, tmux input preflight policy channel (workflow `wait` types that depend on hook events and transcript `extract` are rejected at validation time)
+- `opencode` launches `opencode --standalone` with input preflight. Live tmux adoption is supported. Provider resume, workflow sessions, native hooks, transcript tracking and model switches are unavailable.
 
 ### Data Flow
 
 **Session lifecycle:**
+
 1. Daemon generates UUID session ID
-2. Environment prepared: env sets merged, billing mode applied, `ANTHROPIC_API_KEY`/`CLAUDECODE` scrubbed
-3. Settings overlay generated with hooks configuration
-4. TmuxSession created: `tmux new-session -d -s codepiper-<uuid>`
+2. Merge environment sets before applying billing mode. Subscription mode removes `ANTHROPIC_API_KEY`. Automated Claude Code steps must have a nonblank API key. Clear `CLAUDECODE` in both modes.
+3. Generate a settings overlay for the Claude Code provider.
+4. Reserve the tmux session with a disposable command. Only reservation retries on server shutdown. Launch the provider once with `respawn-pane`.
 5. **Session persisted to database** via `db.createSession()` (after successful tmux spawn)
 
 **Event ingestion:**
+
 - Claude Code hooks → structured events (SessionStart, Notification, PermissionRequest, Stop)
-- Transcript tailer → JSONL parsing with byte-offset tracking
-- Tmux capture-pane → terminal output polling for web dashboard
+- [Transcript tailer](packages/daemon/src/sessions/TRANSCRIPT_TAILING.md) → SQLite transaction for events, token usage, accepted byte offset and prefix digest → post-commit events
+- Tmux capture-pane → terminal snapshots and exit status → WebSocket frames. Wait for cleanup before exit callbacks can reuse the name.
 - Statusline (optional) → session state snapshots
 
 **Permission auto-handling:**
+
 1. PermissionRequest hook arrives → PolicyEngine evaluates
 2. Decision stored in database + audit log
 3. If "allow" or "deny": tmux send-keys automatically ("1"+Enter or "2"+Enter)
@@ -116,6 +122,7 @@ For no-hook providers (e.g. Codex), daemon enforces policy on terminal input cha
 ### Settings overlay pattern
 
 Per-session overlay file generated at spawn time:
+
 - `claude --settings /path/to/overlay.json`
 - Overlay configures hooks to call `codepiper hook-forward`
 - Env vars passed: `CODEPIPER_UNIX_SOCK`, `CODEPIPER_SESSION`, `CODEPIPER_SECRET`
@@ -132,15 +139,15 @@ See `LEGAL_NOTICE.md` for compliance details.
 
 22 tables defined in `packages/daemon/src/db/schema.sql`:
 
-| Category | Tables |
-|----------|--------|
-| Core | `sessions`, `events`, `transcript_offsets` |
-| Policy | `policies`, `policy_decisions`, `policy_sets`, `policy_set_members`, `session_policy_sets` |
-| Workflows | `workflows`, `workflow_executions`, `workflow_steps` |
-| Analytics | `token_usage`, `model_switches`, `transcript_content` |
-| Settings | `workspaces`, `env_sets`, `daemon_settings` |
-| Auth | `auth_config`, `auth_sessions` |
-| Notifications | `session_notifications`, `session_notification_prefs`, `push_subscriptions` |
+| Category      | Tables                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| Core          | `sessions`, `session_tags`, `events`, `transcript_offsets`                                 |
+| Policy        | `policies`, `policy_decisions`, `policy_sets`, `policy_set_members`, `session_policy_sets` |
+| Workflows     | `workflows`, `workflow_executions`, `workflow_steps`                                       |
+| Analytics     | `token_usage`, `model_switches`, `transcript_content`                                      |
+| Settings      | `workspaces`, `env_sets`, `daemon_settings`                                                |
+| Auth          | `auth_config`, `auth_sessions`                                                             |
+| Notifications | `session_notifications`, `session_notification_prefs`, `push_subscriptions`                |
 
 **Design principle:** Persist first, process later. All state persisted to SQLite before processing.
 
@@ -149,7 +156,9 @@ See `LEGAL_NOTICE.md` for compliance details.
 The API is accessed via Unix socket (CLI) or HTTP (web dashboard, prefixed with `/api`).
 
 ### Sessions (11 endpoints)
+
 - `GET /sessions` — list all sessions
+- [`GET /sessions` and `PUT /sessions/:id/tags`](docs/features/session-library.md) support search, filtering and tag replacement.
 - `POST /sessions` — create session (`provider`, `cwd`, optional `dangerousMode`, billingMode/env/worktree)
 - `GET /sessions/:id` — session details
 - `POST /sessions/:id/stop` — graceful stop
@@ -162,40 +171,50 @@ The API is accessed via Unix socket (CLI) or HTTP (web dashboard, prefixed with 
 - `POST /sessions/:id/upload-image` — upload image for context
 
 ### Providers (1 endpoint)
+
 - `GET /providers` — list provider runtime/capability metadata (for UI/CLI introspection)
 
 ### Model (2 endpoints, Claude Code only)
+
 - `GET /sessions/:id/model`, `PUT /sessions/:id/model`
 
 ### Policies (5 endpoints)
+
 - `GET /policies`, `POST /policies`, `GET /policies/:id`, `PUT /policies/:id`, `DELETE /policies/:id`
 
 ### Policy Sets (8 endpoints)
+
 - CRUD: `GET /policy-sets`, `POST /policy-sets`, `GET /policy-sets/:id`, `PUT /policy-sets/:id`, `DELETE /policy-sets/:id`
 - Members: `POST /policy-sets/:id/policies`, `DELETE /policy-sets/:id/policies/:policyId`
 - Audit: `GET /policy-decisions`
 
 ### Session Policy Sets (4 endpoints)
+
 - `GET /sessions/:id/policy-sets`, `POST /sessions/:id/policy-sets`
 - `DELETE /sessions/:id/policy-sets/:setId`
 - `GET /sessions/:id/effective-policies`
 
 ### Session Policies (2 endpoints)
+
 - `GET /sessions/:id/policy`, `PUT /sessions/:id/policy`
 
 ### Events & Hooks
+
 - `GET /sessions/:id/events` — all events with optional `?source=` filter
 - `POST /hooks/claude` — hook event ingestion
 
 ### Analytics (7 endpoints)
+
 - `GET /analytics/overview`, `/activity-timeline`, `/token-usage`, `/tokens-by-model`
 - `GET /analytics/sessions-by-provider`, `/tool-usage`, `/policy-decisions`
 
 ### Git (9 endpoints, per session)
+
 - `GET /sessions/:id/git/status`, `/git/branches`, `/git/log`, `/git/diff`, `/git/file`, `/git/file-raw`, `/git/diff-stat`
 - `POST /sessions/:id/git/stage`, `/git/unstage`
 
 ### Terminal (5 endpoints, per session)
+
 - `GET /sessions/:id/terminal/info` — pane mode, scroll position, history size
 - `POST /sessions/:id/terminal/mode` — enter/exit copy-mode
 - `POST /sessions/:id/terminal/scroll` — scroll up/down/page
@@ -203,12 +222,14 @@ The API is accessed via Unix socket (CLI) or HTTP (web dashboard, prefixed with 
 - `POST /sessions/:id/terminal/transcribe` — speech-to-text transcription for uploaded audio
 
 ### Workflows (10 endpoints)
+
 - CRUD: `GET /workflows`, `POST /workflows`, `GET /workflows/:id`, `DELETE /workflows/:id`
 - Execution: `POST /workflows/:id/execute`, `GET /workflows/:id/executions`
 - Nested execution routes: `GET /workflows/:id/executions/:execId`, `POST /workflows/:id/executions/:execId/cancel`
 - Execution ID routes: `GET /workflows/executions/:execId`, `POST /workflows/executions/:execId/cancel`
 
 ### Auth (11 endpoints)
+
 - `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`
 - `POST /auth/password`, `POST /auth/mfa/setup`, `/mfa/verify`
 - `GET /auth/sessions`, `POST /auth/sessions/revoke-all`
@@ -216,48 +237,51 @@ The API is accessed via Unix socket (CLI) or HTTP (web dashboard, prefixed with 
 - Onboarding requires password + MFA before issuing normal auth sessions (`mfaSetupRequired` state).
 
 ### Settings (13 endpoints)
+
 - Daemon: `GET /settings/daemon`, `PUT /settings/daemon`, `POST /settings/daemon/restart`
   - Daemon settings include session preservation, fallback policy action (`ask|deny`), SSH agent forwarding, and terminal feature rollout flags/canaries
 - Workspaces: `GET /workspaces`, `POST /workspaces`, `GET /workspaces/:id`, `PUT /workspaces/:id`, `DELETE /workspaces/:id`
 - Env Sets: `GET /env-sets`, `POST /env-sets`, `GET /env-sets/:id`, `PUT /env-sets/:id`, `DELETE /env-sets/:id`
 
 ### Validation (2 endpoints)
+
 - `POST /sessions/validate`, `POST /sessions/validate-git`
 
 ### Infrastructure
-- `GET /health`, `GET /version`
+
+- `GET /health`, `GET /version` and [`GET /metrics`](docs/api/metrics-and-maintenance.md)
 - `GET /ws` — WebSocket upgrade
 
 ## CLI Commands
 
 User-facing commands + 1 internal:
 
-| Command | Description |
-|---------|-------------|
-| `auth` | Authentication management (status, reset-password, reset-mfa, sessions, revoke-all) |
-| `daemon` | Daemon lifecycle (start, stop, status) |
-| `start` | Start a new session |
-| `stop` | Graceful session stop |
-| `kill` | Force kill session |
-| `resize` | Resize session terminal |
-| `sessions` | List all sessions |
-| `attach` | Attach to session (interactive or follow mode) |
-| `send` | Send text to session |
-| `keys` | Send key sequences (ctrl+c, enter, arrows, etc.) |
-| `slash` | Execute slash command |
-| `tail` | Tail session output log |
-| `model` | Get/switch Claude Code model |
-| `policy` | Manage policies (list, get, create, update, delete, toggle, default) |
-| `policy-set` | Manage policy sets (list, get, create, update, delete, add/remove-policy) |
-| `audit` | View policy decision audit log |
-| `analytics` | View analytics (overview, sessions, tools, costs, activity) |
-| `providers` | List supported providers and daemon-reported capabilities |
-| `workspace` | Manage workspaces (CRUD) |
-| `env-set` | Manage encrypted environment sets (CRUD) |
-| `logs` | View event logs |
-| `doctor` | Diagnostics (tmux/provider binaries, API key checks) |
-| `workflow` | Manage workflows (create, list, show, run, status, cancel, logs) |
-| `hook-forward` | *Internal:* Forward hook events from Claude Code to daemon |
+| Command        | Description                                                                         |
+| -------------- | ----------------------------------------------------------------------------------- |
+| `auth`         | Authentication management (status, reset-password, reset-mfa, sessions, revoke-all) |
+| `daemon`       | Daemon lifecycle (start, stop, status)                                              |
+| `start`        | Start a new session                                                                 |
+| `stop`         | Graceful session stop                                                               |
+| `kill`         | Force kill session                                                                  |
+| `resize`       | Resize session terminal                                                             |
+| `sessions`     | List all sessions                                                                   |
+| `attach`       | Attach to session (interactive or follow mode)                                      |
+| `send`         | Send text to session                                                                |
+| `keys`         | Send key sequences (ctrl+c, enter, arrows, etc.)                                    |
+| `slash`        | Execute slash command                                                               |
+| `tail`         | Tail session output log                                                             |
+| `model`        | Get/switch Claude Code model                                                        |
+| `policy`       | Manage policies (list, get, create, update, delete, toggle, default)                |
+| `policy-set`   | Manage policy sets (list, get, create, update, delete, add/remove-policy)           |
+| `audit`        | View policy decision audit log                                                      |
+| `analytics`    | View analytics (overview, sessions, tools, costs, activity)                         |
+| `providers`    | List supported providers and daemon-reported capabilities                           |
+| `workspace`    | Manage workspaces (CRUD)                                                            |
+| `env-set`      | Manage encrypted environment sets (CRUD)                                            |
+| `logs`         | View event logs                                                                     |
+| `doctor`       | Diagnostics (tmux/provider binaries, API key checks)                                |
+| `workflow`     | Manage workflows (create, list, show, run, status, cancel, logs)                    |
+| `hook-forward` | _Internal:_ Forward hook events from Claude Code to daemon                          |
 
 ## Web Dashboard
 
@@ -274,6 +298,7 @@ React SPA served by the daemon when started with `--web`:
 Terminal uses xterm.js with tmux output polling plus cursor metadata sync. **Critical**: convert `\n` → `\r\n` before `term.write()`.
 
 Key components:
+
 - `TerminalView.tsx` — Terminal display, cursor/state rendering, scroll/search controls, desktop-first keyboard passthrough, wheel/touch handlers
 - `InputBar.tsx` — Explicit input surface for touch/mobile paths
 - `attachmentUtils.ts` — Shared image validation/extraction helpers for desktop terminal and mobile input paths
@@ -332,6 +357,7 @@ git branch -d <worktree-branch>    # delete the worktree's branch
 ```
 
 **Key rules:**
+
 - A branch checked out in one worktree cannot be checked out in another
 - To create branches from another worktree's commits, use `git -C <path> branch <name> <sha>`
 - Worktrees share reflog, stash, and remote tracking — only the working directory is separate
@@ -393,6 +419,7 @@ concurrently. Each gets its own namespaced directory.
 ```
 
 **Conventions:**
+
 - One directory per feature, named descriptively (kebab-case)
 - `EXPLORATION.md` is the primary deliverable per exploration
 - Multiple explorations can be active simultaneously — keep them independent
@@ -437,12 +464,12 @@ bun run lint               # Biome lint (whole repo)
 
 ### Key Layouts
 
-| Layout | Purpose |
-|--------|---------|
-| `BaseLayout.astro` | HTML shell: meta tags, OG, fonts, scroll reveal |
-| `LandingLayout.astro` | Landing page: NavBar, Footer, JSON-LD schemas |
-| `DocsLayout.astro` | Docs: sidebar, TOC, prev/next, BreadcrumbList + conditional HowTo JSON-LD |
-| `BlogLayout.astro` | Blog posts: article header, tags, author, prose content |
+| Layout                | Purpose                                                                   |
+| --------------------- | ------------------------------------------------------------------------- |
+| `BaseLayout.astro`    | HTML shell: meta tags, OG, fonts, scroll reveal                           |
+| `LandingLayout.astro` | Landing page: NavBar, Footer, JSON-LD schemas                             |
+| `DocsLayout.astro`    | Docs: sidebar, TOC, prev/next, BreadcrumbList + conditional HowTo JSON-LD |
+| `BlogLayout.astro`    | Blog posts: article header, tags, author, prose content                   |
 
 ### SEO Assets
 
