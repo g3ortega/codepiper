@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { parseSendOptions, sendText, uploadImage } from "./send";
+import { parseSendOptions, runSendCommand, sendText, uploadImage } from "./send";
 
 const originalFetch = globalThis.fetch;
 
@@ -68,6 +68,78 @@ describe("send command", () => {
 
       expect(options.text).toBe("hello");
       expect(options.newline).toBe(false);
+    });
+
+    test("keeps Unicode bullets and every literal option after --, including the socket", () => {
+      const args = [
+        "--socket",
+        "/a.sock",
+        "id",
+        "--no-newline",
+        "--",
+        "- revisar café",
+        "--newline",
+        "--socket",
+        "/b.sock",
+        "--image",
+        "--help",
+        "--",
+      ];
+      expect(parseSendOptions(args)).toEqual({
+        sessionId: "id",
+        socket: "/a.sock",
+        text: "- revisar café --newline --socket /b.sock --image --help --",
+        newline: false,
+      });
+    });
+
+    test("draft types one line and preserves intentional spaces", () => {
+      expect(parseSendOptions(["id", "--draft", "--", "  línea de prueba ☕  "])).toMatchObject({
+        text: "  línea de prueba ☕  ",
+        newline: false,
+      });
+      expect(parseSendOptions(["id", "--draft", "--", "--help"])).toMatchObject({
+        text: "--help",
+        newline: false,
+      });
+    });
+
+    test("no-newline still permits embedded line breaks in raw input", () => {
+      expect(parseSendOptions(["id", "a\nb", "--no-newline"])).toMatchObject({
+        text: "a\nb",
+        newline: false,
+      });
+    });
+
+    test("rejects ambiguous or unsupported options before any input, upload or download", async () => {
+      const request = mock(() => Promise.resolve(Response.json({})));
+      globalThis.fetch = request as unknown as typeof fetch;
+      for (const args of [
+        ["draft", "--no-newlien"],
+        ["draft", "--no-newline", "-n"],
+        ["draft", "--newline", "--draft"],
+        ["draft", "--draft", "--newline"],
+        ["draft", "--socket", "--no-newline"],
+        ["draft", "-i", "--draft"],
+        ["--draft", "--image", "https://example.invalid/fixture.png"],
+        ["--draft", "one\ntwo"],
+        ["one\rtwo", "--draft"],
+        ["--draft", "one\u001btwo"],
+        ["--draft", "one\ttwo"],
+        ["--draft", "one\u2028two"],
+        ["--draft", "    "],
+        ["draft", "--no-newline=false"],
+        ["-s", "", "draft"],
+      ]) {
+        await expect(runSendCommand(["id", ...args])).rejects.toThrow();
+      }
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    test("unknown flags explain the delimiter without echoing potential prompt contents", () => {
+      const parse = () => parseSendOptions(["id", "-private-words"]);
+      expect(parse).toThrow(/Unknown option.*-- /);
+      expect(parse).not.toThrow("private-words");
     });
 
     test("parses --image flag", () => {

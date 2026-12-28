@@ -41,7 +41,8 @@ function parseArgs(argv: string[]) {
     } else if (arg === "--web-dir" && next) {
       webDir = next;
       i++;
-    } else if (arg === "--socket" && next) {
+    } else if (arg === "--socket" || arg === "-s") {
+      if (!next?.trim() || next.startsWith("-")) throw new Error("Daemon socket path is required.");
       socketPath = next;
       i++;
     } else if (arg === "--detach") {
@@ -297,7 +298,7 @@ async function main() {
   console.log(`EventBus initialized: SQLite-based (polling interval: 100ms)`);
 
   // Create session manager
-  const sessionManager = new SessionManager(db, eventBus);
+  const sessionManager = new SessionManager(db, eventBus, socketPath);
 
   // Reconcile DB sessions against actual tmux sessions (re-adopt live ones)
   await reconcileOrphanedSessions(db, sessionManager);

@@ -4,7 +4,7 @@ import { parseAuthOptions, parseResetPasswordFlags } from "./auth";
 describe("auth command parsing", () => {
   test("parseAuthOptions uses defaults", () => {
     const parsed = parseAuthOptions([]);
-    expect(parsed.socket).toBe("/tmp/codepiper.sock");
+    expect(parsed.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     expect(parsed.subcommand).toBe("status");
     expect(parsed.args).toEqual([]);
   });

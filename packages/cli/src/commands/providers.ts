@@ -1,6 +1,6 @@
 import type { ProviderInfo } from "../../../core";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue } from "../lib/args";
 import { colors, table } from "../lib/format";
 
 type OutputFormat = "table" | "json";
@@ -13,7 +13,7 @@ export interface ProvidersOptions {
 const VALID_FORMATS: OutputFormat[] = ["table", "json"];
 
 export function parseProvidersOptions(args: string[]): ProvidersOptions {
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let format: OutputFormat = "table";
 
   for (let i = 0; i < args.length; i++) {
@@ -23,13 +23,13 @@ export function parseProvidersOptions(args: string[]): ProvidersOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
       continue;
     }
 
     if (arg === "--format" || arg === "-f") {
-      const formatValue = getRequiredValue(args, i, arg);
+      const formatValue = commandValue(args, i, arg);
       i++;
       if (!VALID_FORMATS.includes(formatValue as OutputFormat)) {
         throw new Error(
@@ -37,6 +37,8 @@ export function parseProvidersOptions(args: string[]): ProvidersOptions {
         );
       }
       format = formatValue as OutputFormat;
+    } else {
+      throw new Error("Unknown argument. Check providers --help.");
     }
   }
 

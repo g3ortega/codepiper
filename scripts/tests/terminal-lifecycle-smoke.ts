@@ -156,17 +156,17 @@ async function waitFor(label: string, check: () => boolean | Promise<boolean>) {
 }
 
 function launch(retentionHours?: string) {
-  return Bun.spawn(
-    [process.execPath, "--no-install", "--no-env-file", entrypoint, "--socket", socket],
-    {
-      cwd: root,
-      env:
-        retentionHours === undefined ? env : { ...env, CODEPIPER_RETENTION_HOURS: retentionHours },
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "inherit",
-    }
-  );
+  return Bun.spawn([process.execPath, "--no-install", "--no-env-file", entrypoint, "-s", socket], {
+    cwd: root,
+    env: {
+      ...env,
+      CODEPIPER_SOCKET: join(root, "unselected.sock"),
+      ...(retentionHours !== undefined && { CODEPIPER_RETENTION_HOURS: retentionHours }),
+    },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "inherit",
+  });
 }
 
 let daemon: ReturnType<typeof launch> | undefined;
@@ -218,11 +218,11 @@ async function together<T>(jobs: Promise<T>[]) {
   });
 }
 
-async function referenceCommand(...args: string[]) {
+async function fixtureCommand(command: "start" | "sessions" | "send", ...args: string[]) {
   interrupted.signal.throwIfAborted();
   const cli = resolve(packageRoot, "bin/codepiper");
   const child = Bun.spawn(
-    [process.execPath, "--no-install", "--no-env-file", cli, ...args, "--socket", socket],
+    [process.execPath, "--no-install", "--no-env-file", cli, command, "--socket", socket, ...args],
     { env, cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 }
   );
   return Promise.allKeyed({
@@ -233,7 +233,7 @@ async function referenceCommand(...args: string[]) {
 }
 
 function startWithReference(cwd: string) {
-  return referenceCommand("start", "-p", "claude-code", "--dir", cwd, "--launch-id", launchId);
+  return fixtureCommand("start", "-p", "claude-code", "--dir", cwd, "--launch-id", launchId);
 }
 
 async function createReferencedSession(cwd: string) {
@@ -248,7 +248,7 @@ async function createReferencedSession(cwd: string) {
 }
 
 async function verifyReference(session: SessionHandle) {
-  const found = await referenceCommand("sessions", "--launch-id", launchId, "--json");
+  const found = await fixtureCommand("sessions", "--launch-id", launchId, "--json");
   assert.equal(found.exit, 0, found.stderr);
   assert.deepEqual(JSON.parse(found.stdout), {
     launch: { launchId, state: "registered", sessionId: session.id },
@@ -286,11 +286,45 @@ async function expectOutput(session: SessionHandle, marker: string) {
   });
 }
 
+async function verifyLiteralInput(session: SessionHandle) {
+  const send = (...args: string[]) => fixtureCommand("send", session.id, ...args);
+  const typo = await send("private-prompt", "--no-newlin=private-value");
+  assert.equal(typo.exit, 1);
+  assert.match(typo.stderr, /Unknown option/);
+  assert.doesNotMatch(typo.stdout + typo.stderr, /private-prompt|private-value/);
+
+  const multiline = await send("--draft", "private-prompt\nsecond line");
+  assert.equal(multiline.exit, 1);
+  assert.doesNotMatch(multiline.stdout + multiline.stderr, /private-prompt|second line/);
+  const draft = await send("--draft", "--", "-π café");
+  assert.equal(draft.exit, 0, draft.stderr);
+  assert.match(draft.stdout, /without pressing Enter/);
+  assert.doesNotMatch(draft.stdout, /café/);
+  const more = await send("--no-newline", "--", " --help", "--newline");
+  assert.equal(more.exit, 0, more.stderr);
+  const submit = await send(":done");
+  assert.equal(submit.exit, 0, submit.stderr);
+
+  // An early Enter would advance the shell counter and separate the suffix from the draft.
+  const prefix = `ack ${session.pid} `;
+  const expected = `${prefix}1 -π café --help --newline:done`;
+  await expectOutput(session, expected);
+  const { output } = await api<{ output: string }>(`/sessions/${session.id}/output`);
+  const replies = Bun.stripANSI(output)
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith(prefix));
+  assert.deepEqual(replies, [expected]);
+}
+
 async function exchange(session: SessionHandle, round: 1 | 2 | 3) {
   if (offlineOpenCode) {
     // Enter is never sent. The same unsent draft must survive daemon recovery.
-    const text = round === 1 ? "checkpoint" : " kept";
-    await api(`/sessions/${session.id}/send`, "POST", { text, newline: false });
+    if (round === 1) {
+      const draft = await fixtureCommand("send", session.id, "--draft", "checkpoint");
+      assert.equal(draft.exit, 0, draft.stderr);
+    } else {
+      await api(`/sessions/${session.id}/send`, "POST", { text: " kept", newline: false });
+    }
     await expectOutput(session, round === 1 ? "checkpoint" : "checkpoint kept");
     return;
   }
@@ -425,7 +459,13 @@ async function smoke() {
     : await together([...providers, ...providers].map(createSession));
   assert.equal(new Set(sessions.map((s) => s.pid)).size, sessions.length);
   const panes = livePanes(sessions);
-  await together(sessions.map((session) => exchange(session, 1)));
+  const receiver = sessions.find((session) => session.provider === "codex");
+  if (!offlineOpenCode) assert(receiver);
+  await together(
+    sessions.map((session) =>
+      session === receiver ? verifyLiteralInput(session) : exchange(session, 1)
+    )
+  );
 
   await stopDaemon();
   assert.deepEqual(livePanes(sessions), panes);
@@ -488,6 +528,9 @@ if (retentionOnly) {
     "[opencode-offline] pass: standalone TUI, draft preserved, 1 restart, unchanged PID, no submit, 0 panes left"
   );
 } else {
+  console.log(
+    "[literal-input] pass: CLI rejected a typo and the shell acknowledged one Unicode draft with literal flags and its suffix"
+  );
   console.log(
     "[single-reference] pass: CLI lookup and duplicate rejection after two restarts, original panes and waiting states preserved"
   );

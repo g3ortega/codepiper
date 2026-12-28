@@ -80,6 +80,21 @@ describe("SessionManager", () => {
       expect(session.updatedAt).toBeInstanceOf(Date);
     });
 
+    test("provider callbacks use the daemon's bound socket even when the environment differs", async () => {
+      const bound = path.join(tempDir, "daemon path.sock");
+      manager = new SessionManager(db, eventBus, bound);
+      const session = await manager.createSession({ provider: "claude-code", cwd: tempDir });
+      const file = path.join(
+        manager.getSessionRuntimeDir(session.id),
+        `${session.id}.hook-forward.sh`
+      );
+      const selected = fs
+        .readFileSync(file, "utf8")
+        .split("\n")
+        .some((line) => line === `export CODEPIPER_UNIX_SOCK='${bound}'`);
+      expect(selected).toBe(true);
+    });
+
     test("rolls back a rejected default policy and stops the unregistered terminal", async () => {
       db.createPolicySet({ id: "default-set", name: "Fixture default", isDefault: true });
       db.db.exec(`CREATE TRIGGER fail_install BEFORE INSERT ON session_policy_sets

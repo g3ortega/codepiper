@@ -107,6 +107,61 @@ describe("CLI entry point", () => {
     }
   });
 
+  test("send distinguishes help, rejected input, and a literal draft without submitting", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "cp-send-"));
+    const socket = path.join(home, "test.sock");
+    const env = { ...process.env, HOME: home, CODEPIPER_SOCKET: socket };
+    const received: object[] = [];
+    const server = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        received.push({ path: new URL(request.url).pathname, body: await request.json() });
+        return Response.json({ success: true });
+      },
+    });
+    try {
+      const help = await runCLI(["send", "demo", "--help"], env);
+      expect(help.exitCode).toBe(0);
+      expect(help.stdout).toContain("send abc123def --draft --");
+      const invalid = await runCLI(["send", "demo", "private words", "--no-newlien"], env);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain("Unknown option");
+      expect(invalid.stderr + invalid.stdout).not.toContain("private words");
+      expect(received).toEqual([]);
+      const draft = await runCLI(
+        ["send", "demo", "--draft", "--", "- revisar café", "--help", "--socket", "literal"],
+        env
+      );
+      expect(draft.exitCode).toBe(0);
+      expect(draft.stdout).toContain("without pressing Enter");
+      expect(draft.stdout).not.toContain("revisar café");
+      expect(received).toEqual([
+        {
+          path: "/sessions/demo/send",
+          body: { text: "- revisar café --help --socket literal", newline: false },
+        },
+      ]);
+    } finally {
+      await server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("daemon stop rejects a socket selector before inspecting the PID file", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "cp-stop-"));
+    try {
+      const result = await runCLI(["daemon", "stop", "-s", path.join(home, "unused.sock")], {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("daemon stop takes no options");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("shows error for unknown command", async () => {
     const { stderr, exitCode } = await runCLI(["unknown"]);
 

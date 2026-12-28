@@ -150,6 +150,8 @@ export async function runDaemonCommand(args: string[]): Promise<void> {
 
   switch (subcommand) {
     case "stop":
+      if (args.length !== 1)
+        throw new Error("daemon stop takes no options. It uses this home directory’s PID file.");
       return stopDaemon();
     case "status":
       return showStatus(args.slice(1));

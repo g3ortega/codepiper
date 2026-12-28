@@ -95,14 +95,19 @@ Send text and/or an image to a session.
 codepiper send abc123def "What is the capital of France?"
 codepiper send abc123def "Analyze this" --image ./screenshot.png
 codepiper send abc123def "partial text" --no-newline
+codepiper send abc123def --draft -- "- revisar café --help"
 ```
 
 Options:
 
 - `-s, --socket <path>` - Daemon socket path
 - `-n, --newline` - Append newline (default: true)
-- `--no-newline` - Don't append newline
+- `--draft` types one nonblank line into the live terminal without pressing Enter. It rejects line breaks, control characters and images.
+- `--no-newline` omits the final Enter. It preserves embedded line breaks.
+- `--` ends option parsing. Everything after it becomes text, including `--help` and `--socket`.
 - `-i, --image <path-or-url>` - Attach local or remote image
+
+Check that `send --help` lists `--draft` on the client you are using. Older clients can ignore unsupported options and send Enter. This version rejects unknown options and conflicting Enter instructions before any upload or send. Use `keys <id> enter` separately after reviewing the line in the terminal.
 
 ### keys
 
@@ -359,7 +364,7 @@ const response = await fetch("http://localhost/sessions", {
 Key points:
 
 - URL host is ignored when `unix` option is provided
-- Socket path defaults to `/tmp/codepiper.sock`
+- Socket selection uses an explicit `--socket` or `-s`, then `CODEPIPER_SOCKET`, then `/tmp/codepiper.sock`. The `model` command also accepts the legacy `CODEPIPER_UNIX_SOCK` when `CODEPIPER_SOCKET` is unset. The `daemon stop` command reads the current home directory’s PID file and accepts no options.
 - All endpoints support error responses with `{ error: string }`
 
 ### Error Handling

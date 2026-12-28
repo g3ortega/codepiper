@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { parseKeysOptions, sendKeys } from "./keys";
+import { parseKeysOptions, runKeysCommand, sendKeys } from "./keys";
 
 const originalFetch = globalThis.fetch;
 
@@ -31,6 +31,26 @@ describe("keys command", () => {
     test("requires at least one key", () => {
       const args = ["session-123"];
       expect(() => parseKeysOptions(args)).toThrow("at least one key is required");
+    });
+
+    test("keeps a literal dash and prevents an option after -- from changing daemons", () => {
+      expect(
+        parseKeysOptions(["-s", "/private.sock", "id", "--", "-", "--socket", "second"])
+      ).toEqual({
+        sessionId: "id",
+        socket: "/private.sock",
+        keys: ["-", "--socket", "second"],
+      });
+    });
+
+    test("rejects unrecognized options and ambiguous sockets before sending Enter", async () => {
+      const request = mock(() => Promise.resolve(Response.json({})));
+      globalThis.fetch = request as unknown as typeof fetch;
+      await expect(runKeysCommand(["id", "enter", "--sockt", "/fixture"])).rejects.toThrow(
+        "Unknown option"
+      );
+      await expect(runKeysCommand(["id", "enter", "-s", "--"])).rejects.toThrow("requires a value");
+      expect(request).not.toHaveBeenCalled();
     });
 
     test("parses socket path", () => {

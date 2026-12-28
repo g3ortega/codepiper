@@ -64,7 +64,7 @@ describe("doctor command", () => {
   describe("parseDoctorOptions", () => {
     test("parses default options", () => {
       const options = parseDoctorOptions([]);
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses socket path", () => {

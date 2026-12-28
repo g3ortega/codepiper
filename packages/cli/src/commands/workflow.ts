@@ -4,8 +4,8 @@
 
 import { readFileSync } from "node:fs";
 import { load as parseYAML } from "js-yaml";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue, socketPositionals } from "../lib/args";
 
 /**
  * Workflow create command options
@@ -141,7 +141,7 @@ interface WorkflowValidationError {
 export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOptions {
   let file: string | undefined;
   let id: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -150,15 +150,17 @@ export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOption
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--id") {
-      id = getRequiredValue(args, i, arg);
+      id = commandValue(args, i, arg);
       i++;
-    } else if (!arg.startsWith("-")) {
-      if (!file) {
-        file = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (file !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      file = arg;
     }
   }
 
@@ -177,55 +179,18 @@ export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOption
   return options;
 }
 
-/**
- * Parse workflow list command options
- */
 export function parseWorkflowListOptions(args: string[]): WorkflowListOptions {
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    }
-  }
-
+  const { socket, positionals } = socketPositionals(args);
+  if (positionals.length) throw new Error("workflow list takes no positional arguments.");
   return { socket };
 }
 
-/**
- * Parse workflow show command options
- */
 export function parseWorkflowShowOptions(args: string[]): WorkflowShowOptions {
-  let workflowId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!workflowId) {
-        workflowId = arg;
-      }
-    }
-  }
-
-  if (!workflowId) {
-    throw new Error("workflow ID is required");
-  }
-
-  return { workflowId, socket };
+  const { socket, positionals } = socketPositionals(args);
+  const [workflowId] = positionals;
+  if (!workflowId) throw new Error("workflow ID is required");
+  if (positionals.length > 1) throw new Error("Expected a single workflow ID.");
+  return { socket, workflowId };
 }
 
 /**
@@ -233,7 +198,7 @@ export function parseWorkflowShowOptions(args: string[]): WorkflowShowOptions {
  */
 export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
   let workflowId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   const variables: Record<string, string> = {};
 
   for (let i = 0; i < args.length; i++) {
@@ -243,25 +208,27 @@ export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--var" || arg === "-v") {
-      const varArg = getRequiredValue(args, i, arg);
+      const varArg = commandValue(args, i, arg);
       i++;
       const match = varArg.match(/^([^=]+)=(.*)$/);
       if (!match) {
-        throw new Error(`Invalid variable format: ${varArg}. Expected KEY=VALUE`);
+        throw new Error("Invalid variable format. Expected KEY=VALUE");
       }
       const key = match[1];
       const value = match[2];
       if (key === undefined || value === undefined) {
-        throw new Error(`Invalid variable format: ${varArg}. Expected KEY=VALUE`);
+        throw new Error("Invalid variable format. Expected KEY=VALUE");
       }
       variables[key] = value;
-    } else if (!arg.startsWith("-")) {
-      if (!workflowId) {
-        workflowId = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (workflowId !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      workflowId = arg;
     }
   }
 
@@ -272,64 +239,16 @@ export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
   return { workflowId, variables, socket };
 }
 
-/**
- * Parse workflow status command options
- */
 export function parseWorkflowStatusOptions(args: string[]): WorkflowStatusOptions {
-  let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
-    }
-  }
-
-  if (!executionId) {
-    throw new Error("execution ID is required");
-  }
-
-  return { executionId, socket };
+  const { socket, positionals } = socketPositionals(args);
+  const [executionId] = positionals;
+  if (!executionId) throw new Error("execution ID is required");
+  if (positionals.length > 1) throw new Error("Expected a single execution ID.");
+  return { socket, executionId };
 }
 
-/**
- * Parse workflow cancel command options
- */
 export function parseWorkflowCancelOptions(args: string[]): WorkflowCancelOptions {
-  let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
-    }
-  }
-
-  if (!executionId) {
-    throw new Error("execution ID is required");
-  }
-
-  return { executionId, socket };
+  return parseWorkflowStatusOptions(args);
 }
 
 /**
@@ -337,7 +256,7 @@ export function parseWorkflowCancelOptions(args: string[]): WorkflowCancelOption
  */
 export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
   let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -347,14 +266,16 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (executionId !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      executionId = arg;
     }
   }
 

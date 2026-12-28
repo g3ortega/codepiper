@@ -41,7 +41,7 @@ describe("start command", () => {
       expect(options).toEqual({
         provider: "opencode",
         dir: "/tmp/new project",
-        socket: "/tmp/codepiper.sock",
+        socket: process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock",
       });
     });
 
@@ -163,7 +163,7 @@ describe("start command", () => {
       const args = ["--provider", "claude-code"];
       const options = parseStartOptions(args);
 
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses dangerous mode flag", () => {

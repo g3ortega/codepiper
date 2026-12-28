@@ -260,6 +260,7 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
 }
 
 export class SessionManager {
+  private readonly socketPath: string;
   private sessions = new Map<string, ManagedSession>();
   private readonly pendingLaunches = new Map<string, string>();
   private readonly removingWorktrees = new Set<string>();
@@ -295,9 +296,16 @@ export class SessionManager {
     return `${this.getSessionRuntimeDir(sessionId)}/images`;
   }
 
-  constructor(db: Database, eventBus: EventBus) {
+  constructor(
+    db: Database,
+    eventBus: EventBus,
+    socketPath = process.env.CODEPIPER_UNIX_SOCK ||
+      process.env.CODEPIPER_SOCKET ||
+      "/tmp/codepiper.sock"
+  ) {
     this.db = db;
     this.eventBus = eventBus;
+    this.socketPath = socketPath;
   }
 
   /**
@@ -501,7 +509,6 @@ export class SessionManager {
     try {
       let settingsPath: string | undefined;
       if (providerDefinition.prepareSession) {
-        const socketPath = process.env.CODEPIPER_UNIX_SOCK || "/tmp/codepiper.sock";
         let secret = process.env.CODEPIPER_SECRET;
         if (!secret) {
           secret = generateEphemeralHookSecret();
@@ -516,7 +523,7 @@ export class SessionManager {
         const preparation = await providerDefinition.prepareSession({
           sessionId,
           runtimeDir,
-          socketPath,
+          socketPath: this.socketPath,
           secret,
         });
         settingsPath = preparation.settingsPath;

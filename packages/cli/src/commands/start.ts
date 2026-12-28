@@ -6,8 +6,15 @@ import {
   SUPPORTED_PROVIDERS,
 } from "../../../core";
 import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
-import { daemonFetch, daemonJson, daemonPost, readErrorJson, readJson } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import {
+  daemonFetch,
+  daemonJson,
+  daemonPost,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+} from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface StartOptions {
   provider: ProviderId;
@@ -25,16 +32,10 @@ export interface StartOptions {
 
 export type ParsedStartOptions = StartOptions;
 
-function startValue(args: string[], index: number, flag: string) {
-  const value = getRequiredValue(args, index, flag);
-  if (!value.trim() || value.startsWith("-")) throw new Error(`${flag} requires a value`);
-  return value;
-}
-
 export function parseStartOptions(args: string[]): ParsedStartOptions {
   let provider: string | undefined;
   let dir: string = process.cwd();
-  let socket: string = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let billingMode: BillingMode | undefined;
   let dangerous = false;
   const envSetIds: string[] = [];
@@ -67,41 +68,41 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     }
 
     if (arg === "--provider" || arg === "-p") {
-      provider = startValue(args, i, arg);
+      provider = commandValue(args, i, arg);
       i++;
     } else if (arg === "--dir" || arg === "-d") {
-      dir = resolve(startValue(args, i, arg));
+      dir = resolve(commandValue(args, i, arg));
       i++;
     } else if (arg === "--socket" || arg === "-s") {
-      socket = startValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--billing" || arg === "-b") {
-      const mode = startValue(args, i, arg);
+      const mode = commandValue(args, i, arg);
       i++;
       if (mode !== "subscription" && mode !== "api") {
         throw new Error(`Invalid billing mode: ${mode}. Must be "subscription" or "api"`);
       }
       billingMode = mode as BillingMode;
     } else if (arg === "--env-set") {
-      envSetIds.push(startValue(args, i, arg));
+      envSetIds.push(commandValue(args, i, arg));
       i++;
     } else if (arg === "--worktree") {
       useWorktree = true;
     } else if (arg === "--create-branch" || arg === "--branch") {
       if (branch !== undefined) throw new Error("Choose one worktree branch");
       useWorktree = true;
-      branch = startValue(args, i, arg);
+      branch = commandValue(args, i, arg);
       createBranch = arg === "--create-branch";
       i++;
     } else if (arg === "--keep-worktree") {
       keep = true;
       useWorktree = true;
     } else if (arg === "--base") {
-      startPoint = startValue(args, i, arg);
+      startPoint = commandValue(args, i, arg);
       useWorktree = true;
       i++;
     } else if (arg === "--workspace") {
-      workspaceId = startValue(args, i, arg);
+      workspaceId = commandValue(args, i, arg);
       i++;
     } else if (arg === "--launch-id" || arg.startsWith("--launch-id=")) {
       if (launchId !== undefined) throw new Error("Supply --launch-id only once.");

@@ -75,8 +75,7 @@ function requestedHelp(command: CommandName, args: string[]) {
   for (const arg of args) {
     if (arg === "--") break;
     if (arg === "-h" || arg === "--help") return true;
-    // Flat commands can send subsequent arguments verbatim to a terminal.
-    if (!commandGroups.has(command)) break;
+    if (!commandGroups.has(command) && command !== "send" && command !== "keys") break;
   }
   return false;
 }
@@ -153,7 +152,7 @@ Subcommands:
   revoke-all      Revoke all active sessions
 
 Options:
-  -s, --socket <path>   Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>   Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper auth status
@@ -169,7 +168,7 @@ Start, stop, or check status of the codepiper daemon.
 
 Subcommands:
   start         Start the daemon (default if no subcommand)
-  stop          Stop the running daemon
+  stop          Stop the daemon named by this home directory’s PID file (no options)
   status        Show daemon status
 
 Options:
@@ -200,7 +199,7 @@ Start a new session with the specified provider.
 Options:
   -p, --provider <provider>   Provider to use (${SUPPORTED_PROVIDERS.join(", ")})
   -d, --dir <directory>       Working directory (default: current directory)
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -b, --billing <mode>        Billing mode: subscription (default) or api
   --dangerous                 Bypass CodePiper policy checks for this session
   --env-set <id>              Environment set to apply (repeatable)
@@ -237,7 +236,7 @@ Examples:
 Stop a session gracefully.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper stop abc123def`,
@@ -247,7 +246,7 @@ Examples:
 Force kill a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper kill abc123def`,
@@ -257,7 +256,7 @@ Examples:
 Resize a session terminal.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper resize abc123def 120 40`,
@@ -267,7 +266,7 @@ Examples:
 List sessions or check one launch without starting a terminal.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
@@ -289,21 +288,23 @@ Examples:
 Attach to a running session for interactive use or to follow output.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --follow                Follow mode (read-only, no input)
 
 Examples:
   codepiper attach abc123def
   codepiper attach abc123def --follow`,
 
-    send: `Usage: codepiper send <session-id> [text] [options]
+    send: `Usage: codepiper send <session-id> [options] [--] [text]
 
 Send text and/or an image to a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -n, --newline               Append newline (default: true)
-  --no-newline                Don't append newline
+  --draft                     Type one plain-text line without pressing Enter
+  --no-newline                Omit the final Enter. Embedded line breaks still reach the terminal.
+  --                          Treat all remaining arguments as text, even flags
   -i, --image <path-or-url>   Attach an image (local file or URL)
 
 Examples:
@@ -311,14 +312,18 @@ Examples:
   codepiper send abc123def "Analyze this" --image ./screenshot.png
   codepiper send abc123def --image ./chart.png
   codepiper send abc123def -i https://example.com/diagram.png "Explain this"
-  codepiper send abc123def "partial text" --no-newline`,
+  codepiper send abc123def "partial text" --no-newline
+  codepiper send abc123def --draft -- "- revisar café --help"
+
+Drafts reach the running terminal immediately. Inspect the line before pressing Enter.
+Draft mode rejects line breaks, control characters and images. Put options before --.`,
 
     keys: `Usage: codepiper keys <session-id> <key...> [options]
 
-Send key sequences to a session.
+Send key sequences to a session. Use -- before literal keys that start with a dash.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Supported keys:
   ctrl+c, ctrl+d, ctrl+r, enter, escape, tab, up, down, left, right
@@ -333,7 +338,7 @@ Examples:
 Execute a slash command in a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper slash abc123def status
@@ -345,7 +350,7 @@ Examples:
 Get or switch model for a session (claude-code only).
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Available models:
   sonnet, opus, haiku, opusplan
@@ -361,7 +366,7 @@ Examples:
 List provider capabilities reported by the daemon.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
 
 Examples:
@@ -511,7 +516,7 @@ Examples:
 View event logs for a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --follow                Follow mode (stream new events)
   -n, --tail <count>          Number of events to show (default: 100)
   --since <event-id>          Show events after this ID
@@ -534,7 +539,7 @@ Checks:
   - Daemon status
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper doctor`,

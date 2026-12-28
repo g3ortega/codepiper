@@ -1,6 +1,6 @@
 import { requiredBun } from "../../../core/src/runtime";
-import { readJson } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readJson } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface DoctorOptions {
   socket: string;
@@ -44,7 +44,7 @@ const SUPPORTED_PLATFORMS = new Set(["linux", "darwin"]);
 const SUPPORTED_ARCHITECTURES = new Set(["x64", "arm64"]);
 
 export function parseDoctorOptions(args: string[]): DoctorOptions {
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -53,8 +53,10 @@ export function parseDoctorOptions(args: string[]): DoctorOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
+    } else {
+      throw new Error("Unknown argument. Check doctor --help.");
     }
   }
 

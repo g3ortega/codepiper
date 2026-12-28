@@ -14,7 +14,7 @@ describe("sessions command", () => {
       const args: string[] = [];
       const options = parseSessionsOptions(args);
 
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
       expect(options.format).toBe("table");
     });
 

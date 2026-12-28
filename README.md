@@ -264,6 +264,18 @@ codepiper send <session-id> "hello"   # send a prompt
 
 On first run the daemon creates `~/.codepiper/` with a SQLite database and encryption secrets. All files are created with owner-only permissions (`0o600`/`0o700`).
 
+### Type a draft before pressing Enter
+
+Check that `codepiper send --help` lists `--draft` before using it. Older clients can silently ignore unknown flags and press Enter.
+
+```bash
+codepiper send abc123def --draft -- "- revisar café --help"
+```
+
+The draft reaches the live terminal immediately. Review the line there. When ready, press Enter or run `codepiper keys abc123def enter` separately. Draft mode accepts one line of plain text and rejects images, control characters and line breaks before sending anything. Use `--` before a bullet or text that looks like a CLI option. Everything after it is literal text. Raw `--no-newline` only suppresses the extra Enter at the end. Embedded line breaks still reach the program.
+
+For a custom daemon, set `CODEPIPER_SOCKET` in the shells you use for both commands. A `--socket` or `-s` path given before `--` takes priority. The default is `/tmp/codepiper.sock`. The daemon uses its bound socket for new provider callbacks. `codepiper daemon stop` uses the PID file under the current home directory and accepts no socket selector.
+
 ### New User Path (Web-First, Recommended)
 
 ```bash

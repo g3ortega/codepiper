@@ -7,7 +7,7 @@ order: 3
 
 ## Overview
 
-The CodePiper CLI communicates with the daemon over a Unix socket at `/tmp/codepiper.sock`. Most commands require the daemon to be running.
+The CLI talks to a daemon over a Unix socket. A path given with `--socket` or `-s` overrides `CODEPIPER_SOCKET`. The default is `/tmp/codepiper.sock`. Use the same path when starting the daemon and sending input. New provider callbacks use the socket selected at startup. The `daemon stop` command uses the current home directory’s PID file and takes no socket selector.
 
 ```bash
 codepiper <command> [options]
@@ -22,11 +22,12 @@ Use `-h` or `--help` for local help. For example, `codepiper parallel list --hel
 Start the daemon process.
 
 ```bash
-codepiper daemon [--web] [--port <port>] [--detach]
+codepiper daemon [--socket <path>] [--web] [--port <port>] [--detach]
 ```
 
 | Flag | Description |
 |------|-------------|
+| `--socket`, `-s` | Unix socket path for this daemon |
 | `--web` | Enable the web dashboard |
 | `--port` | HTTP port (default: 3000) |
 | `--detach` | Run the daemon in the background |
@@ -35,7 +36,7 @@ In the development checkout, set `CODEPIPER_RETENTION_HOURS=0` to keep all sessi
 
 ### `daemon stop`
 
-Stop the running daemon.
+Stop the process listed in `~/.codepiper/daemon.pid`. This command accepts no arguments.
 
 ### `daemon status`
 
@@ -133,13 +134,23 @@ Press `Ctrl+C` to exit CLI attach. The `Ctrl+B` then `D` shortcut applies to a d
 Send text to a session.
 
 ```bash
-codepiper send <session-id> [--no-newline] [--image <path>] <text>
+codepiper send <session-id> [options] [--] <text>
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--no-newline` | Don't append a newline |
+| `--draft` | Type one nonblank line of plain text without pressing Enter |
+| `--no-newline` | Skip the final Enter. Embedded line breaks are preserved. |
+| `--` | Treat the remaining arguments as literal text |
 | `--image` | Attach an image file |
+
+Check `codepiper send --help` for `--draft` before trying this. Older clients can ignore an unknown flag and press Enter.
+
+```bash
+codepiper send abc123def --draft -- "- revisar café --help"
+```
+
+The terminal receives the line immediately, including the leading dash and `--help`. Review it in the running terminal, then press Enter there or run `codepiper keys abc123def enter` to submit it. The CLI rejects images, control characters and line breaks in draft mode before making a request. Unknown options and contradictory newline flags also fail before sending.
 
 ### `keys`
 

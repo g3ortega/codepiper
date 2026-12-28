@@ -15,7 +15,7 @@ describe("logs command", () => {
       const options = parseLogsOptions(args);
 
       expect(options.sessionId).toBe("session-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("requires session ID", () => {

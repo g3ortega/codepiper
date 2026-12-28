@@ -1,5 +1,5 @@
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface LogsOptions {
   sessionId: string;
@@ -26,7 +26,7 @@ const VALID_FORMATS = ["pretty", "json", "text"];
 
 export function parseLogsOptions(args: string[]): LogsOptions {
   let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
   let tail = 100;
   let since: string | undefined;
@@ -42,19 +42,19 @@ export function parseLogsOptions(args: string[]): LogsOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
     } else if (arg === "--tail" || arg === "-n") {
-      const tailValue = getRequiredValue(args, i, arg);
+      const tailValue = commandValue(args, i, arg, true);
       tail = parseInt(tailValue, 10);
       i++;
     } else if (arg === "--since") {
-      since = getRequiredValue(args, i, arg);
+      since = commandValue(args, i, arg, true);
       i++;
     } else if (arg === "--format") {
-      const formatValue = getRequiredValue(args, i, arg);
+      const formatValue = commandValue(args, i, arg);
       i++;
       if (!VALID_FORMATS.includes(formatValue)) {
         throw new Error(
@@ -63,14 +63,19 @@ export function parseLogsOptions(args: string[]): LogsOptions {
       }
       format = formatValue as "pretty" | "json" | "text";
     } else if (arg === "--source") {
-      source = getRequiredValue(args, i, arg);
+      source = commandValue(args, i, arg);
       i++;
     } else if (arg === "--type") {
-      type = getRequiredValue(args, i, arg);
+      type = commandValue(args, i, arg);
       i++;
     } else if (arg === "--messages" || arg === "-m") {
       showMessages = true;
-    } else if (!(arg.startsWith("-") || sessionId)) {
+    } else if (arg === "--") {
+      sessionId ??= args[i + 1];
+      break;
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check logs --help.");
+    } else if (!sessionId) {
       sessionId = arg;
     }
   }

@@ -1,7 +1,13 @@
 import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
-import { daemonFetch, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import {
+  daemonFetch,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface SessionsOptions {
   socket: string;
@@ -14,7 +20,7 @@ export interface SessionsOptions {
 const VALID_FORMATS = ["table", "json"];
 
 export function parseSessionsOptions(args: string[]): SessionsOptions {
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let format: "table" | "json" | undefined;
   let launchId: string | undefined;
   let json = false;
@@ -36,24 +42,24 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
     } else if (arg === "--json") {
       json = true;
     } else if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      if (lookup && (!socket.trim() || socket.startsWith("-")))
-        throw new Error("--socket requires a path.");
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--format" || arg === "-f") {
-      const formatValue = getRequiredValue(args, i, arg);
+      const formatValue = commandValue(args, i, arg);
       i++;
       if (!VALID_FORMATS.includes(formatValue))
         throw new Error("Invalid format. Choose table or json.");
       format = formatValue as "table" | "json";
     } else if (arg === "--provider" || arg === "-p") {
-      provider = getRequiredValue(args, i, arg) as ProviderId;
+      provider = commandValue(args, i, arg) as ProviderId;
       i++;
     } else if (arg === "--status") {
-      status = getRequiredValue(args, i, arg) as SessionStatus;
+      status = commandValue(args, i, arg) as SessionStatus;
       i++;
     } else if (lookup) {
       throw new Error("Only --socket and output options can be used with --launch-id.");
+    } else {
+      throw new Error("Unknown argument. Check sessions --help.");
     }
   }
   if (lookup && (!launchId || provider !== undefined || status !== undefined))

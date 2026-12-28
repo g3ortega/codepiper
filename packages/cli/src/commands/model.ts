@@ -3,7 +3,7 @@
  */
 
 import { readJson } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { socketPositionals } from "../lib/args";
 
 /**
  * Available Claude models
@@ -18,67 +18,21 @@ const AVAILABLE_MODELS = [
   "claude-haiku-4-5",
 ] as const;
 
-/**
- * Parse command line arguments
- */
-function parseArgs(args: string[]): {
-  sessionId?: string;
-  model?: string;
-  socketPath: string;
-  action: "get" | "set";
-} {
-  const result: {
-    sessionId?: string;
-    model?: string;
-    socketPath: string;
-    action: "get" | "set";
-  } = {
-    socketPath:
-      process.env.CODEPIPER_SOCKET || process.env.CODEPIPER_UNIX_SOCK || "/tmp/codepiper.sock",
-    action: "get",
-  };
-
-  let i = 0;
-
-  // First positional arg: session ID
-  const sessionIdArg = args[i];
-  if (sessionIdArg !== undefined && !sessionIdArg.startsWith("-")) {
-    result.sessionId = sessionIdArg;
-    i++;
-  }
-
-  // Second positional arg (if present): model name
-  const modelArg = args[i];
-  if (modelArg !== undefined && !modelArg.startsWith("-")) {
-    result.model = modelArg;
-    result.action = "set";
-    i++;
-  }
-
-  // Parse flags
-  while (i < args.length) {
-    const arg = args[i];
-    if (arg === undefined) {
-      i++;
-      continue;
-    }
-
-    if (arg === "-s" || arg === "--socket") {
-      result.socketPath = getRequiredValue(args, i, arg);
-      i += 2;
-    } else {
-      i++;
-    }
-  }
-
-  return result;
+export function parseModelOptions(args: string[]) {
+  const { socket, positionals } = socketPositionals(
+    args,
+    process.env.CODEPIPER_SOCKET || process.env.CODEPIPER_UNIX_SOCK
+  );
+  if (positionals.length > 2) throw new Error("Expected a session ID and an optional model.");
+  const [sessionId, model] = positionals;
+  return { sessionId, model, socketPath: socket, action: model === undefined ? "get" : "set" };
 }
 
 /**
  * Model command entry point
  */
 export async function runModelCommand(args: string[]): Promise<void> {
-  const parsed = parseArgs(args);
+  const parsed = parseModelOptions(args);
 
   if (!parsed.sessionId) {
     console.error("Error: Missing required argument: <session-id>");

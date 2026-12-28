@@ -1,71 +1,71 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface SendOptions {
   sessionId: string;
   text: string;
   socket: string;
   newline: boolean;
+  draft?: boolean;
   image?: string;
 }
 
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
 
 export function parseSendOptions(args: string[]): SendOptions {
-  let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-  let newline = true;
+  let socket = getSocketPath();
+  let newline: boolean | undefined;
   let image: string | undefined;
-  const textParts: string[] = [];
+  let draft = false;
+  const positionals: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === undefined) {
-      continue;
+    if (arg === undefined) continue;
+    if (arg === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
     }
-
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
-    } else if (arg === "--newline" || arg === "-n") {
-      newline = true;
-    } else if (arg === "--no-newline") {
-      newline = false;
     } else if (arg === "--image" || arg === "-i") {
-      image = getRequiredValue(args, i, arg);
+      image = commandValue(args, i, arg);
       i++;
-    } else if (!arg.startsWith("-")) {
-      if (!sessionId) {
-        sessionId = arg;
-      } else {
-        textParts.push(arg);
+    } else if (arg === "--newline" || arg === "-n" || arg === "--no-newline" || arg === "--draft") {
+      const append = arg === "--newline" || arg === "-n";
+      if (newline !== undefined && newline !== append) {
+        throw new Error("Choose either --newline or an option that leaves Enter unsent.");
       }
+      newline = append;
+      if (arg === "--draft") draft = true;
+    } else if (arg.startsWith("-")) {
+      throw new Error(
+        "Unknown option for send. Put -- before literal text that starts with a dash."
+      );
+    } else {
+      positionals.push(arg);
     }
   }
 
-  if (!sessionId) {
-    throw new Error("session-id is required");
+  const [sessionId, ...parts] = positionals;
+  if (!sessionId?.trim() || sessionId.startsWith("-")) throw new Error("session-id is required");
+  const text = parts.join(" ");
+  if (draft && (image || !text.trim() || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text))) {
+    throw new Error("--draft needs one line of plain text without images or control characters.");
   }
-
-  const text = textParts.join(" ");
-  if (!(text || image)) {
-    throw new Error("text or --image is required");
-  }
-
-  const options: SendOptions = {
+  if (!(text || image)) throw new Error("text or --image is required");
+  return {
     sessionId,
     text,
     socket,
-    newline,
+    newline: newline ?? true,
+    ...(draft && { draft }),
+    ...(image !== undefined && { image }),
   };
-  if (image !== undefined) {
-    options.image = image;
-  }
-
-  return options;
 }
 
 export async function uploadImage(
@@ -171,7 +171,13 @@ export async function runSendCommand(args: string[]): Promise<void> {
     }
 
     await sendText(options);
-    console.log(`Sent to session ${options.sessionId}`);
+    if (options.draft) {
+      console.log(
+        `Typed in session ${options.sessionId} without pressing Enter. Review the line in the terminal.`
+      );
+    } else {
+      console.log(`Sent to session ${options.sessionId}`);
+    }
   } finally {
     if (tmpFile) {
       try {

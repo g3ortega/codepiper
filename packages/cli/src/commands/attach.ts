@@ -1,6 +1,6 @@
 import * as os from "node:os";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface AttachOptions {
   sessionId: string;
@@ -10,7 +10,7 @@ export interface AttachOptions {
 
 export function parseAttachOptions(args: string[]): AttachOptions {
   let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -20,11 +20,16 @@ export function parseAttachOptions(args: string[]): AttachOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
-    } else if (!(arg.startsWith("-") || sessionId)) {
+    } else if (arg === "--") {
+      sessionId ??= args[i + 1];
+      break;
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check attach --help.");
+    } else if (!sessionId) {
       sessionId = arg;
     }
   }

@@ -8,6 +8,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Type a single line with `send --draft`, inspect it in the live terminal and submit separately. Use `--` to send literal bullets and option names.
 - Choose an installed CLI from the empty dashboard. Look up an interrupted session or parallel run by launch reference from another tab or the CLI.
 - Inspect retained worktrees, compare edits after partial starts and reuse the original Git commit. Reopen review drafts while switching sessions in the same signed-in tab.
 - Start two to four terminals at a single local Git commit, inspect overlapping edits, compare a file and export a ZIP of names and counts. The CLI, daemon and dashboard share the same runs.
@@ -27,6 +28,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Reject unknown input options and contradictory Enter flags before sending. Earlier clients could drop parts of a prompt or press Enter after a typo.
+- Honor `CODEPIPER_SOCKET` across session and workflow commands. Keep socket paths separate from session IDs, bind new provider callbacks to the selected socket and support `daemon -s`.
 - Install the CLI and daemon without creating workspace links at install time. The manual npm release job checks the archive selected by the package tests and uses that file for publication.
 - Keep a shared Git checkout while another known session uses it. Recover waiting states after a temporary tmux outage. Refuse automatic conversation recovery when a fork has no confirmed child ID.
 - Defer dashboard reloads until the operator accepts the update. Clear private drafts on confirmed sign-out, including in other open tabs.

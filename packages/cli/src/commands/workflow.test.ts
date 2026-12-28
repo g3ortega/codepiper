@@ -27,7 +27,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowCreateOptions(args);
 
       expect(options.file).toBe("workflow.yaml");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses create command with custom socket", () => {
@@ -63,7 +63,7 @@ describe("Workflow CLI Options Parsing", () => {
       const args: string[] = [];
       const options = parseWorkflowListOptions(args);
 
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses list command with custom socket", () => {
@@ -80,7 +80,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowShowOptions(args);
 
       expect(options.workflowId).toBe("wf-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses show command with custom socket", () => {
@@ -102,7 +102,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowRunOptions(args);
 
       expect(options.workflowId).toBe("wf-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
       expect(options.variables).toEqual({});
     });
 
@@ -140,7 +140,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowStatusOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses status command with custom socket", () => {
@@ -162,7 +162,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowCancelOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses cancel command with custom socket", () => {
@@ -184,7 +184,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowLogsOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
       expect(options.follow).toBe(false);
     });
 

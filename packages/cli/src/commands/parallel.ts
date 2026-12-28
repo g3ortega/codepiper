@@ -59,6 +59,8 @@ export function parseParallel(args: string[]) {
       json: { type: "boolean" },
     },
   });
+  if (values.socket !== undefined && !values.socket.trim())
+    throw new Error("--socket requires a value");
   const [action = "list", id] = positionals;
   const options: Record<string, string[]> = {
     list: ["launch-id"],

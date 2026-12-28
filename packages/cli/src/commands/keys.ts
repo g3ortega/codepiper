@@ -1,5 +1,5 @@
 import { readErrorJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { socketPositionals } from "../lib/args";
 
 export interface KeysOptions {
   sessionId: string;
@@ -8,31 +8,9 @@ export interface KeysOptions {
 }
 
 export function parseKeysOptions(args: string[]): KeysOptions {
-  let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-  const keys: string[] = [];
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!sessionId) {
-        sessionId = arg;
-      } else {
-        keys.push(arg);
-      }
-    }
-  }
-
-  if (!sessionId) {
-    throw new Error("session-id is required");
-  }
+  const { socket, positionals } = socketPositionals(args);
+  const [sessionId, ...keys] = positionals;
+  if (!sessionId?.trim() || sessionId.startsWith("-")) throw new Error("session-id is required");
 
   if (keys.length === 0) {
     throw new Error("at least one key is required");

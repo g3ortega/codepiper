@@ -80,6 +80,7 @@ describe("parallel CLI arguments", () => {
       ["report", id],
       ["report", id, "--out", "f", "--right", "1"],
       ["list", "--base", "main"],
+      ["list", "--socket", "  "],
       ["constructor"],
       ["__proto__"],
     ])

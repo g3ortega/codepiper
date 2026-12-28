@@ -1,5 +1,5 @@
 import { readErrorJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { socketPositionals } from "../lib/args";
 
 export interface SlashOptions {
   sessionId: string;
@@ -9,30 +9,8 @@ export interface SlashOptions {
 }
 
 export function parseSlashOptions(args: string[]): SlashOptions {
-  let sessionId: string | undefined;
-  let command: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-  const commandArgs: string[] = [];
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!sessionId) {
-        sessionId = arg;
-      } else if (!command) {
-        command = arg;
-      } else {
-        commandArgs.push(arg);
-      }
-    }
-  }
+  const { socket, positionals } = socketPositionals(args);
+  const [sessionId, command, ...commandArgs] = positionals;
 
   if (!sessionId) {
     throw new Error("session-id is required");
