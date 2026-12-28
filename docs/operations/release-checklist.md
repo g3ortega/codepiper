@@ -25,9 +25,11 @@ git status --short
 bun run check
 bun run --cwd packages/web build
 bun run security:check
-bun run pack:check
-bun run pack:smoke
+bun run pack:check:fast
+bun run pack:smoke:full
 ```
+
+The full package check needs tmux, Git and Playwright Chromium. Use `bun run pack:smoke:full --out-dir ../verified-package` with a new path to retain the archive that passes. The command fails if the destination already exists.
 
 4. Validate install paths in a clean environment:
 
@@ -75,7 +77,7 @@ Manual publish flow:
    - `package`
    - `publish-npm`
 
-The workflow uploads the npm tarball artifact + SHA256.
+The workflow installs a temporary copy of the tarball and checks its CLI, parallel worktrees and authenticated dashboard. It uploads that same tarball with its SHA-256 checksum.
 
 ## 4) Post-Publish Validation
 

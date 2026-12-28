@@ -20,8 +20,9 @@ This directory contains test scripts and utilities for the CodePiper project.
 ### Integration Tests
 
 - `bun run test:integration` runs the terminal, retention and onboarding checks, builds the dashboard, then runs the dashboard and parallel checks. Install Playwright Chromium or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Use `bun run test:web` for the separate fixture-based Chromium suite.
-- `bun run test:parallel-smoke` exercises four provider stand-ins, two daemon restarts and four independent worktree cleanup cases. Git and tmux must be on PATH. The test checks a fixed base, independent processes, exact file contents, no automatic Enter, a native patch, ZIP contents and refusal to overwrite an existing report.
+- `bun run test:parallel-smoke` exercises four provider stand-ins and four independent worktree cleanup cases. It kills the disposable daemon while all four panes are live, restarts with its stale PID file in place and checks the pane identities. A second, clean restart verifies the saved comparison after the sessions have stopped. Git and tmux must be on PATH. The test checks a fixed base, independent processes, exact file contents, no automatic Enter, a native patch, ZIP contents and refusal to overwrite an existing report.
 - `bun run pack:smoke:parallel` requires an up-to-date `bun run build:web`, npm registry access, Git and tmux. It runs the packaging guard, installs the development tarball under a temporary prefix and repeats the parallel check with the installed CLI and daemon.
+- `bun run pack:smoke:full` repeats the installed CLI and parallel checks, then exercises the installed daemon and dashboard in Chromium. Only the Playwright test driver and the fixtures run from source. Use `bun run pack:smoke:full --out-dir ../verified-package` to retain the tested archive in a new directory. A failed run or an existing destination will not replace an artifact.
 
 - `bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions and checks recovery after a daemon restart. It uses a private socket, home and database. No provider account is needed.
 - `bun run test:opencode-offline` checks an actual OpenCode terminal on macOS. See [terminal recovery](#terminal-recovery).
@@ -45,7 +46,7 @@ This directory contains test scripts and utilities for the CodePiper project.
 
 ## Release and Packaging Scripts
 
-- `check-packaging.mjs` - Tarball allowlist/size guard (`bun run pack:check`, `bun run pack:check:fast`)
+- `check-packaging.mjs` - Tarball allowlist, size guard and byte comparison of all compressed assets (`bun run pack:check`, `bun run pack:check:fast`)
 - `pack-runtime-smoke.mjs` - Isolated npm tarball install + CLI runtime smoke (`bun run pack:smoke`, `bun run pack:smoke:fast`) (requires npm registry connectivity)
 - `release-smoke.sh` - Full release preflight (format/lint/type/test/security/build/pack checks)
   - `test:onboarding-smoke` is optional and only runs when `RUN_ONBOARDING_SMOKE=1`.

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -167,6 +168,24 @@ function assertRequiredPaths(filePaths) {
   }
 }
 
+function assertGzipVariants(filePaths) {
+  const files = new Set(filePaths);
+  for (const file of files) {
+    if (!(file.startsWith("packages/web/dist/assets/") && file.endsWith(".gz"))) continue;
+    const original = file.slice(0, -3);
+    if (!files.has(original)) fail(`Orphaned compressed asset: ${file}`);
+    const bytes = readFileSync(join(ROOT_DIR, original));
+    const compressed = readFileSync(join(ROOT_DIR, file));
+    let decoded;
+    try {
+      decoded = gunzipSync(compressed, { maxOutputLength: Math.max(1, bytes.length) });
+    } catch {
+      fail(`Invalid gzip variant: ${file}`);
+    }
+    if (!decoded.equals(bytes)) fail(`Compressed asset differs from its source: ${file}`);
+  }
+}
+
 function assertForbiddenPaths(filePaths) {
   const violations = [];
   for (const filePath of filePaths) {
@@ -215,6 +234,7 @@ function main() {
 
   assertRequiredPaths(filePaths);
   assertForbiddenPaths(filePaths);
+  assertGzipVariants(filePaths);
   assertSizeAndEntryCount(metadata);
 
   console.log(

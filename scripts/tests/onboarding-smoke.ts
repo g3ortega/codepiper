@@ -104,7 +104,9 @@ async function checkProductionAssets(dist: string, baseUrl: string) {
     response.headers.get("Content-Encoding") !== "gzip" ||
     !response.headers.get("Cache-Control")?.includes("immutable")
   ) {
-    throw new Error("Daemon did not serve the compressed dashboard entrypoint");
+    throw new Error(
+      `Unexpected dashboard asset response (HTTP ${response.status}, encoding ${response.headers.get("Content-Encoding") ?? "identity"}, cache ${response.headers.get("Cache-Control") ?? "none"})`
+    );
   }
   const received = await response.bytes();
   if (
@@ -138,7 +140,8 @@ async function checkDashboard(root: string, home: string, baseUrl: string, passw
 }
 
 async function run(): Promise<void> {
-  const rootDir = path.resolve(import.meta.dir, "../..");
+  const checkout = path.resolve(import.meta.dir, "../..");
+  const rootDir = process.env.CODEPIPER_FIXTURE_PACKAGE ?? checkout;
   const dist = path.join(rootDir, "packages/web/dist");
   if (dashboard && !existsSync(path.join(dist, "index.html"))) fail("Run bun run build:web first.");
   if (dashboard && !(Bun.which("tmux") && Bun.which("node"))) fail("Install tmux and Node first.");
@@ -238,7 +241,7 @@ async function run(): Promise<void> {
     }
 
     if (dashboard) {
-      await checkDashboard(rootDir, tempDir, baseUrl, password);
+      await checkDashboard(checkout, tempDir, baseUrl, password);
       return;
     }
 

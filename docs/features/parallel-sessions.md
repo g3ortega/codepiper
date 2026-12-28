@@ -22,7 +22,7 @@ You can repeat `-p codex` or add `-p claude-code`. Supply `--base main`, a local
 4. [Collect review notes](review.md) in one session. Check the prompt and copy it before leaving that session. Send it explicitly to the intended terminal.
 5. Stop each terminal when done. The Git checkouts remain available for testing and manual integration.
 
-To try the mechanics without starting a model, run `bun run test:parallel-smoke`. It creates a disposable repository, launches four shell stand-ins, checks the results across two daemon restarts and removes the fixture.
+To try the mechanics without starting a model, run `bun run test:parallel-smoke`. It creates a disposable repository, launches four shell stand-ins, checks the original panes after an abrupt daemon exit, then verifies the stopped comparison after a clean restart. The test removes its disposable repository and terminals.
 
 ## Compare in the CLI
 

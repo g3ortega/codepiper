@@ -56,10 +56,7 @@ Status:
   - verify packaged web assets exist,
   - compare the installed CLI version with the package, import the daemon API and execute installed help flows.
 - Wired into `release:smoke` via `pack:smoke:fast`.
-
-Next:
-
-- Add an optional CI lane that runs `pack:smoke:fast` in a network-enabled environment before publish.
+- CI and the release packaging job run `pack:smoke:full` against the installed CLI, daemon and dashboard. The release retains the tested archive with `--out-dir`.
 
 ## 5. Provider Onboarding Documentation (In Progress)
 

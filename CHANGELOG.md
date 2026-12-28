@@ -10,7 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - Start two to four terminals at a single local Git commit, inspect overlapping edits, compare a file and export a ZIP of names and counts. The CLI, daemon and dashboard share the same runs.
 - Search and pin live sessions, jump to waiting terminals and open Git directly from the switcher. Select lines, mark files reviewed and collect feedback with a final check for edits before copying.
-- Exercise an installed tarball with four real Git worktrees, tmux and local stand-ins. Test the built dashboard against a disposable daemon from sign-in through review and teardown.
+- Exercise an installed tarball with four real Git worktrees, tmux and local stand-ins. Verify its installed dashboard from sign-in through review and teardown before retaining that archive.
 
 - Launch OpenCode in a standalone tmux terminal and recover it across daemon restarts. Check prerequisites with `codepiper doctor`. Interactive use only.
 - Search all session history, filter by tags and replace tags in the dashboard or API. Export scoped analytics to CSV.
@@ -25,6 +25,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Serve matching compressed dashboard assets even when npm extracts them before the original files. Reject mismatched variants during packaging.
 - Preserve input order and bound pending work for slow WebSocket clients. Leave startup prompts to the operator.
 - Preserve edited, untracked and ignored worktree files during stop and kill. Support the CLI worktree, branch, workspace and validation flags.
 - Preserve Unicode, whitespace, rename origins, line endings and binary status in Git review. Compare root commits and distinguish index changes from working changes.

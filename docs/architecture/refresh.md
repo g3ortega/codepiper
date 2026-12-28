@@ -44,6 +44,14 @@ The [registry](../../packages/daemon/src/providers/registry.ts) defines launch c
 | A saved name or tag is changed while another browser is open. | Store tags separately by session ID, publish an update and recompute filters before pagination.                                                                        | Tag replacement is a full-list operation. Concurrent editors should refresh before saving.                            |
 | A slow editor delays the dashboard.                           | Dynamically load the local Monaco implementation, JSON services and supported grammars when editing or comparing a diff. Fall back to plain text for workflow editing. | The optional editor remains a large download. Measure a cold open separately from first paint.                        |
 
+## Parallel work and delivery
+
+A [parallel launch](../features/parallel-sessions.md) resolves a commit before the first worktree is created. Each successful session records the run ID, requested providers and slot, so retained session records are enough to reconstruct the group. A failure in one slot leaves the other terminals usable. Stopping a terminal and discarding its checkout are separate decisions.
+
+The [terminal queue](../features/terminal-flow.md) orders complete operations per session. The browser holds keys behind a paste until its acknowledgement. On reconnect the client must reconcile the actual pane. Git review reads file versions separately from terminal state and checks those versions again before copying feedback.
+
+The build emits one gzip member for each qualifying hashed JavaScript or CSS file. Packaging decompresses every shipped variant and compares the bytes. npm can extract the identity and compressed representations in either order. The daemon uses the [gzip trailer](https://www.rfc-editor.org/rfc/rfc1952.html#section-2.3.1) and [Bun's CRC32](https://bun.com/docs/runtime/hashing) to detect mismatched source files. Sizes and modification times identify cached checks. The process keeps at most 64 checks, with an 8 MiB source limit for compression. Requests for larger files use the original. This check detects stale variants. Distribution integrity still depends on the actual package and its release checksum.
+
 ## What to test before extending this
 
 - [Session runtime](../../scripts/tests/terminal-lifecycle-smoke.ts) runs a real daemon and tmux with six local shell stand-ins. Send text to each, preserve the processes through a daemon restart, compare pane PIDs, then stop every session. The fixture verifies lifecycle and isolation. It cannot verify a signed-in model, provider updates or billing.
@@ -56,6 +64,7 @@ The [registry](../../packages/daemon/src/providers/registry.ts) defines launch c
 ```sh
 bun run check
 bun run test:terminal-smoke
+bun run test:parallel-smoke
 bun run test:retention-smoke
 bun run test:onboarding-smoke
 bun run test:web
@@ -65,10 +74,10 @@ bun run check:site
 bun run build:site
 bun run --cwd packages/site test:e2e
 bun run pack:check:fast
-bun run pack:smoke:fast
+bun run pack:smoke:full
 ```
 
-Install Chromium for Playwright first, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to a local Chromium executable. Run the fast packaging checks only after building the dashboard. The smoke install uses a temporary prefix.
+Install Chromium for Playwright first, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to a local Chromium executable. Run the fast packaging checks only after building the dashboard. The smoke install uses a temporary prefix and serves assets from the installed package. Use `--out-dir` with a new directory to keep the tested tarball.
 
 ## Next engineering decisions
 

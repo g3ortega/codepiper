@@ -19,6 +19,35 @@ export function chooseGzip(accept: string | null, available: boolean) {
   return identity === 0 ? "unacceptable" : "identity";
 }
 
+const variants = new Map<string, Promise<boolean>>();
+
+async function matchesBundle(file: BunFile, compressed: BunFile) {
+  if (compressed.size < 18 || compressed.size >= file.size || file.size > 8 * 1024 * 1024)
+    return false;
+  // npm can extract the gzip variant first. Use times only to invalidate the cache.
+  const key = JSON.stringify([
+    file.name,
+    file.size,
+    file.lastModified,
+    compressed.size,
+    compressed.lastModified,
+  ]);
+  const cached = variants.get(key);
+  if (cached) return cached;
+  const checked = (async () => {
+    // Our build emits one gzip member. Its trailer records the original size and CRC.
+    const trailer = new DataView(await compressed.slice(compressed.size - 8).arrayBuffer());
+    if (trailer.getUint32(4, true) !== file.size) return false;
+    return trailer.getUint32(0, true) === Bun.hash.crc32(await file.bytes());
+  })().catch(() => {
+    variants.delete(key);
+    return false;
+  });
+  if (variants.size >= 64) variants.clear();
+  variants.set(key, checked);
+  return checked;
+}
+
 export async function dashboardAsset(
   req: Request,
   relativePath: string,
@@ -36,12 +65,14 @@ export async function dashboardAsset(
   }
   const gzipPath = `${file.name}.gz`;
   const compressed = Bun.file(gzipPath);
+  const accept = req.headers.get("Accept-Encoding");
   const available =
+    chooseGzip(accept, true) === "gzip" &&
     !req.headers.has("Range") &&
     (await compressed.exists()) &&
     canRead(gzipPath) &&
-    compressed.lastModified >= file.lastModified;
-  const coding = chooseGzip(req.headers.get("Accept-Encoding"), available);
+    (await matchesBundle(file, compressed));
+  const coding = chooseGzip(accept, available);
   if (coding === "unacceptable")
     return addSecurityHeaders(
       new Response(null, { status: 406, headers: { Vary: "Accept-Encoding" } })

@@ -571,10 +571,12 @@ bun run check
 # Disposable terminal, retention, sign-in, browser and worktree tests
 bun run test:integration
 
-# Build first, then check the installed tarball with real Git and tmux
+# Build first, then test the installed CLI, daemon and dashboard
 bun run build:web
-bun run pack:smoke:parallel
+bun run pack:smoke:full
 ```
+
+The installed test needs npm access, Git, tmux and Chromium. For a browser-free check, use `bun run pack:smoke:parallel`. To save the exact tested tarball, pass a new directory such as `bun run pack:smoke:full --out-dir ../verified-package`. [Packaging checks](scripts/README.md) describe the contents and limits.
 
 ## References
 

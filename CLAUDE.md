@@ -32,9 +32,9 @@ Key capabilities:
 
 ### Runtime and integration checks
 
-The CLI and daemon enforce the Bun floor in `packages/core/src/runtime.ts`. Keep `.bun-version`, `packageManager`, `engines.bun`, Bun types and CI in sync. `bun run check` runs the regular and strict TypeScript builds, the daemon and CLI native Bun checks, lint, format and unit tests. `bun run test:integration` needs Git, tmux, Node and Playwright Chromium. `bun run pack:smoke:parallel` checks a built dashboard and exercises the installed CLI and daemon.
+The CLI and daemon enforce the Bun floor in `packages/core/src/runtime.ts`. Keep `.bun-version`, `packageManager`, `engines.bun`, Bun types and CI in sync. `bun run check` runs the regular and strict TypeScript builds, the daemon and CLI native Bun checks, lint, format and unit tests. `bun run test:integration` needs Git, tmux, Node and Playwright Chromium. `bun run pack:smoke:parallel` tests the installed CLI and daemon. `bun run pack:smoke:full` also drives the installed dashboard in Chromium. With `--out-dir` it saves that tested tarball only after the checks pass.
 
-A parallel run resolves its base once. The launch records session metadata, including the original slot number and branch, so the daemon can reconstruct run membership after a restart. Stopping or killing a parallel process keeps the checkout. Reads compare independent filesystem snapshots. See [API limits](docs/api/parallel.md) and [ordered WebSocket input](docs/features/terminal-flow.md). Dashboard JS and CSS use build-time Bun gzip compression. Only hashed static bundles may override the default no-store response policy.
+A parallel run resolves its base once. The launch records session metadata, including the original slot number and branch, so the daemon can reconstruct run membership after a restart. Stopping or killing a parallel process keeps the checkout. Reads compare independent filesystem snapshots. See [API limits](docs/api/parallel.md) and [ordered WebSocket input](docs/features/terminal-flow.md). Dashboard JS and CSS use build-time Bun gzip compression. Only hashed static bundles may override the default no-store response policy. npm can install variants in either order. Validate their contents independently of modification order.
 
 ## Architecture
 

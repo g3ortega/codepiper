@@ -182,6 +182,17 @@ async function startDaemon(retentionHours?: string) {
   assert.equal(health.zombieSessionCount, 0);
 }
 
+async function crashDaemon() {
+  const child = daemon;
+  assert(child && child.exitCode === null && child.signalCode === null);
+  assert.equal(Number(readFileSync(pidFile, "utf8")), child.pid);
+  child.kill("SIGKILL");
+  await child.exited;
+  daemon = undefined;
+  assert.equal(child.signalCode, "SIGKILL");
+  assert.equal(Number(readFileSync(pidFile, "utf8")), child.pid, "Expected a stale daemon PID");
+}
+
 async function stopDaemon() {
   const child = daemon;
   if (!child) return;
@@ -277,6 +288,7 @@ async function smoke() {
       exchange,
       livePanes,
       startDaemon,
+      crashDaemon,
       stopDaemon,
     });
     await stopDaemon();
@@ -334,7 +346,7 @@ if (retentionOnly) {
   );
 } else if (parallel) {
   console.log(
-    "[parallel] pass: 4 isolated terminals, 2 restarts, frozen Git base, no auto-submit, native diff and ZIP, 4 single-worktree teardown cases, 0 panes left"
+    "[parallel] pass: 4 isolated terminals, crash recovery and clean restart, frozen Git base, no auto-submit, native diff and ZIP, 4 single-worktree teardown cases, 0 panes left"
   );
 } else if (offlineOpenCode) {
   console.log(

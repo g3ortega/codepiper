@@ -13,6 +13,7 @@ export async function verifyParallel(options: {
   root: string;
   env: Record<string, string>;
   socket: string;
+  crashDaemon: () => Promise<void>;
   stopDaemon: () => Promise<void>;
   startDaemon: () => Promise<void>;
   livePanes: (sessions: SessionHandle[]) => string[];
@@ -111,9 +112,10 @@ export async function verifyParallel(options: {
   // Cross the historical two-second auto-Enter timer before the first intentional message.
   await Bun.sleep(2200);
   for (const session of sessions) await exchange(session, 1);
-  await stopDaemon();
+  await options.crashDaemon();
   assert.deepEqual(livePanes(sessions), panes);
   await startDaemon();
+  assert.deepEqual(livePanes(sessions), panes);
   for (const session of sessions) await exchange(session, 2);
   assert.deepEqual(livePanes(sessions), panes);
   const groups = await parallel<{ groups: ParallelLaunch["group"][] }>("list");

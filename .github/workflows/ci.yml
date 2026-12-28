@@ -102,8 +102,8 @@ jobs:
       - name: Test built documentation in Chromium
         run: bun run --cwd packages/site test:e2e
 
-      - name: Check package contents and run the installed CLI and daemon in four worktrees
-        run: bun run pack:smoke:parallel
+      - name: Test the installed CLI, four-worktree run and dashboard
+        run: bun run pack:smoke:full
 
   security:
     runs-on: ubuntu-latest

@@ -1,22 +1,37 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const ROOT_DIR = resolve(__dirname, "..");
 
-const args = new Set(process.argv.slice(2));
-const skipBuild = args.has("--skip-build");
+const { values: args } = parseArgs({
+  options: {
+    "skip-build": { type: "boolean" },
+    "with-parallel": { type: "boolean" },
+    "with-dashboard": { type: "boolean" },
+    "out-dir": { type: "string" },
+  },
+});
+const skipBuild = args["skip-build"];
 
 function fail(message) {
-  console.error(`\n[pack:smoke] ERROR: ${message}\n`);
-  process.exit(1);
+  throw new Error(message);
 }
 
 function run(command, commandArgs, options = {}) {
@@ -49,6 +64,10 @@ function run(command, commandArgs, options = {}) {
 }
 
 function main() {
+  const destination = args["out-dir"];
+  if (destination !== undefined && (!destination || existsSync(destination))) {
+    fail("Choose a new directory for the tested package.");
+  }
   console.log(`[pack:smoke] starting${skipBuild ? " (skip build)" : ""}`);
 
   run("bun", ["--version"]);
@@ -82,7 +101,7 @@ function main() {
       packDir,
     ]);
     const packageFile = packResult.stdout.trim().split("\n").filter(Boolean).at(-1);
-    if (!packageFile) {
+    if (!packageFile || basename(packageFile) !== packageFile || !packageFile.endsWith(".tgz")) {
       fail("npm pack did not return a package filename");
     }
     const packagePath = join(packDir, packageFile);
@@ -158,31 +177,36 @@ function main() {
     run(cliCommand, ["providers", "--help"], { env: commandEnv });
 
     run(cliCommand, ["parallel", "--help"], { env: commandEnv, cwd: prefixDir });
-    if (args.has("--with-parallel")) {
-      console.log(
-        "[pack:smoke] checking installed CLI and daemon against disposable Git worktrees..."
-      );
-      run(
-        "bun",
-        [
-          "--no-install",
-          "--no-env-file",
-          join(ROOT_DIR, "scripts/tests/terminal-lifecycle-smoke.ts"),
-          "--parallel",
-        ],
-        {
-          cwd: prefixDir,
-          env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
-          timeout: 120000,
-          stdio: "inherit",
-        }
-      );
+    const installedFixture = (script, mode) =>
+      run("bun", ["--no-install", "--no-env-file", join(ROOT_DIR, "scripts/tests", script), mode], {
+        cwd: prefixDir,
+        env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
+        timeout: 120000,
+        stdio: "inherit",
+      });
+    if (args["with-parallel"]) {
+      console.log("[pack:smoke] checking the installed CLI and daemon in disposable worktrees...");
+      installedFixture("terminal-lifecycle-smoke.ts", "--parallel");
+    }
+    if (args["with-dashboard"]) {
+      console.log("[pack:smoke] checking the installed dashboard in Chromium...");
+      installedFixture("onboarding-smoke.ts", "--dashboard");
     }
 
+    if (destination) {
+      mkdirSync(destination, { mode: 0o700 });
+      copyFileSync(packagePath, join(destination, packageFile), constants.COPYFILE_EXCL);
+      console.log(`[pack:smoke] saved ${join(destination, packageFile)}`);
+    }
     console.log("[pack:smoke] ok: tarball install + CLI runtime smoke passed");
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(`[pack:smoke] ERROR: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

@@ -978,6 +978,38 @@ describe("DaemonServer", () => {
       expect(chooseGzip("gzip;q=invalid", true)).toBe("identity");
     });
 
+    test("serves npm-extracted gzip even when older, but rejects a stale same-length source", async () => {
+      const dir = path.join(webDir, "assets");
+      fs.mkdirSync(dir);
+      const filename = "bundle-zip12345.css";
+      const file = path.join(dir, filename);
+      const zipped = `${file}.gz`;
+      const source = "body{color:red}\n".repeat(1000);
+      fs.writeFileSync(file, source);
+      fs.writeFileSync(zipped, Bun.gzipSync(source, { library: "libdeflate" }));
+      fs.utimesSync(zipped, 1, 1);
+      const url = `http://127.0.0.1:${server.httpPort}/assets/${filename}`;
+      const options = { decompress: false, headers: { "Accept-Encoding": "gzip" } };
+      const first = await fetch(url, options);
+      expect(first.headers.get("Content-Encoding")).toBe("gzip");
+      expect(new TextDecoder().decode(Bun.gunzipSync(await first.bytes()))).toBe(source);
+      const next = source.replaceAll("red", "tan");
+      expect(next.length).toBe(source.length);
+      fs.writeFileSync(file, next);
+      fs.utimesSync(file, 5, 5);
+      const changed = await fetch(url, options);
+      expect(changed.headers.get("Content-Encoding")).toBeNull();
+      expect(await changed.text()).toBe(next);
+      expect(
+        (await fetch(url, { headers: { "Accept-Encoding": "gzip, identity;q=0" } })).status
+      ).toBe(406);
+      fs.writeFileSync(zipped, Bun.gzipSync(next));
+      fs.utimesSync(zipped, 3, 3);
+      const fresh = await fetch(url, options);
+      expect(fresh.headers.get("Content-Encoding")).toBe("gzip");
+      expect(new TextDecoder().decode(Bun.gunzipSync(await fresh.bytes()))).toBe(next);
+    });
+
     test("returns 409 for duplicate policy-set creation on both transports", async () => {
       for (const transport of ["unix", "http"] as const) {
         const setId = `dup-policy-set-${transport}`;

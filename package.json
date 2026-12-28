@@ -106,6 +106,7 @@
     "pack:smoke": "node scripts/pack-runtime-smoke.mjs",
     "pack:smoke:fast": "node scripts/pack-runtime-smoke.mjs --skip-build",
     "pack:smoke:parallel": "node scripts/pack-runtime-smoke.mjs --skip-build --with-parallel",
+    "pack:smoke:full": "node scripts/pack-runtime-smoke.mjs --skip-build --with-parallel --with-dashboard",
     "prepack": "node scripts/check-packaging.mjs --prepack",
     "postinstall": "node scripts/postinstall-link-workspaces.mjs",
     "lint": "biome check .",
