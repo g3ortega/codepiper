@@ -78,16 +78,16 @@ describe("session launch storage", () => {
     });
     db.sessionLaunches.finish(registered.sessionId, false);
     const managedIds = [registered.sessionId];
-    expect(db.cleanupOldSessions(60_000, { managedIds })).toBe(0);
+    expect(db.cleanupOldSessions(60_000, { managedIds })).toHaveLength(0);
     expect(db.sessionLaunches.get(failed.launchId)?.state).toBe("failed");
     db.db.run("UPDATE session_launches SET updated_at = 1");
-    expect(db.cleanupOldSessions(0)).toBe(0);
+    expect(db.cleanupOldSessions(0)).toHaveLength(0);
     expect(db.query("SELECT * FROM session_launches")).toHaveLength(3);
-    expect(db.cleanupOldSessions(60_000, { managedIds })).toBe(0);
+    expect(db.cleanupOldSessions(60_000, { managedIds })).toHaveLength(0);
     expect(db.sessionLaunches.get(failed.launchId)).toBeUndefined();
     expect(db.sessionLaunches.get(pending.launchId)?.state).toBe("starting");
     expect(db.sessionLaunches.get(registered.launchId)?.state).toBe("registered");
-    expect(db.cleanupOldSessions(60_000)).toBe(1);
+    expect(db.cleanupOldSessions(60_000)).toHaveLength(1);
     expect(db.sessionLaunches.get(registered.launchId)).toBeUndefined();
     db.close();
     await open();
@@ -95,14 +95,14 @@ describe("session launch storage", () => {
       launchId: pending.launchId,
       state: "interrupted",
     });
-    expect(db.cleanupOldSessions(60_000)).toBe(0);
+    expect(db.cleanupOldSessions(60_000)).toHaveLength(0);
     expect(db.sessionLaunches.get(pending.launchId)).toBeUndefined();
   });
 
   test("each maintenance pass bounds the number of unregistered attempts removed", () => {
     for (let n = 0; n < 3; n++) db.sessionLaunches.finish(reserve().sessionId, true);
     db.db.run("UPDATE session_launches SET updated_at = 1");
-    expect(db.cleanupOldSessions(1000, { limit: 1 })).toBe(0);
+    expect(db.cleanupOldSessions(1000, { limit: 1 })).toHaveLength(0);
     expect(db.query("SELECT * FROM session_launches")).toHaveLength(2);
   });
 });

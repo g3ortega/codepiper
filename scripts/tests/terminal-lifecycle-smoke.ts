@@ -621,6 +621,7 @@ async function verifyBusyPorts() {
         env: {
           ...env,
           NODE_ENV: "development",
+          CODEPIPER_RETENTION_HOURS: "24",
           [listener === "HTTP" ? "CODEPIPER_HTTP_PORT" : "CODEPIPER_WS_PORT"]: port,
         },
         timeout: 12_000,
@@ -659,7 +660,7 @@ function verifyInterruptedCleanup() {
       BEGIN SELECT RAISE(ABORT, 'fixture cleanup interrupted'); END`);
     const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", entrypoint], {
       cwd: root,
-      env,
+      env: { ...env, CODEPIPER_RETENTION_HOURS: "24" },
       timeout: 12_000,
     });
     assert.equal(child.exitCode, 1);
@@ -692,8 +693,8 @@ function verifyPreview(hours?: string) {
   const result = run(cli, ["retention", "--json"]);
   assert.equal(result.exitCode, 0);
   const report = JSON.parse(result.stdout.toString());
-  const removed = hours === undefined ? 1 : 0;
-  assert.equal(report.retentionHours, Number(hours ?? 24));
+  const removed = hours === "24" ? 1 : 0;
+  assert.equal(report.retentionHours, Number(hours ?? 0));
   assert.equal(report.totalSessions, 3);
   assert.equal(report.protectedByWorkflow, removed ? 2 : 0);
   assert.deepEqual(report.wouldRemove, {
@@ -717,7 +718,7 @@ try {
   } else if (retentionOnly) {
     installFixtureTmux(root);
     await verifyStartupRetention(env.CODEPIPER_DB_PATH, async (hours) => {
-      if (hours === undefined) {
+      if (hours === "24") {
         await verifyBusyPorts();
         verifyInterruptedCleanup();
       }
@@ -744,7 +745,7 @@ if (load) {
   );
 } else if (retentionOnly) {
   console.log(
-    "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved, all previews matched, both busy ports kept history, interrupted cleanup rolled back"
+    "[retention] pass: 4 daemon starts, history kept by default, disabled and custom cutoffs, active workflow history preserved, all previews matched, both busy ports kept history, interrupted cleanup rolled back"
   );
 } else if (models) {
   console.log(

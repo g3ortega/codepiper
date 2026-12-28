@@ -1069,10 +1069,12 @@ export class TmuxSession {
 export function paneAcceptsPrompt(provider: string, raw: string): boolean {
   const lines = raw.trimEnd().split("\n");
   const [paste, inMode, dead, y, x] = (lines.pop() ?? "").split(":");
-  if (paste !== "1" || inMode !== "0" || dead !== "0" || !y || !x) return false;
+  // tmux before 3.7 has no bracket_paste_flag and prints nothing for it.
+  if (paste === "0" || inMode !== "0" || dead !== "0" || !y || !x) return false;
   const line = lines[Number(y)]?.trimStart() ?? "";
   const marker = provider === "claude-code" ? "❯" : provider === "codex" ? "›" : undefined;
   if (!(marker && line.startsWith(marker))) return false;
+  if (/^\s*\d+[.)]\s/.test(line.slice(marker.length))) return false;
   // Both CLIs can display a suggested prompt after the insertion point.
   return Number(x) >= 1 && Number(x) <= 4;
 }

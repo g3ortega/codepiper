@@ -1,5 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { EventBus } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
 import type { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
@@ -23,7 +22,6 @@ import type {
 export interface WorkflowRunnerOptions {
   sessionManager: SessionManager;
   database: Database;
-  eventBus: EventBus;
   checkInput?: (sessionId: string, text: string) => Promise<void>;
 }
 
@@ -42,7 +40,7 @@ export class WorkflowRunner {
   private sessionManager: SessionManager;
   private database: Database;
   private readonly checkInput: WorkflowRunnerOptions["checkInput"];
-  private executions: Map<string, WorkflowRun>;
+  readonly executions = new Map<string, WorkflowRun>();
   private poller: WaitConditionPoller;
   private extractor: ResultExtractor;
 
@@ -50,7 +48,6 @@ export class WorkflowRunner {
     this.sessionManager = options.sessionManager;
     this.database = options.database;
     this.checkInput = options.checkInput;
-    this.executions = new Map();
     this.poller = new WaitConditionPoller(this.database);
     this.extractor = new ResultExtractor(this.database);
   }
@@ -115,10 +112,6 @@ export class WorkflowRunner {
 
   getExecution(executionId: string): WorkflowExecution | undefined {
     return this.executions.get(executionId)?.execution;
-  }
-
-  listExecutions(): WorkflowExecution[] {
-    return Array.from(this.executions.values(), (run) => run.execution);
   }
 
   /**
@@ -255,6 +248,12 @@ export class WorkflowRunner {
           `Step ${step.name} failed after ${maxAttempts} attempt(s): ${result.error}`
         );
       }
+      // The next attempt opens its own terminal. Keep only the last one for inspection.
+      if (result.sessionId) {
+        run.unfinishedSessions.delete(result.sessionId);
+        await this.stopSession(result.sessionId);
+        signal.throwIfAborted();
+      }
       if (retry && retry.delay > 0) {
         await delay(retry.delay, undefined, { signal });
       }
@@ -339,8 +338,8 @@ export class WorkflowRunner {
     stepResult: StepResult
   ): Promise<StepResult["extractedData"]> {
     const { signal } = run.controller;
-    const cwd = contextManager.substitute(step.cwd);
-    const prompt = step.prompt ? contextManager.substitute(step.prompt) : undefined;
+    const cwd = this.fill(step.cwd, "cwd", contextManager);
+    const prompt = step.prompt ? this.fill(step.prompt, "prompt", contextManager) : undefined;
 
     if (getProviderDefinition(step.provider).capabilities.interactiveOnly) {
       throw new Error(`Provider ${step.provider} only supports interactive terminals.`);
@@ -392,7 +391,7 @@ export class WorkflowRunner {
 
     if (!step.extract) return;
     this.sessionManager.drainTranscript?.(session.id);
-    const extractedData = await this.extractor.extractAll(session.id, step.extract);
+    const extractedData = this.extractor.extractAll(session.id, step.extract);
     signal.throwIfAborted();
     for (const [key, value] of Object.entries(extractedData)) {
       this.setStepContextValue(contextManager, run.execution, step.name, key, value);
@@ -504,14 +503,20 @@ export class WorkflowRunner {
     }
   }
 
+  /** A forgotten variable must stop the step, not reach a paid conversation as text. */
+  private fill(text: string, field: string, contextManager: ContextManager): string {
+    const missing = contextManager.missing(text);
+    if (missing.length)
+      throw new Error(
+        `Unresolved variable in ${field}: ${missing.map((name) => `\${${name}}`).join(", ")}`
+      );
+    return contextManager.substitute(text);
+  }
+
   private evaluateCondition(condition: string, contextManager: ContextManager): boolean {
-    const substituted = contextManager.substitute(condition).trim();
+    const substituted = this.fill(condition, "condition", contextManager).trim();
     if (!substituted) {
       return false;
-    }
-
-    if (substituted.includes("${")) {
-      throw new Error(`Unresolved variable in condition: ${condition}`);
     }
 
     const match = substituted.match(/^(.*?)(===|!==|==|!=|>=|<=|>|<)(.*)$/);

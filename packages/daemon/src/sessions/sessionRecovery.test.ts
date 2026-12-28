@@ -185,6 +185,22 @@ test("a missing executable, a stalled probe or an unrelated target cannot prove 
   expect(await hasTmuxSession("codepiper-second")).toBeNull();
 });
 
+test("a record cannot be deleted while its terminal runs, cannot be checked or gets kept", async () => {
+  db.updateSession("first", { status: "STOPPED" });
+  replies["has-session"] = "exit 0";
+  await expect(manager.deleteSession("first")).rejects.toThrow("still running");
+  replies["has-session"] = "echo 'Permission denied' >&2; exit 1";
+  await expect(manager.deleteSession("first")).rejects.toThrow("Could not verify");
+  replies["has-session"] = missing;
+  const overtaken = manager.deleteSession("first");
+  db.setSessionKept("first", true);
+  await expect(overtaken).rejects.toThrow("kept");
+  db.setSessionKept("first", false);
+  await manager.deleteSession("first");
+  expect(db.getSession("first")).toBeUndefined();
+  expect(db.getSession("second")).toBeDefined();
+});
+
 test("an older inventory cannot overwrite a newer status", () => {
   const before = db.getSession("first");
   if (!before) throw new Error("Missing fixture");

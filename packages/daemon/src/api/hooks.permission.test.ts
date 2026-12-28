@@ -30,7 +30,9 @@ describe("Claude permission requests", () => {
     const sessionManager = new SessionManager(db, eventBus);
     sendKeys = mock(async () => {});
     sessionManager.sendKeys = sendKeys;
-    sessionManager.getSession = () => db.getSession(sessionId) as any;
+    const session = db.getSession(sessionId);
+    if (!session) throw new Error("Missing test session");
+    sessionManager.registerSession(session, { closed: false, pid: 1 } as any);
     ctx = {
       db,
       eventBus,

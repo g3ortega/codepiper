@@ -113,5 +113,5 @@ export function runRetentionCommand(args: string[]) {
   console.log(`  Single launch records      ${wouldRemove.singleLaunches}`);
   console.log(`  Parallel slots             ${wouldRemove.parallelSlots}`);
   console.log(`Older sessions protected by unfinished workflows: ${protectedByWorkflow}`);
-  console.log("To keep history on this launch, use CODEPIPER_RETENTION_HOURS=0 codepiper daemon");
+  console.log("To keep everything, start the daemon without CODEPIPER_RETENTION_HOURS.");
 }

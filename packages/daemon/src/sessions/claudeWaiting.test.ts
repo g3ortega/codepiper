@@ -153,6 +153,28 @@ describe("Claude waiting for a person", () => {
     expect(status()).toBe("RUNNING");
   });
 
+  test("the question itself starts the wait, seconds before Claude's notification", async () => {
+    const { notification_type: _, message: __, ...common } = permission;
+    const request = { ...common, hook_event_name: "PermissionRequest", tool_name: "Bash" };
+    assistant("a");
+    await hook(request);
+    expect(status()).toBe("NEEDS_PERMISSION");
+    reply([result("a")]);
+    expect(status()).toBe("RUNNING");
+    expect(alerts()).toEqual([]);
+    db.updateSession(id, { status: "STOPPED" });
+    await hook(request);
+    expect(status()).toBe("STOPPED");
+  });
+
+  test("an API error ends the wait and raises its own alert", async () => {
+    await hook(permission);
+    await hook({ hook_event_name: "StopFailure", prompt_id: "turn-1", error: "rate_limit" });
+    expect(status()).toBe("RUNNING");
+    expect(alerts()).toEqual(["session.permission_required", "session.turn_failed"]);
+    expect(db.listSessionNotifications({ sessionId: id })[0]?.body).toContain("rate limit");
+  });
+
   test("a new prompt or a finished turn ends an idle wait", async () => {
     await hook(idle);
     expect(status()).toBe("NEEDS_INPUT");

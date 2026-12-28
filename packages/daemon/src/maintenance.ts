@@ -3,13 +3,11 @@ import { sessionRetention } from "./db/retention";
 import type { SessionManager } from "./sessions/sessionManager";
 import { transcriptUsage } from "./sessions/transcriptUsage";
 
-export { SESSION_RETENTION_MS } from "./db/retention";
-
 const MAX_SESSIONS_PER_PASS = 25;
 
 interface CleanupOptions {
   db: Database;
-  sessionManager: Pick<SessionManager, "listSessions">;
+  sessionManager: Pick<SessionManager, "listSessions" | "forgetSessions">;
   hasPendingRequests: () => boolean;
   intervalMinutes: string | undefined;
   retentionMs: number;
@@ -32,9 +30,17 @@ interface StoredEvent {
   payload_json: string;
 }
 
+const INTERRUPTED = "The daemon stopped during this run.";
+
 export function reconcileStartupHistory(db: Database, retentionMs: number, managedIds: string[]) {
   return db.db.transaction(() => {
     const cleaned = db.cleanupOldSessions(retentionMs, { managedIds });
+    // Runs live in memory. One that was open when the daemon stopped can never continue.
+    for (const table of ["workflow_steps", "workflow_executions"])
+      db.db
+        .query(`UPDATE ${table} SET status = 'failed', error_message = ?, completed_at = ?
+          WHERE status IN ('pending', 'running')`)
+        .run(INTERRUPTED, Date.now());
     const missing = db.db.query<StoredEvent, []>(`
       SELECT e.id, e.session_id, e.ts, e.payload_json FROM events e
       JOIN sessions s ON s.id = e.session_id
@@ -65,9 +71,14 @@ export function startSessionCleanup(
   options: CleanupOptions,
   schedule = scheduleInterval
 ): () => void {
-  if (options.retentionMs === 0) return () => undefined;
   const value = options.intervalMinutes?.trim();
   if (!value || value === "0") return () => undefined;
+  if (options.retentionMs === 0) {
+    console.warn(
+      "CODEPIPER_CLEANUP_INTERVAL_MINUTES has no effect until CODEPIPER_RETENTION_HOURS sets an age."
+    );
+    return () => undefined;
+  }
   const minutes = Number(value);
   if (!/^\d+$/.test(value) || minutes < 1 || minutes > 1440) {
     console.warn(
@@ -87,7 +98,9 @@ export function startSessionCleanup(
         managedIds: options.sessionManager.listSessions().map((session) => session.id),
         limit: MAX_SESSIONS_PER_PASS,
       });
-      if (removed > 0) console.log(`Periodic cleanup removed ${removed} old session(s)`);
+      if (removed.length === 0) return;
+      options.sessionManager.forgetSessions(removed);
+      console.log(`Periodic cleanup removed ${removed.length} old session(s)`);
     } catch {
       console.warn("Periodic session cleanup failed. Will retry at the next interval.");
     }

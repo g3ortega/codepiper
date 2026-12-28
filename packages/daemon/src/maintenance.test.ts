@@ -5,13 +5,15 @@ import { createWorkflowDb } from "./db/workflowDb";
 import {
   parseSessionRetentionMs,
   reconcileStartupHistory,
-  SESSION_RETENTION_MS,
   startSessionCleanup,
 } from "./maintenance";
+
+const DAY_MS = 86_400_000;
 
 describe("session cleanup", () => {
   let db: Database;
   let managed: SessionHandle[];
+  const forgetSessions = mock((_ids: string[]) => {});
   const now = 1_800_000_000_000;
   const cutoff = now - 24 * 60 * 60 * 1000;
 
@@ -19,6 +21,7 @@ describe("session cleanup", () => {
     db = new Database(":memory:");
     await db.init();
     managed = [];
+    forgetSessions.mockClear();
   });
 
   afterEach(() => db.close());
@@ -47,11 +50,11 @@ describe("session cleanup", () => {
     assistant("remove", then);
     const clock = spyOn(Date, "now").mockReturnValue(now);
     try {
-      expect(reconcileStartupHistory(db, SESSION_RETENTION_MS, ["keep"])).toEqual({
-        cleaned: 1,
+      expect(reconcileStartupHistory(db, DAY_MS, ["keep"])).toEqual({
+        cleaned: ["remove"],
         backfilled: 2,
       });
-      expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 0 });
+      expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: [], backfilled: 0 });
     } finally {
       clock.mockRestore();
     }
@@ -66,7 +69,7 @@ describe("session cleanup", () => {
     const bad = assistant("old", new Date(1));
     db.db.run("UPDATE events SET payload_json = ? WHERE id = ?", ["{", bad]);
     const good = assistant("old", new Date(2));
-    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 1 });
+    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: [], backfilled: 1 });
     expect(db.getTokenUsageBySessionId("old").map((row) => row.eventId)).toEqual([good]);
   });
 
@@ -78,7 +81,7 @@ describe("session cleanup", () => {
     db.db.run("PRAGMA foreign_keys = OFF");
     db.db.run("DELETE FROM sessions WHERE id = 'lost'");
     db.db.run("PRAGMA foreign_keys = ON");
-    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 1 });
+    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: [], backfilled: 1 });
     expect(db.getTokenUsageBySessionId("keep").map((row) => row.eventId)).toEqual([good]);
     expect(db.getEventsBySessionId("lost")).toHaveLength(1);
   });
@@ -90,15 +93,13 @@ describe("session cleanup", () => {
     assistant("expired", new Date(1000));
     db.db.run(`CREATE TRIGGER protect_usage BEFORE INSERT ON token_usage
       BEGIN SELECT RAISE(ABORT, 'simulate usage write failure'); END`);
-    expect(() => reconcileStartupHistory(db, SESSION_RETENTION_MS, [])).toThrow(
-      "simulate usage write failure"
-    );
+    expect(() => reconcileStartupHistory(db, DAY_MS, [])).toThrow("simulate usage write failure");
     expect(db.getSession("expired")).toBeDefined();
     expect(db.getEventsBySessionId("expired")).toHaveLength(1);
     expect(db.getTokenUsageBySessionId("keep")).toHaveLength(0);
     db.db.run("DROP TRIGGER protect_usage");
-    expect(reconcileStartupHistory(db, SESSION_RETENTION_MS, [])).toEqual({
-      cleaned: 1,
+    expect(reconcileStartupHistory(db, DAY_MS, [])).toEqual({
+      cleaned: ["expired"],
       backfilled: 1,
     });
     expect(db.getSession("expired")).toBeUndefined();
@@ -107,14 +108,14 @@ describe("session cleanup", () => {
   function start(
     intervalMinutes: string | undefined,
     hasPendingRequests = () => false,
-    retentionMs = SESSION_RETENTION_MS
+    retentionMs = DAY_MS
   ) {
     const cancel = mock(() => {});
     const schedule = mock((_tick: () => void, _ms: number) => cancel);
     const stop = startSessionCleanup(
       {
         db,
-        sessionManager: { listSessions: () => managed },
+        sessionManager: { listSessions: () => managed, forgetSessions },
         intervalMinutes,
         hasPendingRequests,
         retentionMs,
@@ -134,10 +135,10 @@ describe("session cleanup", () => {
     return { schedule, cancel, tick, stop };
   }
 
-  test("defaults to 24 hours only when retention is absent and never logs an invalid value", () => {
+  test("keeps history unless a cutoff is set and never logs an invalid value", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      expect(parseSessionRetentionMs(undefined)).toBe(86_400_000);
+      expect(parseSessionRetentionMs(undefined)).toBe(0);
       expect(parseSessionRetentionMs(" 48 ")).toBe(172_800_000);
       expect(parseSessionRetentionMs("0")).toBe(0);
       expect(warning).not.toHaveBeenCalled();
@@ -154,9 +155,17 @@ describe("session cleanup", () => {
   test("zero retention preserves old history at startup and prevents scheduling", () => {
     insert("kept", "CRASHED", 1);
     db.insertEvent({ sessionId: "kept", source: "hook", type: "fixture", payload: {} });
-    const retention = parseSessionRetentionMs("0");
-    expect(db.cleanupOldSessions(retention)).toBe(0);
-    expect(start("5", () => false, retention).schedule).not.toHaveBeenCalled();
+    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const hours of [undefined, "0"]) {
+        const retention = parseSessionRetentionMs(hours);
+        expect(db.cleanupOldSessions(retention)).toHaveLength(0);
+        expect(start("5", () => false, retention).schedule).not.toHaveBeenCalled();
+      }
+      expect(warning.mock.calls.flat().join()).toContain("until CODEPIPER_RETENTION_HOURS");
+    } finally {
+      warning.mockRestore();
+    }
     expect(db.getEventsBySessionId("kept")).toHaveLength(1);
   });
 
@@ -168,13 +177,14 @@ describe("session cleanup", () => {
     insert("one-day", "STOPPED");
     const clock = spyOn(Date, "now").mockReturnValue(now);
     try {
-      expect(db.cleanupOldSessions(retention)).toBe(1);
+      expect(db.cleanupOldSessions(retention)).toHaveLength(1);
       expect(db.getSession("old")).toBeUndefined();
     } finally {
       clock.mockRestore();
     }
     insert("expired", "CRASHED", boundary - 1);
     start("1", () => false, retention).tick();
+    expect(forgetSessions.mock.calls).toEqual([[["expired"]]]);
     expect(
       db
         .listSessions()
@@ -197,7 +207,7 @@ describe("session cleanup", () => {
         status: "completed",
       });
     }
-    expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+    expect(db.cleanupOldSessions(DAY_MS)).toHaveLength(1);
     expect(
       db.query("SELECT execution_id, session_id FROM workflow_steps ORDER BY execution_id")
     ).toEqual([
@@ -209,7 +219,7 @@ describe("session cleanup", () => {
     expect(db.getEventsBySessionId("pending")).toHaveLength(1);
     expect(db.getEventsBySessionId("completed")).toHaveLength(0);
     workflow.updateExecution("running", { status: "completed" });
-    expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+    expect(db.cleanupOldSessions(DAY_MS)).toHaveLength(1);
     expect(db.getSession("running")).toBeUndefined();
     expect(db.getSession("pending")).toBeDefined();
     expect(db.query("PRAGMA foreign_key_check")).toEqual([]);
@@ -218,8 +228,8 @@ describe("session cleanup", () => {
   test("invalid cutoffs and nonpositive batch sizes cannot remove every row", () => {
     insert("kept", "STOPPED", 1);
     for (const value of [-1, 0, NaN, Infinity]) {
-      expect(db.cleanupOldSessions(value)).toBe(0);
-      expect(db.cleanupOldSessions(SESSION_RETENTION_MS, { limit: value })).toBe(0);
+      expect(db.cleanupOldSessions(value)).toHaveLength(0);
+      expect(db.cleanupOldSessions(DAY_MS, { limit: value })).toHaveLength(0);
     }
     expect(db.getSession("kept")).toBeDefined();
   });
@@ -265,9 +275,9 @@ describe("session cleanup", () => {
     try {
       stop = startSessionCleanup({
         db,
-        sessionManager: { listSessions: () => managed },
+        sessionManager: { listSessions: () => managed, forgetSessions },
         intervalMinutes: "60",
-        retentionMs: SESSION_RETENTION_MS,
+        retentionMs: DAY_MS,
         hasPendingRequests: () => false,
       });
       const timer = install.mock.results[0];
@@ -283,7 +293,6 @@ describe("session cleanup", () => {
   });
 
   test("only old terminal sessions expire, with their dependent rows", () => {
-    expect(SESSION_RETENTION_MS).toBe(86_400_000);
     insert("stopped", "STOPPED");
     insert("crashed", "CRASHED");
     insert("exact", "CRASHED", cutoff);

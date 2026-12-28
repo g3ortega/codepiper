@@ -221,6 +221,14 @@ export class ApiClient {
       throw new Error("The daemon did not confirm the history setting. Refresh and try again.");
   }
 
+  async deleteSession(id: string) {
+    const saved = await this.request<{ deleted: true }>(`/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (saved?.deleted !== true)
+      throw new Error("The daemon did not confirm the deletion. Refresh and check the session.");
+  }
+
   async updateSessionTags(id: string, tags: string[]): Promise<{ tags: string[] }> {
     return this.request(`/sessions/${encodeURIComponent(id)}/tags`, {
       method: "PUT",

@@ -412,6 +412,11 @@ export async function createServer(
       handler: async (req, ctx, sessionId) => routes.handleGetSession(req, ctx, sessionId),
     },
     {
+      method: "DELETE",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)$/,
+      handler: async (req, ctx, sessionId) => routes.handleDeleteSession(req, ctx, sessionId),
+    },
+    {
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/name$/,
       handler: async (req, ctx, sessionId) => routes.handleUpdateSessionName(req, ctx, sessionId),

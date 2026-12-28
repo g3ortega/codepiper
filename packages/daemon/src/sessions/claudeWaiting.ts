@@ -120,6 +120,14 @@ function toolsAnswered(db: Database, asked: EventRecord, before: number, ids: st
   return matched;
 }
 
+function startsWait({ type, payload }: EventRecord) {
+  if (!record(payload)) return false;
+  if (type === "Notification") return claudePrompt(payload) !== undefined;
+  return (
+    type === "PermissionRequest" && record(payload.decision) && payload.decision.decision === "ask"
+  );
+}
+
 /**
  * Claude has no hook for "the person answered". The answer shows up in the transcript, as a new
  * prompt or a tool result written after the notification.
@@ -140,10 +148,9 @@ export function clearWaitingOnReply({
     const answer = reply(payload);
     if (!answer) return;
     for (const asked of recent(db, sessionId, "hook", id)) {
-      if (asked.type !== "Notification" || !record(asked.payload) || !claudePrompt(asked.payload))
-        continue;
+      if (!startsWait(asked)) continue;
       if (answer.time <= asked.timestamp) return;
-      const turn = asked.payload.prompt_id;
+      const turn = record(asked.payload) ? asked.payload.prompt_id : undefined;
       if (answer.ids.length) {
         if (
           status !== "NEEDS_PERMISSION" ||

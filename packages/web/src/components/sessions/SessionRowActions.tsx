@@ -1,4 +1,4 @@
-import { Bookmark, BookmarkMinus, MoreHorizontal } from "lucide-react";
+import { Bookmark, BookmarkMinus, MoreHorizontal, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
@@ -18,22 +18,34 @@ import {
 interface SessionRowActionsProps {
   session: Session;
   onKeep: (sessionId: string, kept: boolean) => Promise<void>;
+  onDelete: (sessionId: string) => Promise<void>;
   onStatusChange: (sessionId: string, status: Session["status"]) => void;
 }
 
-export function SessionRowActions({ session, onStatusChange, onKeep }: SessionRowActionsProps) {
+export function SessionRowActions({
+  session,
+  onStatusChange,
+  onKeep,
+  onDelete,
+}: SessionRowActionsProps) {
   const [loading, setLoading] = useState(false);
-
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"release" | "delete">();
   const { id, kept } = session;
   const short = id.slice(0, 8);
 
-  async function perform(action: "keep" | "release" | "stop" | "kill" | "resume" | "recover") {
+  async function perform(
+    action: "keep" | "release" | "delete" | "stop" | "kill" | "resume" | "recover"
+  ) {
     setLoading(true);
     try {
+      if (action === "delete") {
+        await onDelete(id);
+        toast.success(`Deleted the saved history of ${short}.`);
+        return;
+      }
       if (action === "keep" || action === "release") {
         await onKeep(id, action === "keep");
-        setConfirm(false);
+        setConfirm(undefined);
         toast.success(
           action === "keep"
             ? `Automatic cleanup will skip ${short}.`
@@ -79,7 +91,7 @@ export function SessionRowActions({ session, onStatusChange, onKeep }: SessionRo
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="border-border bg-popover">
           <DropdownMenuItem
-            onSelect={() => (kept ? setConfirm(true) : void perform("keep"))}
+            onSelect={() => (kept ? setConfirm("release") : void perform("keep"))}
             className="min-h-11 gap-2 text-sm"
           >
             {kept ? (
@@ -115,14 +127,26 @@ export function SessionRowActions({ session, onStatusChange, onKeep }: SessionRo
           >
             Kill
           </DropdownMenuItem>
+          {canRecover && !kept && (
+            <DropdownMenuItem
+              onSelect={() => setConfirm("delete")}
+              className="min-h-11 gap-2 text-destructive text-sm focus:text-destructive"
+            >
+              <Trash2 className="size-4" aria-hidden />
+              Delete history…
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog open={confirm && !!kept} onOpenChange={setConfirm}>
+      <Dialog open={!!confirm} onOpenChange={(open) => !open && setConfirm(undefined)}>
         <DialogContent className="w-[calc(100%-2rem)] max-w-md rounded-xl">
-          <DialogTitle>Stop keeping history for {short}?</DialogTitle>
+          <DialogTitle>
+            {confirm === "delete" ? "Delete" : "Stop keeping"} history for {short}?
+          </DialogTitle>
           <DialogDescription>
-            This restores automatic cleanup on the daemon. If the session has already expired, the
-            next cleanup can delete its messages and events. It won’t stop a running terminal.
+            {confirm === "delete"
+              ? "This removes its messages, events and usage from CodePiper, and cannot be undone. Worktrees and the conversation files Claude, Codex or OpenCode saved stay on disk."
+              : "If this daemon has a cleanup cutoff and the session is older, the next cleanup deletes its messages and events. It won’t stop a running terminal."}
           </DialogDescription>
           <div className="flex flex-wrap justify-end gap-2">
             <DialogClose asChild>
@@ -130,8 +154,13 @@ export function SessionRowActions({ session, onStatusChange, onKeep }: SessionRo
                 Cancel
               </Button>
             </DialogClose>
-            <Button className="min-h-11" onClick={() => void perform("release")} disabled={loading}>
-              Allow cleanup
+            <Button
+              className="min-h-11"
+              variant={confirm === "delete" ? "destructive" : "default"}
+              onClick={() => confirm && void perform(confirm)}
+              disabled={loading}
+            >
+              {confirm === "delete" ? "Delete history" : "Allow cleanup"}
             </Button>
           </div>
         </DialogContent>

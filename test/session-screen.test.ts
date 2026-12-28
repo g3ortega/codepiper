@@ -79,10 +79,10 @@ test("attach uses only the selected daemon and reports refused input without loc
       if (path === `/sessions/${id}`) return Response.json({ session: { id } });
       if (path === `/sessions/${id}/output`) return Response.json({ output: current });
       if (path === `/sessions/${id}/send`) {
-        const { text } = (await request.json()) as { text: string };
-        inputs.push(text);
+        const { text, raw } = (await request.json()) as { text: string; raw?: boolean };
+        if (raw) inputs.push(text);
         if (text === "denied")
-          return Response.json({ error: "Wait for permission" }, { status: 409 });
+          return Response.json({ error: "Input blocked by policy" }, { status: 403 });
         current = "fresh\n";
         return Response.json({ success: true });
       }
@@ -105,7 +105,7 @@ test("attach uses only the selected daemon and reports refused input without loc
     const result = await attach.finish();
     server.stop(true);
     expect(result.exit).toBe(1);
-    expect(result.error).toContain("Wait for permission");
+    expect(result.error).toContain("Input blocked by policy");
   }
 }, 15000);
 

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventBus } from "@codepiper/core";
 import { MAX_SESSION_QUERY_LENGTH, MAX_SESSION_TAGS } from "@codepiper/core/src/sessionLibrary";
 import { Database } from "../db/db";
+import { createWorkflowDb } from "../db/workflowDb";
 import { SessionManager } from "../sessions/sessionManager";
 import { createServer, type DaemonServer } from "./server";
 
@@ -45,6 +46,7 @@ describe("session library over the daemon socket", () => {
     };
     spyOn(manager, "listSessions").mockReturnValue([live, { ...live, id: "transient" }]);
     server = await createServer(socket, manager, db, eventBus);
+    manager.setWebSocketManager(server.wsManager);
   });
 
   afterEach(async () => {
@@ -116,6 +118,53 @@ describe("session library over the daemon socket", () => {
     expect(await ids("tag=last+week&status=CRASHED")).toEqual(["history"]);
     expect(await ids("provider=codex&status=STOPPED")).toEqual([]);
     expect(await ids("q=absent")).toEqual([]);
+  });
+
+  test("deletes one closed session's records and files, then tells other clients", async () => {
+    const broadcast = spyOn(server.wsManager, "broadcastSessionChange");
+    const remove = (id: string) =>
+      fetch(`http://localhost/sessions/${id}`, { method: "DELETE", unix: socket });
+    const home = process.env.HOME;
+    process.env.HOME = directory;
+    try {
+      const files = join(directory, ".codepiper/sessions/history");
+      mkdirSync(files, { recursive: true });
+      writeFileSync(join(files, "output.log"), "last screen");
+      db.insertEvent({ sessionId: "history", source: "hook", type: "Stop", payload: {} });
+
+      expect((await remove("missing")).status).toBe(404);
+      db.updateSession("active", { status: "RUNNING" });
+      expect((await remove("active")).status).toBe(409);
+      db.updateSession("active", { status: "STOPPED" });
+      await put("history", { kept: true }, "keep");
+      expect(await (await remove("history")).json()).toEqual({
+        error: "This history is kept. Stop keeping it before you delete it.",
+      });
+      await put("history", { kept: false }, "keep");
+      const workflow = createWorkflowDb(db);
+      workflow.createWorkflow({ id: "w", name: "w", definition: {} });
+      workflow.createExecution({ id: "run", workflowId: "w", status: "running" });
+      workflow.createStep({
+        executionId: "run",
+        stepName: "a",
+        sessionId: "history",
+        status: "running",
+      });
+      expect((await remove("history")).status).toBe(409);
+      expect(existsSync(files)).toBe(true);
+      expect(db.getEventsBySessionId("history")).toHaveLength(1);
+
+      workflow.updateExecution("run", { status: "completed" });
+      broadcast.mockClear();
+      expect(await (await remove("history")).json()).toEqual({ deleted: true });
+      expect(broadcast.mock.calls).toEqual([[{ type: "session_deleted", sessionId: "history" }]]);
+      expect(existsSync(files)).toBe(false);
+      expect(db.getEventsBySessionId("history")).toHaveLength(0);
+      expect((await remove("history")).status).toBe(404);
+      expect((await list()).map((row) => row.id)).toEqual(["active", "transient"]);
+    } finally {
+      process.env.HOME = home;
+    }
   });
 
   test("keeps active and historical sessions independently from tags without changing age", async () => {

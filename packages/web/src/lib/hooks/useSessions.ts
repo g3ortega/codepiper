@@ -117,6 +117,14 @@ export function useSessions() {
     [update]
   );
 
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      await api.deleteSession(sessionId);
+      update((rows) => applySessionMessage(rows, { type: "session_deleted", sessionId }));
+    },
+    [update]
+  );
+
   useEffect(() => {
     const unsubscribe = websocketManager.subscribe("sessions", (message) => {
       update(
@@ -147,5 +155,6 @@ export function useSessions() {
     updateSessionStatus,
     updateSessionTags,
     setSessionKept,
+    deleteSession,
   };
 }

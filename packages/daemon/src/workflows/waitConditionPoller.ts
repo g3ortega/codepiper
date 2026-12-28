@@ -42,10 +42,26 @@ export class WaitConditionPoller {
           return; // Condition met, resolve
         }
       }
+      this.assertRunning(sessionId);
 
       // Poll interval delay
       await delay(this.pollInterval, undefined, { signal });
     }
+  }
+
+  /** Nothing more can arrive after an API error or once the terminal is gone. */
+  private assertRunning(sessionId: string) {
+    const [failure] = this.db.getEventsBySessionId(sessionId, {
+      source: "hook",
+      type: "StopFailure",
+      order: "desc",
+      limit: 1,
+    });
+    const reason = (failure?.payload as { error?: unknown } | undefined)?.error;
+    if (failure) throw new Error(`Claude stopped with an API error: ${reason ?? "unknown"}`);
+    const status = this.db.getSession(sessionId)?.status;
+    if (status === "STOPPED" || status === "CRASHED")
+      throw new Error("The session ended before its wait condition was met.");
   }
 
   private getMinTimeout(conditions: WaitCondition[]): number {

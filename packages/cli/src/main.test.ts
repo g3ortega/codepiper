@@ -122,7 +122,7 @@ describe("CLI entry point", () => {
     try {
       const help = await runCLI(["send", "demo", "--help"], env);
       expect(help.exitCode).toBe(0);
-      expect(help.stdout).toContain("send abc123def --draft --");
+      expect(help.stdout).toContain("send abc123de --draft --");
       const invalid = await runCLI(["send", "demo", "private words", "--no-newlien"], env);
       expect(invalid.exitCode).toBe(1);
       expect(invalid.stderr).toContain("Unknown option");

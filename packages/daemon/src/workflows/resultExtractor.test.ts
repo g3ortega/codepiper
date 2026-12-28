@@ -26,6 +26,19 @@ describe("ResultExtractor", () => {
     db.close();
   });
 
+  const extract = (id: string, value: ExtractConfig) => extractor.extractAll(id, { value }).value;
+
+  test("uses the reply Stop carries when the transcript is still a line behind", () => {
+    const add = (source: "hook" | "transcript", type: string, payload: object) =>
+      db.insertEvent({ source, sessionId, type, payload });
+    const finding: ExtractConfig = { type: "regex", pattern: "FINDING: (.+)", required: true };
+    add("transcript", "assistant", { message: { content: "FINDING: still looking" } });
+    add("hook", "Stop", { last_assistant_message: "FINDING: none" });
+    expect(extract(sessionId, finding)).toBe("none");
+    add("hook", "Stop", { last_assistant_message: " " });
+    expect(extract(sessionId, finding)).toBe("still looking");
+  });
+
   test("extracts all fields from the final assistant text and skips other transcript records", async () => {
     const add = (type: string, payload: object) =>
       db.insertEvent({ source: "transcript", sessionId, type, payload });
@@ -54,7 +67,7 @@ describe("ResultExtractor", () => {
       files: { type: "jsonpath", path: "$.files[*]" },
       format: { type: "regex", pattern: "done" },
     };
-    expect(await extractor.extractAll(sessionId, fields)).toEqual({
+    expect(extractor.extractAll(sessionId, fields)).toEqual({
       status: "done",
       files: ["one", "two"],
       format: "done",
@@ -68,12 +81,12 @@ describe("ResultExtractor", () => {
       },
     });
     expect(
-      await extractor.extractAll(sessionId, {
+      extractor.extractAll(sessionId, {
         last: { type: "regex", pattern: "Result: (.*)" },
         stale: { type: "regex", pattern: "done" },
       })
     ).toEqual({ last: "accepted", stale: null });
-    await expect(extractor.extractAll(sessionId, fields)).rejects.toThrow("JSON value");
+    expect(() => extractor.extractAll(sessionId, fields)).toThrow("JSON value");
   });
 
   test("a required result accepts zero and false but blocks empty and missing fields", async () => {
@@ -88,15 +101,12 @@ describe("ResultExtractor", () => {
       path: `$.${key}`,
       required: true,
     });
-    expect(
-      await extractor.extractAll(sessionId, { count: field("count"), ok: field("ok") })
-    ).toEqual({ count: 0, ok: false });
-    await expect(extractor.extractAll(sessionId, { missing: field("missing") })).rejects.toThrow(
-      "missing"
-    );
-    await expect(extractor.extractAll(sessionId, { empty: field("empty") })).rejects.toThrow(
-      "empty"
-    );
+    expect(extractor.extractAll(sessionId, { count: field("count"), ok: field("ok") })).toEqual({
+      count: 0,
+      ok: false,
+    });
+    expect(() => extractor.extractAll(sessionId, { missing: field("missing") })).toThrow("missing");
+    expect(() => extractor.extractAll(sessionId, { empty: field("empty") })).toThrow("empty");
   });
 
   describe("regex extraction", () => {
@@ -116,7 +126,7 @@ describe("ResultExtractor", () => {
         pattern: "created file: (.+)",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBe("/path/to/app.ts");
     });
 
@@ -135,7 +145,7 @@ describe("ResultExtractor", () => {
         pattern: "Tests: (\\d+) passing, (\\d+) failing",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toEqual(["42", "3"]);
     });
 
@@ -154,7 +164,7 @@ describe("ResultExtractor", () => {
         pattern: "created file: (.+)",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBeNull();
     });
 
@@ -178,7 +188,7 @@ describe("ResultExtractor", () => {
         pattern: "created file: (.+)",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBe("test.ts");
     });
   });
@@ -201,7 +211,7 @@ describe("ResultExtractor", () => {
         path: "$.result.status",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBe("success");
     });
 
@@ -222,7 +232,7 @@ describe("ResultExtractor", () => {
         path: "$.files[*]",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toEqual(["app.ts", "test.ts", "config.ts"]);
     });
 
@@ -245,7 +255,7 @@ describe("ResultExtractor", () => {
         path: "$.data.user",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toEqual({ name: "Alice", age: 30 });
     });
 
@@ -264,7 +274,7 @@ describe("ResultExtractor", () => {
         path: "$.nonexistent",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBeNull();
     });
 
@@ -283,7 +293,7 @@ describe("ResultExtractor", () => {
         path: "$.data",
       };
 
-      await expect(extractor.extract(sessionId, config)).rejects.toThrow();
+      expect(() => extract(sessionId, config)).toThrow();
     });
   });
 
@@ -294,7 +304,7 @@ describe("ResultExtractor", () => {
         pattern: "test",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBeNull();
     });
 
@@ -311,7 +321,7 @@ describe("ResultExtractor", () => {
         pattern: "test",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBeNull();
     });
 
@@ -328,7 +338,7 @@ describe("ResultExtractor", () => {
         pattern: "test",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBeNull();
     });
 
@@ -338,7 +348,7 @@ describe("ResultExtractor", () => {
         pattern: "test",
       };
 
-      await expect(extractor.extract(sessionId, config)).rejects.toThrow(/unknown extract type/i);
+      expect(() => extract(sessionId, config)).toThrow(/unknown extract type/i);
     });
 
     test("should handle large transcript content", async () => {
@@ -365,7 +375,7 @@ describe("ResultExtractor", () => {
         pattern: "Found: (.+)",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBe("target-value");
     });
   });
@@ -393,7 +403,7 @@ describe("ResultExtractor", () => {
         pattern: "Should be included: (.+)",
       };
 
-      const result = await extractor.extract(sessionId, config);
+      const result = extract(sessionId, config);
       expect(result).toBe("transcript-value");
     });
   });

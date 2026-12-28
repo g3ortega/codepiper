@@ -39,9 +39,16 @@ interface PermissionDecision {
   denialMessage?: string;
 }
 
-const VALID_EVENT_TYPES = ["SessionStart", "Notification", "Stop", "PermissionRequest"];
+const VALID_EVENT_TYPES = [
+  "SessionStart",
+  "Notification",
+  "Stop",
+  "StopFailure",
+  "PermissionRequest",
+];
 const STOP_NOTIFICATION_EVENT_TYPE = "session.turn_completed";
 const STOP_NOTIFICATION_TITLE = "Turn completed";
+const FAILURE_NOTIFICATION_EVENT_TYPE = "session.turn_failed";
 const PERMISSION_NOTIFICATION_EVENT_TYPE = "session.permission_required";
 const PERMISSION_NOTIFICATION_TITLE = "Permission required";
 const INPUT_REQUIRED_NOTIFICATION_EVENT_TYPE = "session.input_required";
@@ -123,10 +130,7 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
   }
 
   // A provider can deliver its last queued notification after the process exits.
-  if (
-    (session.status === "STOPPED" || session.status === "CRASHED") &&
-    (body.event === "Notification" || body.event === "SessionStart" || body.event === "Stop")
-  ) {
+  if (!isLive(session.status) && body.event !== "PermissionRequest") {
     recordAndEmit(ctx, sessionId, event, data);
     return Response.json({ success: true });
   }
@@ -138,10 +142,11 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     case "PermissionRequest":
       return await handlePermissionRequest(body, ctx);
     case "Stop":
+    case "StopFailure":
       // Claude reports an idle prompt only after Stop, so an earlier wait is over.
       if (session.status === "NEEDS_PERMISSION" || session.status === "NEEDS_INPUT")
         updateRuntime(ctx, sessionId, { status: "RUNNING" });
-      return handleStop(body, ctx);
+      return body.event === "Stop" ? handleStop(body, ctx) : handleStopFailure(body, ctx);
     default:
       return Response.json({ error: `Unhandled event type: ${body.event}` }, { status: 400 });
   }
@@ -175,6 +180,8 @@ function recordAndEmit(
   return eventId;
 }
 
+const isLive = (status: SessionStatus) => status !== "STOPPED" && status !== "CRASHED";
+
 function updateRuntime(
   ctx: HookContext,
   id: string,
@@ -196,7 +203,7 @@ async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): 
   }
 
   updateRuntime(ctx, sessionId, update);
-  if (data.source === "resume") ctx.sessionManager?.captureClaudeFork(sessionId, data);
+  ctx.sessionManager?.captureClaudeConversation(sessionId, data);
   recordAndEmit(ctx, sessionId, "SessionStart", data);
 
   if (data.transcript_path && ctx.sessionManager?.getSession(sessionId)) {
@@ -258,6 +265,9 @@ async function handlePermissionRequest(
   // hook-forward gives this decision to Claude. Never answer by typing into the terminal:
   // each prompt has its own options, and "2" can mean "always allow".
   const decision = toPermissionDecision(policyDecision.action, policyDecision.reason);
+  // Claude opens its question now and sends the matching Notification only seconds later.
+  if (decision.decision === "ask" && session && isLive(session.status))
+    updateRuntime(ctx, sessionId, { status: "NEEDS_PERMISSION" });
   const eventId = recordAndEmit(ctx, sessionId, "PermissionRequest", {
     ...data,
     decision,
@@ -278,6 +288,29 @@ function handleStop(payload: HookEventPayload, ctx: HookContext): Response {
   const { sessionId, data } = payload;
   const sourceEventId = recordAndEmit(ctx, sessionId, "Stop", data);
   maybeCreateStopNotification(ctx, sessionId, sourceEventId, data);
+  return Response.json({ success: true });
+}
+
+/** Claude ends a turn with StopFailure instead of Stop when the API refused or failed. */
+function handleStopFailure({ sessionId, data }: HookEventPayload, ctx: HookContext): Response {
+  const sourceEventId = recordAndEmit(ctx, sessionId, "StopFailure", data);
+  const session = ctx.db.getSession(sessionId);
+  if (session) {
+    const sessionLabel = getSessionLabel(session);
+    const error = typeof data.error === "string" ? data.error : "unknown";
+    maybeCreateSessionNotification(ctx, session, sourceEventId, {
+      eventType: FAILURE_NOTIFICATION_EVENT_TYPE,
+      title: "Turn failed",
+      body: `${sessionLabel} stopped with an API error: ${error.replaceAll("_", " ")}.`,
+      payload: {
+        sessionId,
+        sessionLabel,
+        provider: session.provider,
+        hookEvent: "StopFailure",
+        error,
+      },
+    });
+  }
   return Response.json({ success: true });
 }
 

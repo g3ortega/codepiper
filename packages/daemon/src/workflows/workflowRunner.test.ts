@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import type { SessionHandle } from "@codepiper/core";
-import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import type { CreateSessionOptions, SessionManager } from "../sessions/sessionManager";
@@ -75,7 +74,6 @@ class MockSessionManager {
 
 describe("WorkflowRunner", () => {
   let db: Database;
-  let eventBus: EventBus;
   let sessionManager: MockSessionManager;
   let runner: WorkflowRunner;
 
@@ -93,17 +91,15 @@ describe("WorkflowRunner", () => {
   beforeEach(async () => {
     db = new Database(":memory:");
     await db.init();
-    eventBus = new EventBus();
     sessionManager = new MockSessionManager(db);
     runner = new WorkflowRunner({
       sessionManager: sessionManager as unknown as SessionManager,
       database: db,
-      eventBus,
     });
   });
 
   afterEach(async () => {
-    for (const execution of runner.listExecutions()) {
+    for (const execution of Array.from(runner.executions.values(), (run) => run.execution)) {
       if (execution.status === "running") await runner.cancel(execution.id);
     }
     db.close();
@@ -960,6 +956,66 @@ describe("WorkflowRunner", () => {
       expect(steps[1].status).toBe("completed");
     });
 
+    test("a retry closes the terminal of the failed attempt and leaves the last one open", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "retry-terminals",
+        steps: [
+          {
+            name: "step1",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            wait: [{ type: "stop", timeout: 20 }],
+            onError: "retry",
+            retry: { maxAttempts: 3, delay: 0 },
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 5000);
+      expect(runner.getExecution(id)?.status).toBe("failed");
+      const attempts = createWorkflowDb(db).getSteps(id);
+      expect(
+        attempts.map((step) => sessionManager.getSession(step.sessionId ?? "")?.status)
+      ).toEqual(["STOPPED", "STOPPED", "RUNNING"]);
+    });
+
+    test("a forgotten variable stops the step before a paid conversation opens", async () => {
+      const step = { name: "a", type: "session", provider: "claude-code", cwd: "/tmp" } as const;
+      for (const [name, change] of [
+        ["prompt", { prompt: "Review ${FEATURE}" }],
+        ["cwd", { cwd: "/work/${FEATURE}" }],
+      ] as const) {
+        const workflow: WorkflowDefinition = { name, steps: [{ ...step, ...change }] };
+        createWorkflowInDb(workflow);
+        const id = await runner.start(workflow);
+        await runner.waitForCompletion(id, 1000);
+        expect(runner.getExecution(id)?.error).toContain(
+          `Unresolved variable in ${name}: \${FEATURE}`
+        );
+      }
+      expect(sessionManager.launches).toHaveLength(0);
+    });
+
+    test("a condition can compare text that itself contains a variable name", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "finding",
+        steps: [
+          {
+            name: "check",
+            type: "if",
+            condition: "none != ${finding}",
+            then: [{ name: "fix", type: "log", message: "fix" }],
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow, undefined, { finding: "`${name}` is not escaped" });
+      await runner.waitForCompletion(id, 1000);
+      expect(runner.getExecution(id)?.stepResults.get("fix")?.status).toBe("completed");
+    });
+
     test("should fail after max retry attempts are exhausted", async () => {
       let createAttempts = 0;
       sessionManager.createSession = async (_options: CreateSessionOptions) => {
@@ -1009,7 +1065,7 @@ describe("WorkflowRunner", () => {
       await runner.start(workflow);
       await runner.start(workflow);
 
-      const executions = runner.listExecutions();
+      const executions = Array.from(runner.executions.values(), (run) => run.execution);
       expect(executions.length).toBe(2);
     });
 

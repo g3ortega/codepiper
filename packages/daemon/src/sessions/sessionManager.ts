@@ -19,6 +19,7 @@ import type { ParallelSlot } from "../../../core/src/parallel";
 import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
+import { inActiveWorkflow } from "../db/retention";
 import { GitUtils } from "../git/gitUtils";
 import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
@@ -198,6 +199,9 @@ function resolveAltSequence(token: string): string | null {
 
 /** Maximum number of concurrent active sessions to prevent resource exhaustion */
 const MAX_CONCURRENT_SESSIONS = 50;
+/** A busy computer can need this long to start a CLI and its first hook. */
+const INPUT_READY_MS = 60_000;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 /**
  * Safe subset of daemon environment keys to forward to sessions.
@@ -268,6 +272,9 @@ export class PromptBlockedError extends Error {
     );
   }
 }
+
+/** The saved history still belongs to something that can write to it. */
+export class SessionInUseError extends Error {}
 
 export class SessionManager {
   private readonly socketPath: string;
@@ -1024,6 +1031,52 @@ export class SessionManager {
     await this.cleanupExitedSession(id);
   }
 
+  private checkDeletable(id: string) {
+    const saved = this.db.getSession(id);
+    if (!saved) throw new SessionNotFoundError(id);
+    if (
+      this.sessions.has(id) ||
+      this.pendingLaunches.has(id) ||
+      this.pendingAdoptions.has(id) ||
+      this.terminations.has(id) ||
+      ACTIVE_SESSION_STATUSES.includes(saved.status)
+    )
+      throw new SessionInUseError("Stop this session before deleting its history.");
+    if (this.db.isSessionKept(id))
+      throw new SessionInUseError("This history is kept. Stop keeping it before you delete it.");
+    if (inActiveWorkflow(this.db.db, id))
+      throw new SessionInUseError("An unfinished workflow uses this session. Cancel it first.");
+  }
+
+  /** Delete one closed session's saved history. Worktrees and the provider's own files stay. */
+  async deleteSession(id: string): Promise<void> {
+    this.checkDeletable(id);
+    const present = await hasTmuxSession(`codepiper-${id}`);
+    if (present === null) throw new TmuxUnavailableError();
+    if (present)
+      throw new SessionInUseError("The terminal is still running. Recover it, then stop it first.");
+    // A resume, a keep or a workflow could have claimed it while tmux answered.
+    this.checkDeletable(id);
+    this.db.deleteSession(id);
+    this.forgetSessions([id]);
+  }
+
+  /**
+   * Call after the records are gone. The last saved screen and leftover uploads outlive the
+   * terminal, not its record, and open dashboards must drop the row.
+   */
+  forgetSessions(ids: string[]) {
+    for (const id of ids) {
+      this.wsManager?.broadcastSessionChange({ type: "session_deleted", sessionId: id });
+      if (!/^[\w-]+$/.test(id)) continue;
+      try {
+        fs.rmSync(this.getSessionRuntimeDir(id), { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`Could not remove saved files of session ${id}:`, error);
+      }
+    }
+  }
+
   async stopAll(): Promise<void> {
     const stopPromises = Array.from(this.sessions.keys()).map(async (sessionId) => {
       try {
@@ -1084,10 +1137,12 @@ export class SessionManager {
       prompt?.signal?.throwIfAborted();
       if (prompt && target.status === "NEEDS_PERMISSION") throw new PromptBlockedError(delivered);
     };
-    check(false);
     const terminal = target.process;
+    // Do not wait otherwise: inputs must join the queue in the order they arrived.
+    if (prompt && target.status === "NEEDS_PERMISSION") await this.checkPermissionAnswered(target);
+    check(false);
     if (prompt?.initial && terminal instanceof TmuxSession) {
-      const deadline = performance.now() + 15_000;
+      const deadline = performance.now() + INPUT_READY_MS;
       let started = target.provider !== "claude-code";
       while (true) {
         check(false);
@@ -1136,6 +1191,19 @@ export class SessionManager {
       check(true);
       await this.writeKeys(target, ["enter"]);
     });
+  }
+
+  /**
+   * Claude reports an approved tool only when the tool ends, which can take minutes. The input
+   * row comes back as soon as the question is answered.
+   */
+  private async checkPermissionAnswered(target: ManagedSession) {
+    const { id, process: terminal } = target;
+    if (!(terminal instanceof TmuxSession) || terminal.closed) return;
+    if (!(await terminal.hasInputPrompt(target.provider))) return;
+    if (this.sessions.get(id) !== target || target.status !== "NEEDS_PERMISSION") return;
+    this.db.updateSession(id, { status: "RUNNING" });
+    this.updateSessionStatus(id, "RUNNING");
   }
 
   async sendKeys(sessionId: string, keys: string[]) {
@@ -1366,20 +1434,21 @@ export class SessionManager {
     return this.toHandle(session);
   }
 
-  captureClaudeFork(sessionId: string, data: Record<string, unknown>) {
+  /** Remember which conversation the terminal shows, so that Resume opens that one. */
+  captureClaudeConversation(sessionId: string, data: Record<string, unknown>) {
     const session = this.sessions.get(sessionId);
-    if (session?.provider !== "claude-code" || data.source !== "resume") return;
+    const { source, session_id: id, cwd } = data;
+    if (session?.provider !== "claude-code" || (cwd && cwd !== session.cwd)) return;
+    if (typeof id !== "string" || !UUID.test(id)) return;
     const parent = forkSource(session);
-    const child = data.session_id;
-    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-    if (!(parent && uuid.test(parent)) || typeof child !== "string" || !uuid.test(child)) return;
-    if (child.toLowerCase() === parent.toLowerCase() || (data.cwd && data.cwd !== session.cwd))
-      return;
-    this.recordProviderSession(session, {
-      id: child,
-      mode: "resume",
-      source: "claude-session-start",
-    });
+    // Claude also reports "fork" for a copy that leaves this terminal where it was.
+    // Trust it only when CodePiper asked for the fork.
+    const moved = parent
+      ? source === "fork" || source === "resume"
+      : source === "clear" || source === "resume";
+    const current = parent ?? resumeTarget(session);
+    if (!moved || id.toLowerCase() === current?.toLowerCase()) return;
+    this.recordProviderSession(session, { id, mode: "resume", source: "claude-session-start" });
   }
 
   async setTranscriptPath(

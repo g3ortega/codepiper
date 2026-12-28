@@ -92,7 +92,7 @@ export async function attachToSession({ sessionId, socket, follow }: AttachOptio
           signal,
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, newline: false }),
+          body: JSON.stringify({ text, raw: true }),
         });
         await response.body?.cancel();
       })

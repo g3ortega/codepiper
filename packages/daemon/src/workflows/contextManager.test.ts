@@ -113,6 +113,14 @@ describe("ContextManager", () => {
       expect(result).toBe("Known: value, Unknown: ${unknown}");
     });
 
+    test("reports names without a value and keeps escaped ones as text", () => {
+      const context = new ContextManager();
+      context.set("known", null);
+      const text = "${known} ${ a.b } ${a.b} \\${known} \\${other}";
+      expect(context.missing(text)).toEqual(["a.b"]);
+      expect(context.substitute(text)).toBe("null ${ a.b } ${a.b} ${known} ${other}");
+    });
+
     test("should handle text without variables", () => {
       const manager = new ContextManager();
       const result = manager.substitute("No variables here");

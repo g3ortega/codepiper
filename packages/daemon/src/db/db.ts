@@ -456,7 +456,7 @@ export interface IDatabase {
   setSessionKept(id: string, kept: boolean): boolean | undefined;
   listSessionTags(): Map<string, string[]>;
   replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined;
-  cleanupOldSessions(olderThanMs: number, options?: SessionCleanupOptions): number;
+  cleanupOldSessions(olderThanMs: number, options?: SessionCleanupOptions): string[];
 
   // Event operations
   insertEvent(params: InsertEventParams): number;
@@ -620,6 +620,8 @@ export class Database implements IDatabase {
     // Enable foreign keys
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run("PRAGMA busy_timeout = 1000");
+    // Overwrite deleted rows, so a removed conversation cannot be read back from free pages.
+    this.db.run("PRAGMA secure_delete = ON");
     // With WAL, a reader such as `codepiper retention` cannot make the daemon lose a write.
     try {
       this.db.run("PRAGMA journal_mode = WAL");
@@ -740,10 +742,11 @@ export class Database implements IDatabase {
     stmt.run(id);
   }
 
-  cleanupOldSessions(olderThanMs: number, options: SessionCleanupOptions = {}): number {
-    if (!Number.isSafeInteger(olderThanMs) || olderThanMs <= 0) return 0;
+  /** Return the IDs that were removed. */
+  cleanupOldSessions(olderThanMs: number, options: SessionCleanupOptions = {}): string[] {
+    if (!Number.isSafeInteger(olderThanMs) || olderThanMs <= 0) return [];
     const { managedIds = [], limit } = options;
-    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) return 0;
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) return [];
 
     const cutoff = Date.now() - olderThanMs;
     const batchSize = limit ?? -1;
@@ -753,12 +756,13 @@ export class Database implements IDatabase {
 
       // Keep active workflow links intact even when the last step has already stopped.
       return this.db
-        .query(
+        .query<{ id: string }, { $cutoff: number; $managed: string; $limit: number }>(
           `DELETE FROM sessions WHERE id IN (
             ${expiredSessionIds} ORDER BY updated_at, id LIMIT $limit
-          )`
+          ) RETURNING id`
         )
-        .run({ $cutoff: cutoff, $managed: JSON.stringify(managedIds), $limit: batchSize }).changes;
+        .all({ $cutoff: cutoff, $managed: JSON.stringify(managedIds), $limit: batchSize })
+        .map((row) => row.id);
     })();
   }
 

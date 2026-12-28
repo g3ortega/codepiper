@@ -1,10 +1,9 @@
 import type { Database } from "bun:sqlite";
 
 export const HOUR_MS = 3_600_000;
-export const SESSION_RETENTION_MS = 24 * HOUR_MS;
 
 export function sessionRetention(hours: string | undefined) {
-  if (hours === undefined) return { source: "default", ms: SESSION_RETENTION_MS } as const;
+  if (hours === undefined) return { source: "default", ms: 0 } as const;
   const value = hours.trim();
   const ms = Number(value) * HOUR_MS;
   if (/^\d+$/.test(value) && Number.isSafeInteger(ms))
@@ -19,6 +18,11 @@ const oldSessions = `status IN ('STOPPED', 'CRASHED') AND updated_at < $cutoff`;
 const workflowSessions = `SELECT step.session_id FROM workflow_steps AS step
   JOIN workflow_executions AS execution ON execution.id = step.execution_id
   WHERE execution.status IN ('pending', 'running') AND step.session_id IS NOT NULL`;
+
+/** True while an unfinished workflow still points at the session. */
+export function inActiveWorkflow(db: Database, id: string) {
+  return db.query(`SELECT 1 WHERE $id IN (${workflowSessions})`).get({ $id: id }) !== null;
+}
 
 // Startup, periodic cleanup and the offline preview must select the same rows.
 const expiredCandidates = `SELECT id FROM sessions

@@ -20,7 +20,12 @@ import {
 } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import { PromptBlockedError, type SessionManager } from "../sessions/sessionManager";
+import { policyRulesError } from "../sessions/policyTypes";
+import {
+  PromptBlockedError,
+  SessionInUseError,
+  type SessionManager,
+} from "../sessions/sessionManager";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "../sessions/sessionRecovery";
 import {
   listTmuxSessionNames,
@@ -102,7 +107,11 @@ function upsertSessionCustomName(
 }
 
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
-  if (error instanceof CheckoutRestoreError || error instanceof WorktreeIdentityError)
+  if (
+    error instanceof CheckoutRestoreError ||
+    error instanceof WorktreeIdentityError ||
+    error instanceof SessionInUseError
+  )
     return Response.json({ error: error.message }, { status: 409 });
   if (error instanceof TmuxUnavailableError) {
     return Response.json({ error: error.message }, { status: 503 });
@@ -471,6 +480,15 @@ export async function handleKillSession(_req: Request, ctx: RouteContext, sessio
   return endSession(ctx, sessionId, "killSession");
 }
 
+export async function handleDeleteSession(_req: Request, ctx: RouteContext, sessionId: string) {
+  try {
+    await ctx.sessionManager.deleteSession(sessionId);
+    return Response.json({ deleted: true });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
 export async function handleResumeSession(
   _req: Request,
   ctx: RouteContext,
@@ -575,6 +593,14 @@ export async function handleSendText(
     return Response.json({ error: "newline must be a boolean" }, { status: 400 });
   }
   const submit = "newline" in body && body.newline === true;
+  // A person at the live terminal can press any key, even while a question is open.
+  const raw = "raw" in body && body.raw === true;
+  if ("raw" in body && (typeof body.raw !== "boolean" || (raw && submit))) {
+    return Response.json(
+      { error: "raw must be a boolean and cannot be combined with newline" },
+      { status: 400 }
+    );
+  }
   const textValidation = validateText(body.text);
   if (!textValidation.valid) {
     return Response.json({ error: textValidation.error }, { status: 400 });
@@ -597,7 +623,7 @@ export async function handleSendText(
       );
     }
 
-    await ctx.sessionManager.sendText(sessionId, body.text, { submit });
+    await ctx.sessionManager.sendText(sessionId, body.text, raw ? undefined : { submit });
     return Response.json({ success: true });
   } catch (error) {
     if (error instanceof PromptBlockedError) {
@@ -816,6 +842,9 @@ export async function handleSetSessionPolicy(
         { status: 400 }
       );
     }
+
+    const problem = policyRulesError(body.policy.rules);
+    if (problem) return Response.json({ error: problem }, { status: 400 });
 
     // Generate policy ID (session-id-policy format)
     const policyId = `${sessionId}-policy`;

@@ -47,6 +47,7 @@ export function SessionsPage() {
     updateSessionStatus,
     updateSessionTags,
     setSessionKept,
+    deleteSession,
   } = useSessionNavigation();
   const { counts } = useNotifications();
   const [query, setQuery] = useState<SessionListQuery>({});
@@ -221,6 +222,7 @@ export function SessionsPage() {
                       session={session}
                       onStatusChange={updateSessionStatus}
                       onKeep={setSessionKept}
+                      onDelete={deleteSession}
                     />
                   </div>
                   <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 lg:contents">

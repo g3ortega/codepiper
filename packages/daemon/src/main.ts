@@ -384,7 +384,10 @@ async function main() {
     writePidFile(process.pid);
     const managed = sessionManager.listSessions().map((session) => session.id);
     const { cleaned, backfilled } = reconcileStartupHistory(db, retentionMs, managed);
-    if (cleaned > 0) console.log(`Cleaned up ${cleaned} old session(s) from database`);
+    if (cleaned.length > 0) {
+      sessionManager.forgetSessions(cleaned);
+      console.log(`Cleaned up ${cleaned.length} old session(s) from database`);
+    }
     if (backfilled > 0)
       console.log(`Backfilled ${backfilled} token usage record(s) from existing events`);
   } catch (error) {

@@ -54,6 +54,17 @@ export class ResultExtractor {
   constructor(private readonly db: Database) {}
 
   private lastReply(sessionId: string): string {
+    // The transcript can still miss the last line when Stop arrives. Stop carries the reply.
+    const [stop] = this.db.getEventsBySessionId(sessionId, {
+      source: "hook",
+      type: "Stop",
+      order: "desc",
+      limit: 1,
+    });
+    const final = (stop?.payload as { last_assistant_message?: unknown } | undefined)
+      ?.last_assistant_message;
+    if (typeof final === "string" && final.trim()) return final;
+
     const rows = this.db.db.query<{ type: string; payload_json: string }, [string]>(
       `SELECT type,payload_json FROM events
         WHERE session_id=? AND source='transcript' AND type IN ('assistant','AssistantMessage')
@@ -69,10 +80,7 @@ export class ResultExtractor {
     return fragments.reverse().join("");
   }
 
-  async extractAll(
-    sessionId: string,
-    fields: Record<string, ExtractConfig>
-  ): Promise<Record<string, unknown>> {
+  extractAll(sessionId: string, fields: Record<string, ExtractConfig>): Record<string, unknown> {
     const reply = this.lastReply(sessionId);
     return Object.fromEntries(
       Object.entries(fields).map(([key, config]) => {
@@ -83,9 +91,5 @@ export class ResultExtractor {
         return [key, value];
       })
     );
-  }
-
-  async extract(sessionId: string, config: ExtractConfig): Promise<unknown> {
-    return extractValue(this.lastReply(sessionId), config);
   }
 }

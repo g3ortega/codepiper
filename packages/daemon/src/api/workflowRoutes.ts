@@ -420,7 +420,6 @@ export async function handleExecuteWorkflow(
       const runner = new WorkflowRunner({
         sessionManager: ctx.sessionManager,
         database: ctx.db,
-        eventBus: ctx.eventBus,
         checkInput: async (sessionId, input) => {
           assertInputPolicyAllowed(
             await enforceInputPolicyPreflight(ctx, sessionId, {

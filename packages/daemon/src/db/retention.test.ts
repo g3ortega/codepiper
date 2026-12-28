@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "./db";
-import { previewRetention, SESSION_RETENTION_MS } from "./retention";
+import { previewRetention } from "./retention";
 import { createWorkflowDb } from "./workflowDb";
+
+const DAY_MS = 86_400_000;
 
 describe("startup preview", () => {
   const now = 1_800_000_000_000;
-  const cutoff = now - SESSION_RETENTION_MS;
+  const cutoff = now - DAY_MS;
   let db: Database;
 
   function save(id: string, status: "STOPPED" | "CRASHED" | "RUNNING", updated = cutoff - 1) {
@@ -78,9 +80,7 @@ describe("startup preview", () => {
       BEGIN SELECT RAISE(ABORT, 'simulate interrupted cleanup'); END`);
     const clock = spyOn(Date, "now").mockReturnValue(now);
     try {
-      expect(() => db.cleanupOldSessions(SESSION_RETENTION_MS)).toThrow(
-        "simulate interrupted cleanup"
-      );
+      expect(() => db.cleanupOldSessions(DAY_MS)).toThrow("simulate interrupted cleanup");
     } finally {
       clock.mockRestore();
     }
@@ -103,7 +103,7 @@ describe("startup preview", () => {
     expect(db.listSessions().length).toBe(6);
     const clock = spyOn(Date, "now").mockReturnValue(now);
     try {
-      expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(impact.sessions);
+      expect(db.cleanupOldSessions(DAY_MS)).toHaveLength(impact.sessions);
     } finally {
       clock.mockRestore();
     }
@@ -141,7 +141,7 @@ describe("startup preview", () => {
     });
     const clock = spyOn(Date, "now").mockReturnValue(now);
     try {
-      expect(db.cleanupOldSessions(SESSION_RETENTION_MS, { limit: 1 })).toBe(0);
+      expect(db.cleanupOldSessions(DAY_MS, { limit: 1 })).toHaveLength(0);
       expect(db.query("SELECT id FROM parallel_slots WHERE id = 'finished'")).toHaveLength(1);
       expect(
         db.query("SELECT session_id FROM session_launches WHERE session_id = 'crash'")
@@ -156,7 +156,7 @@ describe("startup preview", () => {
         singleLaunches: 0,
         parallelSlots: 1,
       });
-      expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+      expect(db.cleanupOldSessions(DAY_MS)).toHaveLength(1);
       expect(db.getSession("finished")).toBeUndefined();
       expect(db.getSession("crash")).toBeDefined();
       db.deleteSession("crash");

@@ -70,6 +70,20 @@ describe("WaitConditionPoller", () => {
   });
 
   describe("idle_prompt condition", () => {
+    test("ends at once when Claude reports an API error or the terminal is gone", async () => {
+      const wait = () => poller.wait(sessionId, [{ type: "stop" }]);
+      db.updateSession(sessionId, { status: "CRASHED" });
+      await expect(wait()).rejects.toThrow("session ended");
+      db.updateSession(sessionId, { status: "RUNNING" });
+      db.insertEvent({
+        sessionId,
+        source: "hook",
+        type: "StopFailure",
+        payload: { error: "rate_limit" },
+      });
+      await expect(wait()).rejects.toThrow("rate_limit");
+    });
+
     test("should resolve when idle_prompt notification exists", async () => {
       const condition: WaitCondition = { type: "idle_prompt" };
 

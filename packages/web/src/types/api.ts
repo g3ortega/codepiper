@@ -136,6 +136,8 @@ export interface UpdateSessionNameRequest {
 export interface SendTextRequest {
   text: string;
   newline?: boolean;
+  /** Typed characters for the live terminal. They may answer an open question. */
+  raw?: boolean;
 }
 
 export interface SendKeysRequest {

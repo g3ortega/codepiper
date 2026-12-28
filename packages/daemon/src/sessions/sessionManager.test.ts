@@ -779,15 +779,15 @@ describe("SessionManager", () => {
             `codex session ${parent}\r\ncodex session ${crypto.randomUUID()}\r\n`
           );
         } else {
-          manager.captureClaudeFork(created.id, {
+          manager.captureClaudeConversation(created.id, {
             source: "resume",
             session_id: parent.toUpperCase(),
           });
-          manager.captureClaudeFork(created.id, {
+          manager.captureClaudeConversation(created.id, {
             source: "clear",
             session_id: crypto.randomUUID(),
           });
-          manager.captureClaudeFork(created.id, {
+          manager.captureClaudeConversation(created.id, {
             source: "resume",
             session_id: crypto.randomUUID(),
             cwd: "/other",
@@ -820,8 +820,8 @@ describe("SessionManager", () => {
         provider: "claude-code",
         providerResume: { mode: "fork", providerSessionId: parent },
       });
-      manager.captureClaudeFork(id, { source: "resume", cwd: tempDir, session_id: child });
-      manager.captureClaudeFork(id, { source: "resume", session_id: parent });
+      manager.captureClaudeConversation(id, { source: "fork", cwd: tempDir, session_id: child });
+      manager.captureClaudeConversation(id, { source: "fork", session_id: crypto.randomUUID() });
       await manager.stopSession(id);
       manager = new SessionManager(db, eventBus);
       const reopened = await manager.resumeSession(id);

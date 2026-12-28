@@ -224,6 +224,7 @@ describe("Hooks Ingestion", () => {
 
       ctx.sessionManager = {
         getSession: mock(() => undefined),
+        captureClaudeConversation: mock(() => {}),
         setTranscriptPath: setTranscriptPathMock,
       } as any;
 

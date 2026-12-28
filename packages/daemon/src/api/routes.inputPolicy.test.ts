@@ -67,6 +67,26 @@ describe("input preflight policy for no-hook providers", () => {
     expect(ctx.sessionManager.sendKeys).not.toHaveBeenCalled();
   });
 
+  test("typed terminal characters skip the prompt checks but not the input policy", async () => {
+    const id = crypto.randomUUID();
+    db.createSession({ id, provider: "claude-code", cwd: "/tmp", status: "NEEDS_PERMISSION" });
+    const send = mock(async () => {});
+    const post = (body: object) =>
+      handleSendText(
+        new Request(`http://localhost/sessions/${id}/send`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+        createContext(send),
+        id
+      );
+    expect((await post({ text: "\r", raw: true })).status).toBe(200);
+    expect(send).toHaveBeenCalledWith(id, "\r", undefined);
+    expect((await post({ text: "x", raw: "yes" })).status).toBe(400);
+    expect((await post({ text: "x", raw: true, newline: true })).status).toBe(400);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   test("allows codex input when no policy matches and default action is ask", async () => {
     const sessionId = crypto.randomUUID();
     db.createSession({

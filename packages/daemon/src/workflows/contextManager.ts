@@ -2,6 +2,8 @@
  * ContextManager - manages workflow context and variable substitution
  */
 
+const VARIABLE = /\\?\$\{([^}]+)\}/g;
+
 export class ContextManager {
   private context: Record<string, any>;
 
@@ -37,14 +39,20 @@ export class ContextManager {
     return current;
   }
 
+  /** Names used as ${name} in the text that have no value. */
+  missing(text: string): string[] {
+    const names = Array.from(text.matchAll(VARIABLE), ([match, name]) =>
+      match.startsWith("\\") ? "" : (name?.trim() ?? "")
+    );
+    return [...new Set(names.filter((name) => name && this.get(name) === undefined))];
+  }
+
   /**
-   * Substitute variables in a string using ${variable} syntax
-   * @param text - Text with variables to substitute
-   * @returns Text with variables replaced
+   * Replace ${variable} and ${nested.path}. Write \${name} to keep the text as it is.
    */
   substitute(text: string): string {
-    // Match ${variable} or ${nested.path}
-    return text.replace(/\$\{([^}]+)\}/g, (match, key) => {
+    return text.replace(VARIABLE, (match, key) => {
+      if (match.startsWith("\\")) return match.slice(1);
       const value = this.get(key.trim());
 
       if (value === undefined) {

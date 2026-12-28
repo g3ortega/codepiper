@@ -19,6 +19,12 @@ test("only sends the first workflow prompt to an active input row", () => {
   expect(paneAcceptsPrompt("codex", `${codex}1:0:0:1:2\n`)).toBe(true);
   expect(paneAcceptsPrompt("claude-code", `${codex}1:0:0:1:2`)).toBe(false);
   expect(paneAcceptsPrompt("claude-code", "Trust folder?\n❯ 1. Yes\n\n1:0:0:2:0")).toBe(false);
+  // tmux before 3.7 leaves the first field empty.
+  expect(paneAcceptsPrompt("claude-code", `${claude}:0:0:1:2`)).toBe(true);
+  for (const x of [0, 1, 2, 4])
+    expect(paneAcceptsPrompt("claude-code", `Proceed?\n  ❯ 1. Yes\n    2. No\n1:0:0:1:${x}`)).toBe(
+      false
+    );
   for (const state of ["", "0:0:0:1:2", "1:1:0:1:2", "1:0:1:1:2", "1:0:0:2:2", "1:0:0:1:12"]) {
     expect(paneAcceptsPrompt("claude-code", claude + state)).toBe(false);
   }

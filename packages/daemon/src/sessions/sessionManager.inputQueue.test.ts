@@ -3,6 +3,7 @@ import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import type { PTYProcess } from "./ptyProcess";
 import { SessionManager } from "./sessionManager";
+import { TmuxSession } from "./tmuxSession";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -86,6 +87,30 @@ describe("SessionManager input queue", () => {
     expect(writes).toHaveLength(5);
     await sessionManager.sendKeys(id, ["escape"]);
     expect(writes.at(-1)).toBe("Escape");
+  });
+
+  it("accepts a prompt once the input row replaces an answered permission question", async () => {
+    const id = "approved";
+    db.createSession({ id, provider: "claude-code", cwd: "/tmp", status: "NEEDS_PERMISSION" });
+    const saved = db.getSession(id);
+    if (!saved) throw new Error("Missing test session");
+    const writes: string[] = [];
+    let answered = false;
+    const terminal = Object.create(TmuxSession.prototype, {
+      closed: { value: false },
+      hasInputPrompt: { value: async () => answered },
+      mode: { value: "interactive" },
+      write: { value: (text: string) => writes.push(text) },
+      flush: { value: async () => {} },
+      sendKey: { value: async (key: string) => writes.push(key) },
+    });
+    sessionManager.registerSession(saved, terminal);
+    const prompt = () => sessionManager.sendText(id, "next", { submit: true });
+    await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
+    answered = true;
+    await prompt();
+    expect(writes).toEqual(["next", "Enter"]);
+    expect(db.getSession(id)?.status).toBe("RUNNING");
   });
 
   it("does not press Enter after an intervening request or a workflow cancellation", async () => {

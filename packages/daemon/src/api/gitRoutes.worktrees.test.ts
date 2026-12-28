@@ -154,7 +154,7 @@ describe("retained and session worktrees", () => {
 
   test("expiry still allows a read-only summary from Git without session history or filenames", async () => {
     db.db.run("UPDATE sessions SET updated_at = 1");
-    expect(db.cleanupOldSessions(1000)).toBe(1);
+    expect(db.cleanupOldSessions(1000)).toHaveLength(1);
     git(cwd, "switch", "-c", "user-chosen-name");
     git(cwd, "mv", "tracked.txt", "sensitive name.txt");
     mkdirSync(join(cwd, ".cache"));

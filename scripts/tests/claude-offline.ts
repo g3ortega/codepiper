@@ -6,15 +6,7 @@
  * bun --no-install --no-env-file scripts/tests/claude-offline.ts
  */
 import { strict as assert } from "node:assert";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fixtureTmux, installFixtureTmux, stopFixtureTmux } from "./fixture-tmux";
 
@@ -22,7 +14,6 @@ const claude = Bun.which("claude");
 assert(claude, "Install the Claude CLI first.");
 const root = realpathSync(mkdtempSync("/tmp/cp-claude."));
 const bin = installFixtureTmux(root);
-symlinkSync(process.execPath, join(bin, "bun"));
 const socket = join(root, "daemon.sock");
 const work = join(root, "work");
 const made = join(work, "made.txt");
@@ -39,9 +30,12 @@ const model = Bun.serve({
   async fetch(request) {
     if (new URL(request.url).pathname !== "/v1/messages") return new Response("{}");
     const body = await request.json();
-    const last = body.messages.at(-1).content;
-    const answered = Array.isArray(last) && last.some((b: Block) => b.type === "tool_result");
-    const isWorkflow = JSON.stringify(last).includes(workflowPrompt);
+    // Claude can add a message of its own after the prompt or the tool result.
+    const answered = body.messages.some(
+      ({ content }: { content: unknown }) =>
+        Array.isArray(content) && content.some((block: Block) => block.type === "tool_result")
+    );
+    const isWorkflow = JSON.stringify(body.messages).includes(workflowPrompt);
     if (isWorkflow) workflowRequests.push(body.model);
     const useTool =
       !(isWorkflow || answered) &&

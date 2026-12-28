@@ -95,15 +95,23 @@ describe("codepiper retention", () => {
     db.close();
     const before = readFileSync(path);
     const env = { CODEPIPER_DB_PATH: path };
-    const human = run([], env);
+    expect(run([], env).stdout).toContain("keep 1 saved session");
+    expect(report(env)).toMatchObject({
+      retentionHours: 0,
+      policySource: "default",
+      totalSessions: 1,
+      wouldRemove: zero,
+    });
+    const day = { ...env, CODEPIPER_RETENTION_HOURS: "24" };
+    const human = run([], day);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain("remove 1 of 1");
-    expect(human.stdout).toContain("CODEPIPER_RETENTION_HOURS=0");
-    expect(report(env)).toMatchObject({
+    expect(human.stdout).toContain("without CODEPIPER_RETENTION_HOURS");
+    expect(report(day)).toMatchObject({
       database: "existing",
       databaseSource: "CODEPIPER_DB_PATH",
       retentionHours: 24,
-      policySource: "default",
+      policySource: "environment",
       totalSessions: 1,
       protectedByWorkflow: 0,
       wouldRemove: { ...zero, sessions: 1, events: 1, transcriptEntries: 1 },
@@ -122,9 +130,10 @@ describe("codepiper retention", () => {
     const db = seed(file, true);
     try {
       db.exec("BEGIN IMMEDIATE; UPDATE sessions SET status = 'RUNNING'");
-      expect(report().wouldRemove.sessions).toBe(1);
+      const day = { CODEPIPER_RETENTION_HOURS: "24" };
+      expect(report(day).wouldRemove.sessions).toBe(1);
       db.exec("COMMIT");
-      expect(report().wouldRemove.sessions).toBe(0);
+      expect(report(day).wouldRemove.sessions).toBe(0);
     } finally {
       db.close();
     }
@@ -134,7 +143,8 @@ describe("codepiper retention", () => {
     const original = join(home, "original.db");
     seed(original, true).close();
     copyFileSync(original, path);
-    expect(report({ CODEPIPER_DB_PATH: path }).wouldRemove.sessions).toBe(1);
+    const env = { CODEPIPER_DB_PATH: path, CODEPIPER_RETENTION_HOURS: "24" };
+    expect(report(env).wouldRemove.sessions).toBe(1);
     expect(existsSync(`${path}-wal`)).toBe(false);
   });
 

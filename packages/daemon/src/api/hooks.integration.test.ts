@@ -71,9 +71,10 @@ describe("Hooks Integration", () => {
   });
 
   describe("SessionStart event", () => {
-    test("a forwarded SessionStart binds only a distinct fork ID once", async () => {
-      const parentId = crypto.randomUUID();
-      const child = crypto.randomUUID();
+    test("a forwarded SessionStart keeps the conversation this terminal shows", async () => {
+      const [parentId, child, copy, picked, cleared] = Array.from({ length: 5 }, () =>
+        crypto.randomUUID()
+      );
       db.updateSession(sessionId, {
         metadata: {
           providerSession: { mode: "fork", parentId },
@@ -88,7 +89,19 @@ describe("Hooks Integration", () => {
         write: () => {},
         kill: async () => {},
       } as any);
-      for (const value of [parentId, child, crypto.randomUUID()]) {
+      const fork = { mode: "fork", parentId };
+      const at = (id?: string) => ({ id, mode: "resume", source: "claude-session-start" });
+      for (const [source, id, expected, cwd = session.cwd] of [
+        ["fork", parentId, fork],
+        ["fork", child, at(child)],
+        // Claude reports the copy that /fork leaves in the background the same way.
+        ["fork", copy, at(child)],
+        ["compact", child, at(child)],
+        ["resume", picked, at(picked)],
+        ["resume", copy, at(picked), "/another/project"],
+        ["clear", "not-an-id", at(picked)],
+        ["clear", cleared, at(cleared)],
+      ] as const) {
         const response = await fetch("http://localhost/hooks/claude", {
           unix: socketPath,
           method: "POST",
@@ -96,15 +109,13 @@ describe("Hooks Integration", () => {
           body: JSON.stringify({
             sessionId,
             event: "SessionStart",
-            data: { source: "resume", session_id: value, cwd: session.cwd },
+            data: { source, session_id: id, cwd },
           }),
         });
         expect(response.status).toBe(200);
         await response.json();
         const metadata = db.getSession(sessionId)?.metadata;
-        expect(metadata?.providerSession).toMatchObject(
-          value === parentId ? { mode: "fork", parentId } : { id: child, mode: "resume" }
-        );
+        expect(metadata?.providerSession).toEqual(expected);
         expect(metadata?.ui).toEqual({ customName: "Receipt revisions" });
         expect(sessionManager.getSession(sessionId)?.metadata).toEqual(metadata);
       }

@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "./db";
-import { previewRetention, SESSION_RETENTION_MS } from "./retention";
+import { previewRetention } from "./retention";
+
+const DAY_MS = 86_400_000;
 
 test("a read-only preview handles history created before keeps and never migrates it", async () => {
   const root = mkdtempSync(join(tmpdir(), "session-keeps-"));
@@ -47,10 +49,10 @@ test("a read-only preview handles history created before keeps and never migrate
     try {
       await restart.init();
       expect(restart.isSessionKept("old")).toBe(true);
-      expect(restart.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(0);
+      expect(restart.cleanupOldSessions(DAY_MS)).toHaveLength(0);
       expect(restart.setSessionKept("old", false)).toBe(true);
       expect(restart.getSession("old")?.updatedAt.getTime()).toBe(1);
-      expect(restart.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+      expect(restart.cleanupOldSessions(DAY_MS)).toHaveLength(1);
     } finally {
       restart.close();
     }

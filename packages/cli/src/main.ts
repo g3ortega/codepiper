@@ -8,6 +8,7 @@ import { runAttachCommand } from "./commands/attach";
 import { runAuditCommand } from "./commands/audit";
 import { runAuthCommand } from "./commands/auth";
 import { runDaemonCommand } from "./commands/daemon";
+import { runDeleteCommand } from "./commands/delete";
 import { runDoctorCommand } from "./commands/doctor";
 import { runEnvSetCommand } from "./commands/env-set";
 import { runHistoryCommand } from "./commands/history";
@@ -44,6 +45,7 @@ const COMMANDS = {
   sessions: runSessionsCommand,
   history: runHistoryCommand,
   keep: runKeepCommand,
+  delete: runDeleteCommand,
   attach: runAttachCommand,
   send: runSendCommand,
   keys: runKeysCommand,
@@ -102,6 +104,7 @@ Commands:
   sessions      List sessions or look up a launch
   history       Search saved messages or events
   keep          Keep a session through automatic cleanup
+  delete        Delete the saved history of a stopped session
   attach        Attach to a session (interactive or follow mode)
   send          Send text to a session
   keys          Send key sequences to a session
@@ -178,16 +181,16 @@ Examples:
 Preview the next startup using this shell's environment. Reads only the local
 SQLite database. Does not contact the daemon, run migrations or delete history.
 
-By default, startup removes eligible stopped and crashed sessions older than
-24 hours. Protected sessions are skipped. Set CODEPIPER_RETENTION_HOURS=0 on
-every launch to keep all sessions.
+CodePiper keeps saved sessions until you delete them. With
+CODEPIPER_RETENTION_HOURS set, startup removes stopped and crashed sessions
+older than that. Kept sessions and unfinished workflows are skipped.
 
 Options:
   --json       Print counts and effective settings without paths or session data
 
 Examples:
   codepiper retention
-  CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+  CODEPIPER_RETENTION_HOURS=720 codepiper retention --json
   CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention`,
 
     daemon: `Usage: codepiper daemon [start|stop|status] [options]
@@ -208,7 +211,7 @@ Options:
 
 Examples:
   codepiper retention                       # Preview history cleanup first
-  CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web  # Keep all saved sessions
+  CODEPIPER_RETENTION_HOURS=720 codepiper daemon --web  # Expire after 30 days
   codepiper daemon                          # Start daemon (foreground)
   codepiper daemon --detach                 # Start daemon (background)
   codepiper daemon --detach --socket /tmp/codepiper-dev.sock
@@ -219,7 +222,7 @@ Examples:
 Environment Variables:
   CODEPIPER_SOCKET       Unix socket path (default: /tmp/codepiper.sock)
   CODEPIPER_DB_PATH      SQLite database path (default: ~/.codepiper/codepiper.db)
-  CODEPIPER_RETENTION_HOURS  Cleanup cutoff on start (default: 24, 0 disables)
+  CODEPIPER_RETENTION_HOURS  Remove older stopped sessions on start (default: keep all)
   CODEPIPER_WS_PORT      WebSocket port (default: 9999)
   CODEPIPER_HTTP_PORT    HTTP port (default: 3000, overridden by --port)`,
 
@@ -298,7 +301,13 @@ Examples:
 
 Keep a session and its history through automatic cleanup. Applies to every
 client of this daemon. Worktree cleanup is separate. With --off an old session
-may expire on the next cleanup. List protected sessions with sessions --kept.`,
+may expire on the next cleanup if CODEPIPER_RETENTION_HOURS is set. List protected sessions with sessions --kept.`,
+
+    delete: `Usage: codepiper delete <session-id> [-y, --yes] [-s, --socket <path>]
+
+Delete the messages, events, usage and tags of one stopped session. Asks first
+unless you pass --yes. Refuses a running or kept session and one that an
+unfinished workflow uses. Git worktrees and the provider's own files stay.`,
 
     history: `Usage: codepiper history <session-id> [options]
 
@@ -452,7 +461,7 @@ Examples:
   codepiper policy list
   codepiper policy list --session abc123de
   codepiper policy get 1
-  codepiper policy create --name "Allow reads" --rules '[{"pattern":"Read","action":"allow"}]'
+  codepiper policy create --name "Allow reads" --rules '[{"tool":"Read","action":"allow"}]'
   codepiper policy toggle 1`,
 
     "policy-set": `Usage: codepiper policy-set <subcommand> [options]

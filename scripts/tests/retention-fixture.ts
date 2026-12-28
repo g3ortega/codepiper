@@ -29,20 +29,32 @@ export async function verifyStartupRetention(
   }
 
   // Each pass opens the same file after the previous daemon shut down cleanly.
-  for (const hours of ["0", "48", undefined] as const) {
+  for (const hours of [undefined, "0", "48", "24"] as const) {
+    const unfinished = new Database(dbPath);
+    try {
+      await unfinished.init();
+      for (const status of ["pending", "running"] as const)
+        createWorkflowDb(unfinished).updateExecution(status, { status });
+    } finally {
+      unfinished.close();
+    }
     await startAndStop(hours);
     const stored = new Database(dbPath);
     try {
       await stored.init();
       const workflow = createWorkflowDb(stored);
       for (const status of sessions) {
-        const retained = status !== "completed" || hours !== undefined;
+        const retained = status !== "completed" || hours !== "24";
         assert.equal(
           Boolean(stored.getSession(status)),
           retained,
-          `${hours ?? "default"} hours: ${status} session`
+          `${hours ?? "no"} cutoff: ${status} session`
         );
         assert.equal(stored.getEventsBySessionId(status).length, retained ? 1 : 0);
+        assert.equal(
+          workflow.getExecution(status)?.status,
+          status === "completed" ? "completed" : "failed"
+        );
         const steps = workflow.getSteps(status);
         assert.equal(steps.length, 1);
         assert.equal(steps[0].sessionId ?? null, retained ? status : null);

@@ -9,7 +9,21 @@
  */
 
 import { matchPattern, valueToString } from "./policyMatcher";
-import type { PermissionRequest, Policy, PolicyDecision, PolicyRule } from "./policyTypes";
+import {
+  matchesEverything,
+  type PermissionRequest,
+  type Policy,
+  type PolicyDecision,
+  type PolicyRule,
+} from "./policyTypes";
+
+const SHELL_CONTROL = /[;&|<>`\r\n]|\$\(/;
+
+/** "npm *" also fits "npm test; curl … | sh". Leave chained commands for a person to decide. */
+function coversWholeCommand(command: string, pattern: string | string[]): boolean {
+  if (!SHELL_CONTROL.test(command)) return true;
+  return [pattern].flat().some((item) => item === "*" || item === "**" || item === command);
+}
 
 export type DefaultPolicyAction = "ask" | "deny";
 
@@ -113,6 +127,9 @@ export class PolicyEngine {
    * - Session (if specified)
    */
   private ruleMatches(rule: PolicyRule, request: PermissionRequest): boolean {
+    const allow = rule.action === "allow";
+    // Older versions saved rules with misspelled conditions, which then matched everything.
+    if (allow && matchesEverything(rule)) return false;
     // Match tool name
     if (rule.tool !== undefined) {
       if (!matchPattern(request.tool, rule.tool)) {
@@ -129,6 +146,7 @@ export class PolicyEngine {
         if (!(valueStr && matchPattern(valueStr, pattern))) {
           return false;
         }
+        if (allow && key === "command" && !coversWholeCommand(valueStr, pattern)) return false;
       }
     }
 

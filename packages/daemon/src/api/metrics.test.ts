@@ -7,10 +7,12 @@ import { EventBus } from "@codepiper/core";
 import { AuthService, hashToken } from "../auth/authService";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
-import { SESSION_RETENTION_MS, startSessionCleanup } from "../maintenance";
+import { startSessionCleanup } from "../maintenance";
 import { SessionManager } from "../sessions/sessionManager";
 import { handleMetrics } from "./routes";
 import { createServer, type DaemonServer } from "./server";
+
+const DAY_MS = 86_400_000;
 
 describe("daemon metrics and maintenance", () => {
   let dir: string;
@@ -127,7 +129,7 @@ describe("daemon metrics and maintenance", () => {
       db.createSession({ id: "old", provider: "codex", status: "STOPPED", cwd: "/fixture" });
       db.db
         .query("UPDATE sessions SET updated_at = ? WHERE id = ?")
-        .run(Date.now() - SESSION_RETENTION_MS - 1, "old");
+        .run(Date.now() - DAY_MS - 1, "old");
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const finished = Promise.withResolvers<void>();
@@ -147,7 +149,7 @@ describe("daemon metrics and maintenance", () => {
           sessionManager,
           hasPendingRequests: server.hasPendingRequests,
           intervalMinutes: "1",
-          retentionMs: SESSION_RETENTION_MS,
+          retentionMs: DAY_MS,
         },
         (callback) => {
           tick = callback;
