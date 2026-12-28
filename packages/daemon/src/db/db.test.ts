@@ -1,6 +1,6 @@
 import { Database as BunDatabase } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderId, SessionStatus } from "@codepiper/core";
@@ -34,6 +34,23 @@ describe("Database", () => {
     } finally {
       reader.close();
     }
+  });
+
+  it("leaves no copy of a deleted conversation on disk", () => {
+    const text = "launch code 7391";
+    const copies = () =>
+      ["", "-wal"].filter((suffix) => {
+        const file = testDbPath + suffix;
+        return existsSync(file) && readFileSync(file).includes(text);
+      });
+    db.createSession({ id: "gone", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    db.insertEvent({ sessionId: "gone", source: "hook", type: "Stop", payload: { text } });
+    db.scrubDeleted();
+    expect(copies()).toEqual([""]);
+
+    db.deleteSession("gone");
+    db.scrubDeleted();
+    expect(copies()).toEqual([]);
   });
 
   it("starts while an older file is being read, and switches it to WAL the next time", () => {

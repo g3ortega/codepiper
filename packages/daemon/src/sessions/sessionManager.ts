@@ -95,6 +95,8 @@ type SessionProcess = PTYProcess | TmuxSession;
 
 interface ManagedSession extends SessionHandle {
   process: SessionProcess;
+  /** The current permission question has been on screen. */
+  questionSeen?: boolean;
 }
 
 const PTY_SPECIAL_KEY_SEQUENCES: Record<string, string> = {
@@ -1066,6 +1068,7 @@ export class SessionManager {
    * terminal, not its record, and open dashboards must drop the row.
    */
   forgetSessions(ids: string[]) {
+    if (ids.length) this.db.scrubDeleted();
     for (const id of ids) {
       this.wsManager?.broadcastSessionChange({ type: "session_deleted", sessionId: id });
       if (!/^[\w-]+$/.test(id)) continue;
@@ -1153,7 +1156,7 @@ export class SessionManager {
               type: "SessionStart",
               limit: 1,
             }).length > 0;
-        if (started && (await terminal.hasInputPrompt(target.provider))) break;
+        if (started && (await terminal.readPaneState(target.provider)) === "input") break;
         if (performance.now() >= deadline)
           throw new Error(
             "The provider did not show a ready input prompt. No workflow text was sent. Check the terminal for setup questions."
@@ -1169,7 +1172,7 @@ export class SessionManager {
       if (
         prompt?.initial &&
         terminal instanceof TmuxSession &&
-        !(await terminal.hasInputPrompt(target.provider))
+        (await terminal.readPaneState(target.provider)) !== "input"
       )
         throw new Error("The input prompt changed. No workflow text was sent.");
       check(false);
@@ -1193,15 +1196,26 @@ export class SessionManager {
     });
   }
 
+  /** Claude draws its question only after the permission hook has ended. */
+  permissionAsked(sessionId: string, opening: boolean) {
+    const target = this.sessions.get(sessionId);
+    if (!target) return;
+    if (opening) target.questionSeen = false;
+    void this.checkPermissionAnswered(target).catch(() => undefined);
+  }
+
   /**
    * Claude reports an approved tool only when the tool ends, which can take minutes. The input
-   * row comes back as soon as the question is answered.
+   * row returns as soon as the question is answered. It is also there for a moment before the
+   * question opens, so a missing question proves nothing until one was seen.
    */
   private async checkPermissionAnswered(target: ManagedSession) {
     const { id, process: terminal } = target;
     if (!(terminal instanceof TmuxSession) || terminal.closed) return;
-    if (!(await terminal.hasInputPrompt(target.provider))) return;
+    const state = await terminal.readPaneState(target.provider);
     if (this.sessions.get(id) !== target || target.status !== "NEEDS_PERMISSION") return;
+    if (state === "question") target.questionSeen = true;
+    if (state !== "input" || !target.questionSeen) return;
     this.db.updateSession(id, { status: "RUNNING" });
     this.updateSessionStatus(id, "RUNNING");
   }
@@ -1601,6 +1615,8 @@ export class SessionManager {
 
   private handlePtyData(sessionId: string, data: string, cursor?: TerminalCursor): void {
     const session = this.sessions.get(sessionId);
+    if (session?.status === "NEEDS_PERMISSION")
+      void this.checkPermissionAnswered(session).catch(() => undefined);
 
     // Update session status on first output
     if (session && session.status === "STARTING") {

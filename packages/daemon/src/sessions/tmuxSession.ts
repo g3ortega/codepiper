@@ -579,7 +579,7 @@ export class TmuxSession {
     return write;
   }
 
-  async hasInputPrompt(provider: string): Promise<boolean> {
+  async readPaneState(provider: string) {
     if (this._closed || this.pendingExit) throw new TmuxUnavailableError();
     const target = `=${this.sessionName}:`;
     const raw = await this.runTmux([
@@ -594,7 +594,7 @@ export class TmuxSession {
       target,
       "#{bracket_paste_flag}:#{pane_in_mode}:#{pane_dead}:#{cursor_y}:#{cursor_x}",
     ]);
-    return paneAcceptsPrompt(provider, raw);
+    return paneState(provider, raw);
   }
 
   async pastePrompt(data: string) {
@@ -1065,16 +1065,18 @@ export class TmuxSession {
   }
 }
 
-// Only automate the editable row. A selection menu can use the same chevron.
-export function paneAcceptsPrompt(provider: string, raw: string): boolean {
+const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
+
+/** Whether the pane shows the editable row or a numbered question. Both use the same chevron. */
+export function paneState(provider: string, raw: string): "input" | "question" | undefined {
   const lines = raw.trimEnd().split("\n");
   const [paste, inMode, dead, y, x] = (lines.pop() ?? "").split(":");
+  if (inMode !== "0" || dead !== "0" || !y || !x) return;
+  if (lines.some((line) => MENU_ROW.test(line))) return "question";
   // tmux before 3.7 has no bracket_paste_flag and prints nothing for it.
-  if (paste === "0" || inMode !== "0" || dead !== "0" || !y || !x) return false;
-  const line = lines[Number(y)]?.trimStart() ?? "";
+  if (paste === "0") return;
   const marker = provider === "claude-code" ? "❯" : provider === "codex" ? "›" : undefined;
-  if (!(marker && line.startsWith(marker))) return false;
-  if (/^\s*\d+[.)]\s/.test(line.slice(marker.length))) return false;
+  if (!(marker && lines[Number(y)]?.trimStart().startsWith(marker))) return;
   // Both CLIs can display a suggested prompt after the insertion point.
-  return Number(x) >= 1 && Number(x) <= 4;
+  if (Number(x) >= 1 && Number(x) <= 4) return "input";
 }

@@ -95,10 +95,10 @@ describe("SessionManager input queue", () => {
     const saved = db.getSession(id);
     if (!saved) throw new Error("Missing test session");
     const writes: string[] = [];
-    let answered = false;
+    let pane: string | undefined = "input";
     const terminal = Object.create(TmuxSession.prototype, {
       closed: { value: false },
-      hasInputPrompt: { value: async () => answered },
+      readPaneState: { value: async () => pane },
       mode: { value: "interactive" },
       write: { value: (text: string) => writes.push(text) },
       flush: { value: async () => {} },
@@ -106,8 +106,11 @@ describe("SessionManager input queue", () => {
     });
     sessionManager.registerSession(saved, terminal);
     const prompt = () => sessionManager.sendText(id, "next", { submit: true });
+    // Claude draws its question a moment after it asks. Until then the input row proves nothing.
     await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
-    answered = true;
+    pane = "question";
+    await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
+    pane = "input";
     await prompt();
     expect(writes).toEqual(["next", "Enter"]);
     expect(db.getSession(id)?.status).toBe("RUNNING");

@@ -742,6 +742,11 @@ export class Database implements IDatabase {
     stmt.run(id);
   }
 
+  /** The write-ahead log still holds deleted text until it is folded into the main file. */
+  scrubDeleted(): void {
+    this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
   /** Return the IDs that were removed. */
   cleanupOldSessions(olderThanMs: number, options: SessionCleanupOptions = {}): string[] {
     if (!Number.isSafeInteger(olderThanMs) || olderThanMs <= 0) return [];

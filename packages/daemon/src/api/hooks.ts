@@ -191,6 +191,11 @@ function updateRuntime(
   if (ctx.sessionManager?.getSession(id)) ctx.sessionManager.updateSessionStatus(id, update.status);
 }
 
+function waitForPermission(ctx: HookContext, id: string, opening: boolean) {
+  updateRuntime(ctx, id, { status: "NEEDS_PERMISSION" });
+  if (ctx.sessionManager?.getSession(id)) ctx.sessionManager.permissionAsked(id, opening);
+}
+
 async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): Promise<Response> {
   const { sessionId, data } = payload;
 
@@ -230,8 +235,8 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
     prompt === "idle_prompt" ? idleDisposition(ctx.db, sessionId, data.prompt_id) : undefined;
   if (idle === "stale") return Response.json({ success: true });
   if (prompt) {
-    const status = prompt === "permission_prompt" ? "NEEDS_PERMISSION" : "NEEDS_INPUT";
-    updateRuntime(ctx, sessionId, { status });
+    if (prompt === "permission_prompt") waitForPermission(ctx, sessionId, false);
+    else updateRuntime(ctx, sessionId, { status: "NEEDS_INPUT" });
   }
 
   const sourceEventId = recordAndEmit(ctx, sessionId, "Notification", data);
@@ -267,7 +272,7 @@ async function handlePermissionRequest(
   const decision = toPermissionDecision(policyDecision.action, policyDecision.reason);
   // Claude opens its question now and sends the matching Notification only seconds later.
   if (decision.decision === "ask" && session && isLive(session.status))
-    updateRuntime(ctx, sessionId, { status: "NEEDS_PERMISSION" });
+    waitForPermission(ctx, sessionId, true);
   const eventId = recordAndEmit(ctx, sessionId, "PermissionRequest", {
     ...data,
     decision,

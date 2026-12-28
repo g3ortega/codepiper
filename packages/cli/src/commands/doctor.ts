@@ -10,6 +10,7 @@ export interface ClaudeCheckResult {
   installed: boolean;
   path?: string;
   version?: string;
+  versionOk?: boolean;
   error?: string;
 }
 
@@ -103,8 +104,17 @@ async function checkCommand(
   }
 }
 
+/** The first release with the StopFailure hook. Older ones ignore a settings file that names it. */
+const MINIMUM_CLAUDE = "2.1.78";
+
 export async function checkClaudeInstallation(): Promise<ClaudeCheckResult> {
-  return checkCommand("claude", ["claude", "-v"]);
+  const result = await checkCommand("claude", ["claude", "-v"]);
+  if (!result.installed) return result;
+  const version = result.version.match(/\d+\.\d+\.\d+/)?.[0];
+  return {
+    ...result,
+    versionOk: version !== undefined && Bun.semver.order(version, MINIMUM_CLAUDE) >= 0,
+  };
 }
 
 export async function checkCodexInstallation(): Promise<CodexCheckResult> {
@@ -265,7 +275,16 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
   if (claudeCheck.installed) {
     printCheckResult("Claude Code installed", "ok", `Found at ${claudeCheck.path}`);
     if (claudeCheck.version) {
-      printCheckResult("Claude Code version", "ok", claudeCheck.version);
+      printCheckResult(
+        "Claude Code version",
+        claudeCheck.versionOk ? "ok" : "warning",
+        claudeCheck.version
+      );
+    }
+    if (!claudeCheck.versionOk) {
+      console.log(
+        `  CodePiper needs Claude Code ${MINIMUM_CLAUDE} or later. Older versions ignore its hooks, so policies, alerts and waiting states do not work. Run: claude update`
+      );
     }
   } else {
     printCheckResult("Claude Code check", hasAnyProvider ? "warning" : "error", claudeCheck.error);

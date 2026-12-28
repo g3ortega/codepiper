@@ -148,9 +148,11 @@ function toNotificationPayload(event: NotificationCreatedEvent): string {
       ? `${sessionLabel} is ready for your next prompt.`
       : event.eventType === "session.permission_required"
         ? `${sessionLabel} is waiting for your permission approval.`
-        : event.eventType === "session.input_required"
-          ? `${sessionLabel} is waiting for your input.`
-          : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
+        : event.eventType === "session.turn_failed"
+          ? `${sessionLabel} stopped on an API error.`
+          : event.eventType === "session.input_required"
+            ? `${sessionLabel} is waiting for your input.`
+            : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
   const body = ensureBodyIncludesSessionLabel(event.body, sessionLabel) ?? fallbackBody;
   const title = ensureTitleIncludesSessionLabel(event.title, sessionLabel);
   const payload = {

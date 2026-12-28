@@ -84,6 +84,15 @@ function getInAppToastTone(eventType: string): InAppToastTone {
     };
   }
 
+  if (eventType === "session.turn_failed") {
+    return {
+      badge: "border border-red-500/25 bg-red-500/14 text-red-800 dark:text-red-300",
+      button:
+        "border border-red-500/55 bg-red-600 text-white hover:bg-red-500 dark:bg-red-500 dark:text-red-950 dark:hover:bg-red-400",
+      border: "border-red-500/32",
+    };
+  }
+
   if (eventType === "session.permission_required") {
     return {
       badge: "border border-amber-500/25 bg-amber-500/14 text-amber-800 dark:text-amber-300",

@@ -2,6 +2,7 @@ import type { SessionNotificationRecord } from "@/types/api";
 
 const EVENT_LABELS: Record<string, string> = {
   "session.turn_completed": "Turn completed",
+  "session.turn_failed": "Turn failed",
   "session.permission_required": "Permission required",
   "session.input_required": "Input required",
 };
@@ -81,6 +82,10 @@ export function getNotificationDescription(
   }
   if (notification.eventType === "session.input_required") {
     return `${sessionLabel} is waiting for your input.`;
+  }
+
+  if (notification.eventType === "session.turn_failed" && !notification.body?.trim()) {
+    return `${sessionLabel} stopped on an API error.`;
   }
 
   if (notification.body?.trim()) {

@@ -35,6 +35,7 @@ describe("Claude settings overlay", () => {
       "PermissionRequest",
       "SessionStart",
       "Stop",
+      "StopFailure",
     ]);
     const command = settings.hooks.SessionStart[0]?.hooks[0]?.command;
     expect(command).toContain("session-1.hook-forward.sh");
@@ -61,16 +62,7 @@ describe("Claude settings overlay", () => {
     }
   });
 
-  test("unsupported forwarding and invalid IDs leave the directory untouched", async () => {
-    await expect(
-      generateOverlaySettings({
-        sessionId,
-        secret,
-        outputDir,
-        socketPath: "socket",
-        enableStatusline: true,
-      })
-    ).rejects.toThrow("enableStatusline");
+  test("invalid IDs leave the directory untouched", async () => {
     await expect(write("bad/id")).rejects.toThrow("session ID");
     expect(await readdir(outputDir)).toEqual([]);
   });

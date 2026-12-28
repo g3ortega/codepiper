@@ -7,6 +7,7 @@ export interface NotificationEventOption {
 
 export const KNOWN_NOTIFICATION_EVENT_OPTIONS: NotificationEventOption[] = [
   { key: "session.turn_completed", label: "Turn completed" },
+  { key: "session.turn_failed", label: "Turn failed" },
   { key: "session.permission_required", label: "Permission required" },
   { key: "session.input_required", label: "Input required" },
 ];

@@ -39,7 +39,6 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
         socketPath: args.socketPath,
         secret: args.secret,
         outputDir: args.runtimeDir,
-        enableStatusline: false,
       });
 
       return {

@@ -10,23 +10,24 @@ import { createServer } from "../api/server";
 import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
-import { paneAcceptsPrompt, type TerminalCursor, TmuxSession } from "./tmuxSession";
+import { paneState, type TerminalCursor, TmuxSession } from "./tmuxSession";
 
-test("only sends the first workflow prompt to an active input row", () => {
+test("tells the editable row from a question that uses the same chevron", () => {
   const claude = "Claude\n❯\u00a0\n─\n";
   const codex = "Codex\n› What should we work on?\n";
-  expect(paneAcceptsPrompt("claude-code", `${claude}1:0:0:1:2\n`)).toBe(true);
-  expect(paneAcceptsPrompt("codex", `${codex}1:0:0:1:2\n`)).toBe(true);
-  expect(paneAcceptsPrompt("claude-code", `${codex}1:0:0:1:2`)).toBe(false);
-  expect(paneAcceptsPrompt("claude-code", "Trust folder?\n❯ 1. Yes\n\n1:0:0:2:0")).toBe(false);
+  expect(paneState("claude-code", `${claude}1:0:0:1:2\n`)).toBe("input");
+  expect(paneState("codex", `${codex}1:0:0:1:2\n`)).toBe("input");
   // tmux before 3.7 leaves the first field empty.
-  expect(paneAcceptsPrompt("claude-code", `${claude}:0:0:1:2`)).toBe(true);
+  expect(paneState("claude-code", `${claude}:0:0:1:2`)).toBe("input");
+  expect(paneState("claude-code", `${codex}1:0:0:1:2`)).toBeUndefined();
+  expect(paneState("opencode", `${claude}1:0:0:1:2`)).toBeUndefined();
+  expect(paneState("claude-code", "Trust folder?\n❯ 1. Yes\n\n1:0:0:2:0")).toBe("question");
   for (const x of [0, 1, 2, 4])
-    expect(paneAcceptsPrompt("claude-code", `Proceed?\n  ❯ 1. Yes\n    2. No\n1:0:0:1:${x}`)).toBe(
-      false
+    expect(paneState("claude-code", `Proceed?\n  ❯ 1. Yes\n    2. No\n1:0:0:1:${x}`)).toBe(
+      "question"
     );
   for (const state of ["", "0:0:0:1:2", "1:1:0:1:2", "1:0:1:1:2", "1:0:0:2:2", "1:0:0:1:12"]) {
-    expect(paneAcceptsPrompt("claude-code", claude + state)).toBe(false);
+    expect(paneState("claude-code", claude + state)).toBeUndefined();
   }
 });
 

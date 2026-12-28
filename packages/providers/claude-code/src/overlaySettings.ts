@@ -8,14 +8,19 @@ export interface OverlaySettingsOptions {
   socketPath: string;
   secret: string;
   outputDir?: string;
-  /** Explicit true is rejected because CodePiper has no status line receiver. */
-  enableStatusline?: boolean;
 }
 
-type Event = "SessionStart" | "Notification" | "PermissionRequest" | "Stop";
+// Claude Code before 2.1.78 does not know StopFailure and then ignores every hook in the file.
+const events = [
+  "SessionStart",
+  "Notification",
+  "PermissionRequest",
+  "Stop",
+  "StopFailure",
+] as const;
 
 export interface ClaudeCodeSettings {
-  hooks: Record<Event, { hooks: { type: "command"; command: string }[] }[]>;
+  hooks: Record<(typeof events)[number], { hooks: { type: "command"; command: string }[] }[]>;
 }
 
 function shellQuote(value: string): string {
@@ -35,11 +40,6 @@ export async function generateOverlaySettings(options: OverlaySettingsOptions): 
     secret,
     outputDir = join(tmpdir(), "codepiper", "settings"),
   } = options;
-  if (options.enableStatusline) {
-    throw new Error(
-      "CodePiper does not support Claude status line forwarding. Remove enableStatusline or set it to false."
-    );
-  }
   if (!/^[A-Za-z0-9_-]+$/.test(sessionId))
     throw new Error("Supply a session ID with letters, digits, hyphens or underscores.");
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
@@ -65,14 +65,7 @@ export async function generateOverlaySettings(options: OverlaySettingsOptions): 
   const forward = [
     { hooks: [{ type: "command" as const, command: `sh ${shellQuote(hookScriptPath)}` }] },
   ];
-  const settings: ClaudeCodeSettings = {
-    hooks: {
-      SessionStart: forward,
-      Notification: forward,
-      PermissionRequest: forward,
-      Stop: forward,
-    },
-  };
+  const settings = { hooks: Object.fromEntries(events.map((event) => [event, forward])) };
   const settingsPath = join(outputDir, `${sessionId}.json`);
   writePrivateFile(settingsPath, JSON.stringify(settings, null, 2), 0o600);
   return settingsPath;

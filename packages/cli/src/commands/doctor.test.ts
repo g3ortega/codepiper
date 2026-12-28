@@ -99,6 +99,19 @@ describe("doctor command", () => {
 
       expect(result.version).toBe("claude 2.1.0");
     });
+
+    test.each([
+      ["2.1.77 (Claude Code)", false],
+      ["2.1.78 (Claude Code)", true],
+      ["2.1.358 (Claude Code)", true],
+      ["unknown", false],
+    ])("checks that %s knows the installed hooks", async (version, expected) => {
+      const result = await withMockSpawn(
+        [mockSpawnResult(0, "/usr/local/bin/claude\n"), mockSpawnResult(0, version)],
+        checkClaudeInstallation
+      );
+      expect(result.versionOk).toBe(expected);
+    });
   });
 
   describe("checkCodexInstallation", () => {
