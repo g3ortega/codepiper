@@ -98,6 +98,14 @@ describe("Claude waiting for a person", () => {
     expect(alerts()).toEqual(["session.turn_completed", "session.input_required"]);
   });
 
+  test("alerts on idle when an older Claude sends no turn ID", async () => {
+    const { prompt_id: _, ...oldStop } = stop;
+    const { prompt_id: __, ...oldIdle } = idle;
+    await hook(oldStop);
+    await hook(oldIdle);
+    expect(alerts()).toEqual(["session.turn_completed", "session.input_required"]);
+  });
+
   test("still alerts on idle when alerts for finished turns are off", async () => {
     db.updateDaemonSettings({ notificationEventDefaults: { "session.turn_completed": false } });
     await hook(stop);

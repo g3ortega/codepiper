@@ -13,6 +13,8 @@ export function claudePrompt(payload: unknown): ClaudePrompt | undefined {
 
 /** Claude reports an idle prompt about a minute after the Stop that already raised an alert. */
 export function turnAlreadyAlerted(db: Database, sessionId: string, promptId: unknown): boolean {
+  // Without an ID the turns cannot be matched. Two alerts are better than none.
+  if (typeof promptId !== "string") return false;
   const [stop] = db.getEventsBySessionId(sessionId, { type: "Stop", order: "desc", limit: 1 });
   if (!stop || (stop.payload as { prompt_id?: unknown }).prompt_id !== promptId) return false;
   return Boolean(

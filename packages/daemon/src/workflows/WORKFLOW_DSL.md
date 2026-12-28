@@ -59,7 +59,7 @@ Spawns a CLI session (Claude Code).
     KEY: "value"
   prompt: "Initial prompt"
   wait:
-    - type: idle_prompt
+    - type: stop
       timeout: 30000
   extract:
     result:
@@ -152,12 +152,12 @@ Wait conditions control when a step completes and the workflow continues.
 
 ```yaml
 wait:
-  - type: idle_prompt # Session waiting for input
+  - type: stop # Claude finished its turn
     timeout: 30000
 
   - type: permission_prompt # Session needs approval
 
-  - type: stop # Turn completed (Stop hook fired)
+  - type: idle_prompt # Claude has waited for input for about a minute after its turn
 
   - type: event # Custom event
     eventType: "custom-event"
@@ -292,7 +292,7 @@ steps:
     cwd: /tmp/repo
     prompt: "Implement the login feature"
     wait:
-      - type: idle_prompt
+      - type: stop
         timeout: 300000
     extract:
       files:
@@ -313,7 +313,7 @@ steps:
     cwd: /tmp/repo
     prompt: "Fix issues"
     wait:
-      - type: idle_prompt
+      - type: stop
 ```
 
 ### Parallel Research Workflow
