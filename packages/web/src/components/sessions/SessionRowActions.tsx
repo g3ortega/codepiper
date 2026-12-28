@@ -3,6 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
 import { canResumeProviderSession } from "../../lib/providerCapabilities";
+import { isActiveSession } from "../../lib/utils";
 import type { Session } from "../../types/api";
 import { Button } from "../ui/button";
 import {
@@ -50,8 +51,8 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
   const handleResume = async () => {
     try {
       setLoading(true);
-      await api.resumeSession(session.id);
-      onStatusChange?.(session.id, "RUNNING");
+      const resumed = await api.resumeSession(session.id);
+      onStatusChange?.(session.id, resumed.session.status);
       toast.success(`Session ${session.id.slice(0, 8)} resumed`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to resume session");
@@ -63,8 +64,8 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
   const handleRecover = async () => {
     try {
       setLoading(true);
-      await api.recoverSession(session.id);
-      onStatusChange?.(session.id, "RUNNING");
+      const recovered = await api.recoverSession(session.id);
+      onStatusChange?.(session.id, recovered.session.status);
       toast.success(`Session ${session.id.slice(0, 8)} recovered`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to recover session");
@@ -73,8 +74,7 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
     }
   };
 
-  const canStop = session.status === "RUNNING" || session.status === "STARTING";
-  const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
+  const active = isActiveSession(session);
   const canResume = canResumeProviderSession(session);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
 
@@ -108,13 +108,13 @@ export function SessionRowActions({ session, onStatusChange }: SessionRowActions
             Recover (Tmux)
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onClick={handleStop} disabled={!canStop} className="text-sm">
+        <DropdownMenuItem onClick={handleStop} disabled={!active || loading} className="text-sm">
           Stop
         </DropdownMenuItem>
         <DropdownMenuSeparator className="bg-accent" />
         <DropdownMenuItem
           onClick={handleKill}
-          disabled={!canKill}
+          disabled={!active || loading}
           className="text-red-400 text-sm focus:text-red-400"
         >
           Kill

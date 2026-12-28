@@ -4,9 +4,11 @@ import { join, resolve } from "node:path";
 import type { SessionHandle } from "@codepiper/core";
 import type {
   ParallelComparison,
+  ParallelGroup,
   ParallelLaunch,
   ParallelPatch,
 } from "@codepiper/core/src/parallel";
+import { checkLaunchDelay, installCheckoutFailures } from "./fixture-git";
 
 export async function verifyParallel(options: {
   packageRoot: string;
@@ -188,4 +190,102 @@ export async function verifyParallel(options: {
   const recovered = await parallel<ParallelComparison>("show", id);
   assert.deepEqual(recovered.overlaps, comparison.overlaps);
   assert.equal(recovered.baseCommit, start);
+
+  installCheckoutFailures(join(root, "bin", "git"));
+  async function refusedLaunch(...providers: string[]) {
+    const args = providers.flatMap((provider) => ["-p", provider]);
+    return JSON.parse(
+      await command(
+        [
+          "parallel",
+          "start",
+          "--launch-id",
+          crypto.randomUUID(),
+          "--label",
+          "Recover me",
+          ...args,
+          "--json",
+        ],
+        false
+      )
+    ) as ParallelLaunch;
+  }
+  const mixedStarted = performance.now();
+  const mixed = await refusedLaunch("codex", "opencode", "codex", "opencode");
+  checkLaunchDelay(mixedStarted);
+  assert.deepEqual(
+    mixed.group.members.map((item) => item.index),
+    [0, 3]
+  );
+  assert.deepEqual(
+    mixed.failures.map((item) => item.index),
+    [1, 2]
+  );
+  const [kept, missing] = mixed.failures;
+  assert(kept && missing && existsSync(kept.cwd) && !existsSync(missing.cwd));
+  write(kept.cwd, "edit in a retained checkout\n");
+  const stopped = await refusedLaunch("opencode", "opencode");
+  assert.equal(stopped.group.members.length, 0);
+  assert.equal(stopped.failures.length, 2);
+  const live = (await api<{ sessions: SessionHandle[] }>("/sessions")).sessions.filter((row) =>
+    mixed.group.members.some((item) => item.id === row.id)
+  );
+  assert.equal(live.length, 2);
+  const original = livePanes(live);
+  for (const row of live) await exchange(row, 1);
+  await options.crashDaemon();
+  await startDaemon();
+  assert.deepEqual(livePanes(live), original);
+  for (const row of live) await exchange(row, 2);
+  const listed = await parallel<{ groups: ParallelGroup[] }>("list");
+  for (const receipt of [mixed, stopped])
+    assert(listed.groups.some((g) => g.id === receipt.group.id));
+  const launchId = mixed.group.launchId;
+  assert(launchId);
+  const found = await parallel<{ groups: ParallelGroup[] }>("list", "--launch-id", launchId);
+  assert.deepEqual(
+    found.groups.map((group) => group.id),
+    [mixed.group.id]
+  );
+  await command(
+    ["parallel", "start", "--launch-id", launchId, "-p", "codex", "-p", "codex"],
+    false
+  );
+  assert.deepEqual((await parallel<{ groups: ParallelGroup[] }>("list")).groups, listed.groups);
+  assert.deepEqual(livePanes(live), original);
+  const afterCrash = await parallel<ParallelComparison>("show", mixed.group.id);
+  assert.deepEqual(
+    afterCrash.slots?.map((slot) => slot.state),
+    ["started", "failed", "failed", "started"]
+  );
+  assert.deepEqual(
+    afterCrash.slots?.slice(1, 3).map((slot) => slot.checkout),
+    ["available", "missing"]
+  );
+  assert.equal(afterCrash.launchId, launchId);
+  assert.equal(afterCrash.retained?.[0]?.cwd, kept.cwd);
+  const retainedPatch = await parallel<ParallelPatch>(
+    "diff",
+    mixed.group.id,
+    "--right",
+    "2",
+    "--path",
+    file
+  );
+  assert.equal(Bun.diff.applyPatch("later commit\n", retainedPatch.patch), read(kept.cwd));
+  await command(["parallel", "diff", mixed.group.id, "--right", "3", "--path", file], false);
+  const failed = await parallel<ParallelComparison>("show", stopped.group.id);
+  assert.deepEqual(
+    failed.slots?.map((slot) => slot.state),
+    ["failed", "failed"]
+  );
+  assert.equal(failed.members.length, 0);
+  for (const session of live) await api(`/sessions/${session.id}/stop`, "POST");
+  assert.equal(read(repo), "dirty source\n");
+  assert.equal(read(kept.cwd), "edit in a retained checkout\n");
+  assert(!existsSync(missing.cwd));
+  console.log("[launch-reference] pass: CLI lookup and duplicate refused after daemon crash");
+  console.log(
+    "[recovery] pass: partial and all-failed runs, surviving processes, retained diff and missing checkout"
+  );
 }

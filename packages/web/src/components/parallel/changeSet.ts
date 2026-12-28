@@ -1,7 +1,15 @@
-import type { ParallelCandidate, ParallelChange } from "@codepiper/core/src/parallel";
+import type {
+  ParallelChange,
+  ParallelComparison,
+  ParallelRetainedCandidate,
+} from "@codepiper/core/src/parallel";
 
 export function letter(index: number) {
   return String.fromCharCode(65 + index);
+}
+
+export function comparisonCheckouts(run: ParallelComparison) {
+  return [...run.members, ...(run.retained ?? [])].sort((a, b) => a.index - b.index);
 }
 
 export interface FileRow {
@@ -10,7 +18,7 @@ export interface FileRow {
   selectable: boolean;
 }
 
-export function changedFiles(members: ParallelCandidate[]): FileRow[] {
+export function changedFiles(members: ParallelRetainedCandidate[]): FileRow[] {
   const map = new Map<string, FileRow>();
   function add(id: string, path: string, change: ParallelChange | "untracked" | "renamed") {
     const row: FileRow = map.get(path) ?? { path, changes: new Map(), selectable: false };
@@ -31,7 +39,7 @@ export function changedFiles(members: ParallelCandidate[]): FileRow[] {
   );
 }
 
-export function initialSides(members: ParallelCandidate[], row: FileRow) {
+export function initialSides(members: ParallelRetainedCandidate[], row: FileRow) {
   const options = members.filter((member) => {
     const item = row.changes.get(member.id);
     return item && item !== "untracked" && (typeof item === "string" || !item.binary);

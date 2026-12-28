@@ -2,13 +2,15 @@
  * Tests for SessionManager
  */
 
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus, type ProviderId } from "@codepiper/core";
 import { Database } from "../db/db";
+import { GitUtils } from "../git/gitUtils";
 import { SessionManager } from "./sessionManager";
+import { reconcileSessions } from "./sessionRecovery";
 
 describe("SessionManager", () => {
   setDefaultTimeout(20_000);
@@ -411,6 +413,202 @@ describe("SessionManager", () => {
   });
 
   describe("Session resume/recover", () => {
+    test("startup preserves waiting terminals and stops missing ones", async () => {
+      const waits = ["NEEDS_INPUT", "NEEDS_PERMISSION"] as const;
+      const live = [];
+      const missing = [];
+      for (const status of waits) {
+        const session = await manager.createSession({ provider: "claude-code", cwd: tempDir });
+        live.push({ ...session, status });
+        const id = crypto.randomUUID();
+        missing.push(id);
+        db.createSession({ id, provider: "claude-code", cwd: tempDir, status });
+      }
+      await manager.detachAll();
+      try {
+        for (const { id, status } of live) db.updateSession(id, { status });
+        manager = new SessionManager(db, eventBus);
+        const result = await reconcileSessions(db, manager, [
+          ...live.map(({ id }) => `codepiper-${id}`),
+          "codepiper-unregistered",
+          "unrelated",
+        ]);
+        expect(result).toEqual({
+          adopted: 2,
+          stopped: 2,
+          orphaned: new Set(["codepiper-unregistered"]),
+        });
+        for (const { id, status, pid, createdAt, cwd } of live) {
+          expect(manager.getSession(id)).toMatchObject({ status, pid, createdAt, cwd });
+          expect(db.getSession(id)?.status).toBe(status);
+        }
+        for (const id of missing) expect(db.getSession(id)?.status).toBe("STOPPED");
+      } finally {
+        for (const { id } of live) {
+          if (!manager.getSession(id)) {
+            Bun.spawnSync(["tmux", "kill-session", "-t", `=codepiper-${id}`]);
+          }
+        }
+      }
+    });
+
+    test("an adoption failure keeps a registered waiting terminal available for a retry", async () => {
+      const id = crypto.randomUUID();
+      db.createSession({ id, provider: "claude-code", cwd: tempDir, status: "NEEDS_INPUT" });
+      const unavailable = Object.create(manager) as SessionManager;
+      unavailable.adoptSession = async () => {
+        throw new Error("temporary attach fault");
+      };
+      const result = await reconcileSessions(db, unavailable, [`codepiper-${id}`]);
+      expect(result).toEqual({ stopped: 0, adopted: 0, orphaned: new Set() });
+      expect(db.getSession(id)?.status).toBe("NEEDS_INPUT");
+    });
+
+    function createRepository() {
+      const repo = path.join(fs.realpathSync(tempDir), "source");
+      fs.mkdirSync(repo);
+      const git = (...args: string[]) => {
+        const result = Bun.spawnSync(["git", "-C", repo, ...args]);
+        if (!result.success) throw new Error(result.stderr.toString());
+      };
+      git("init", "-b", "main");
+      fs.mkdirSync(path.join(repo, "src"));
+      fs.writeFileSync(path.join(repo, "src", "file"), "fixture");
+      git("add", "src/file");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "init");
+      return repo;
+    }
+
+    function createCheckout() {
+      return manager.createSession({
+        provider: "claude-code",
+        cwd: createRepository(),
+        worktree: { branch: "review", createBranch: true },
+      });
+    }
+
+    test("keeps a clean checkout in use by a second terminal", async () => {
+      const owner = await createCheckout();
+      const other = await manager.createSession({ provider: "codex", cwd: owner.cwd });
+      await manager.stopSession(owner.id);
+      expect(fs.existsSync(path.join(other.cwd, "src", "file"))).toBe(true);
+      expect(manager.getSession(other.id)).toBeDefined();
+    });
+
+    test("keeps a clean checkout referenced through a symlink by a saved waiting terminal", async () => {
+      const owner = await createCheckout();
+      const alias = path.join(tempDir, "linked");
+      fs.symlinkSync(path.join(owner.cwd, "src"), alias);
+      db.createSession({
+        id: crypto.randomUUID(),
+        provider: "codex",
+        cwd: alias,
+        status: "NEEDS_PERMISSION",
+      });
+      await manager.killSession(owner.id);
+      expect(fs.existsSync(path.join(alias, "file"))).toBe(true);
+    });
+
+    test("keeps a clean checkout while a launch is starting in its subdirectory", async () => {
+      const owner = await createCheckout();
+      const ready = Promise.withResolvers<boolean>();
+      const check = spyOn(GitUtils, "isGitRepo").mockReturnValue(ready.promise);
+      const pending = manager.createSession({
+        provider: "codex",
+        cwd: path.join(owner.cwd, "src"),
+        worktree: { branch: "nested", createBranch: true },
+      });
+      try {
+        expect(check).toHaveBeenCalledTimes(1);
+        await manager.stopSession(owner.id);
+        expect(fs.existsSync(owner.cwd)).toBe(true);
+      } finally {
+        check.mockRestore();
+        ready.resolve(false);
+        await expect(pending).rejects.toThrow("Not a git repository");
+      }
+    });
+
+    test("keeps a clean checkout when an active directory cannot be resolved", async () => {
+      const owner = await createCheckout();
+      db.createSession({
+        id: crypto.randomUUID(),
+        provider: "codex",
+        cwd: path.join(tempDir, "missing"),
+        status: "NEEDS_INPUT",
+      });
+      await manager.stopSession(owner.id);
+      expect(fs.existsSync(owner.cwd)).toBe(true);
+    });
+
+    test("removes an unused clean checkout and refuses a launch during removal", async () => {
+      const owner = await createCheckout();
+      const sibling = `${owner.cwd}-sibling`;
+      fs.mkdirSync(sibling);
+      db.createSession({
+        id: crypto.randomUUID(),
+        provider: "codex",
+        cwd: sibling,
+        status: "RUNNING",
+      });
+      db.createSession({
+        id: crypto.randomUUID(),
+        provider: "codex",
+        cwd: owner.cwd,
+        status: "STOPPED",
+      });
+      const remove = GitUtils.removeWorktree;
+      let launch: Promise<unknown> | undefined;
+      const call = spyOn(GitUtils, "removeWorktree").mockImplementation(async (root, cwd) => {
+        launch = manager.createSession({ provider: "codex", cwd }).catch((error) => error);
+        await launch;
+        await remove(root, cwd);
+      });
+      try {
+        await manager.stopSession(owner.id);
+        expect(call).toHaveBeenCalledTimes(1);
+        expect(await launch).toEqual(new Error("This working directory is being removed."));
+        expect(fs.existsSync(owner.cwd)).toBe(false);
+        expect(fs.existsSync(sibling)).toBe(true);
+      } finally {
+        call.mockRestore();
+      }
+    });
+
+    test("allows a new launch in a clean checkout after Git refuses removal", async () => {
+      const owner = await createCheckout();
+      const remove = spyOn(GitUtils, "removeWorktree").mockRejectedValue(new Error("busy"));
+      try {
+        await manager.stopSession(owner.id);
+        expect(remove).toHaveBeenCalledTimes(1);
+      } finally {
+        remove.mockRestore();
+      }
+      const other = await manager.createSession({ provider: "codex", cwd: owner.cwd });
+      expect(other.cwd).toBe(owner.cwd);
+    });
+
+    test("keeps the same review identity across a delayed insert, stop and reopen", async () => {
+      const repo = createRepository();
+      const insert = db.createSession.bind(db);
+      db.createSession = (params) => {
+        Bun.sleepSync(5);
+        insert(params);
+      };
+      const session = await manager.createSession({
+        provider: "claude-code",
+        cwd: repo,
+        worktree: { branch: "review", createBranch: true, keep: true },
+      });
+      const identity = { id: session.id, createdAt: session.createdAt, cwd: session.cwd };
+      expect(session.cwd).toBe(`${repo}-worktrees/${session.id}`);
+      expect(db.getSession(session.id)?.createdAt.getTime()).toBe(session.createdAt.getTime());
+      await manager.stopSession(session.id);
+      expect(db.getSession(session.id)).toMatchObject({ ...identity, status: "STOPPED" });
+      manager = new SessionManager(db, eventBus);
+      expect(await manager.resumeSession(session.id)).toMatchObject(identity);
+    });
+
     test("should reopen a stopped claude session using stored provider resume context", async () => {
       const sessionId = crypto.randomUUID();
       db.createSession({
@@ -445,6 +643,91 @@ describe("SessionManager", () => {
       expect(metadata.launch?.args).toEqual(["--model", "sonnet"]);
       expect(metadata.providerSession?.id).toBe("claude-external-session-id");
       expect(metadata.security?.dangerousMode).toBe(true);
+    });
+
+    for (const provider of ["claude-code", "codex"] as const) {
+      test(`${provider} forks never resume their parent or a guessed conversation`, async () => {
+        const parent = crypto.randomUUID();
+        const created = await manager.createSession({
+          cwd: tempDir,
+          provider,
+          providerResume: { mode: "fork", providerSessionId: parent },
+        });
+        expect(created.metadata?.providerSession).toEqual({
+          mode: "fork",
+          parentId: parent,
+          source: "awaiting-fork-id",
+        });
+        if (provider === "codex") {
+          (manager as any).handlePtyData(
+            created.id,
+            `codex session ${parent}\r\ncodex session ${crypto.randomUUID()}\r\n`
+          );
+        } else {
+          manager.captureClaudeFork(created.id, {
+            source: "resume",
+            session_id: parent.toUpperCase(),
+          });
+          manager.captureClaudeFork(created.id, {
+            source: "clear",
+            session_id: crypto.randomUUID(),
+          });
+          manager.captureClaudeFork(created.id, {
+            source: "resume",
+            session_id: crypto.randomUUID(),
+            cwd: "/other",
+          });
+        }
+        expect(manager.getSession(created.id)?.metadata?.providerSession).toEqual(
+          created.metadata?.providerSession
+        );
+        await manager.stopSession(created.id);
+        await expect(manager.resumeSession(created.id)).rejects.toThrow("fork's conversation ID");
+        expect(manager.listSessions()).toHaveLength(0);
+        const legacy = crypto.randomUUID();
+        db.createSession({
+          id: legacy,
+          provider,
+          cwd: tempDir,
+          status: "CRASHED",
+          metadata: { providerSession: { id: parent, mode: "fork", source: "user-supplied" } },
+        });
+        await expect(manager.resumeSession(legacy)).rejects.toThrow("fork's conversation ID");
+        expect(manager.listSessions()).toHaveLength(0);
+      });
+    }
+
+    test("a confirmed Claude fork reopens only its own conversation after restart", async () => {
+      const parent = crypto.randomUUID();
+      const child = crypto.randomUUID();
+      const { id } = await manager.createSession({
+        cwd: tempDir,
+        provider: "claude-code",
+        providerResume: { mode: "fork", providerSessionId: parent },
+      });
+      manager.captureClaudeFork(id, { source: "resume", cwd: tempDir, session_id: child });
+      manager.captureClaudeFork(id, { source: "resume", session_id: parent });
+      await manager.stopSession(id);
+      manager = new SessionManager(db, eventBus);
+      const reopened = await manager.resumeSession(id);
+      expect(reopened.metadata?.providerSession).toMatchObject({ id: child, mode: "resume" });
+    });
+
+    test("a managed checkout that has been replaced cannot be reopened", async () => {
+      const id = crypto.randomUUID();
+      const repo = path.join(tempDir, "src");
+      const cwd = `${repo}-worktrees/${id}`;
+      fs.mkdirSync(cwd, { recursive: true });
+      expect(Bun.spawnSync(["git", "-C", cwd, "init", "-q"]).success).toBe(true);
+      db.createSession({
+        id,
+        provider: "claude-code",
+        cwd,
+        status: "STOPPED",
+        metadata: { worktree: { repoRoot: repo, worktreePath: cwd } },
+      });
+      await expect(manager.resumeSession(id)).rejects.toThrow("worktree");
+      expect(manager.listSessions()).toHaveLength(0);
     });
 
     test("should reject codex reopen when provider session id is unavailable", async () => {
@@ -510,6 +793,11 @@ describe("SessionManager", () => {
         } as any
       );
 
+      (manager as any).handlePtyData(
+        sessionId,
+        `a line about codex session ${crypto.randomUUID()}\r\n`
+      );
+      expect(db.getSession(sessionId)?.metadata?.providerSession).not.toHaveProperty("id");
       (manager as any).handlePtyData(sessionId, "\u001b[35mcodex session\u001b[0m 019c7285-ba64");
       (manager as any).handlePtyData(sessionId, "-7462-bbfc-4227f3e24e88\r\n");
 

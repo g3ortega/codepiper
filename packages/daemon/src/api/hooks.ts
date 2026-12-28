@@ -7,7 +7,7 @@
 
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import type { EventBus } from "@codepiper/core";
+import type { EventBus, SessionStatus } from "@codepiper/core";
 import type { Database, UpdateSessionParams } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
@@ -129,10 +129,19 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     );
   }
 
-  if (!ctx.db.getSession(body.sessionId)) {
+  const session = ctx.db.getSession(body.sessionId);
+  if (!session) {
     return Response.json({ error: `Session not found: ${body.sessionId}` }, { status: 404 });
   }
 
+  // A provider can deliver its last queued notification after the process exits.
+  if (
+    (session.status === "STOPPED" || session.status === "CRASHED") &&
+    (body.event === "Notification" || body.event === "SessionStart" || body.event === "Stop")
+  ) {
+    recordAndEmit(ctx, sessionId, event, data);
+    return Response.json({ success: true });
+  }
   switch (body.event) {
     case "SessionStart":
       return await handleSessionStart(body, ctx);
@@ -141,6 +150,9 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     case "PermissionRequest":
       return await handlePermissionRequest(body, ctx);
     case "Stop":
+      // A completed turn cannot still require approval. An idle prompt still needs input.
+      if (session.status === "NEEDS_PERMISSION")
+        updateRuntime(ctx, sessionId, { status: "RUNNING" });
       return handleStop(body, ctx);
     default:
       return Response.json({ error: `Unhandled event type: ${body.event}` }, { status: 400 });
@@ -175,10 +187,19 @@ function recordAndEmit(
   return eventId;
 }
 
+function updateRuntime(
+  ctx: HookContext,
+  id: string,
+  update: UpdateSessionParams & { status: SessionStatus }
+) {
+  ctx.db.updateSession(id, update);
+  if (ctx.sessionManager?.getSession(id)) ctx.sessionManager.updateSessionStatus(id, update.status);
+}
+
 async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): Promise<Response> {
   const { sessionId, data } = payload;
 
-  const update: UpdateSessionParams = {
+  const update: UpdateSessionParams & { status: SessionStatus } = {
     status: "RUNNING",
   };
 
@@ -186,7 +207,8 @@ async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): 
     update.transcriptPath = data.transcript_path;
   }
 
-  ctx.db.updateSession(sessionId, update);
+  updateRuntime(ctx, sessionId, update);
+  if (data.source === "resume") ctx.sessionManager?.captureClaudeFork(sessionId, data);
   recordAndEmit(ctx, sessionId, "SessionStart", data);
 
   if (data.transcript_path && ctx.sessionManager?.getSession(sessionId)) {
@@ -209,9 +231,9 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
   const { sessionId, data } = payload;
 
   if (data.type === "permission_prompt") {
-    ctx.db.updateSession(sessionId, { status: "NEEDS_PERMISSION" });
+    updateRuntime(ctx, sessionId, { status: "NEEDS_PERMISSION" });
   } else if (data.type === "idle_prompt") {
-    ctx.db.updateSession(sessionId, { status: "NEEDS_INPUT" });
+    updateRuntime(ctx, sessionId, { status: "NEEDS_INPUT" });
   }
 
   const sourceEventId = recordAndEmit(ctx, sessionId, "Notification", data);

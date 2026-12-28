@@ -24,15 +24,31 @@ This directory contains test scripts and utilities for the CodePiper project.
 - `bun run pack:smoke:parallel` requires an up-to-date `bun run build:web`, npm registry access, Git and tmux. It runs the packaging guard, installs the development tarball under a temporary prefix and repeats the parallel check with the installed CLI and daemon.
 - `bun run pack:smoke:full` repeats the installed CLI and parallel checks, then exercises the installed daemon and dashboard in Chromium. Only the Playwright test driver and the fixtures run from source. Use `bun run pack:smoke:full --out-dir ../verified-package` to retain the tested archive in a new directory. A failed run or an existing destination will not replace an artifact.
 
-- `bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions and checks recovery after a daemon restart. It uses a private socket, home and database. No provider account is needed.
+- `bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions and checks recovery through two daemon restarts. It uses a private socket, home and database. No provider account is needed.
 - `bun run test:opencode-offline` checks an actual OpenCode terminal on macOS. See [terminal recovery](#terminal-recovery).
 - `bun run test:onboarding-smoke` exercises first-run onboarding against a separate loopback daemon. The temporary test home is removed on exit.
-- `bun run test:dashboard-smoke` opens the production dashboard in Chromium against a disposable daemon and database. Build the dashboard first. It completes first-run MFA, starts a shell stand-in in a private tmux server, reloads tags and a policy, filters the session list, stops the session and checks metrics. It also verifies the compressed entrypoint, launches two independent worktrees, compares a committed and a working change, downloads a ZIP, switches sessions and checks that stale feedback cannot be copied. After a reload it types and pastes into a real terminal, checks paste and Enter acknowledgement order and verifies that the sibling pane received nothing. Clipboard writes stay in an isolated page. It uses the browser installed by Playwright or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
+- `bun run test:dashboard-smoke` opens the production dashboard in Chromium against a disposable daemon and database. Build the dashboard first. It completes first-run MFA, starts a shell stand-in in a private tmux server, reloads tags and a policy, filters the session list, stops the session and checks metrics. It also verifies the compressed entrypoint, launches two independent worktrees, compares a committed and a working change, downloads a ZIP, switches sessions and checks that stale feedback cannot be copied. After a reload it types and pastes into a real terminal, checks paste and Enter acknowledgement order and verifies that the sibling pane received nothing. A second authenticated tab pastes each saved reference at **Sessions → Find launch**. It opens the exact session or parallel comparison without another launch request or a new reminder. The original tab keeps its pending reference. Clipboard writes stay in an isolated page. It uses the browser installed by Playwright or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
 - `e2e-claude-code.ts` - End-to-end Claude Code integration test
 - `e2e.ts` - General end-to-end test
 - `sqlite-eventbus-integration.ts` - SQLite EventBus integration test
 - `onboarding-smoke.ts` - From-scratch auth onboarding smoke (bootstrap password -> login -> MFA setup -> MFA verify)
+
+### Recovery checks
+
+The browser exercise in [session-recovery-smoke.mjs](../packages/web/e2e/session-recovery-smoke.mjs) drops a successful HTTP response. After reload it checks the matched session, the unchanged process ID and a separate duplicate request. It also forks a shell fixture, refuses the parent and starts a new session with an explicitly chosen child ID. The fixture accepts only the expected arguments. The comparison exercise verifies two Git registrations, including their branches and HEADs, and checks the original worktree statuses after inspection.
+
+The CLI exercise sends a launch reference with one of six sessions, reads its status after restart and reuses the reference in a duplicate request. Lookup must identify the original session and the second start must fail without creating another pane.
+
+The six-terminal smoke test simulates a permission prompt and an input prompt by setting the two statuses in the disposable database while the daemon is down. The first restart checks adoption before a session read. During the second, a wrapper refuses tmux inventory and presence checks. The fixture requires the health endpoint to report uncertainty, preserves the saved statuses and verifies the original PIDs after access returns. Three rounds produce 18 acknowledgements from the same shells. The full tarball check repeats this with the installed daemon.
+
+The parallel and dashboard checks simulate failed worktree creation, including a case where Git already wrote the checkout. The dashboard test compares the retained file after a reload and reopens a run where all attempts failed. It also drops a real response, reloads and matches the launch reference among two identically named runs. An explicit duplicate must return the original run ID with HTTP 409. The CLI test verifies the same reference after a daemon crash. Add `--slow-checkout` to each smoke command to insert 15 seconds of silence into the mixed launch. This exercises the extended timeout on the real Unix socket and HTTP listeners.
+
+```sh
+bun run build:web
+bun run test:parallel-smoke --slow-checkout
+bun run test:dashboard-smoke --slow-checkout
+```
 
 ## Benchmark Scripts
 
@@ -106,3 +122,18 @@ Use `bun run test:opencode-offline` on macOS for a separate, opt-in integration 
 The optional check starts a private tmux server and a CodePiper daemon with temporary storage. It copies the provider into that directory and runs it with an empty environment apart from explicit paths and terminal settings. The macOS sandbox blocks access to `/Users` for the provider and limits outgoing IP connections to localhost so the CLI can reach its private server. These restrictions apply to the test fixture only.
 
 It waits for the English input prompt, types `checkpoint` through the session API, stops the daemon while preserving the pane, restarts and appends ` kept`. Both the resulting draft and the pane PID must match. It sends no Enter key and checks that no pane remains after stopping the session. No provider authentication, inference, billing or model behavior is exercised. If a new release changes the welcome screen, verify the prompt before updating the readiness assertion.
+
+Run `bun run --cwd packages/web test:e2e` after building the dashboard. The fixture preview listens on loopback port 4173. Set `CODEPIPER_E2E_PORT` to a free port if the default is busy. Playwright refuses to reuse an existing server. Run one preview per checkout. For concurrent runs, use separate copies and ports.
+
+The dashboard fixtures also run in Firefox and WebKit. Use the browser versions paired with the checkout’s Playwright package. Run from the repository root with the same dashboard build. The Chrome executable override must be unset for these engines.
+
+```sh
+(
+  set -e
+  unset PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+  bun run --cwd packages/web test:e2e --browser=firefox
+  bun run --cwd packages/web test:e2e --browser=webkit
+)
+```
+
+These tests use local HTTP and WebSocket fixtures, a page-local clipboard and emulated viewport sizes. One test enables real service workers and supplies the API fixture inside the page. It verifies that a paused review survives two worker activations until the operator reloads the tab. The installed-package smoke test uses a real daemon, Git and tmux in Chromium.

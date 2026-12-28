@@ -40,6 +40,8 @@ export interface ProviderInfo {
   runtime: "tmux" | "pty";
   capabilities: ProviderCapabilities;
   launchHints?: ProviderLaunchHints;
+  /** Snapshot of the daemon's PATH. Authentication and provider health are not checked. */
+  availability?: { command: string; onPath: boolean; tmuxOnPath: boolean };
 }
 
 export type SessionStatus =

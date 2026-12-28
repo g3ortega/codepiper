@@ -1,11 +1,20 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, BrowserRouter as Router, Routes, useLocation } from "react-router-dom";
 import { AuthGate } from "@/components/auth/AuthGate";
+import { ReviewDraftProvider } from "@/components/git/ReviewDraftProvider";
+import { DashboardUpdateNotice } from "@/components/layout/DashboardUpdateNotice";
 import { Header } from "@/components/layout/Header";
 import { MobileNav } from "@/components/layout/MobileNav";
-import { SessionNavigationProvider } from "@/components/layout/SessionNavigation";
+import {
+  SessionNavigationProvider,
+  useSessionNavigation,
+} from "@/components/layout/SessionNavigation";
 import { SessionSwitcher } from "@/components/layout/SessionSwitcher";
 import { Sidebar } from "@/components/layout/Sidebar";
+import {
+  SessionLaunchNotice,
+  SessionLaunchProvider,
+} from "@/components/sessions/SessionLaunchProvider";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { NotificationProvider } from "@/contexts/NotificationContext";
@@ -14,6 +23,35 @@ import { cn } from "@/lib/utils";
 import { websocketManager } from "@/lib/websocket";
 import DashboardPage from "@/pages/DashboardPage";
 import { SessionsPage } from "@/pages/SessionsPage";
+
+function SessionStatusNotice() {
+  const { tmuxUnavailable, refresh, error } = useSessionNavigation();
+  const [checking, setChecking] = useState(false);
+  if (!tmuxUnavailable) return null;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1 text-sm text-amber-900 dark:text-amber-200">
+      <p role="status" className="min-w-0 flex-1 basis-64 py-1">
+        {error ? "Still unable to verify terminals." : "CodePiper couldn’t reach tmux."} Some
+        statuses may be out of date. Check before starting a replacement.
+      </p>
+      <button
+        type="button"
+        className="min-h-11 font-medium underline underline-offset-4"
+        disabled={checking}
+        onClick={async () => {
+          setChecking(true);
+          try {
+            await refresh();
+          } finally {
+            setChecking(false);
+          }
+        }}
+      >
+        {checking ? "Checking…" : "Recheck terminals"}
+      </button>
+    </div>
+  );
+}
 
 const ParallelPage = lazy(() => import("@/pages/ParallelPage"));
 
@@ -51,7 +89,8 @@ function isTextInputElement(target: Element | null): boolean {
     return false;
   }
   // The modal already covers the mobile bar. Keep the return target available on dismissal.
-  if (target.closest("[data-session-switcher]")) return false;
+  if (target.closest('[data-session-switcher], [role="dialog"], [role="alertdialog"]'))
+    return false;
   if (target.isContentEditable) {
     return true;
   }
@@ -141,6 +180,14 @@ function useViewportKeyboardState(): { keyboardOpen: boolean } {
 }
 
 function AppShell() {
+  useEffect(() => {
+    websocketManager.connect();
+
+    return () => {
+      websocketManager.close();
+    };
+  }, []);
+
   const location = useLocation();
   const isSessionDetail = /^\/sessions\/[^/]+/.test(location.pathname);
   const { keyboardOpen } = useViewportKeyboardState();
@@ -152,94 +199,97 @@ function AppShell() {
   return (
     <NotificationProvider>
       <SessionNavigationProvider>
-        <div className="flex h-[100dvh] app-background noise">
-          <Sidebar />
-          <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-            {/* Hide header on mobile session detail — session header has its own nav */}
-            <div className={isSessionDetail ? "hidden md:block" : ""}>
-              <Header />
+        <SessionLaunchProvider>
+          <div className="flex h-[100dvh] app-background noise">
+            <Sidebar />
+            <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+              {/* Hide header on mobile session detail — session header has its own nav */}
+              <div className={isSessionDetail ? "hidden md:block" : ""}>
+                <Header />
+              </div>
+              <DashboardUpdateNotice />
+              <SessionStatusNotice />
+              <main className={mainClassName}>
+                {(location.pathname === "/" || location.pathname === "/sessions") && (
+                  <div className="mx-auto max-w-6xl px-4 pt-4 empty:hidden md:px-8">
+                    <SessionLaunchNotice />
+                  </div>
+                )}
+                <ReviewDraftProvider>
+                  <Routes>
+                    <Route path="/" element={<DashboardPage />} />
+                    <Route
+                      path="/parallel"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <ParallelPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route path="/sessions" element={<SessionsPage />} />
+                    <Route
+                      path="/sessions/:id"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <SessionDetailPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route
+                      path="/sessions/:id/:tab"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <SessionDetailPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route
+                      path="/analytics"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <AnalyticsPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route
+                      path="/workflows"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <WorkflowsPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route
+                      path="/policies"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <PoliciesPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route
+                      path="/settings"
+                      element={
+                        <Suspense fallback={<PageLoading />}>
+                          <SettingsPage />
+                        </Suspense>
+                      }
+                    />
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </ReviewDraftProvider>
+              </main>
             </div>
-            <main className={mainClassName}>
-              <Routes>
-                <Route path="/" element={<DashboardPage />} />
-                <Route
-                  path="/parallel"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <ParallelPage />
-                    </Suspense>
-                  }
-                />
-                <Route path="/sessions" element={<SessionsPage />} />
-                <Route
-                  path="/sessions/:id"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <SessionDetailPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/sessions/:id/:tab"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <SessionDetailPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/analytics"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <AnalyticsPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/workflows"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <WorkflowsPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/policies"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <PoliciesPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/settings"
-                  element={
-                    <Suspense fallback={<PageLoading />}>
-                      <SettingsPage />
-                    </Suspense>
-                  }
-                />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </main>
+            <MobileNav keyboardOpen={keyboardOpen} />
           </div>
-          <MobileNav keyboardOpen={keyboardOpen} />
-        </div>
-        <SessionSwitcher />
+          <SessionSwitcher />
+        </SessionLaunchProvider>
       </SessionNavigationProvider>
     </NotificationProvider>
   );
 }
 
 function App() {
-  useEffect(() => {
-    websocketManager.connect();
-
-    return () => {
-      websocketManager.close();
-    };
-  }, []);
-
   return (
     <ThemeProvider>
       <AuthProvider>

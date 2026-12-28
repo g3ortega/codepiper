@@ -20,6 +20,20 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 -- Index for filtering sessions by provider
 CREATE INDEX IF NOT EXISTS idx_sessions_provider ON sessions(provider);
 
+-- The daemon reserves a session ID before a terminal or session row exists.
+CREATE TABLE IF NOT EXISTS session_launches (
+  launch_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL UNIQUE,
+  failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1)),
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_session_launches_updated ON session_launches(updated_at);
+
+CREATE TRIGGER IF NOT EXISTS session_launch_removed AFTER DELETE ON sessions
+BEGIN
+  DELETE FROM session_launches WHERE session_id = OLD.id;
+END;
+
 -- Library tags survive runtime metadata changes and follow session retention.
 CREATE TABLE IF NOT EXISTS session_tags (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -28,6 +42,45 @@ CREATE TABLE IF NOT EXISTS session_tags (
   PRIMARY KEY (session_id, position),
   UNIQUE (session_id, tag)
 ) WITHOUT ROWID;
+
+-- Reserve all positions before launching Git or a terminal. A successful
+-- terminal's session is the sole source of runtime state and private history.
+CREATE TABLE IF NOT EXISTS parallel_runs (
+  id TEXT PRIMARY KEY,
+  repo_root TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  label TEXT NOT NULL,
+  providers_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS parallel_launch_ids (
+  launch_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL UNIQUE REFERENCES parallel_runs(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS parallel_slots (
+  run_id TEXT NOT NULL REFERENCES parallel_runs(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 3),
+  id TEXT NOT NULL UNIQUE,
+  failed INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, position)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_parallel_slots_updated ON parallel_slots(updated_at);
+
+-- A planned UUID has no session yet, so a foreign key to sessions cannot
+-- enforce this part of retention. Never extend the life of a deleted session.
+CREATE TRIGGER IF NOT EXISTS parallel_session_removed AFTER DELETE ON sessions
+BEGIN
+  DELETE FROM parallel_slots WHERE id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS parallel_slot_removed AFTER DELETE ON parallel_slots
+BEGIN
+  DELETE FROM parallel_runs WHERE id = OLD.run_id
+    AND NOT EXISTS (SELECT 1 FROM parallel_slots WHERE run_id = OLD.run_id);
+END;
 
 -- events table
 -- Stores all events from various sources (PTY, hooks, transcript, statusline)

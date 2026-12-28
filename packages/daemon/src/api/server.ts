@@ -36,6 +36,7 @@ import * as parallelRoutes from "./parallelRoutes";
 import * as policyRoutes from "./policyRoutes";
 import * as policySetRoutes from "./policySetRoutes";
 import * as routes from "./routes";
+import { handleGetSessionLaunch } from "./sessionLaunchRoutes";
 import { handleUpdateSessionTags } from "./sessionLibraryRoutes";
 import * as settingsRoutes from "./settingsRoutes";
 import * as terminalRoutes from "./terminalRoutes";
@@ -212,6 +213,14 @@ export interface DaemonServer {
   db: Database;
 }
 
+// Worktree creation can legitimately take up to two minutes. Apply the
+// extended idle window to the original Bun request, before the HTTP rewrite.
+function allowLaunchTime(server: Server<unknown>, request: Request, path: string) {
+  if (request.method === "POST" && (path === "/parallel" || path === "/sessions")) {
+    server.timeout(request, 135);
+  }
+}
+
 interface Route {
   method: string;
   pattern: RegExp;
@@ -384,6 +393,11 @@ export async function createServer(
       method: "POST",
       pattern: /^\/sessions$/,
       handler: async (req, ctx) => routes.handleCreateSession(req, ctx),
+    },
+    {
+      method: "GET",
+      pattern: /^\/session-launches\/([^/]+)$/,
+      handler: handleGetSessionLaunch,
     },
     {
       method: "GET",
@@ -877,7 +891,12 @@ export async function createServer(
       handler: async (req, ctx) => analyticsRoutes.handlePolicyDecisions(req, ctx),
     },
 
-    // Git operations (per session)
+    // Git operations
+    {
+      method: "POST",
+      pattern: /^\/git\/retained-worktrees$/,
+      handler: async (req, ctx) => gitRoutes.handleRetainedWorktrees(req, ctx),
+    },
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/status$/,
@@ -1120,7 +1139,10 @@ export async function createServer(
   try {
     serverRef = Bun.serve({
       unix: socketPath,
-      fetch: handleRequest,
+      fetch(request, server) {
+        allowLaunchTime(server, request, new URL(request.url).pathname);
+        return handleRequest(request);
+      },
       websocket: wsHandlers,
       maxRequestBodySize: MAX_IMAGE_BODY_SIZE,
     });
@@ -1309,6 +1331,7 @@ export async function createServer(
         );
       }
 
+      if (httpServer) allowLaunchTime(httpServer, req, apiPath);
       const apiUrl = new URL(apiPath + url.search, url.origin);
       const apiReq = new Request(apiUrl.toString(), req);
       const response = await handleRequest(apiReq);

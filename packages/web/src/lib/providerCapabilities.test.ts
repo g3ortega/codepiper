@@ -46,9 +46,44 @@ describe("providerCapabilities", () => {
       "No metrics",
     ]);
     expect(getSessionDetailTabsForProvider("opencode")).toEqual(["terminal", "git", "policies"]);
-    expect(canResumeProviderSession({ provider: "opencode", status: "STOPPED" })).toBe(false);
-    expect(canResumeProviderSession({ provider: "codex", status: "CRASHED" })).toBe(true);
-    expect(canResumeProviderSession({ provider: "claude-code", status: "RUNNING" })).toBe(false);
+    expect(canResumeProviderSession({ id: "test", provider: "opencode", status: "STOPPED" })).toBe(
+      false
+    );
+    expect(canResumeProviderSession({ id: "test", provider: "codex", status: "CRASHED" })).toBe(
+      false
+    );
+    expect(
+      canResumeProviderSession({
+        id: "test",
+        provider: "codex",
+        status: "CRASHED",
+        metadata: { providerSession: { mode: "resume", id: "confirmed" } },
+      })
+    ).toBe(true);
+    for (const provider of ["codex", "claude-code"] as const) {
+      expect(
+        canResumeProviderSession({
+          id: "test",
+          provider,
+          status: "STOPPED",
+          metadata: { providerSession: { id: "parent", mode: "fork" } },
+        })
+      ).toBe(false);
+      expect(
+        canResumeProviderSession({
+          id: "test",
+          provider,
+          status: "STOPPED",
+          metadata: { providerSession: { parentId: "parent", mode: "fork" } },
+        })
+      ).toBe(false);
+    }
+    expect(
+      canResumeProviderSession({ id: "original", provider: "claude-code", status: "STOPPED" })
+    ).toBe(true);
+    expect(
+      canResumeProviderSession({ id: "test", provider: "claude-code", status: "RUNNING" })
+    ).toBe(false);
   });
 
   test("formats unknown providers and defaults to safe capabilities", () => {

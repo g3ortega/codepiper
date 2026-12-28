@@ -10,15 +10,18 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import { isActiveSession } from "@/lib/utils";
 import { EventsView } from "../components/events/EventsView";
 import { GitView } from "../components/git/GitView";
+import { reviewIdentity } from "../components/git/reviewDraft";
 import { useSessionNavigation } from "../components/layout/SessionNavigation";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
 import { LogsView } from "../components/logs/LogsView";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
+import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { ProviderBadge } from "../components/sessions/ProviderBadge";
 import { TerminalView } from "../components/terminal/TerminalView";
 import { Badge } from "../components/ui/badge";
@@ -26,7 +29,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { useNotifications } from "../contexts/NotificationContext";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import {
   canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
@@ -65,9 +68,15 @@ function SessionDetail() {
   const [session, setSession] = useState<Session | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState<string>();
+  const retrySession = useRef<(() => Promise<void>) | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [savingName, setSavingName] = useState(false);
+  const [reopening, setReopening] = useState<"resume" | "recover">();
+  const actionInFlight = useRef(false);
+  const [ending, setEnding] = useState(false);
+  const sessionRevision = useRef(0);
   const [providerOptions, setProviderOptions] = useState<ProviderInfo[]>([
     ...FALLBACK_PROVIDER_OPTIONS,
   ]);
@@ -143,46 +152,73 @@ function SessionDetail() {
     if (!id) return;
 
     let cancelled = false;
+    let missing = false;
+    let pendingSession: AbortController | undefined;
+    let pendingBranch: AbortController | undefined;
     const fetchSession = async () => {
+      if (actionInFlight.current || pendingSession) return;
+      const revision = sessionRevision.current;
+      const request = new AbortController();
+      pendingSession = request;
+      const timeout = setTimeout(() => request.abort(), 15_000);
       try {
-        const response = await api.getSession(id);
-        if (!cancelled) setSession(response.session);
+        const response = await api.getSession(id, request.signal);
+        if (cancelled || revision !== sessionRevision.current) return;
+        if (response.session?.id !== id) throw new Error("Unexpected session");
+        missing = false;
+        setSession(response.session);
+        setReadError(undefined);
       } catch (err) {
-        if (cancelled) return;
-        toast.error(err instanceof Error ? err.message : "Failed to fetch session");
-        navigate("/sessions");
+        if (cancelled || revision !== sessionRevision.current) return;
+        if (err instanceof ApiError && err.status === 404) {
+          // Retention runs do not send a deletion event. Close stale actions now
+          // and let the refreshed list confirm which review to discard.
+          setSession(null);
+          setReadError("Session not found. Its history may have expired.");
+          if (!missing) void refreshSessions();
+          missing = true;
+        } else {
+          setReadError("Couldn’t check this session. Check the daemon and try again.");
+        }
       } finally {
-        if (!cancelled) setLoading(false);
+        clearTimeout(timeout);
+        pendingSession = undefined;
+        if (!cancelled && revision === sessionRevision.current) setLoading(false);
       }
     };
 
     const fetchBranch = async () => {
+      if (pendingBranch) return;
+      const request = new AbortController();
+      pendingBranch = request;
+      const timeout = setTimeout(() => request.abort(), 15_000);
       try {
-        const res = await api.getGitStatus(id);
+        const res = await api.getGitStatus(id, request.signal);
         if (!cancelled) setBranch(res.branch || null);
       } catch {
-        // not a git repo or session not ready
+        if (!cancelled) setBranch(null);
+      } finally {
+        clearTimeout(timeout);
+        pendingBranch = undefined;
       }
     };
 
-    fetchSession();
-    fetchBranch();
-
-    const interval = setInterval(async () => {
-      try {
-        const response = await api.getSession(id);
-        if (!cancelled) setSession(response.session);
-      } catch {
-        // ignore polling errors
-      }
-      fetchBranch();
+    retrySession.current = fetchSession;
+    void fetchSession();
+    void fetchBranch();
+    const interval = setInterval(() => {
+      void fetchSession();
+      void fetchBranch();
     }, 5000);
 
     return () => {
       cancelled = true;
       clearInterval(interval);
+      retrySession.current = null;
+      pendingSession?.abort();
+      pendingBranch?.abort();
     };
-  }, [id, navigate]);
+  }, [id, refreshSessions]);
 
   useEffect(() => {
     if (!id) return;
@@ -235,51 +271,46 @@ function SessionDetail() {
     setNameDraft(sessionCustomName ?? "");
   }, [renaming, sessionCustomName]);
 
-  const handleStop = async () => {
-    if (!id) return;
+  const endSession = async (action: "stop" | "kill") => {
+    if (!id || actionInFlight.current) return;
+    actionInFlight.current = true;
+    sessionRevision.current++;
+    setEnding(true);
     try {
-      await api.stopSession(id);
-      toast.success("Session stopped");
-      const response = await api.getSession(id);
-      setSession(response.session);
+      if (action === "stop") await api.stopSession(id);
+      else await api.killSession(id);
+      toast.success(action === "stop" ? "Session stopped" : "Session killed");
+      setSession((previous) => previous && { ...previous, status: "STOPPED" });
+      void refreshSessions();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to stop session");
+      toast.error(err instanceof Error ? err.message : `Failed to ${action} session`);
+    } finally {
+      actionInFlight.current = false;
+      setEnding(false);
     }
   };
+  const handleStop = () => void endSession("stop");
+  const handleKill = () => void endSession("kill");
 
-  const handleKill = async () => {
-    if (!id) return;
+  const reopen = async (action: "resume" | "recover") => {
+    if (!id || actionInFlight.current) return;
+    actionInFlight.current = true;
+    sessionRevision.current++;
+    setReopening(action);
     try {
-      await api.killSession(id);
-      toast.success("Session killed");
-      const response = await api.getSession(id);
+      const response = await (action === "resume" ? api.resumeSession(id) : api.recoverSession(id));
+      toast.success(action === "resume" ? "Session resumed" : "Session recovered");
       setSession(response.session);
+      void refreshSessions();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to kill session");
+      toast.error(err instanceof Error ? err.message : `Failed to ${action} session`);
+    } finally {
+      actionInFlight.current = false;
+      setReopening(undefined);
     }
   };
-
-  const handleResume = async () => {
-    if (!id) return;
-    try {
-      const response = await api.resumeSession(id);
-      toast.success("Session resumed");
-      setSession(response.session);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to resume session");
-    }
-  };
-
-  const handleRecover = async () => {
-    if (!id) return;
-    try {
-      const response = await api.recoverSession(id);
-      toast.success("Session recovered");
-      setSession(response.session);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to recover session");
-    }
-  };
+  const handleResume = () => void reopen("resume");
+  const handleRecover = () => void reopen("recover");
 
   const handleStartRename = useCallback(() => {
     if (!session) return;
@@ -303,7 +334,14 @@ function SessionDetail() {
       const response = await api.updateSessionName(id, {
         name: nextName.length > 0 ? nextName : null,
       });
-      setSession(response.session);
+      sessionRevision.current++;
+      setSession(
+        (current) =>
+          current && {
+            ...current,
+            metadata: { ...current.metadata, ui: response.session.metadata?.ui },
+          }
+      );
       setRenaming(false);
       await refreshSessions();
       toast.success(nextName.length > 0 ? "Session name updated" : "Session name reset");
@@ -347,26 +385,39 @@ function SessionDetail() {
   if (!session) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-center">
-          <p className="text-muted-foreground mb-3">Session not found</p>
-          <button
-            type="button"
-            onClick={() => navigate("/sessions")}
-            className="text-sm text-primary hover:underline"
-          >
-            Back to sessions
-          </button>
+        <div className="p-4 text-center">
+          <p role="status" className="text-muted-foreground mb-3">
+            {readError}
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button
+              type="button"
+              className="min-h-11"
+              onClick={() => {
+                setLoading(true);
+                void retrySession.current?.();
+              }}
+            >
+              Retry session
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => navigate("/sessions")}
+            >
+              Back to sessions
+            </Button>
+          </div>
         </div>
       </div>
     );
   }
 
   const reviewing = activeTab === "git";
-  const canStop = session.status === "RUNNING" || session.status === "STARTING";
-  const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
   const canResume = canResumeProviderSession(session, providerOptions);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
-  const isActive = session.status === "RUNNING" || session.status === "STARTING";
+  const isActive = isActiveSession(session);
   const sessionUnreadCount = counts.bySession[session.id] ?? 0;
 
   return (
@@ -385,6 +436,7 @@ function SessionDetail() {
               <button
                 type="button"
                 onClick={() => navigate("/sessions")}
+                aria-label="Sessions"
                 className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -394,6 +446,7 @@ function SessionDetail() {
               {renaming ? (
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Input
+                    aria-label="Session name"
                     value={nameDraft}
                     onChange={(event) => setNameDraft(event.target.value)}
                     onKeyDown={(event) => {
@@ -417,6 +470,7 @@ function SessionDetail() {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8"
+                    aria-label="Save session name"
                     onClick={() => void handleSaveRename()}
                     disabled={savingName}
                   >
@@ -427,6 +481,7 @@ function SessionDetail() {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8"
+                    aria-label="Cancel rename"
                     onClick={handleCancelRename}
                     disabled={savingName}
                   >
@@ -458,6 +513,11 @@ function SessionDetail() {
                 {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
                 {session.status}
               </Badge>
+              {readError && (
+                <span role="status" className="text-xs text-amber-800 dark:text-amber-300">
+                  Last known status. {readError}
+                </span>
+              )}
               {sessionUnreadCount > 0 && (
                 <Badge variant="warning" className="shrink-0">
                   <Bell className="h-3 w-3 mr-1" />
@@ -496,6 +556,8 @@ function SessionDetail() {
                 variant="outline"
                 size="sm"
                 onClick={handleResume}
+                aria-label="Resume"
+                disabled={!!reopening}
                 className="border-primary/30 text-primary hover:bg-primary/10 text-xs md:text-sm h-8"
               >
                 <RotateCw className="h-3 w-3 mr-1" />
@@ -507,6 +569,8 @@ function SessionDetail() {
                 variant="outline"
                 size="sm"
                 onClick={handleRecover}
+                aria-label="Recover"
+                disabled={!!reopening}
                 className="border-blue-500/30 text-blue-400 hover:bg-blue-500/10 text-xs md:text-sm h-8"
               >
                 <RotateCw className="h-3 w-3 mr-1" />
@@ -517,7 +581,8 @@ function SessionDetail() {
               variant="outline"
               size="sm"
               onClick={handleStop}
-              disabled={!canStop}
+              aria-label="Stop"
+              disabled={!isActive || ending}
               className="border-border hover:bg-accent/60 text-xs md:text-sm h-8"
             >
               <Square className="h-3 w-3 mr-1" />
@@ -527,7 +592,8 @@ function SessionDetail() {
               variant="destructive"
               size="sm"
               onClick={handleKill}
-              disabled={!canKill}
+              aria-label="Kill"
+              disabled={!isActive || ending}
               className="text-xs md:text-sm h-8"
             >
               <OctagonX className="h-3 w-3 mr-1" />
@@ -560,6 +626,25 @@ function SessionDetail() {
                 sessionId={session.id}
                 sessionStatus={session.status}
                 canResume={canResume}
+                reopening={reopening}
+                onResume={handleResume}
+                onRecover={handleRecover}
+                manualResume={
+                  canRecover &&
+                  !canResume &&
+                  (session.provider === "codex" || session.provider === "claude-code") ? (
+                    <CreateSessionDialog resumeFrom={session}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11"
+                        disabled={!!reopening}
+                      >
+                        Resume by ID
+                      </Button>
+                    </CreateSessionDialog>
+                  ) : undefined
+                }
                 supportsConversationView={supportsConversationView}
               />
             </TabsContent>
@@ -569,7 +654,11 @@ function SessionDetail() {
             </TabsContent>
 
             <TabsContent value="git" forceMount className="h-full m-0 data-[state=inactive]:hidden">
-              <GitView key={session.id} sessionId={session.id} active={activeTab === "git"} />
+              <GitView
+                key={reviewIdentity(session)}
+                session={session}
+                active={activeTab === "git"}
+              />
             </TabsContent>
 
             {availableTabs.includes("logs") && (

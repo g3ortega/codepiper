@@ -3,6 +3,7 @@ import * as net from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import * as OTPAuth from "otpauth";
+import { installCheckoutFailures } from "./fixture-git";
 import { installFixtureTmux, stopFixtureTmux } from "./fixture-tmux";
 
 function fail(message: string): never {
@@ -81,12 +82,17 @@ while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
   writeFileSync(
     path.join(bin, "codex"),
     `#!/bin/sh
-[ "$#" = 0 ] || exit 1
-printf 'Codex fixture ready\\n'
+case "$#:$1:$2" in
+  0::) printf 'Codex fixture ready\\n' ;;
+  2:fork:11111111-1111-4111-8111-111111111111) printf 'Fork fixture ready\\n' ;;
+  2:resume:22222222-2222-4222-8222-222222222222) printf 'Child fixture resumed\\n' ;;
+  *) exit 1 ;;
+esac
 while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
 `,
     { mode: 0o700 }
   );
+  installCheckoutFailures(path.join(bin, "git-on-failure"));
   return `${bin}:/usr/bin:/bin`;
 }
 
@@ -134,7 +140,14 @@ async function checkDashboard(root: string, home: string, baseUrl: string, passw
     stdout: "inherit",
     stderr: "inherit",
   });
-  child.stdin.write(JSON.stringify({ baseUrl, home, password }));
+  child.stdin.write(
+    JSON.stringify({
+      baseUrl,
+      home,
+      password,
+      slowCheckout: process.argv.includes("--slow-checkout"),
+    })
+  );
   child.stdin.end();
   if ((await child.exited) !== 0) fail("Dashboard smoke failed");
 }

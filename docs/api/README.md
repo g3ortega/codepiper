@@ -23,13 +23,23 @@ The paths below use the local Unix socket (`/tmp/codepiper.sock`). With `--web -
 }
 ```
 
-- `zombieSessionCount` counts sessions marked `RUNNING`/`STARTING` in DB that have no active in-memory runtime and no live tmux session.
+- `zombieSessionCount` counts stored `STARTING`, `RUNNING`, `NEEDS_INPUT` and `NEEDS_PERMISSION` sessions with no managed runtime or live tmux session.
+- At startup and during session reads, CodePiper reattaches live tmux sessions, preserving pending input and permission states. A missing terminal becomes `STOPPED`. The health check only counts missing terminals.
+- If tmux status cannot be verified, `GET /health`, `GET /sessions` and `GET /sessions/:id` can add `tmuxUnavailable: true` to the top-level response. Saved states remain available. The count excludes terminals with an unknown result. Check tmux access and retry the read before starting more sessions. Explicit recovery and resume can return `503` while tmux is unavailable.
+
+### Provider discovery
+
+`GET /providers` returns `{ providers: [...] }` with each provider's supported features and optional executable discovery. A typical entry includes `"availability": { "command": "claude", "onPath": false, "tmuxOnPath": true }`. The daemon uses [Bun.which](https://bun.com/reference/bun/which) on each request without starting commands or returning their paths. A missing field means unknown on older daemons. A match says nothing about provider sign-in, versions or whether the launch will succeed. Run `codepiper doctor` on the daemon host for a local diagnostic.
 
 ### Parallel runs and Git review
 
-[Start and compare isolated worktrees](parallel.md) with `POST /parallel`, `GET /parallel`, `GET /parallel/:id`, `GET /parallel/:id/diff` and `GET /parallel/:id/report.zip`. The same guide covers single-session Git endpoints, patch size limits, error handling and checkout retention.
+[Start and compare isolated worktrees](parallel.md) with `POST /parallel`, `GET /parallel`, `GET /parallel/:id`, `GET /parallel/:id/diff` and `GET /parallel/:id/report.zip`. The same guide covers single-session Git endpoints, patch size limits, error handling and checkout retention. Use [`POST /git/retained-worktrees`](retained-worktrees.md) to inspect matching paths in Git after history expires.
 
 ### Session Management
+
+[Launch references](session-launches.md) let a client match a lost `POST /sessions` reply by calling `GET /session-launches/:launchId`. This includes provider resume and fork requests made through the create endpoint. The server records no request body in the mapping.
+
+An uncertain tmux termination returns `503`. The daemon retains the registered terminal until it confirms shutdown. For provider resume after a fork use the [child conversation ID](../features/session-launch.md#recover-or-resume).
 
 The [session library](../features/session-library.md) covers tag limits, filter matching, errors and the `session_tags_updated` broadcast. See the [provider matrix](../features/provider-capability-matrix.md) before sending launch arguments. For an interactive OpenCode session, provide only `{"provider":"opencode","cwd":"/absolute/path/to/project"}`. The daemon rejects provider resume, extra arguments and dangerous mode for that provider.
 
@@ -286,6 +296,8 @@ Receives JSON payloads from `codepiper hook-forward` for events:
 - `Notification` — permission_prompt, idle_prompt, auth_success
 - `PermissionRequest` — Returns allow/deny/ask decision JSON
 - `Stop` — Marks turn completed and, when daemon notifications are enabled, creates `session.turn_completed`
+
+A permission prompt sets `NEEDS_PERMISSION` and an idle prompt sets `NEEDS_INPUT`. Managed terminals also send a `session_updated` message to subscribers. A completed turn clears a pending permission request and leaves an explicit idle prompt waiting for input. A session start clears either state. Sending keys alone cannot establish that the provider accepted them. Delayed start, prompt and turn completion events remain in history without reviving a stopped or crashed session or asking for another prompt.
 
 ### Policies (Individual)
 

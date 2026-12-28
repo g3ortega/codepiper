@@ -42,10 +42,22 @@ Set `RUN` to the full run ID. Numbers 1 through 4 correspond to A through D in t
 
 From a terminal card, open **Working changes** or **Review commits**. In Git review, select lines and save a note. Use **Notes** and **Preview prompt** to read the batch. Changed files can make notes outdated. Recheck the lines and attach the note to the new file version when appropriate.
 
-Copy the prompt before leaving the session. Notes stay while switching tabs within a session and clear on page reload or navigation away. Paste and submit the prompt yourself in the intended terminal.
+Switch sessions and return from **Reviews in progress** on the dashboard. One paused note, saved notes and review marks stay in this signed-in tab. Reloading, signing out, removing a session or discarding the review clears them. CodePiper rechecks files when you return and before copying. Paste and submit the prompt yourself in the intended terminal.
+
+## Resume a comparison
+
+Select **Recent runs** on the dashboard or use **Run history**. Each position keeps its letter when a launch fails. A retained checkout can still have changes even if its terminal never opened. Use **Copy path** on a verified checkout or inspect the comparison. A planned path alone does not establish that files exist.
+
+If the launch response is lost, select **Check run history** before starting more terminals. **Open recovered run** locates the matching attempt by its launch reference, including after a reload. Without a match, inspect recent runs and Git before deciding whether to start again. To check a saved reference from a different tab, go to **Sessions → Find launch**. Paste the reference, select **Check reference**, then choose **Review run** on the matching result.
+
+For CLI automation, pass the same fresh lowercase UUID v4 to `parallel start --launch-id` with your provider options and to `parallel list --launch-id`. Updated daemons reject duplicate launches while the run remains in history. Older daemons can ignore the reference.
+
+**Reuse setup** preselects the original commit and providers in a new form. Starting it creates new worktrees for every selected provider and leaves the earlier run in place.
 
 ## Keep your work
 
-Stop each session when done. Parallel worktrees stay on disk. The comparison uses retained session history. Startup cleanup can expire completed sessions after 24 hours, so export any report you want to keep.
+Stop each session when done. Parallel worktrees stay on disk. The comparison uses retained launch and session history. Startup cleanup can expire completed sessions after 24 hours, so export any report you want to keep.
+
+To locate checkouts after expiry, open **Parallel sessions**, select **Find checkouts**, enter the original repository and choose **Inspect worktrees**. The result shows matching Git registrations and, when available, counts of tracked, untracked and ignored changes. Counts can represent entire directories. A verified path can still be in use. **Copy path** lets you inspect that checkout directly.
 
 Use `git worktree list` from the original repository to locate retained directories, including after an interrupted launch. Inspect changes and ignored files, then preserve any work you need before using `git worktree remove`. CodePiper leaves merging and branch deletion to you.

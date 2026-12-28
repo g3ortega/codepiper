@@ -3,12 +3,13 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import * as OTPAuth from "otpauth";
-import { checkParallel } from "./parallel-smoke.mjs";
+import { capture, checkParallel } from "./parallel-smoke.mjs";
+import { checkSessionRecovery } from "./session-recovery-smoke.mjs";
 
 // The parent owns the temporary account, server and home. Never include sign-in data in a trace.
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
-const { baseUrl, home, password } = JSON.parse(input);
+const { baseUrl, home, password, slowCheckout } = JSON.parse(input);
 assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl));
 const project = join(home, "sample project");
 await mkdir(project);
@@ -42,13 +43,32 @@ try {
   await clickButton("Enter dashboard");
   await page.getByRole("main").waitFor();
 
-  step = "launch a stand-in through the production session form";
-  await page.goto("/sessions");
-  await page.getByRole("main").getByRole("button", { name: "New Session" }).click();
+  step = "choose an installed command directly from the dashboard";
+  const main = page.getByRole("main");
+  const choose = main.getByRole("button", { name: "Start with OpenCode" });
+  await choose.waitFor();
+  await main.getByRole("heading", { name: "Compare approaches" }).waitFor();
+  await expect(main.getByRole("button", { name: "Start with Claude Code" })).toHaveCount(0);
+  await capture(page, "01-home");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(choose).toBeInViewport();
+  await capture(page, "01-home-phone");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await choose.click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "OpenCode" }).click();
+  await expect(dialog.getByRole("button", { name: "OpenCode" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  await capture(page, "03-create");
+  step = "launch a stand-in through the production session form";
   await dialog.getByLabel("Working directory").fill(project);
   await dialog.getByText("Directory valid").waitFor();
+  await expect(dialog.getByRole("button", { name: "Create Session" })).toBeEnabled();
+  await capture(page, "04-ready");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await capture(page, "04-ready-phone");
+  await expect(dialog.getByRole("button", { name: "Create Session" })).toBeInViewport();
   await clickButton("Create Session");
   await page.waitForURL(/\/sessions\/[a-f0-9-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
@@ -61,6 +81,11 @@ try {
     })
     .toBe(true);
 
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await main.getByRole("list", { name: "Session overview" }).getByText("Running").waitFor();
+  await main.getByText(/No transcript usage recorded/).waitFor();
+  await capture(page, "05-running");
   step = "edit session tags";
   await page.goto("/sessions");
   await page.getByRole("button", { name: /Edit tags for/ }).click();
@@ -100,6 +125,15 @@ try {
     page,
     context,
     home,
+    slowCheckout,
+    step: (name) => {
+      step = name;
+    },
+  });
+  await checkSessionRecovery({
+    page,
+    context,
+    project,
     step: (name) => {
       step = name;
     },
@@ -110,9 +144,16 @@ try {
   );
 } catch (error) {
   console.error(`[dashboard-smoke] ${step} failed (${error.name})`);
-  if (parallelStarted) {
+  if (
+    parallelStarted ||
+    step.startsWith("launch") ||
+    step.startsWith("choose") ||
+    step.startsWith("confirm")
+  ) {
     // Keep diagnostics limited to fixture line numbers and the failing interaction.
-    const location = String(error.stack).match(/parallel-smoke\.mjs:\d+:\d+/)?.[0];
+    const location = String(error.stack).match(
+      /(?:session-recovery|parallel|dashboard)-smoke\.mjs:\d+:\d+/
+    )?.[0];
     const method = String(error.message).match(/^(locator|page|expect)\.[a-zA-Z]+/i)?.[0];
     console.error("[dashboard-smoke]", location ?? "post-run assertions", method ?? "check");
   }

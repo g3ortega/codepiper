@@ -15,13 +15,25 @@ import {
   isProviderId,
   listProviderDefinitions,
   listSupportedProviders,
+  providerCommand,
 } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
 import type { SessionManager } from "../sessions/sessionManager";
+import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "../sessions/sessionRecovery";
+import {
+  listTmuxSessionNames,
+  TmuxSessionMissingError,
+  TmuxUnavailableError,
+} from "../sessions/tmuxSessionProbe";
 import { handleHookEvent } from "./hooks";
 import { enforceInputPolicyPreflight } from "./inputPolicy";
 import { renderMetrics } from "./metrics";
+import {
+  createSessionForLaunch,
+  readSessionLaunchId,
+  sessionLaunchConflict,
+} from "./sessionLaunchRoutes";
 import { parseSessionListQuery } from "./sessionLibraryRoutes";
 import {
   validateArgs,
@@ -90,6 +102,9 @@ function upsertSessionCustomName(
 }
 
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
+  if (error instanceof TmuxUnavailableError) {
+    return Response.json({ error: error.message }, { status: 503 });
+  }
   if (error instanceof SessionNotFoundError) {
     return Response.json({ error: error.message }, { status: 404 });
   }
@@ -99,54 +114,19 @@ function errorResponse(error: unknown, fallbackStatus = 500): Response {
   );
 }
 
-function listActiveDbSessions(ctx: RouteContext) {
-  return [
-    ...ctx.db.listSessions({ status: "RUNNING" }),
-    ...ctx.db.listSessions({ status: "STARTING" }),
-  ];
-}
-
-function listCodepiperTmuxSessionNames(): Set<string> | null {
-  try {
-    const tmuxResult = Bun.spawnSync(["tmux", "list-sessions", "-F", "#{session_name}"], {
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    if (tmuxResult.exitCode !== 0) {
-      return null;
-    }
-
-    const names = (tmuxResult.stdout?.toString() ?? "")
-      .split("\n")
-      .map((name) => name.trim())
-      .filter((name) => name.startsWith("codepiper-"));
-    return new Set(names);
-  } catch {
-    return null;
-  }
-}
-
 export async function handleHealth(_req: Request, ctx: RouteContext): Promise<Response> {
-  const activeDbSessions = listActiveDbSessions(ctx);
-  const activeInMemorySessionIds = new Set(
-    ctx.sessionManager.listSessions().map((session) => session.id)
+  const unmanaged = listActiveDbSessions(ctx.db).filter(
+    (session) => !ctx.sessionManager.getSession(session.id)
   );
-  const tmuxSessionNames = listCodepiperTmuxSessionNames();
-
-  let zombieSessionCount = 0;
-  for (const session of activeDbSessions) {
-    if (activeInMemorySessionIds.has(session.id)) {
-      continue;
-    }
-    if (tmuxSessionNames?.has(`codepiper-${session.id}`)) {
-      continue;
-    }
-    zombieSessionCount++;
-  }
+  const names = unmanaged.length ? await listTmuxSessionNames() : new Set<string>();
+  const zombieSessionCount = names
+    ? unmanaged.filter((session) => !names.has(`codepiper-${session.id}`)).length
+    : 0;
 
   return Response.json({
     status: "ok",
     zombieSessionCount,
+    tmuxUnavailable: names === null || undefined,
   });
 }
 
@@ -174,15 +154,19 @@ export async function handleVersion(_req: Request, _ctx: RouteContext): Promise<
 }
 
 export async function handleListProviders(_req: Request, _ctx: RouteContext): Promise<Response> {
-  return Response.json({
-    providers: listProviderDefinitions().map((provider) => ({
+  const tmuxOnPath = Boolean(Bun.which("tmux"));
+  const providers = listProviderDefinitions().map((provider) => {
+    const command = providerCommand(provider.id);
+    return {
       id: provider.id,
       label: provider.label,
       runtime: provider.runtime,
       capabilities: provider.capabilities,
       launchHints: provider.launchHints,
-    })),
+      availability: { command, onPath: Boolean(Bun.which(command)), tmuxOnPath },
+    };
   });
+  return Response.json({ providers }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function handleListSessions(req: Request, ctx: RouteContext): Promise<Response> {
@@ -194,31 +178,29 @@ export async function handleListSessions(req: Request, ctx: RouteContext): Promi
   const activeIds = new Set(activeSessions.map((s) => s.id));
   const dbSessions = ctx.db.listSessions().filter((s) => !activeIds.has(s.id));
 
-  // Health check DB-only sessions that claim to be active
+  const needsInventory = dbSessions.some((session) =>
+    ACTIVE_SESSION_STATUSES.includes(session.status)
+  );
+  const names = needsInventory ? await listTmuxSessionNames() : new Set<string>();
+  let tmuxUnavailable = names === null;
   const adoptedSessions: typeof dbSessions = [];
   const remainingDbSessions: typeof dbSessions = [];
 
   for (const session of dbSessions) {
-    if (session.status === "RUNNING" || session.status === "STARTING") {
-      const tmuxCheck = Bun.spawnSync(["tmux", "has-session", "-t", `codepiper-${session.id}`], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      if (tmuxCheck.exitCode !== 0) {
-        ctx.db.updateSession(session.id, { status: "STOPPED" });
-        session.status = "STOPPED";
-        remainingDbSessions.push(session);
-      } else {
-        // Tmux alive but not in memory — auto-adopt
-        try {
-          const adopted = await ctx.sessionManager.adoptSession(session.id);
-          adoptedSessions.push(adopted);
-        } catch {
-          remainingDbSessions.push(session);
-        }
-      }
-    } else {
+    if (!(names && ACTIVE_SESSION_STATUSES.includes(session.status))) {
       remainingDbSessions.push(session);
+    } else if (!names.has(`codepiper-${session.id}`)) {
+      remainingDbSessions.push(ctx.sessionManager.markMissingSessionStopped(session));
+    } else if (tmuxUnavailable) {
+      // If even a listed terminal failed verification, avoid another timeout per row.
+      remainingDbSessions.push(session);
+    } else {
+      try {
+        adoptedSessions.push(await ctx.sessionManager.adoptSession(session.id));
+      } catch (error) {
+        tmuxUnavailable = error instanceof TmuxUnavailableError;
+        remainingDbSessions.push(ctx.db.getSession(session.id) ?? session);
+      }
     }
   }
 
@@ -226,10 +208,16 @@ export async function handleListSessions(req: Request, ctx: RouteContext): Promi
   const sessions = [...activeSessions, ...adoptedSessions, ...remainingDbSessions].map(
     (session) => ({ ...session, tags: tags.get(session.id) ?? [] })
   );
-  return Response.json({ sessions: filterSessions(sessions, query) });
+  return Response.json({
+    sessions: filterSessions(sessions, query),
+    tmuxUnavailable: tmuxUnavailable || undefined,
+  });
 }
 
 export async function handleCreateSession(req: Request, ctx: RouteContext): Promise<Response> {
+  const launchId = readSessionLaunchId(req);
+  if (launchId instanceof Response) return launchId;
+
   let body: any;
   try {
     body = await req.json();
@@ -262,6 +250,12 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   const cwdValidation = validateCwd(body.cwd);
   if (!cwdValidation.valid) {
     return Response.json({ error: cwdValidation.error }, { status: 400 });
+  }
+
+  // A retry must still find the attempt if its environment or launch options changed.
+  if (launchId) {
+    const conflict = sessionLaunchConflict(ctx, launchId);
+    if (conflict) return conflict;
   }
 
   // Validate optional env (if provided)
@@ -374,25 +368,27 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     }
   }
 
-  try {
-    const session = await ctx.sessionManager.createSession({
-      provider: body.provider,
-      cwd: body.cwd,
-      env: body.env,
-      args: body.args,
-      billingMode: body.billingMode,
-      dangerousMode: body.dangerousMode,
-      envSetIds: body.envSetIds,
-      providerResume:
-        body.providerResume !== undefined
-          ? {
-              providerSessionId: body.providerResume.providerSessionId.trim(),
-              mode: body.providerResume.mode,
-            }
-          : undefined,
-      worktree: body.worktree,
-    });
+  const options = {
+    provider: body.provider,
+    cwd: body.cwd,
+    env: body.env,
+    args: body.args,
+    billingMode: body.billingMode,
+    dangerousMode: body.dangerousMode,
+    envSetIds: body.envSetIds,
+    providerResume:
+      body.providerResume !== undefined
+        ? {
+            providerSessionId: body.providerResume.providerSessionId.trim(),
+            mode: body.providerResume.mode,
+          }
+        : undefined,
+    worktree: body.worktree,
+  };
 
+  if (launchId) return createSessionForLaunch(ctx, launchId, options);
+  try {
+    const session = await ctx.sessionManager.createSession(options);
     return Response.json({ session }, { status: 201 });
   } catch (error) {
     return errorResponse(error);
@@ -415,62 +411,49 @@ export async function handleGetSession(
     return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
 
-  // Health check: if DB says RUNNING/STARTING but not in memory
-  if (session.status === "RUNNING" || session.status === "STARTING") {
-    const tmuxCheck = Bun.spawnSync(["tmux", "has-session", "-t", `codepiper-${sessionId}`], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if (tmuxCheck.exitCode !== 0) {
-      // Tmux is gone — mark STOPPED
-      ctx.db.updateSession(sessionId, { status: "STOPPED" });
-      session.status = "STOPPED";
-    } else {
-      // Tmux is alive but not in memory — auto-adopt
-      try {
-        const adopted = await ctx.sessionManager.adoptSession(sessionId);
-        return Response.json({ session: adopted });
-      } catch {
-        // Fall through to return DB data
-      }
+  if (ACTIVE_SESSION_STATUSES.includes(session.status)) {
+    try {
+      return Response.json({ session: await ctx.sessionManager.adoptSession(sessionId) });
+    } catch (error) {
+      return Response.json({
+        session: ctx.db.getSession(sessionId) ?? session,
+        tmuxUnavailable: error instanceof TmuxUnavailableError || undefined,
+      });
     }
   }
 
   return Response.json({ session });
 }
 
-export async function handleStopSession(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
+async function endSession(ctx: RouteContext, id: string, method: "stopSession" | "killSession") {
+  const { sessionManager, db } = ctx;
   try {
-    await ctx.sessionManager.stopSession(sessionId);
+    if (!sessionManager.getSession(id)) {
+      const saved = db.getSession(id);
+      if (!saved) return errorResponse(new SessionNotFoundError(id));
+      if (!ACTIVE_SESSION_STATUSES.includes(saved.status)) return Response.json({ success: true });
+      // The daemon might have started during a tmux outage. The same exact
+      // identity and presence checks apply as on a normal recovery.
+      await sessionManager.adoptSession(id);
+    }
+    await sessionManager[method](id);
     return Response.json({ success: true });
   } catch (error) {
-    // If session not in memory, try to transition orphaned DB session to STOPPED
-    if (error instanceof SessionNotFoundError) {
-      return transitionOrphanedSession(ctx, sessionId);
+    if (error instanceof TmuxSessionMissingError || error instanceof SessionNotFoundError) {
+      const latest = db.getSession(id);
+      if (latest && !ACTIVE_SESSION_STATUSES.includes(latest.status))
+        return Response.json({ success: true });
     }
     return errorResponse(error);
   }
 }
 
-export async function handleKillSession(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  try {
-    await ctx.sessionManager.killSession(sessionId);
-    return Response.json({ success: true });
-  } catch (error) {
-    // If session not in memory, try to transition orphaned DB session to STOPPED
-    if (error instanceof SessionNotFoundError) {
-      return transitionOrphanedSession(ctx, sessionId);
-    }
-    return errorResponse(error);
-  }
+export async function handleStopSession(_req: Request, ctx: RouteContext, sessionId: string) {
+  return endSession(ctx, sessionId, "stopSession");
+}
+
+export async function handleKillSession(_req: Request, ctx: RouteContext, sessionId: string) {
+  return endSession(ctx, sessionId, "killSession");
 }
 
 export async function handleResumeSession(
@@ -502,6 +485,7 @@ export async function handleRecoverSession(
     const session = await ctx.sessionManager.recoverSession(sessionId);
     return Response.json({ session });
   } catch (error) {
+    if (error instanceof TmuxUnavailableError) return errorResponse(error);
     const msg = error instanceof Error ? error.message : "Failed to recover session";
     return Response.json({ error: msg }, { status: 400 });
   }
@@ -563,37 +547,6 @@ export async function handleUpdateSessionName(
 
   const updatedSession = ctx.db.getSession(sessionId);
   return Response.json({ session: updatedSession ?? { ...dbSession, metadata: nextMetadata } });
-}
-
-/**
- * Transition an orphaned session (exists in DB but not in memory) to STOPPED.
- * Also attempts to clean up any lingering tmux session.
- */
-function transitionOrphanedSession(ctx: RouteContext, sessionId: string): Response {
-  const dbSession = ctx.db.getSession(sessionId);
-  if (!dbSession) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
-
-  // Already in terminal state — nothing to do
-  if (dbSession.status === "STOPPED" || dbSession.status === "CRASHED") {
-    return Response.json({ success: true });
-  }
-
-  // Update DB to STOPPED
-  ctx.db.updateSession(sessionId, { status: "STOPPED" });
-
-  // Best-effort: kill any orphaned tmux session that might still exist
-  try {
-    Bun.spawnSync(["tmux", "kill-session", "-t", `codepiper-${sessionId}`], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-  } catch {
-    // tmux session may not exist — that's fine
-  }
-
-  return Response.json({ success: true });
 }
 
 export async function handleSendText(

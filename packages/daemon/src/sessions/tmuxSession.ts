@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
 
 export type TerminalMode = "interactive" | "scroll" | "search";
 
@@ -275,8 +276,11 @@ export class TmuxSession {
    * Starts output polling and exit monitoring without creating a new tmux session.
    */
   async adopt(): Promise<void> {
-    // Verify session exists
-    await this.waitForSession();
+    const present = await hasTmuxSession(this.sessionName);
+    if (present === null) throw new TmuxUnavailableError();
+    if (!present) {
+      throw new TmuxSessionMissingError(`Tmux session ${this.sessionName} is no longer running`);
+    }
 
     // Ensure remain-on-exit is set for adopted sessions too
     try {
@@ -326,28 +330,6 @@ export class TmuxSession {
   }
 
   /**
-   * Wait for tmux session to be responsive
-   */
-  private async waitForSession(timeoutMs = 5000): Promise<void> {
-    const startTime = Date.now();
-
-    while (Date.now() - startTime < timeoutMs) {
-      const proc = Bun.spawn(["tmux", "has-session", "-t", this.sessionName], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-
-      if ((await proc.exited) === 0) {
-        return; // Session exists and is responsive
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-
-    throw new Error(`Session ${this.sessionName} did not become ready within ${timeoutMs}ms`);
-  }
-
-  /**
    * Stream output from tmux session using adaptive polling.
    * Uses recursive setTimeout instead of setInterval so the poll rate
    * can slow down when idle and speed up during active output.
@@ -377,7 +359,13 @@ export class TmuxSession {
   }
 
   private async pollOutput(): Promise<void> {
-    if (this._closed || this.pendingExit) return;
+    if (this._closed) return;
+    if (this.pendingExit) {
+      // Leave the polling loop intact if a stop fails while this timer is waiting.
+      await this.pendingExit.catch(() => undefined);
+      this.schedulePoll();
+      return;
+    }
     this.lastPollTime = Date.now();
     let exitCode: number | null = null;
 
@@ -433,7 +421,7 @@ export class TmuxSession {
         this.consecutiveUnchanged++;
       }
     } catch (err) {
-      if (!this._closed) {
+      if (!(this._closed || this.pendingExit)) {
         if (err instanceof TmuxCommandError || this.consecutiveErrors > 0) {
           await this.checkSessionAlive();
           if (this._closed) return;
@@ -446,7 +434,7 @@ export class TmuxSession {
       }
     }
 
-    if (exitCode !== null) return this.finishDeadPane(exitCode);
+    if (exitCode !== null && !this.pendingExit) return this.finishDeadPane(exitCode);
     this.schedulePoll();
   }
 
@@ -507,21 +495,15 @@ export class TmuxSession {
    * Called from polling error path for faster detection of externally killed sessions.
    */
   private async checkSessionAlive(): Promise<void> {
-    try {
-      const proc = Bun.spawn(["tmux", "has-session", "-t", `=${this.sessionName}`], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      if ((await proc.exited) !== 0 && !this.pendingExit) this.handleSessionExit(1, null);
-    } catch (error) {
-      if (!this._closed) console.error(`Unable to check tmux session ${this.sessionName}:`, error);
+    if ((await hasTmuxSession(this.sessionName)) === false && !this.pendingExit) {
+      this.handleSessionExit(1, null);
     }
   }
 
   private async finishDeadPane(exitCode: number): Promise<void> {
-    if (this._closed) return;
+    if (this._closed || this.pendingExit) return;
     // The exit callback can immediately reuse the session name or remove its socket directory.
-    this.pendingExit ??= this.killTmuxSession()
+    this.pendingExit = this.killTmuxSession()
       .catch(() => 1)
       .then(() => this.handleSessionExit(exitCode, null));
     return this.pendingExit;
@@ -554,7 +536,7 @@ export class TmuxSession {
       } catch {
         // A missing pane can also mean the whole session has gone.
       }
-      if (!this._closed) await this.checkSessionAlive();
+      if (!(this._closed || this.pendingExit)) await this.checkSessionAlive();
     }, 500);
   }
 
@@ -599,6 +581,7 @@ export class TmuxSession {
     if (this._closed) {
       throw new Error("Cannot write to closed tmux session");
     }
+    if (this.pendingExit) throw new TmuxUnavailableError();
 
     this.writeBuffer += data;
     this.writeTimer ??= setTimeout(() => this.flush(), 10);
@@ -667,17 +650,11 @@ export class TmuxSession {
 
   async sendKey(key: string): Promise<void> {
     if (this._closed) throw new Error("Cannot send key to closed tmux session");
+    if (this.pendingExit) throw new TmuxUnavailableError();
     await this.flush();
     if (this._closed) throw new Error("Cannot send key to closed tmux session");
+    if (this.pendingExit) throw new TmuxUnavailableError();
     await this.runTmux(["send-keys", "-t", `=${this.sessionName}:`, "--", key]);
-  }
-
-  /**
-   * Send a key sequence bypassing the _closed check.
-   * Used internally during kill() for graceful shutdown (Ctrl+C).
-   */
-  private async sendKeyUnsafe(key: string): Promise<void> {
-    await this.runTmux(["send-keys", "-t", this.sessionName, key]);
   }
 
   /**
@@ -713,68 +690,44 @@ export class TmuxSession {
    * Kill the tmux session.
    * Flushes pending writes, attempts graceful shutdown, then kills.
    */
-  async kill(signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
+  kill(signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
     if (this.pendingExit) return this.pendingExit;
-    if (this._closed) {
-      return;
-    }
+    if (this._closed) return Promise.resolve();
 
-    const pendingWrite = this.flush();
-
-    // Stop polling to prevent race conditions
-    this.stopOutputStreaming();
-
-    // Clean up monitor interval
-    if (this.monitorInterval) {
-      clearInterval(this.monitorInterval);
-      this.monitorInterval = undefined;
-    }
-
-    // Mark closed once — never reset
-    this._closed = true;
-
-    try {
-      await pendingWrite.catch(() => undefined);
-      if (signal === "SIGTERM") {
-        // Send Ctrl+C first for graceful exit
-        try {
-          await this.sendKeyUnsafe("C-c");
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        } catch (err) {
-          console.warn(`Graceful shutdown failed for ${this.sessionName}:`, err);
-        }
-      }
-
-      // Kill the tmux session
-      const exitCode = await this.killTmuxSession();
-
-      // Escalate if graceful kill failed
-      if (exitCode !== 0 && signal === "SIGTERM") {
-        console.warn(`SIGTERM failed for ${this.sessionName}, escalating to SIGKILL`);
-        await this.killTmuxSession();
-      }
-    } catch (err) {
-      console.error(`Failed to kill session ${this.sessionName}:`, err);
-      throw err;
-    } finally {
-      this.fireExitCallback(signal === "SIGKILL" ? 137 : 0, signal);
-    }
+    this.pendingExit = this.requestStop(signal).finally(() => {
+      this.pendingExit = undefined;
+    });
+    return this.pendingExit;
   }
 
-  /**
-   * Internal: kill the tmux session and return exit code
-   */
+  private async requestStop(signal: "SIGTERM" | "SIGKILL"): Promise<void> {
+    await this.flush().catch(() => undefined);
+    if (signal === "SIGTERM") {
+      try {
+        await this.runTmux(["send-keys", "-t", `=${this.sessionName}:`, "--", "C-c"]);
+        await Bun.sleep(500);
+      } catch {
+        // The terminal may have exited while its last input was being delivered.
+      }
+    }
+
+    const code = await this.killTmuxSession().catch(() => 1);
+    if (code !== 0 && (await hasTmuxSession(this.sessionName)) !== false) {
+      throw new TmuxUnavailableError();
+    }
+    this.handleSessionExit(signal === "SIGKILL" ? 137 : 0, signal);
+  }
+
   private async killTmuxSession(): Promise<number> {
     const proc = Bun.spawn(["tmux", "kill-session", "-t", `=${this.sessionName}`], {
+      stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
+      timeout: 5000,
+      killSignal: "SIGKILL",
     });
-    const timeout = setTimeout(() => proc.kill("SIGKILL"), 5000);
-    try {
-      return await proc.exited;
-    } finally {
-      clearTimeout(timeout);
-    }
+    const code = await proc.exited;
+    return proc.signalCode ? 1 : code;
   }
 
   /**

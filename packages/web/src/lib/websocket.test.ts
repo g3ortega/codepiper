@@ -214,6 +214,34 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(pendingRequestCount(manager)).toBe(0);
   });
 
+  test("signing out cancels pending reconnects and gives a fresh login its own retry budget", () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const state = manager as unknown as {
+      ws: MockWebSocket & { onclose: () => void };
+      reconnectTimeout: ReturnType<typeof setTimeout> | null;
+    };
+    try {
+      manager.connect();
+      const previous = state.ws;
+      previous.close();
+      previous.onclose();
+      expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(1);
+      expect(state.reconnectTimeout).not.toBeNull();
+      manager.close();
+      expect(state.reconnectTimeout).toBeNull();
+      expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(0);
+      manager.connect();
+      previous.onclose();
+      expect(state.ws).not.toBe(previous);
+      expect(state.reconnectTimeout).toBeNull();
+      state.ws.close();
+      state.ws.onclose();
+      expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(1);
+    } finally {
+      manager.close();
+    }
+  });
+
   test("connecting twice shares an opening socket and a late close cannot cancel new receipts", () => {
     const manager = new WebSocketManager("ws://localhost:3000/ws");
     const state = manager as unknown as { ws: MockWebSocket & { onclose: () => void } };

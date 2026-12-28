@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
 import { normalizeSessionTags } from "@codepiper/core/src/sessionLibrary";
+import { ParallelHistory } from "./parallelHistory";
+import { SessionLaunches } from "./sessionLaunches";
 
 /**
  * Event source types
@@ -106,6 +108,7 @@ export interface CreateSessionParams {
   provider: ProviderId;
   cwd: string;
   status: SessionStatus;
+  createdAt?: Date;
   pid?: number;
   ptyRows?: number;
   ptyCols?: number;
@@ -697,10 +700,14 @@ export interface IDatabase {
  */
 export class Database implements IDatabase {
   public readonly db: BunDatabase;
+  readonly parallelHistory: ParallelHistory;
+  readonly sessionLaunches: SessionLaunches;
   private schemaPath: string;
 
   constructor(dbPath: string = ":memory:") {
     this.db = new BunDatabase(dbPath);
+    this.parallelHistory = new ParallelHistory(this.db);
+    this.sessionLaunches = new SessionLaunches(this.db);
     this.schemaPath = join(dirname(__filename), "schema.sql");
 
     // Enable foreign keys
@@ -790,7 +797,7 @@ export class Database implements IDatabase {
    * Create a new session
    */
   createSession(params: CreateSessionParams): void {
-    const now = Date.now();
+    const createdAt = params.createdAt?.getTime() ?? Date.now();
     const stmt = this.db.prepare(`
       INSERT INTO sessions (
         id, provider, cwd, status, created_at, updated_at,
@@ -803,8 +810,8 @@ export class Database implements IDatabase {
       params.provider,
       params.cwd,
       params.status,
-      now,
-      now,
+      createdAt,
+      createdAt,
       params.pid ?? null,
       params.ptyCols ?? null,
       params.ptyRows ?? null,
@@ -887,6 +894,10 @@ export class Database implements IDatabase {
     const { managedIds = [], limit } = options;
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) return 0;
 
+    const cutoff = Date.now() - olderThanMs;
+    this.parallelHistory.cleanup(cutoff, limit ?? -1);
+    this.sessionLaunches.cleanup(cutoff, limit ?? -1);
+
     // Deleting a session clears its workflow step reference. Protect active
     // executions in the same statement, including at startup before recovery.
     return this.db
@@ -903,7 +914,7 @@ export class Database implements IDatabase {
           ORDER BY updated_at, id LIMIT ?
         )`
       )
-      .run(Date.now() - olderThanMs, JSON.stringify(managedIds), limit ?? -1).changes;
+      .run(cutoff, JSON.stringify(managedIds), limit ?? -1).changes;
   }
 
   /**

@@ -6,6 +6,7 @@
 
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import { EventBus } from "@codepiper/core";
+import { handleHookEvent } from "../api/hooks";
 import type { WebSocketManager } from "../api/ws";
 import { Database } from "../db/db";
 import type { PTYProcess } from "./ptyProcess";
@@ -34,6 +35,55 @@ describe("SessionManager WebSocket Integration", () => {
       handleProviderEvent: mock(() => {}),
       shutdown: mock(() => {}),
     } as unknown as WebSocketManager;
+  });
+
+  it("updates the waiting queue and SQLite together without reviving a stopped process", async () => {
+    const id = "waiting-test";
+    db.createSession({ id, provider: "claude-code", cwd: "/work", status: "RUNNING" });
+    const session = db.getSession(id);
+    if (!session) throw new Error("missing test session");
+    sessionManager.registerSession(session, {
+      pid: 2,
+      closed: false,
+      write: () => {},
+    } as unknown as PTYProcess);
+    sessionManager.setWebSocketManager(mockWsManager);
+    async function event(event: string, type?: string) {
+      const response = await handleHookEvent(
+        new Request("http://localhost/hooks/claude", {
+          method: "POST",
+          body: JSON.stringify({ sessionId: id, event, data: { type } }),
+        }),
+        { sessionManager, db, eventBus }
+      );
+      expect(response.status).toBe(200);
+    }
+    for (const [name, type, status] of [
+      ["Notification", "permission_prompt", "NEEDS_PERMISSION"],
+      ["Stop", undefined, "RUNNING"],
+      ["Notification", "permission_prompt", "NEEDS_PERMISSION"],
+      ["Notification", "idle_prompt", "NEEDS_INPUT"],
+      ["Stop", undefined, "NEEDS_INPUT"],
+      ["SessionStart", undefined, "RUNNING"],
+    ] as const) {
+      await event(name, type);
+      expect(db.getSession(id)?.status).toBe(status);
+      expect(sessionManager.getSession(id)?.status).toBe(status);
+      expect(mockWsManager.broadcastSessionChange).toHaveBeenLastCalledWith({
+        type: "session_updated",
+        session: expect.objectContaining({ id, status }),
+      });
+    }
+    await event("SessionStart");
+    expect(mockWsManager.broadcastSessionChange).toHaveBeenCalledTimes(5);
+    db.updateSession(id, { status: "STOPPED" });
+    sessionManager.updateSessionStatus(id, "STOPPED");
+    await event("Notification", "permission_prompt");
+    await event("SessionStart");
+    expect(db.getSession(id)?.status).toBe("STOPPED");
+    expect(sessionManager.getSession(id)?.status).toBe("STOPPED");
+    expect(mockWsManager.broadcastSessionChange).toHaveBeenCalledTimes(6);
+    db.close();
   });
 
   it("should broadcast PTY data when WebSocketManager is set", async () => {

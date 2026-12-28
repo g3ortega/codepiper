@@ -2,6 +2,7 @@
  * Run from the repository root with bun --no-install --no-env-file scripts/tests/terminal-lifecycle-smoke.ts.
  * The default mode uses only local shell fixtures. --opencode-offline opts into a real macOS TUI.
  */
+import { Database } from "bun:sqlite";
 import { strict as assert } from "node:assert";
 import {
   chmodSync,
@@ -31,6 +32,7 @@ const socket = join(root, "daemon.sock");
 const pidFile = join(root, ".codepiper", "daemon.pid");
 const packageRoot = process.env.CODEPIPER_FIXTURE_PACKAGE ?? resolve(import.meta.dir, "../..");
 const entrypoint = resolve(packageRoot, "packages/daemon/src/main.ts");
+const launchId = crypto.randomUUID();
 const providers = ["claude-code", "codex", "opencode"] as const;
 const parallel = process.argv.includes("--parallel");
 const retentionOnly = process.argv.includes("--retention");
@@ -216,14 +218,59 @@ async function together<T>(jobs: Promise<T>[]) {
   });
 }
 
+async function referenceCommand(...args: string[]) {
+  interrupted.signal.throwIfAborted();
+  const cli = resolve(packageRoot, "bin/codepiper");
+  const child = Bun.spawn(
+    [process.execPath, "--no-install", "--no-env-file", cli, ...args, "--socket", socket],
+    { env, cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 }
+  );
+  return Promise.allKeyed({
+    exit: child.exited,
+    stdout: new Response(child.stdout).text(),
+    stderr: new Response(child.stderr).text(),
+  });
+}
+
+function startWithReference(cwd: string) {
+  return referenceCommand("start", "-p", "claude-code", "--dir", cwd, "--launch-id", launchId);
+}
+
+async function createReferencedSession(cwd: string) {
+  const { exit, stdout, stderr } = await startWithReference(cwd);
+  assert.equal(exit, 0, stderr);
+  const id = Bun.stripANSI(stdout).match(/^\s*ID:\s*([a-f0-9-]+)\s*$/m)?.[1];
+  assert(id, "The CLI did not print the created session ID");
+  assert.notEqual(id, launchId);
+  const result = await api<{ session: SessionHandle }>(`/sessions/${id}`);
+  assert.equal(result.session.id, id);
+  return result;
+}
+
+async function verifyReference(session: SessionHandle) {
+  const found = await referenceCommand("sessions", "--launch-id", launchId, "--json");
+  assert.equal(found.exit, 0, found.stderr);
+  assert.deepEqual(JSON.parse(found.stdout), {
+    launch: { launchId, state: "registered", sessionId: session.id },
+  });
+  const duplicate = await startWithReference(session.cwd);
+  assert.equal(duplicate.exit, 1, "Expected the repeated CLI launch to fail");
+  assert.match(duplicate.stderr, /already recorded/i);
+  assert(duplicate.stderr.includes(`codepiper sessions --launch-id ${launchId}`));
+  assert.doesNotMatch(duplicate.stdout, /Session created successfully/);
+}
+
 async function createSession(provider: (typeof providers)[number], index: number) {
   const cwd = join(root, `project ${index}`);
   mkdirSync(cwd);
-  const { session } = await api<{ session: SessionHandle }>("/sessions", "POST", {
-    provider,
-    cwd,
-    env: { PATH: bin },
-  });
+  const { session } =
+    provider === "claude-code" && index === 0
+      ? await createReferencedSession(cwd)
+      : await api<{ session: SessionHandle }>("/sessions", "POST", {
+          provider,
+          cwd,
+          env: { PATH: bin },
+        });
   assert.equal(session.provider, provider);
   assert.equal(session.cwd, cwd);
   assert(session.pid && session.pid > 0);
@@ -239,7 +286,7 @@ async function expectOutput(session: SessionHandle, marker: string) {
   });
 }
 
-async function exchange(session: SessionHandle, round: 1 | 2) {
+async function exchange(session: SessionHandle, round: 1 | 2 | 3) {
   if (offlineOpenCode) {
     // Enter is never sent. The same unsent draft must survive daemon recovery.
     const text = round === 1 ? "checkpoint" : " kept";
@@ -253,22 +300,100 @@ async function exchange(session: SessionHandle, round: 1 | 2) {
   await expectOutput(session, `ack ${session.pid} ${round} ${text}`);
 }
 
-async function assertSessions(expected: SessionHandle[], status: "RUNNING" | "STOPPED") {
+function seedWaitingSessions(sessions: SessionHandle[]) {
+  const waiting = new Map<string, SessionHandle["status"]>();
+  if (offlineOpenCode) return waiting;
+  const [first, second] = sessions.filter((session) => session.provider === "claude-code");
+  assert(first && second);
+  waiting.set(first.id, "NEEDS_PERMISSION");
+  waiting.set(second.id, "NEEDS_INPUT");
+  // Reproduce the persisted effect of both hook notifications while the daemon is down.
+  const db = new Database(env.CODEPIPER_DB_PATH, { create: false });
+  try {
+    const update = db.query("UPDATE sessions SET status = ? WHERE id = ?");
+    for (const [id, status] of waiting) assert.equal(update.run(status, id).changes, 1);
+  } finally {
+    db.close();
+  }
+  return waiting;
+}
+
+async function assertSessions(
+  expected: SessionHandle[],
+  status: "RUNNING" | "STOPPED",
+  waiting?: ReadonlyMap<string, SessionHandle["status"]>
+) {
   const { sessions } = await api<{ sessions: SessionHandle[] }>("/sessions");
   assert.equal(sessions.length, expected.length);
   for (const original of expected) {
     const found = sessions.find((s) => s.id === original.id);
     assert(found, `Missing ${original.provider} session`);
-    assert.equal(found.status, status);
+    assert.equal(found.status, waiting?.get(original.id) ?? status);
+    assert.equal(found.createdAt, original.createdAt);
     assert.equal(found.provider, original.provider);
     assert.equal(found.cwd, original.cwd);
     if (status === "RUNNING") assert.equal(found.pid, original.pid);
   }
 }
 
+async function verifyInventoryOutage(
+  sessions: SessionHandle[],
+  waiting: ReadonlyMap<string, SessionHandle["status"]>
+) {
+  const panes = livePanes(sessions);
+  const blocked = join(bin, "inventory-offline");
+  await stopDaemon();
+  writeFileSync(blocked, "");
+  await startDaemon();
+  const health = await api<{ tmuxUnavailable?: boolean; zombieSessionCount: number }>("/health");
+  assert.equal(health.tmuxUnavailable, true);
+  assert.equal(health.zombieSessionCount, 0);
+  const list = await api<{ tmuxUnavailable?: boolean; sessions: SessionHandle[] }>("/sessions");
+  assert.equal(list.tmuxUnavailable, true);
+  assert.equal(list.sessions.length, sessions.length);
+  for (const session of list.sessions)
+    assert.equal(session.status, waiting.get(session.id) ?? "RUNNING");
+  const first = sessions[0];
+  assert(first);
+  const path = `/sessions/${first.id}`;
+  const detail = await api<{ tmuxUnavailable?: boolean; session: SessionHandle }>(path);
+  assert.equal(detail.tmuxUnavailable, true);
+  assert.equal(detail.session.status, "NEEDS_PERMISSION");
+  assert.deepEqual(livePanes(sessions), panes);
+
+  rmSync(blocked);
+  const [resumed, live] = await Promise.all([
+    api<{ tmuxUnavailable?: boolean; sessions: SessionHandle[] }>("/sessions"),
+    api<{ tmuxUnavailable?: boolean; session: SessionHandle }>(path),
+  ]);
+  assert(!(resumed.tmuxUnavailable || live.tmuxUnavailable));
+  assert.equal(live.session.pid, first.pid);
+  await together(sessions.map((session) => exchange(session, 3)));
+  await assertSessions(sessions, "RUNNING", waiting);
+  assert.deepEqual(livePanes(sessions), panes);
+  console.log(
+    "[inventory-outage] pass: unknown tmux state, concurrent list and detail recovery, same processes and waiting states"
+  );
+}
+
 async function smoke() {
   installFixtures();
+  const checkSeparateDatabase = !(parallel || offlineOpenCode);
+  const other = "codepiper-other-database";
+  if (checkSeparateDatabase) {
+    const created = fixtureTmux(root, "new-session", "-d", "-s", other, "sleep 90");
+    assert.equal(created.exitCode, 0);
+  }
   await startDaemon();
+  if (checkSeparateDatabase) {
+    assert.equal(
+      fixtureTmux(root, "has-session", "-t", `=${other}`).exitCode,
+      0,
+      "Startup closed an unregistered terminal"
+    );
+    assert.equal(fixtureTmux(root, "kill-session", "-t", `=${other}`).exitCode, 0);
+    await waitForFixtureExit(root);
+  }
   const { settings } = await api<{ settings: { preserveSessions: boolean } }>(
     "/settings/daemon",
     "PUT",
@@ -304,11 +429,21 @@ async function smoke() {
 
   await stopDaemon();
   assert.deepEqual(livePanes(sessions), panes);
+  const waiting = seedWaitingSessions(sessions);
   await startDaemon();
+  assert.deepEqual(livePanes(sessions), panes);
   // Listing or getting sessions can adopt them on demand. Send first to check startup recovery.
   await together(sessions.map((session) => exchange(session, 2)));
   assert.deepEqual(livePanes(sessions), panes);
-  await assertSessions(sessions, "RUNNING");
+  await assertSessions(sessions, "RUNNING", waiting);
+  if (!offlineOpenCode) {
+    await verifyInventoryOutage(sessions, waiting);
+    const first = sessions[0];
+    assert(first && waiting.get(first.id) === "NEEDS_PERMISSION");
+    await verifyReference(first);
+    assert.deepEqual(livePanes(sessions), panes);
+    await assertSessions(sessions, "RUNNING", waiting);
+  }
 
   await together(sessions.map(({ id }) => api(`/sessions/${id}/stop`, "POST")));
   await assertSessions(sessions, "STOPPED");
@@ -352,7 +487,11 @@ if (retentionOnly) {
   console.log(
     "[opencode-offline] pass: standalone TUI, draft preserved, 1 restart, unchanged PID, no submit, 0 panes left"
   );
-} else
+} else {
   console.log(
-    `[terminal-lifecycle] pass: ${count} sessions (${providers.join(", ")}), 1 restart, ${count} unchanged PIDs, ${count * 2} replies, ${count} stopped, 0 panes left`
+    "[single-reference] pass: CLI lookup and duplicate rejection after two restarts, original panes and waiting states preserved"
   );
+  console.log(
+    `[terminal-lifecycle] pass: ${count} sessions (${providers.join(", ")}), 2 restarts, ${count} unchanged PIDs, two waiting states preserved, ${count * 3} replies, ${count} stopped, 0 panes left`
+  );
+}

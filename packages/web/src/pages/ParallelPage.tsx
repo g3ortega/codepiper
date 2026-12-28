@@ -1,35 +1,84 @@
-import type { ParallelLaunch } from "@codepiper/core/src/parallel";
+import { isParallelLaunchId, type ParallelLaunch } from "@codepiper/core/src/parallel";
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { letter } from "@/components/parallel/changeSet";
 import { LaunchForm, selectStyle, warningStyle } from "@/components/parallel/LaunchForm";
-import { RunReview } from "@/components/parallel/RunReview";
+import { RecoveredRun } from "@/components/parallel/LaunchRecovery";
+import { RetainedCheckouts } from "@/components/parallel/RetainedCheckouts";
+import { RunReview, type RunSnapshot } from "@/components/parallel/RunReview";
+import { runProgress } from "@/components/parallel/runSlots";
 import { useComparisonRequest } from "@/components/parallel/useComparisonRequest";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-async function loadGroups(signal: AbortSignal) {
-  return (await api.parallelGroups(signal)).groups;
-}
-
 export default function ParallelPage() {
   const [search, setSearch] = useSearchParams();
-  const { refresh: refreshSessions } = useSessionNavigation();
-  const { data: groups, error, refresh } = useComparisonRequest(loadGroups);
+  const { refresh: refreshSessions, beginRead, statuses } = useSessionNavigation();
+  const [snapshot, setSnapshot] = useState<RunSnapshot>();
+  const [expired, setExpired] = useState<ReadonlySet<string>>(() => new Set());
+  const loadGroups = useCallback(
+    async (signal: AbortSignal) => {
+      const revision = beginRead();
+      return { revision, groups: (await api.parallelGroups(signal)).groups };
+    },
+    [beginRead]
+  );
+  const { data: history, error, refresh, loading } = useComparisonRequest(loadGroups);
+  const groups = history?.groups.filter((group) => !expired.has(group.id));
   const [launch, setLaunch] = useState<ParallelLaunch>();
-  const selected = search.get("run") ?? groups?.[0]?.id ?? "new";
+  const [busy, setBusy] = useState(false);
+  const reuse = search.get("from");
+  const reference = search.get("launch");
+  const launchId = isParallelLaunchId(reference) ? reference : undefined;
+  const selected = search.get("run") ?? history?.groups[0]?.id ?? "new";
+  const missing = expired.has(selected);
+  const removeExpired = useCallback((id: string) => {
+    setExpired((current) => (current.has(id) ? current : new Set([...current, id])));
+    setSnapshot((current) => (current?.group.id === id ? undefined : current));
+    setLaunch((current) => (current?.group.id === id ? undefined : current));
+  }, []);
+  const showSnapshot = useCallback((next: RunSnapshot) => {
+    setSnapshot(next);
+    setExpired((current) => {
+      if (!current.has(next.group.id)) return current;
+      const remaining = new Set(current);
+      remaining.delete(next.group.id);
+      return remaining;
+    });
+  }, []);
+  const recovered =
+    launchId && selected === "new" && !busy && !loading && !error
+      ? groups?.find((group) => group.launchId === launchId)
+      : undefined;
   const active = launch?.group.id === selected ? launch : undefined;
+  const from = groups?.find((group) => group.id === reuse);
+  const repository =
+    selected === "new"
+      ? from?.repoRoot
+      : snapshot?.group.id === selected
+        ? snapshot.group.repoRoot
+        : groups?.find((group) => group.id === selected)?.repoRoot;
+  function trackLaunch(id?: string) {
+    setSearch(
+      { run: "new", ...(reuse ? { from: reuse } : {}), ...(id ? { launch: id } : {}) },
+      { replace: true }
+    );
+  }
+  function checkHistory() {
+    if (!search.has("run")) trackLaunch(launchId);
+    refresh();
+    void refreshSessions();
+  }
   function choose(run: string) {
-    setSearch({ run });
+    setSearch({ run }, { replace: !!recovered });
   }
   function launched(data: ParallelLaunch) {
     setLaunch(data);
     void refreshSessions();
     refresh();
-    choose(data.group.id);
+    setSearch({ run: data.group.id }, { replace: true });
   }
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-4 md:p-8">
@@ -44,20 +93,43 @@ export default function ParallelPage() {
           {!!groups?.length && (
             <select
               aria-label="Run history"
-              value={selected}
+              value={missing ? "" : (recovered?.id ?? selected)}
+              disabled={busy}
               className={cn(selectStyle, "max-w-full flex-1 sm:max-w-72")}
               onChange={(event) => choose(event.target.value)}
             >
-              <option value="new">New run</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.label} · {group.id.slice(0, 8)}
+              {missing && (
+                <option disabled value="">
+                  Choose another run
                 </option>
-              ))}
+              )}
+              <option value="new">New run</option>
+              {!missing && selected !== "new" && !groups.some((group) => group.id === selected) && (
+                <option value={selected}>Current run · {selected.slice(0, 8)}</option>
+              )}
+              {groups.map((group) => {
+                const detail = group.id === snapshot?.group.id ? snapshot : undefined;
+                const progress = runProgress(
+                  detail?.group ?? group,
+                  statuses,
+                  detail?.revision ?? history?.revision
+                );
+                return (
+                  <option key={group.id} value={group.id}>
+                    {group.label} · {group.id.slice(0, 8)} · {detail?.stale && "Last checked · "}
+                    {progress.text}
+                  </option>
+                );
+              })}
             </select>
           )}
-          {selected !== "new" && (
-            <Button className="shrink-0 gap-2" onClick={() => choose("new")}>
+          <RetainedCheckouts
+            initial={repository}
+            paths={[...new Set(groups?.map((group) => group.repoRoot))]}
+            disabled={busy}
+          />
+          {(selected !== "new" || (reuse && !launchId)) && (
+            <Button disabled={busy} className="shrink-0 gap-2" onClick={() => choose("new")}>
               <Plus size={16} aria-hidden />
               New run
             </Button>
@@ -77,18 +149,47 @@ export default function ParallelPage() {
           Existing local edits stayed in the source checkout.
         </p>
       )}
-      {active?.failures.map((entry) => (
-        <p role="alert" className={warningStyle} key={entry.index}>
-          Terminal {letter(entry.index)} did not start. Inspect{" "}
-          <code className="break-all">{entry.cwd}</code> with <code>git worktree list</code>.
-        </p>
-      ))}
-      {!(groups || error || search.has("run")) ? (
+      {recovered ? (
+        <RecoveredRun run={recovered} onChoose={choose} />
+      ) : !(groups || error) && (!search.has("run") || launchId) ? (
         <p role="status">Loading runs…</p>
       ) : selected === "new" ? (
-        <LaunchForm onLaunch={launched} />
+        reuse && !from && (!launchId || loading) ? (
+          loading ? (
+            <p role="status">Loading settings…</p>
+          ) : (
+            <p className={warningStyle} role="alert">
+              The original settings aren’t in this run history. Choose a run or start with a blank
+              form.
+            </p>
+          )
+        ) : (
+          <LaunchForm
+            key={from?.id ?? "new"}
+            from={from}
+            onLaunch={launched}
+            launchId={launchId}
+            onTrack={trackLaunch}
+            onBusy={setBusy}
+            groups={groups}
+            checkingHistory={loading}
+            historyError={error}
+            onChoose={choose}
+            onCheckHistory={checkHistory}
+          />
+        )
       ) : /^[a-f0-9-]{36}$/.test(selected) ? (
-        <RunReview key={selected} id={selected} />
+        <RunReview
+          key={selected}
+          id={selected}
+          launch={active}
+          onSnapshot={showSnapshot}
+          onMissing={removeExpired}
+          onReuse={() => {
+            refresh();
+            setSearch({ run: "new", from: selected });
+          }}
+        />
       ) : (
         <p role="alert" className={warningStyle}>
           Choose a run from your history.

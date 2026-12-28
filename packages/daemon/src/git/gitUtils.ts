@@ -42,13 +42,15 @@ export class GitFileError extends Error {
   }
 }
 
-async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT) {
+async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const proc = Bun.spawn(["git", "--literal-pathspecs", "-C", cwd, ...args], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     timeout: args[0] === "worktree" ? 120_000 : 30_000,
     maxBuffer,
+    signal,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
   });
   const { bytes, stderr, exitCode } = await Promise.allKeyed({
@@ -56,6 +58,7 @@ async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT) {
     stderr: new Response(proc.stderr).text(),
     exitCode: proc.exited,
   });
+  signal?.throwIfAborted();
   if (bytes.length > maxBuffer) throw new Error("Git output exceeded the size limit");
   return {
     bytes,
@@ -67,8 +70,13 @@ async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT) {
   };
 }
 
-async function runGitOrThrow(args: string[], cwd: string, errorPrefix?: string): Promise<string> {
-  const result = await runGit(args, cwd);
+async function runGitOrThrow(
+  args: string[],
+  cwd: string,
+  errorPrefix?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const result = await runGit(args, cwd, OUTPUT_LIMIT, signal);
   if (result.exitCode !== 0) {
     const prefix = errorPrefix ?? `git ${args[0]} failed`;
     throw new Error(`${prefix}: ${result.stderr || `exit code ${result.exitCode}`}`);
@@ -76,8 +84,8 @@ async function runGitOrThrow(args: string[], cwd: string, errorPrefix?: string):
   return result.stdout;
 }
 
-async function line(args: string[], cwd: string, prefix?: string) {
-  return (await runGitOrThrow(args, cwd, prefix)).replace(/\n$/, "");
+async function line(args: string[], cwd: string, prefix?: string, signal?: AbortSignal) {
+  return (await runGitOrThrow(args, cwd, prefix, signal)).replace(/\n$/, "");
 }
 
 function checkSize(size: number, max: number) {
@@ -205,6 +213,35 @@ export function validateFilePath(filePath: string): void {
   }
 }
 
+const WORKTREE_STATUS = [
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--ignored=matching",
+  "--untracked-files=normal",
+];
+
+function parseStatus(output: string): GitStatusEntry[] {
+  const entries: GitStatusEntry[] = [];
+  const records = output.split("\0");
+  for (let i = 0; i < records.length - 1; i++) {
+    const record = records[i] ?? "";
+    const indexStatus = record.slice(0, 1).trim();
+    const workTreeStatus = record.slice(1, 2).trim();
+    const isRenamed = indexStatus === "R" || workTreeStatus === "R";
+    const paired = isRenamed || indexStatus === "C" || workTreeStatus === "C";
+    entries.push({
+      path: record.slice(3),
+      indexStatus,
+      workTreeStatus,
+      isUntracked: indexStatus === "?" && workTreeStatus === "?",
+      isRenamed,
+      origPath: paired ? records[++i] : undefined,
+    });
+  }
+  return entries;
+}
+
 export const GitUtils = {
   /**
    * Check if path is inside a git repo.
@@ -217,23 +254,28 @@ export const GitUtils = {
   /**
    * Get root of the git repo containing dirPath.
    */
-  async getRepoRoot(dirPath: string): Promise<string> {
-    return line(["rev-parse", "--show-toplevel"], dirPath, "Failed to get repo root");
+  async getRepoRoot(dirPath: string, signal?: AbortSignal): Promise<string> {
+    return line(["rev-parse", "--show-toplevel"], dirPath, "Failed to get repo root", signal);
   },
 
   /**
    * Get current branch name.
    * Returns "HEAD" if in detached HEAD state.
    */
-  async getCurrentBranch(dirPath: string): Promise<string> {
-    const branch = await runGit(["symbolic-ref", "--short", "-q", "HEAD"], dirPath);
+  async getCurrentBranch(dirPath: string, signal?: AbortSignal): Promise<string> {
+    const branch = await runGit(["symbolic-ref", "-q", "HEAD"], dirPath, OUTPUT_LIMIT, signal);
     if (branch.exitCode === 1) return "HEAD";
     if (branch.exitCode !== 0) throw new Error("Failed to get current branch");
-    return branch.stdout.trimEnd();
+    return branch.stdout.trimEnd().replace(/^refs\/heads\//, "");
   },
 
-  async getHead(dirPath: string) {
-    const head = await runGit(["rev-parse", "--verify", "-q", "HEAD"], dirPath);
+  async getHead(dirPath: string, signal?: AbortSignal) {
+    const head = await runGit(
+      ["rev-parse", "--verify", "-q", "HEAD"],
+      dirPath,
+      OUTPUT_LIMIT,
+      signal
+    );
     if (head.exitCode === 1) return undefined;
     if (head.exitCode !== 0) throw new Error("Failed to read HEAD");
     return head.stdout.trimEnd();
@@ -261,6 +303,39 @@ export const GitUtils = {
     return output.split("\n").filter((b) => b.length > 0);
   },
 
+  async getCommonDirectory(dirPath: string, signal?: AbortSignal) {
+    return realpath(
+      await line(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        dirPath,
+        undefined,
+        signal
+      )
+    );
+  },
+
+  async listWorktrees(repoPath: string, signal?: AbortSignal) {
+    const output = await runGitOrThrow(
+      ["worktree", "list", "--porcelain", "-z"],
+      repoPath,
+      "Failed to list worktrees",
+      signal
+    );
+    const entries = new Map<string, { branch?: string; prunable: boolean }>();
+    for (const record of output.split("\0\0")) {
+      const fields = record.split("\0");
+      const first = fields[0];
+      if (!first?.startsWith("worktree ")) continue;
+      entries.set(first.slice("worktree ".length), {
+        branch: fields
+          .find((field) => field.startsWith("branch refs/heads/"))
+          ?.slice("branch refs/heads/".length),
+        prunable: fields.some((field) => field === "prunable" || field.startsWith("prunable ")),
+      });
+    }
+    return entries;
+  },
+
   /**
    * Check if a branch exists locally.
    */
@@ -277,24 +352,9 @@ export const GitUtils = {
     repoPath: string,
     branch: string
   ): Promise<{ checkedOut: boolean; worktreePath?: string }> {
-    const output = await runGitOrThrow(
-      ["worktree", "list", "--porcelain", "-z"],
-      repoPath,
-      "Failed to list worktrees"
-    );
-
-    const targetRef = `refs/heads/${branch}`;
-    const lines = output.split("\0");
-    let currentWorktreePath: string | undefined;
-
-    for (const line of lines) {
-      if (line.startsWith("worktree ")) {
-        currentWorktreePath = line.slice("worktree ".length);
-      } else if (line === `branch ${targetRef}`) {
-        return { checkedOut: true, worktreePath: currentWorktreePath };
-      }
+    for (const [worktreePath, record] of await GitUtils.listWorktrees(repoPath)) {
+      if (record.branch === branch) return { checkedOut: true, worktreePath };
     }
-
     return { checkedOut: false };
   },
 
@@ -312,11 +372,30 @@ export const GitUtils = {
 
   // Git can remove ignored files from an otherwise clean checkout.
   async hasWorktreeFiles(repoPath: string): Promise<boolean> {
-    const status = await runGitOrThrow(
-      ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"],
-      repoPath
+    return (await runGitOrThrow(WORKTREE_STATUS, repoPath)).length > 0;
+  },
+
+  async getWorktreeCounts(cwd: string, signal: AbortSignal) {
+    const result = await runGit(
+      ["-c", "core.fsmonitor=false", ...WORKTREE_STATUS],
+      cwd,
+      512 * 1024,
+      signal
     );
-    return status.length > 0;
+    if (
+      result.exitCode !== 0 ||
+      result.stderr ||
+      (result.bytes.length && result.bytes.at(-1) !== 0)
+    ) {
+      throw new Error("Incomplete worktree status");
+    }
+    const counts = { tracked: 0, untracked: 0, ignored: 0 };
+    for (const entry of parseStatus(result.stdout)) {
+      if (entry.isUntracked) counts.untracked++;
+      else if (entry.indexStatus === "!" && entry.workTreeStatus === "!") counts.ignored++;
+      else counts.tracked++;
+    }
+    return counts;
   },
 
   async isBranchName(repoPath: string, branch: string): Promise<boolean> {
@@ -408,24 +487,7 @@ export const GitUtils = {
       dirPath,
       "Failed to get status"
     );
-    const entries: GitStatusEntry[] = [];
-    const records = output.split("\0");
-    for (let i = 0; i < records.length - 1; i++) {
-      const record = records[i] ?? "";
-      const indexStatus = record.slice(0, 1).trim();
-      const workTreeStatus = record.slice(1, 2).trim();
-      const isRenamed = indexStatus === "R" || workTreeStatus === "R";
-      const paired = isRenamed || indexStatus === "C" || workTreeStatus === "C";
-      entries.push({
-        path: record.slice(3),
-        indexStatus,
-        workTreeStatus,
-        isUntracked: indexStatus === "?" && workTreeStatus === "?",
-        isRenamed,
-        origPath: paired ? records[++i] : undefined,
-      });
-    }
-    return entries;
+    return parseStatus(output);
   },
 
   /**

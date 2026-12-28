@@ -15,19 +15,27 @@ import type {
 } from "@codepiper/core";
 import { SessionNotFoundError } from "@codepiper/core";
 import type { ParallelSlot } from "@codepiper/core/src/parallel";
+import {
+  forkSource,
+  type ProviderSession,
+  resumeTarget,
+} from "@codepiper/core/src/providerSession";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
+import { verifySessionWorktree } from "../git/worktreeIdentity";
 import { resolveCodexAppServerSpikeState } from "../providers/codexAppServerScaffold";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
 import { PTYProcess } from "./ptyProcess";
+import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "./sessionRecovery";
 import {
   type TerminalCursor,
   type TerminalInfo,
   type TerminalMode,
   TmuxSession,
 } from "./tmuxSession";
+import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
 import { TranscriptTailer } from "./transcriptTailer";
 
 export interface CreateSessionOptions {
@@ -65,11 +73,7 @@ interface LaunchMetadata {
 
 interface SessionMetadataShape extends Record<string, unknown> {
   launch?: LaunchMetadata;
-  providerSession?: {
-    id?: string;
-    mode?: "resume" | "fork";
-    source?: string;
-  };
+  providerSession?: ProviderSession;
   ui?: Record<string, unknown>;
   security?: {
     dangerousMode?: boolean;
@@ -82,6 +86,11 @@ interface SessionMetadataShape extends Record<string, unknown> {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function usesCheckout(cwd: string, root: string): boolean {
+  const inside = (directory: string) => directory === root || directory.startsWith(root + path.sep);
+  return inside(path.resolve(cwd)) || inside(fs.realpathSync(cwd));
 }
 
 // Union type for session processes (PTY or Tmux)
@@ -219,7 +228,7 @@ const SAFE_INHERITED_ENV_KEYS = new Set([
 ]);
 
 const CODEX_SESSION_BANNER_REGEX =
-  /\bcodex session\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+  /(?:^|[\r\n])[ \t]*codex session[ \t]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*[\r\n]/i;
 const CODEX_SESSION_BANNER_BUFFER_BYTES = 512;
 
 function generateEphemeralHookSecret(): string {
@@ -256,7 +265,10 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
 
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
-  private readonly pendingLaunches = new Set<string>();
+  private readonly pendingLaunches = new Map<string, string>();
+  private readonly removingWorktrees = new Set<string>();
+  private readonly terminations = new Map<string, Promise<void>>();
+  private readonly pendingAdoptions = new Map<string, Promise<SessionHandle>>();
   private tailers = new Map<string, TranscriptTailer>();
   private inputQueueBySession = new Map<string, Promise<void>>();
   private codexBannerBufferBySession = new Map<string, string>();
@@ -320,10 +332,14 @@ export class SessionManager {
       );
     }
     const sessionId = options.sessionIdOverride ?? crypto.randomUUID();
-    if (this.pendingLaunches.has(sessionId) || this.sessions.has(sessionId)) {
+    if (
+      this.pendingLaunches.has(sessionId) ||
+      this.pendingAdoptions.has(sessionId) ||
+      this.sessions.has(sessionId)
+    ) {
       throw new Error("This session is already starting or running.");
     }
-    this.pendingLaunches.add(sessionId);
+    this.pendingLaunches.set(sessionId, options.cwd);
     try {
       return await this.launchSession(options, sessionId);
     } finally {
@@ -346,6 +362,7 @@ export class SessionManager {
     if (!fs.existsSync(cwd)) {
       throw new Error(`Working directory does not exist: ${cwd}`);
     }
+    this.checkDirectoryAvailable(cwd);
 
     const existingDbSession = reuseExistingRecord ? this.db.getSession(sessionId) : undefined;
     if (reuseExistingRecord && !existingDbSession) {
@@ -564,7 +581,13 @@ export class SessionManager {
       billingMode,
       envSetIds: options.envSetIds ?? [],
     };
-    if (providerResume) {
+    if (providerResume?.mode === "fork") {
+      metadata.providerSession = {
+        parentId: providerResume.providerSessionId,
+        mode: "fork",
+        source: "awaiting-fork-id",
+      };
+    } else if (providerResume) {
       metadata.providerSession = {
         id: providerResume.providerSessionId,
         mode: providerResume.mode ?? "resume",
@@ -605,13 +628,14 @@ export class SessionManager {
     }
     const sessionMetadata = Object.keys(metadata).length > 0 ? metadata : undefined;
 
+    const now = new Date();
     const session: ManagedSession = {
       id: sessionId,
       provider,
       cwd: effectiveCwd,
       status: "STARTING" as SessionStatus,
-      createdAt: existingDbSession?.createdAt ?? new Date(),
-      updatedAt: new Date(),
+      createdAt: existingDbSession?.createdAt ?? now,
+      updatedAt: now,
       pid: sessionProcess.pid,
       process: sessionProcess,
       metadata: sessionMetadata,
@@ -634,6 +658,7 @@ export class SessionManager {
           provider,
           cwd: effectiveCwd,
           status: "STARTING",
+          createdAt: session.createdAt,
           pid: sessionProcess.pid,
           metadata: sessionMetadata,
         });
@@ -644,6 +669,7 @@ export class SessionManager {
       try {
         await sessionProcess.kill("SIGKILL");
       } catch {
+        if (sessionProcess instanceof TmuxSession) sessionProcess.detach();
         console.warn(`Failed to stop unregistered session ${sessionId}. Check tmux list-sessions.`);
       }
       this.cleanupSessionSecretFiles(sessionId);
@@ -699,6 +725,7 @@ export class SessionManager {
    * This requires a persisted provider session id in metadata.
    */
   async resumeSession(sessionId: string): Promise<SessionHandle> {
+    if (this.terminations.has(sessionId)) throw new Error("The terminal is still stopping.");
     const existing = this.sessions.get(sessionId);
     if (existing) {
       return this.toHandle(existing);
@@ -709,12 +736,9 @@ export class SessionManager {
       throw new SessionNotFoundError(sessionId);
     }
 
-    const tmuxName = `codepiper-${sessionId}`;
-    const check = Bun.spawnSync(["tmux", "has-session", "-t", tmuxName], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if (check.exitCode === 0) {
+    const present = await hasTmuxSession(`codepiper-${sessionId}`);
+    if (present === null) throw new TmuxUnavailableError();
+    if (present) {
       throw new Error(
         `Session ${sessionId} still has a live tmux runtime. Use recover to re-adopt it.`
       );
@@ -728,24 +752,19 @@ export class SessionManager {
     const metadata = (dbSession.metadata ?? {}) as SessionMetadataShape;
     const launch = metadata.launch;
 
-    let providerSessionId = metadata.providerSession?.id;
-    if (!(providerSessionId && providerSessionId.trim().length > 0)) {
-      if (dbSession.provider === "claude-code") {
-        providerSessionId = sessionId;
-      } else if (dbSession.provider === "codex") {
-        providerSessionId = await this.detectCodexProviderSessionId(dbSession.cwd, {
-          timeoutMs: 1500,
-          cwdTimestampFloor: dbSession.updatedAt.getTime(),
-        });
+    const providerSessionId = resumeTarget(dbSession);
+    if (!providerSessionId) {
+      if (metadata.providerSession?.mode === "fork") {
+        throw new Error(
+          "The fork's conversation ID is unknown. Use Resume by ID with the new conversation ID. The original conversation was not reopened."
+        );
       }
-    }
-
-    if (!(providerSessionId && providerSessionId.trim().length > 0)) {
       throw new Error(
-        `Provider session id is unavailable for ${dbSession.provider}. Start a new session and set "Resume by Provider Session ID" manually.`
+        `Provider session id is unavailable for ${dbSession.provider}. Start a new session with Resume by ID.`
       );
     }
 
+    await verifySessionWorktree(dbSession);
     return await this.createSession({
       provider: dbSession.provider,
       cwd: dbSession.cwd,
@@ -762,7 +781,39 @@ export class SessionManager {
     });
   }
 
+  // The asynchronous probe may have overlapped a launch or a more recent status update.
+  markMissingSessionStopped(snapshot: SessionHandle): SessionHandle {
+    const { id } = snapshot;
+    const managed = this.getSession(id);
+    if (managed) return managed;
+    const current = this.db.getSession(id);
+    if (!current) throw new SessionNotFoundError(id);
+    if (
+      this.pendingLaunches.has(id) ||
+      !ACTIVE_SESSION_STATUSES.includes(current.status) ||
+      current.status !== snapshot.status ||
+      current.updatedAt.getTime() !== snapshot.updatedAt.getTime()
+    ) {
+      return current;
+    }
+    this.db.updateSession(id, { status: "STOPPED" });
+    return { ...current, status: "STOPPED" };
+  }
+
   async adoptSession(sessionId: string): Promise<SessionHandle> {
+    // List and detail requests can race to attach the same terminal after an outage.
+    const pending = this.pendingAdoptions.get(sessionId);
+    if (pending) return pending;
+    const adoption = this.attachSession(sessionId);
+    this.pendingAdoptions.set(sessionId, adoption);
+    try {
+      return await adoption;
+    } finally {
+      this.pendingAdoptions.delete(sessionId);
+    }
+  }
+
+  private async attachSession(sessionId: string): Promise<SessionHandle> {
     if (this.pendingLaunches.has(sessionId)) throw new Error("This session is still starting.");
     // Already managed — return existing handle
     const existing = this.sessions.get(sessionId);
@@ -776,6 +827,7 @@ export class SessionManager {
       throw new SessionNotFoundError(sessionId);
     }
 
+    this.checkDirectoryAvailable(dbSession.cwd);
     const providerDefinition = getProviderDefinition(dbSession.provider);
     if (
       providerDefinition.runtime !== "tmux" ||
@@ -786,18 +838,7 @@ export class SessionManager {
       );
     }
 
-    // Verify tmux session actually exists
     const tmuxName = `codepiper-${sessionId}`;
-    const check = Bun.spawnSync(["tmux", "has-session", "-t", tmuxName], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if (check.exitCode !== 0) {
-      // Tmux is gone — mark STOPPED and throw
-      this.db.updateSession(sessionId, { status: "STOPPED" });
-      throw new Error(`Tmux session ${tmuxName} is no longer running`);
-    }
-
     // Create TmuxSession that attaches to the existing tmux
     const sessionProcess = new TmuxSession({
       sessionName: tmuxName,
@@ -811,24 +852,40 @@ export class SessionManager {
       onModeChange: (mode) => this.handleModeChange(sessionId, mode),
     });
 
-    // Adopt: start polling + exit monitoring without creating new tmux session
-    await sessionProcess.adopt();
-
-    const session: ManagedSession = {
-      id: sessionId,
-      provider: dbSession.provider,
-      cwd: dbSession.cwd,
-      status: "RUNNING" as SessionStatus,
-      createdAt: dbSession.createdAt,
-      updatedAt: new Date(),
-      pid: sessionProcess.pid,
-      process: sessionProcess,
-      transcriptPath: dbSession.transcriptPath,
-      metadata: dbSession.metadata,
-    };
-
-    this.sessions.set(sessionId, session);
-    this.db.updateSession(sessionId, { status: "RUNNING" });
+    let session: ManagedSession;
+    try {
+      await sessionProcess.adopt();
+      // A hook may have updated the prompt or transcript while tmux was responding.
+      const current = this.db.getSession(sessionId);
+      if (!current || current.createdAt.getTime() !== dbSession.createdAt.getTime()) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      if (
+        !ACTIVE_SESSION_STATUSES.includes(current.status) &&
+        (current.status !== dbSession.status ||
+          current.updatedAt.getTime() !== dbSession.updatedAt.getTime())
+      ) {
+        sessionProcess.detach();
+        return current;
+      }
+      const status =
+        current.status === "NEEDS_INPUT" || current.status === "NEEDS_PERMISSION"
+          ? current.status
+          : "RUNNING";
+      session = {
+        ...current,
+        status,
+        updatedAt: new Date(),
+        pid: sessionProcess.pid ?? current.pid,
+        process: sessionProcess,
+      };
+      this.db.updateSession(sessionId, { status });
+      this.sessions.set(sessionId, session);
+    } catch (error) {
+      sessionProcess.detach();
+      if (error instanceof TmuxSessionMissingError) this.markMissingSessionStopped(dbSession);
+      throw error;
+    }
 
     // Broadcast status update
     if (this.wsManager) {
@@ -839,14 +896,9 @@ export class SessionManager {
     }
 
     // Resume transcript tailer if path is known
-    if (dbSession.transcriptPath) {
+    if (session.transcriptPath) {
       try {
-        await this.startTranscriptTailer(
-          sessionId,
-          dbSession.transcriptPath,
-          this.db,
-          this.eventBus
-        );
+        await this.startTranscriptTailer(sessionId, session.transcriptPath, this.db, this.eventBus);
       } catch {
         // Transcript resumption is best-effort
       }
@@ -876,14 +928,50 @@ export class SessionManager {
     }
   }
 
+  private checkDirectoryAvailable(cwd: string) {
+    for (const root of this.removingWorktrees) {
+      if (usesCheckout(cwd, root)) throw new Error("This working directory is being removed.");
+    }
+  }
+
+  private checkoutInUse(root: string, ownerId: string) {
+    const directories = new Set(this.pendingLaunches.values());
+    for (const id of this.pendingAdoptions.keys()) {
+      if (id === ownerId) continue;
+      const saved = this.db.getSession(id);
+      if (saved) directories.add(saved.cwd);
+    }
+    for (const other of [...this.sessions.values(), ...listActiveDbSessions(this.db)]) {
+      if (other.id === ownerId) continue;
+      directories.add(other.cwd);
+      const source = other.metadata?.worktree;
+      if (isObjectRecord(source) && typeof source.repoRoot === "string")
+        directories.add(source.repoRoot);
+    }
+    for (const cwd of directories) {
+      if (usesCheckout(cwd, root)) return true;
+    }
+    return false;
+  }
+
   private async releaseCleanWorktree(session: ManagedSession): Promise<void> {
     const info = session.metadata?.worktree;
     if (!isObjectRecord(info) || info.keep || session.metadata?.parallel) return;
     if (typeof info.repoRoot !== "string" || typeof info.worktreePath !== "string") return;
     if (info.worktreePath !== GitUtils.getWorktreePath(info.repoRoot, session.id)) return;
     try {
+      await verifySessionWorktree(session);
       if (await GitUtils.hasWorktreeFiles(info.worktreePath)) return;
-      await GitUtils.removeWorktree(info.repoRoot, info.worktreePath);
+      // New launches register before their first await. Reserve the directory
+      // between the last synchronous check and Git finishing removal.
+      const root = fs.realpathSync(info.worktreePath);
+      if (this.checkoutInUse(root, session.id)) return;
+      this.removingWorktrees.add(root);
+      try {
+        await GitUtils.removeWorktree(info.repoRoot, info.worktreePath);
+      } finally {
+        this.removingWorktrees.delete(root);
+      }
     } catch {
       console.warn(
         `Worktree preserved for session ${session.id}. Check it with git worktree list.`
@@ -891,88 +979,47 @@ export class SessionManager {
     }
   }
 
-  async stopSession(sessionId: string): Promise<void> {
-    const session = this.requireSession(sessionId);
-
-    if (!session.process.closed) {
-      try {
-        session.process.write("\x04"); // Ctrl+D for graceful exit
-        await session.process.kill("SIGTERM");
-      } catch (err) {
-        console.error(`Error stopping session ${sessionId}:`, err);
-        // Try to force kill if graceful stop fails
-        try {
-          await session.process.kill("SIGKILL");
-        } catch (killErr) {
-          console.error(`Force kill also failed for ${sessionId}:`, killErr);
-        }
-      }
-    }
-
-    await this.stopTranscriptTailer(sessionId);
-    session.status = "STOPPED";
-    session.updatedAt = new Date();
-
-    await this.releaseCleanWorktree(session);
-
-    // Clean up image upload directory
-    this.cleanupSessionSecretFiles(sessionId);
-    this.cleanupImageDir(sessionId);
-
-    // Persist status change to database
-    this.db.updateSession(sessionId, {
-      status: "STOPPED",
-    });
-
-    this.wsManager?.clearPtySequence(sessionId);
-    this.inputQueueBySession.delete(sessionId);
-    this.codexBannerBufferBySession.delete(sessionId);
-
-    // Remove from in-memory map to prevent memory leak
-    this.sessions.delete(sessionId);
+  stopSession(sessionId: string): Promise<void> {
+    return this.terminate(sessionId, "SIGTERM");
   }
 
-  async killSession(sessionId: string): Promise<void> {
+  killSession(sessionId: string): Promise<void> {
+    return this.terminate(sessionId, "SIGKILL");
+  }
+
+  private async terminate(sessionId: string, signal: "SIGTERM" | "SIGKILL") {
+    const pending = this.terminations.get(sessionId);
+    if (pending) return pending;
     const session = this.requireSession(sessionId);
+    // Claim cleanup before a synchronous process exit callback can run.
+    const task = Promise.resolve().then(() => this.closeSession(session, signal));
+    this.terminations.set(sessionId, task);
+    try {
+      await task;
+    } finally {
+      this.terminations.delete(sessionId);
+    }
+  }
 
-    if (!session.process.closed) {
-      try {
-        await session.process.kill("SIGKILL");
-      } catch (err) {
-        console.error(`Error killing session ${sessionId}:`, err);
-        throw err; // Propagate error for force kill failures
+  private async closeSession(session: ManagedSession, signal: "SIGTERM" | "SIGKILL") {
+    const { id, process } = session;
+    if (!process.closed) {
+      if (signal === "SIGTERM") {
+        try {
+          process.write("\x04");
+        } catch {
+          // The terminal can reject input and still accept a stop request.
+        }
       }
+      await process.kill(signal);
     }
 
-    await this.stopTranscriptTailer(sessionId);
-    session.status = "STOPPED";
-    session.updatedAt = new Date();
-
+    // A failed kill may leave a process writing into its worktree. Nothing
+    // below can run until the runtime has confirmed termination.
+    this.db.updateSession(id, { status: "STOPPED" });
+    this.updateSessionStatus(id, "STOPPED");
     await this.releaseCleanWorktree(session);
-
-    // Clean up image upload directory
-    this.cleanupSessionSecretFiles(sessionId);
-    this.cleanupImageDir(sessionId);
-
-    // Persist status change to database
-    this.db.updateSession(sessionId, {
-      status: "STOPPED",
-    });
-
-    // Broadcast session update to WebSocket subscribers
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange({
-        type: "session_updated",
-        session: { ...this.toHandle(session), status: "STOPPED" },
-      } as any);
-    }
-
-    this.wsManager?.clearPtySequence(sessionId);
-    this.inputQueueBySession.delete(sessionId);
-    this.codexBannerBufferBySession.delete(sessionId);
-
-    // Remove from in-memory map to prevent memory leak
-    this.sessions.delete(sessionId);
+    await this.cleanupExitedSession(id);
   }
 
   async stopAll(): Promise<void> {
@@ -990,7 +1037,7 @@ export class SessionManager {
   /**
    * Detach from all managed sessions without killing them.
    * Stops tailers and saves transcript offsets, clears in-memory state,
-   * but leaves tmux sessions alive and DB status as RUNNING.
+   * but leaves tmux sessions alive and their stored status unchanged.
    * Used for graceful daemon restart with session preservation.
    */
   async detachAll(): Promise<void> {
@@ -1279,8 +1326,13 @@ export class SessionManager {
 
   updateSessionStatus(sessionId: string, status: SessionStatus): void {
     const session = this.requireSession(sessionId);
+    if (session.status === status) return;
     session.status = status;
     session.updatedAt = new Date();
+    this.wsManager?.broadcastSessionChange({
+      type: "session_updated",
+      session: this.toHandle(session),
+    });
   }
 
   updateSessionMetadata(
@@ -1335,114 +1387,20 @@ export class SessionManager {
     return this.toHandle(session);
   }
 
-  private async detectCodexProviderSessionId(
-    cwd: string,
-    opts?: { timeoutMs?: number; cwdTimestampFloor?: number }
-  ): Promise<string | undefined> {
-    const timeoutMs = opts?.timeoutMs ?? 6000;
-    const cwdTimestampFloor = opts?.cwdTimestampFloor ?? Date.now() - 30_000;
-    const deadline = Date.now() + timeoutMs;
-
-    while (Date.now() <= deadline) {
-      const candidate = this.findCodexProviderSessionId(cwd, cwdTimestampFloor);
-      if (candidate) {
-        return candidate;
-      }
-      await Bun.sleep(250);
-    }
-
-    return undefined;
-  }
-
-  private findCodexProviderSessionId(cwd: string, cwdTimestampFloor: number): string | undefined {
-    const codexSessionsRoot = path.join(getHomeDir(), ".codex", "sessions");
-    if (!fs.existsSync(codexSessionsRoot)) {
-      return undefined;
-    }
-
-    const targetCwd = path.resolve(cwd);
-    const filePaths: string[] = [];
-    const stack = [codexSessionsRoot];
-    while (stack.length > 0) {
-      const dir = stack.pop();
-      if (!dir) {
-        continue;
-      }
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        const entryPath = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          stack.push(entryPath);
-          continue;
-        }
-        if (entry.isFile() && /^rollout-.*\.jsonl$/i.test(entry.name)) {
-          filePaths.push(entryPath);
-        }
-      }
-    }
-
-    const fileMtime = (filePath: string): number => {
-      try {
-        return fs.statSync(filePath).mtimeMs;
-      } catch {
-        return 0;
-      }
-    };
-    filePaths.sort((a, b) => fileMtime(b) - fileMtime(a));
-
-    for (const filePath of filePaths) {
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(filePath);
-      } catch {
-        continue;
-      }
-      if (stat.mtimeMs < cwdTimestampFloor) {
-        continue;
-      }
-
-      let firstLine = "";
-      try {
-        const content = fs.readFileSync(filePath, "utf8");
-        firstLine = content.split("\n", 1)[0] ?? "";
-      } catch {
-        continue;
-      }
-      if (!firstLine) {
-        continue;
-      }
-
-      let parsed: any;
-      try {
-        parsed = JSON.parse(firstLine);
-      } catch {
-        continue;
-      }
-
-      const payload = parsed?.payload;
-      const providerSessionId = payload?.id;
-      const payloadCwd = payload?.cwd;
-      if (
-        typeof providerSessionId === "string" &&
-        providerSessionId.length > 0 &&
-        typeof payloadCwd === "string"
-      ) {
-        try {
-          if (path.resolve(payloadCwd) === targetCwd) {
-            return providerSessionId;
-          }
-        } catch {
-          // Ignore malformed path segments and continue scanning.
-        }
-      }
-    }
-
-    return undefined;
+  captureClaudeFork(sessionId: string, data: Record<string, unknown>) {
+    const session = this.sessions.get(sessionId);
+    if (session?.provider !== "claude-code" || data.source !== "resume") return;
+    const parent = forkSource(session);
+    const child = data.session_id;
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+    if (!(parent && uuid.test(parent)) || typeof child !== "string" || !uuid.test(child)) return;
+    if (child.toLowerCase() === parent.toLowerCase() || (data.cwd && data.cwd !== session.cwd))
+      return;
+    this.recordProviderSession(session, {
+      id: child,
+      mode: "resume",
+      source: "claude-session-start",
+    });
   }
 
   async setTranscriptPath(
@@ -1663,6 +1621,7 @@ export class SessionManager {
   }
 
   private handlePtyExit(sessionId: string, exitCode: number, _signal: string | null): void {
+    if (this.terminations.has(sessionId)) return;
     const session = this.sessions.get(sessionId);
     if (!session) {
       return;
@@ -1716,10 +1675,7 @@ export class SessionManager {
     }
 
     const currentMetadata = (session.metadata ?? {}) as SessionMetadataShape;
-    if (
-      typeof currentMetadata.providerSession?.id === "string" &&
-      currentMetadata.providerSession.id.trim().length > 0
-    ) {
+    if (currentMetadata.providerSession?.mode === "fork" || resumeTarget(session)) {
       this.codexBannerBufferBySession.delete(sessionId);
       return;
     }
@@ -1736,29 +1692,26 @@ export class SessionManager {
       return;
     }
 
-    const providerSessionId = match[1];
-    const nextMetadata: SessionMetadataShape = {
-      ...currentMetadata,
-      providerSession: {
-        ...(currentMetadata.providerSession ?? {}),
-        id: providerSessionId,
-        mode: currentMetadata.providerSession?.mode ?? "resume",
-        source: "codex-session-configured-banner",
-      },
-    };
-
-    session.metadata = nextMetadata;
-    session.updatedAt = new Date();
     this.codexBannerBufferBySession.delete(sessionId);
+    this.recordProviderSession(session, {
+      id: match[1],
+      mode: "resume",
+      source: "codex-session-configured-banner",
+    });
+  }
 
+  private recordProviderSession(session: ManagedSession, providerSession: ProviderSession) {
+    const metadata = { ...session.metadata, providerSession };
     try {
-      this.db.updateSession(sessionId, { metadata: nextMetadata });
+      this.db.updateSession(session.id, { metadata });
     } catch (error) {
       if (!this.isExpectedClosedDbError(error)) {
-        console.warn(`Failed to persist codex provider session id for ${sessionId}:`, error);
+        console.warn(`Failed to persist provider session id for ${session.id}:`, error);
       }
+      return;
     }
-
+    session.metadata = metadata;
+    session.updatedAt = new Date();
     if (this.wsManager) {
       this.wsManager.broadcastSessionChange({
         type: "session_updated",

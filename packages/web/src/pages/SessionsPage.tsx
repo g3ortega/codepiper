@@ -3,6 +3,8 @@ import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import { FindLaunch } from "@/components/sessions/FindLaunch";
+import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { ProviderBadge } from "../components/sessions/ProviderBadge";
@@ -49,7 +51,6 @@ export function SessionsPage() {
     names: sessionDisplayNames,
     loading,
     error,
-    refresh,
     updateSessionStatus,
     updateSessionTags,
   } = useSessionNavigation();
@@ -96,22 +97,6 @@ export function SessionsPage() {
     search.current?.focus();
   }
 
-  if (error) {
-    return (
-      <div className="p-4 md:p-8 max-w-7xl mx-auto">
-        <div
-          role="alert"
-          className="rounded-xl border border-red-500/20 bg-red-500/[0.05] p-4 text-red-400 text-sm"
-        >
-          Error loading sessions: {error}
-          <Button type="button" variant="outline" className="ml-2" onClick={() => void refresh()}>
-            Try again
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto">
       <div className="flex flex-wrap gap-2 justify-between items-center mb-4 md:mb-6">
@@ -121,19 +106,23 @@ export function SessionsPage() {
             Manage your interactive CLI sessions
           </p>
         </div>
-        <div className="hidden sm:block">
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+          <FindLaunch />
           <CreateSessionDialog />
         </div>
       </div>
 
-      <SessionFilters
-        query={query}
-        tagOptions={tagOptions}
-        providerOptions={providerOptions}
-        searchRef={search}
-        onChange={changeFilters}
-        onClear={clearFilters}
-      />
+      <SessionFeedWarning />
+      {(sessions.length > 0 || Object.keys(query).length > 0) && (
+        <SessionFilters
+          query={query}
+          tagOptions={tagOptions}
+          providerOptions={providerOptions}
+          searchRef={search}
+          onChange={changeFilters}
+          onClear={clearFilters}
+        />
+      )}
 
       {edit && (
         <SessionTagEditor
@@ -151,12 +140,12 @@ export function SessionsPage() {
             <span className="text-sm">Loading sessions...</span>
           </div>
         </div>
-      ) : filteredSessions.length === 0 ? (
+      ) : error && !sessions.length ? null : filteredSessions.length === 0 ? (
         <div className="flex flex-col gap-2 items-center justify-center min-h-48 rounded-xl border border-border bg-card/80 p-4 text-center">
           <Monitor aria-hidden="true" className="h-10 w-10 text-muted-foreground/40" />
           {sessions.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Create your first session to get started.
+              Choose New Session and enter a project directory on the daemon host.
             </p>
           ) : (
             <>
@@ -286,56 +275,58 @@ export function SessionsPage() {
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap gap-2 items-center justify-between">
-        <output aria-live="polite" className="text-xs text-muted-foreground">
-          {!loading &&
-            (filteredSessions.length > 1
-              ? `${start + 1}–${start + paginatedSessions.length} of ${filteredSessions.length} sessions`
-              : filteredSessions.length
-                ? "1 session"
-                : "0 sessions")}
-          {filteredSessions.length !== sessions.length && ` (${sessions.length} total)`}
-        </output>
-        {totalPages > 1 && (
-          <nav aria-label="Session pages" className="flex flex-wrap items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Previous page"
-              onClick={() => setCurrentPage(safePage - 1)}
-              disabled={safePage <= 1}
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              Page
-              <select
-                className="min-h-11 min-w-11 rounded-md border border-border bg-background px-2 text-base text-foreground sm:text-sm"
-                value={safePage}
-                onChange={(event) => setCurrentPage(Number(event.target.value))}
+      {sessions.length > 0 && (
+        <div className="mt-4 flex flex-wrap gap-2 items-center justify-between">
+          <output aria-live="polite" className="text-xs text-muted-foreground">
+            {!loading &&
+              (filteredSessions.length > 1
+                ? `${start + 1}–${start + paginatedSessions.length} of ${filteredSessions.length} sessions`
+                : filteredSessions.length
+                  ? "1 session"
+                  : "0 sessions")}
+            {filteredSessions.length !== sessions.length && ` (${sessions.length} total)`}
+          </output>
+          {totalPages > 1 && (
+            <nav aria-label="Session pages" className="flex flex-wrap items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Previous page"
+                onClick={() => setCurrentPage(safePage - 1)}
+                disabled={safePage <= 1}
               >
-                {Array.from({ length: totalPages }, (_, index) => index + 1).map((page) => (
-                  <option key={page} value={page}>
-                    {page}
-                  </option>
-                ))}
-              </select>
-              of {totalPages}
-            </label>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Next page"
-              onClick={() => setCurrentPage(safePage + 1)}
-              disabled={safePage >= totalPages}
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </nav>
-        )}
-      </div>
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                Page
+                <select
+                  className="min-h-11 min-w-11 rounded-md border border-border bg-background px-2 text-base text-foreground sm:text-sm"
+                  value={safePage}
+                  onChange={(event) => setCurrentPage(Number(event.target.value))}
+                >
+                  {Array.from({ length: totalPages }, (_, index) => index + 1).map((page) => (
+                    <option key={page} value={page}>
+                      {page}
+                    </option>
+                  ))}
+                </select>
+                of {totalPages}
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Next page"
+                onClick={() => setCurrentPage(safePage + 1)}
+                disabled={safePage >= totalPages}
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </nav>
+          )}
+        </div>
+      )}
     </div>
   );
 }

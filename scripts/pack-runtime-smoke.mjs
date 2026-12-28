@@ -177,18 +177,31 @@ function main() {
     run(cliCommand, ["providers", "--help"], { env: commandEnv });
 
     run(cliCommand, ["parallel", "--help"], { env: commandEnv, cwd: prefixDir });
-    const installedFixture = (script, mode) =>
-      run("bun", ["--no-install", "--no-env-file", join(ROOT_DIR, "scripts/tests", script), mode], {
-        cwd: prefixDir,
-        env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
-        timeout: 120000,
-        stdio: "inherit",
-      });
+    const lookupHelp = run(cliCommand, ["parallel", "list", "--help"], {
+      env: commandEnv,
+      cwd: prefixDir,
+    });
+    if (!lookupHelp.stdout.includes("list --launch-id")) fail("Missing parallel recovery help");
+    const installedFixture = (script, ...modes) =>
+      run(
+        "bun",
+        ["--no-install", "--no-env-file", join(ROOT_DIR, "scripts/tests", script), ...modes],
+        {
+          cwd: prefixDir,
+          env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
+          timeout: 120000,
+          stdio: "inherit",
+        }
+      );
     if (args["with-parallel"]) {
       console.log("[pack:smoke] checking the installed CLI and daemon in disposable worktrees...");
       installedFixture("terminal-lifecycle-smoke.ts", "--parallel");
     }
     if (args["with-dashboard"]) {
+      console.log(
+        "[pack:smoke] recovering registered and waiting terminals from the installed daemon..."
+      );
+      installedFixture("terminal-lifecycle-smoke.ts");
       console.log("[pack:smoke] checking the installed dashboard in Chromium...");
       installedFixture("onboarding-smoke.ts", "--dashboard");
     }

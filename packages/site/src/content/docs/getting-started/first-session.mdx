@@ -40,16 +40,19 @@ You'll get a session ID back:
 
 ### From the Web Dashboard
 
-1. Open `http://localhost:3000`
-2. Navigate to **Sessions** in the sidebar
-3. Click **Create Session**
-4. Fill in the form:
-   - **Provider**: Claude Code, Codex or OpenCode (development checkout)
-   - **Working directory**: Absolute path to your project
-   - **Claude Code billing mode**: Subscription (default) or API
-5. Click **Create**
+1. Open `http://127.0.0.1:3000`.
+2. Choose a tool on the empty dashboard or select **New Session** in **Sessions**.
+3. Choose Claude Code, Codex or OpenCode. The development dashboard checks for the command and tmux on the daemon machine. The tool can still ask you to sign in.
+4. Enter the absolute directory of your project on that machine. Check the summary, including your Claude Code billing mode if applicable.
+5. Select **Create Session** to open the terminal.
 
-The session appears in the list and starts immediately.
+### If the reply disappears
+
+Choose **Check Sessions**. The dashboard looks up a random reference saved in this tab before launch. **Open matched session** opens the original terminal, even if another session uses the same directory. If the check is inconclusive, recheck the session list and local terminals before trying another launch. **Forget reference** removes the reminder and cannot cancel the first request.
+
+After a reload in the same tab, a pending reference can still be checked unless tab storage was unavailable. If the browser warns about storage, copy the reference before reloading. You can also [check from the CLI](/codepiper/docs/api/cli/#sessions).
+
+To change tabs or devices, select **Copy reference** or copy the UUID by hand. Sign in to the same daemon. In **Sessions → Find launch**, paste the reference and select **Check reference**. Choose **Open session** for the matching single session or **Review run** for a parallel comparison. Closing the lookup clears the pasted value. It never starts another terminal.
 
 ### Session Options
 

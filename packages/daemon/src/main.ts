@@ -12,6 +12,7 @@ import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
 import { parseSessionRetentionMs, startSessionCleanup } from "./maintenance";
 import { SessionManager } from "./sessions/sessionManager";
+import { reconcileSessions } from "./sessions/sessionRecovery";
 
 const DEFAULT_SOCKET_PATH = "/tmp/codepiper.sock";
 const DEFAULT_DB_PATH = path.join(os.homedir(), ".codepiper", "codepiper.db");
@@ -143,79 +144,23 @@ async function waitForDetachedStartup(child: ReturnType<typeof Bun.spawn>): Prom
   ]);
 }
 
-/**
- * Reconcile DB session states against actual tmux sessions on startup.
- * - RUNNING/STARTING sessions with a live tmux → re-adopt into SessionManager
- * - RUNNING/STARTING sessions without a tmux session → mark STOPPED
- * - Orphaned tmux sessions (no matching RUNNING DB record) → kill them
- */
 async function reconcileOrphanedSessions(
   db: Database,
-  sessionManager?: SessionManager
+  sessionManager: SessionManager
 ): Promise<void> {
-  // 1. Find DB sessions that claim to be active
-  const activeSessions = [
-    ...db.listSessions({ status: "RUNNING" }),
-    ...db.listSessions({ status: "STARTING" }),
-  ];
-
-  // 2. Get actual tmux codepiper sessions
-  const tmuxResult = Bun.spawnSync(["tmux", "list-sessions", "-F", "#{session_name}"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const tmuxSessionNames = new Set(
-    (tmuxResult.stdout?.toString() || "")
-      .split("\n")
-      .filter((name) => name.startsWith("codepiper-"))
-  );
-
-  // 3. Reconcile each DB session
-  let reconciled = 0;
-  let adopted = 0;
-  for (const session of activeSessions) {
-    const tmuxName = `codepiper-${session.id}`;
-    if (!tmuxSessionNames.has(tmuxName)) {
-      // Tmux is gone — mark STOPPED
-      db.updateSession(session.id, { status: "STOPPED" });
-      reconciled++;
-    } else if (sessionManager) {
-      // Tmux is alive — re-adopt into SessionManager
-      try {
-        await sessionManager.adoptSession(session.id);
-        adopted++;
-      } catch (err) {
-        console.warn(`Failed to adopt session ${session.id}:`, err);
-        db.updateSession(session.id, { status: "STOPPED" });
-        reconciled++;
-      }
-    }
-  }
-  if (reconciled > 0) {
-    console.log(`Reconciled ${reconciled} orphaned session(s) → STOPPED (no tmux session)`);
+  const { adopted, stopped, orphaned } = await reconcileSessions(db, sessionManager);
+  if (stopped > 0) {
+    console.log(`Marked ${stopped} session(s) STOPPED after checking tmux`);
   }
   if (adopted > 0) {
     console.log(`Re-adopted ${adopted} live session(s) from previous daemon run`);
   }
 
-  // 4. Kill orphaned tmux sessions that have no matching active DB record
-  const activeIds = new Set(activeSessions.map((s) => `codepiper-${s.id}`));
-  let killedTmux = 0;
-  for (const tmuxName of tmuxSessionNames) {
-    if (!activeIds.has(tmuxName)) {
-      try {
-        Bun.spawnSync(["tmux", "kill-session", "-t", tmuxName], {
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        killedTmux++;
-      } catch {
-        // ignore kill errors
-      }
-    }
-  }
-  if (killedTmux > 0) {
-    console.log(`Killed ${killedTmux} orphaned tmux session(s)`);
+  if (orphaned.size) {
+    // Multiple databases can share a tmux server. A name prefix cannot prove ownership.
+    console.warn(
+      `Left ${orphaned.size} unregistered CodePiper terminal(s) running. Check tmux list-sessions before starting replacements.`
+    );
   }
 }
 
@@ -266,8 +211,7 @@ async function main() {
   await ensureSocketPathAvailable(socketPath);
 
   // Check tmux availability (warn only — daemon can serve API/web without it)
-  const tmuxCheck = Bun.spawnSync(["tmux", "-V"], { stdout: "pipe", stderr: "pipe" });
-  if (tmuxCheck.exitCode !== 0) {
+  if (!Bun.which("tmux")) {
     console.warn(
       "Warning: tmux not found. Session management requires tmux 3.0+.\n" +
         "  Install tmux: https://github.com/tmux/tmux/wiki/Installing"

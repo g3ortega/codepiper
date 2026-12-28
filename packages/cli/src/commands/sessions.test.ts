@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { listSessions, parseSessionsOptions } from "./sessions";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { listSessions, parseSessionsOptions, runSessionsCommand } from "./sessions";
 
 const originalFetch = globalThis.fetch;
+const launchId = "cf61cfe6-cebf-4eeb-8761-1cc8f819b50f";
+const sessionId = "8a31467c-02c9-47ef-9e4e-72d6552cf960";
 
 describe("sessions command", () => {
   afterEach(() => {
@@ -36,6 +38,30 @@ describe("sessions command", () => {
       expect(() => parseSessionsOptions(args)).toThrow("Invalid format");
     });
 
+    test("lookup rejects invalid or repeated references, filters and extra arguments before a request", async () => {
+      const send = mock(async () => Response.json({ sessions: [] }));
+      globalThis.fetch = send as typeof fetch;
+      for (const args of [
+        ["--launch-id"],
+        ["--launch-id="],
+        ["--launch-id", "../sessions"],
+        ["--launch-id", launchId.toUpperCase()],
+        ["--launch-id", launchId.replace("-8761-", "-6761-")],
+        ["--launch-id", launchId, "--launch-id", launchId],
+        [`--launch-id=${launchId}`, "--launch-id", sessionId],
+        ["--launch-id", launchId, "--provider", "codex"],
+        ["--status", "STOPPED", "--launch-id", launchId],
+        ["-p", "--launch-id", launchId],
+        ["--launch-id", launchId, "--socket", `--launch-id=${sessionId}`],
+        ["--launch-id", launchId, "--json", "-f", "table"],
+        ["--launch-id", launchId, "unexpected"],
+        ["--launch-id", launchId, "--unknown"],
+      ]) {
+        await expect(runSessionsCommand(args)).rejects.toThrow();
+      }
+      expect(send).not.toHaveBeenCalled();
+    });
+
     test("parses filter by provider", () => {
       const args = ["--provider", "claude-code"];
       const options = parseSessionsOptions(args);
@@ -48,6 +74,103 @@ describe("sessions command", () => {
       const options = parseSessionsOptions(args);
 
       expect(options.status).toBe("RUNNING");
+    });
+  });
+
+  describe("launch lookup", () => {
+    test("a lookup uses one GET on the selected socket and emits only receipt fields", async () => {
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      const calls: { url: string; init: RequestInit & { unix?: string } }[] = [];
+      let state = "registered";
+      globalThis.fetch = mock(async (url: string, init: RequestInit & { unix?: string }) => {
+        calls.push({ url, init });
+        return Response.json({
+          launch: { launchId, state, sessionId, private: "private-output" },
+          extra: "private-details",
+        });
+      }) as typeof fetch;
+      try {
+        for (const [name, flags] of [
+          ["registered", ["--json"]],
+          ["starting", ["-f", "json"]],
+          ["failed", ["--format", "json"]],
+          ["interrupted", ["--json"]],
+        ] as const) {
+          state = name;
+          log.mockClear();
+          calls.length = 0;
+          await runSessionsCommand([
+            "--socket",
+            "/fake/cli.sock",
+            `--launch-id=${launchId}`,
+            ...flags,
+          ]);
+          expect(calls).toHaveLength(1);
+          expect(calls[0].url).toBe(`http://localhost/session-launches/${launchId}`);
+          expect(calls[0].init).toMatchObject({
+            method: "GET",
+            unix: "/fake/cli.sock",
+            redirect: "error",
+          });
+          expect(calls[0].init.body).toBeUndefined();
+          expect(new Headers(calls[0].init.headers).has("X-CodePiper-Launch-ID")).toBe(false);
+          expect(JSON.parse(log.mock.calls.flat().join("\n"))).toEqual({
+            launch: { launchId, state, ...(name === "registered" && { sessionId }) },
+          });
+        }
+        for (const [name, hint] of [
+          ["registered", sessionId],
+          ["starting", "Wait"],
+          ["failed", "worktree"],
+          ["interrupted", "terminals"],
+        ]) {
+          log.mockClear();
+          state = name;
+          await runSessionsCommand(["--launch-id", launchId]);
+          const output = log.mock.calls.flat().join("\n");
+          expect(output).toContain(name);
+          expect(output).toContain(hint);
+          expect(output).not.toContain("private-");
+          if (name !== "registered") expect(output).not.toContain(sessionId);
+        }
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    test("a missing, mismatched or malformed record never falls back to a list or a launch", async () => {
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        for (const [response, hint] of [
+          [Response.json({ error: "private-detail" }, { status: 404 }), "No launch record found"],
+          [Response.json({ error: "private-detail" }, { status: 500 }), "Could not check"],
+          [
+            Response.json({ launch: { launchId: sessionId, state: "starting" } }),
+            "Could not verify",
+          ],
+          [
+            Response.json({
+              launch: { launchId, state: "registered", sessionId: "private-value" },
+            }),
+            "Could not verify",
+          ],
+          [Response.json({ launch: { launchId, state: "private-value" } }), "Could not verify"],
+          [new Response("private-error"), "Could not verify"],
+        ] as const) {
+          const send = mock(async () => response);
+          globalThis.fetch = send as typeof fetch;
+          const error = await runSessionsCommand(["--launch-id", launchId, "--json"]).then(
+            () => "",
+            (reason) => String(reason.message)
+          );
+          expect(error).toContain(hint);
+          expect(error).not.toContain("private-");
+          expect(send).toHaveBeenCalledTimes(1);
+        }
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
     });
   });
 

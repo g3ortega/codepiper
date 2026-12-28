@@ -1,10 +1,71 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 
-export async function checkParallel({ page, context, home, step }) {
+export async function capture(page, name) {
+  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, `${name}.png`), animations: "disabled" });
+}
+
+export async function checkSavedReference(context, launchId, target) {
+  const tab = await context.newPage();
+  const requests = [];
+  const isSession = !!target.sessionId;
+  tab.setDefaultTimeout(15000);
+  tab.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (
+      request.method() === "POST" &&
+      (pathname === "/api/sessions" || pathname === "/api/parallel")
+    )
+      requests.push(pathname);
+  });
+  try {
+    if (isSession) await tab.setViewportSize({ width: 375, height: 812 });
+    await tab.goto("/sessions");
+    await tab.getByRole("button", { name: "Find launch", exact: true }).click();
+    const dialog = tab.getByRole("dialog", { name: "Find a launch" });
+    const saved = () => tab.evaluate(() => sessionStorage.getItem("codepiper.pending-session.v1"));
+    assert.equal(await saved(), null);
+    await dialog.getByLabel("Launch reference").fill(launchId.toUpperCase());
+    await dialog.getByRole("button", { name: "Check reference" }).click();
+    const link = dialog.getByRole("link", {
+      name: isSession ? "Open session" : "Review run",
+      exact: true,
+    });
+    const path = isSession
+      ? `/sessions/${target.sessionId}/terminal`
+      : `/parallel?run=${target.runId}`;
+    await expect(link).toHaveAttribute("href", path);
+    await expect(dialog.getByRole("button", { name: "Check reference" })).toBeEnabled();
+    await expect(dialog.getByRole("link")).toHaveCount(1);
+    assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await capture(tab, isSession ? "17-find-phone" : "18-find-run");
+    await link.click();
+    await tab.waitForURL(`**${path}`);
+    const main = tab.getByRole("main");
+    if (isSession) {
+      await expect(main.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    } else {
+      await expect(main.getByRole("article", { name: "Terminal B" })).toContainText(
+        "Checkout retained"
+      );
+    }
+    assert.equal(await saved(), null);
+    assert.deepEqual(requests, []);
+    console.log(
+      `[find-launch] pass: ${isSession ? "session" : "parallel run"} found in a separate tab, no launch or stored reminder`
+    );
+  } finally {
+    await tab.close();
+  }
+}
+
+export async function checkParallel({ page, context, home, step, slowCheckout }) {
   const root = await realpath(home);
   const repo = join(root, "receipt-parser");
   const file = "src/total amount.ts";
@@ -17,12 +78,7 @@ export async function checkParallel({ page, context, home, step }) {
       timeout: 12000,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-  const screenshot = async (name) => {
-    const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
-    if (!directory) return;
-    await mkdir(directory, { recursive: true });
-    await page.screenshot({ path: join(directory, `${name}.png`), animations: "disabled" });
-  };
+  const screenshot = (name) => capture(page, name);
   const fits = async () => {
     expect(
       await page.getByRole("main").evaluate((node) => node.scrollWidth <= node.clientWidth + 1)
@@ -50,7 +106,8 @@ export async function checkParallel({ page, context, home, step }) {
   await page.getByLabel("Run name").fill("Rounding rules");
   await page.getByText("Local edits will stay in your original checkout.").waitFor();
   await action("Add terminal").click();
-  await expect(page.getByLabel("Provider C")).toHaveValue("claude-code");
+  await expect(page.getByLabel("Provider C")).toHaveValue("codex");
+  await expect(page.getByLabel("Provider C").locator('option[value="claude-code"]')).toBeDisabled();
   await action("Remove terminal C").click();
   await expect(page.getByLabel("Provider A")).toHaveValue("codex");
   await expect(page.getByLabel("Provider B")).toHaveValue("opencode");
@@ -150,6 +207,20 @@ export async function checkParallel({ page, context, home, step }) {
   await action("Save note").click();
   await page.getByRole("tab", { name: "Policies" }).click();
   await page.getByRole("tab", { name: "Git" }).click();
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Dashboard" })
+    .click();
+  const resume = page.getByRole("link", { name: /Continue review/ });
+  await expect(resume).toHaveAttribute("href", `/sessions/${second.id}/git`);
+  await expect(resume).toContainText("2 saved notes");
+  await expect(page.getByRole("main")).not.toContainText(
+    /What happens for a refund|Document the rounding mode/
+  );
+  await page.getByRole("list", { name: "Recent parallel runs" }).waitFor();
+  await page.mouse.move(1, 1);
+  await screenshot("06-continue-review");
+  await resume.click();
   await action("Notes (2)").click();
   await action("Preview prompt").click();
   const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
@@ -238,6 +309,187 @@ export async function checkParallel({ page, context, home, step }) {
   await action(`Compare ${file}`).click();
   await expect(diff).toContainText("roundDifferently");
   assert.equal(await readFile(join(repo, file), "utf8"), "export const total = unsavedChanges;\n");
+  await screenshot("08-stopped");
+
+  step("inspect the two registered checkouts without touching their files");
+  const beforeInspection = [repo, first.cwd, second.cwd].map((dir) =>
+    git(dir, "status", "--porcelain")
+  );
+  await action("Find checkouts").click();
+  const inspector = page.getByRole("dialog", { name: "Find checkouts" });
+  await expect(inspector.getByLabel("Source repository")).toHaveValue(repo);
+  await action("Inspect worktrees").click();
+  const registered = inspector.getByRole("list", { name: "Matching worktrees" });
+  await expect(registered.getByRole("listitem")).toHaveCount(2);
+  for (const member of group.members) {
+    const entry = registered.getByRole("listitem").filter({ hasText: member.cwd });
+    await expect(entry).toContainText("Verified");
+    await expect(entry).toContainText(member.branch);
+    await expect(entry).toContainText(git(member.cwd, "rev-parse", "HEAD").slice(0, 10));
+  }
+  await expect(registered).toContainText("1 untracked");
+  await expect(registered).not.toContainText("notes.md");
+  await expect(registered).not.toContainText("private fixture text");
+  await screenshot("15-checkouts");
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert(await inspector.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  await screenshot("15-checkouts-phone");
+  await action("Close checkout inspector").click();
+  await page.setViewportSize(desktop);
+  assert.deepEqual(
+    [repo, first.cwd, second.cwd].map((dir) => git(dir, "status", "--porcelain")),
+    beforeInspection
+  );
+  console.log(
+    "[checkout-inspector] pass: two Git registrations, verified branch and commit, untracked counts, mobile, no changes"
+  );
+  step("return to a stopped comparison from the dashboard");
+  await page.goto("/");
+  const recent = page.getByRole("list", { name: "Recent parallel runs" });
+  const original = recent.getByRole("link", { name: /Rounding rules/ });
+  await expect(original).toContainText("Stopped");
+  await expect(original).toHaveAttribute("href", comparison);
+  await screenshot("09-return");
+  await original.click();
+  await panel("A").getByRole("link", { name: "History" }).waitFor();
+  await action("Reuse setup").click();
+  await expect(page.getByLabel("Repository directory")).toHaveValue(repo);
+  await expect(page.getByLabel("Branch or commit")).toHaveValue(startingCommit);
+  await expect(page.getByLabel("Run name")).toHaveValue("Rounding rules");
+  await expect(page.getByLabel("Provider B")).toHaveValue("opencode");
+  await page.getByText("Local edits will stay in your original checkout.").waitFor();
+  await screenshot("10-reuse");
+  const history = async () => (await (await context.request.get("/api/parallel")).json()).groups;
+  assert.equal((await history()).length, 1);
+  step("lose a checkout before and after worktree creation in the same run");
+  await rename(join(root, "bin", "git-on-failure"), join(root, "bin", "git"));
+  const launch = async (n, status) => {
+    const reply = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/parallel" && r.request().method() === "POST",
+      { timeout: 45_000 }
+    );
+    await action(`Start ${n} terminals`).click();
+    const response = await reply;
+    assert.equal(response.status(), status);
+    const { group } = await response.json();
+    await page.waitForURL(`**/parallel?run=${group.id}`);
+    return group;
+  };
+  await page.getByLabel("Run name").fill("Recover rounding work");
+  await action("Add terminal").click();
+  const mixedStarted = performance.now();
+  const mixed = await launch(3, 207);
+  if (slowCheckout) {
+    assert(performance.now() - mixedStarted >= 14_900, "Slow checkout was not exercised");
+    console.log("[slow-checkout] browser received the receipt after a 15-second Git delay");
+  }
+  assert.deepEqual(
+    mixed.members.map((m) => m.index),
+    [0]
+  );
+  await expect(panel("B")).toContainText("Checkout retained");
+  await expect(panel("C")).toContainText("No checkout was found");
+  await expect(panel("C").getByRole("link")).toHaveCount(0);
+  const retained = mixed.slots[1];
+  assert.equal(git(retained.cwd, "rev-parse", "HEAD"), startingCommit);
+  await setText(retained.cwd, "recoverTotal(subtotal)");
+  await page.reload();
+  await expect(panel("B")).toContainText("1 tracked");
+  await action(`Compare ${file}`).click();
+  await expect(diff).toContainText("recoverTotal");
+  await screenshot("11-partial");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await fits();
+  await panel("B").evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await screenshot("11-partial-phone");
+  await page.setViewportSize({ width: 1360, height: 900 });
+  assert((await context.request.post(`/api/sessions/${mixed.members[0].id}/stop`)).ok());
+  step("reopen an all-failed run after leaving the page");
+  await action("Reuse setup").click();
+  await page.getByLabel("Run name").fill("Check failed launch");
+  await action("Remove terminal C").click();
+  await page.getByLabel("Provider A").selectOption("opencode");
+  const failed = await launch(2, 500);
+  assert.equal(failed.members.length, 0);
+  await expect(panel("B")).toContainText("Checkout retained");
+  await page.goto("/");
+  await recent.getByRole("link", { name: /Check failed launch/ }).click();
+  await expect(panel("A")).toContainText("No checkout was found");
+  await expect(panel("B").getByRole("link")).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText("Open a terminal to start work");
+  await screenshot("12-failed");
+  assert.equal((await history()).length, 3);
+  step("lose an actual response, identify the right run after reload and refuse a duplicate");
+  await action("Reuse setup").click();
+  await expect(page.getByLabel("Run name")).toHaveValue("Check failed launch");
+  await page.getByLabel("Provider A").selectOption("codex");
+  await page.getByLabel("Run name").fill(mixed.label);
+  let intercepted;
+  let posts = 0;
+  await page.route("**/api/parallel", async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.fallback();
+    posts++;
+    const response = await route.fetch({ maxRetries: 0 });
+    intercepted = {
+      status: response.status(),
+      body: await response.json(),
+      launchId: req.headers()["x-codepiper-launch-id"],
+      input: req.postDataJSON(),
+    };
+    await route.abort("failed");
+  });
+  await action("Start 2 terminals").click();
+  await expect(page.getByRole("alert").filter({ hasText: "couldn’t confirm" })).toBeVisible({
+    timeout: 30000,
+  });
+  assert.equal(intercepted.status, 207);
+  const { launchId, body, input } = intercepted;
+  assert(launchId && launchId === body.group.launchId);
+  assert.notEqual(body.group.id, mixed.id);
+  assert.equal(body.group.label, mixed.label);
+  assert.equal(body.group.members.length, 1);
+  const liveId = body.group.members[0].id;
+  const liveSession = async () =>
+    (await (await context.request.get(`/api/sessions/${liveId}`)).json()).session;
+  const originalPid = (await liveSession()).pid;
+  assert(Number.isInteger(originalPid) && originalPid > 0);
+  assert.equal(new URL(page.url()).searchParams.get("launch"), launchId);
+  await page.reload();
+  await expect(action("Open recovered run")).toBeVisible();
+  await expect(page.getByLabel("Repository directory")).toHaveCount(0);
+  await expect(
+    page.getByRole("list", { name: "Recorded terminals" }).getByRole("listitem")
+  ).toHaveCount(2);
+  await expect(page.getByText("1 of 2 didn’t start", { exact: true })).toBeVisible();
+  await screenshot("13-recovered");
+  await checkSavedReference(context, launchId, { runId: body.group.id });
+  assert.equal(new URL(page.url()).searchParams.get("launch"), launchId);
+  await action("Open recovered run").click();
+  await page.waitForURL(`**/parallel?run=${body.group.id}`);
+  await expect(panel("B")).toContainText("Checkout retained");
+  assert.equal(posts, 1);
+  const conflict = await context.request.post("/api/parallel", {
+    headers: { "X-CodePiper-Launch-ID": launchId },
+    data: input,
+  });
+  assert.equal(conflict.status(), 409);
+  assert.equal((await conflict.json()).runId, body.group.id);
+  assert.equal((await history()).length, 4);
+  assert.equal((await liveSession()).pid, originalPid);
+  assert((await context.request.post(`/api/sessions/${liveId}/stop`)).ok());
+  console.log(
+    "[launch-reference] pass: dropped HTTP reply, matching run after reload, duplicate refused"
+  );
+  assert.equal(await readFile(join(repo, file), "utf8"), "export const total = unsavedChanges;\n");
+  assert.equal(
+    await readFile(join(retained.cwd, file), "utf8"),
+    "export const total = recoverTotal(subtotal);\n"
+  );
+  console.log(
+    "[recovery-browser] pass: resume saved notes, stopped run, reuse original commit, partial and all-failed recovery, retained checkout diff"
+  );
   console.log(
     "[parallel-browser] pass: launch, live diff, ZIP, mobile width, committed and working review, switcher, stale copy guard, terminal typing, paste before Enter, retained edits"
   );

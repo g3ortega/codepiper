@@ -21,7 +21,15 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
@@ -57,10 +65,17 @@ import {
 import { OrderedInput } from "./orderedInput";
 import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
 
-interface TerminalViewProps {
+interface ReopenActions {
+  canResume: boolean;
+  reopening?: "recover" | "resume";
+  onResume: () => void;
+  onRecover: () => void;
+  manualResume?: ReactNode;
+}
+
+interface TerminalViewProps extends ReopenActions {
   sessionId: string;
   sessionStatus?: string;
-  canResume: boolean;
   supportsConversationView?: boolean;
 }
 
@@ -375,6 +390,10 @@ export function TerminalView({
   sessionId,
   sessionStatus,
   canResume,
+  manualResume,
+  onResume,
+  onRecover,
+  reopening,
   supportsConversationView = true,
 }: TerminalViewProps) {
   const { theme } = useTheme();
@@ -2311,10 +2330,11 @@ export function TerminalView({
           isEnded ? (
             <SessionEndedSplash
               status={sessionStatus || "STOPPED"}
-              sessionId={sessionId}
               canResume={canResume}
-              onResume={() => window.location.reload()}
-              onRecover={() => window.location.reload()}
+              reopening={reopening}
+              manualResume={manualResume}
+              onResume={onResume}
+              onRecover={onRecover}
               canReviewConversation={conversationViewEnabled}
             />
           ) : (
@@ -2722,46 +2742,23 @@ export function TerminalView({
 
 function SessionEndedSplash({
   status,
-  sessionId,
   canResume,
+  manualResume,
   onResume,
   onRecover,
+  reopening,
   canReviewConversation,
-}: {
+}: ReopenActions & {
   status: string;
-  sessionId: string;
-  canResume: boolean;
-  onResume: () => void;
-  onRecover: () => void;
   canReviewConversation: boolean;
 }) {
   const isCrashed = status === "CRASHED";
-  const [resuming, setResuming] = useState(false);
-  const [recovering, setRecovering] = useState(false);
-
-  const handleResume = async () => {
-    try {
-      setResuming(true);
-      await api.resumeSession(sessionId);
-      onResume();
-    } catch {
-      setResuming(false);
-    }
-  };
-
-  const handleRecover = async () => {
-    try {
-      setRecovering(true);
-      await api.recoverSession(sessionId);
-      onRecover();
-    } catch {
-      setRecovering(false);
-    }
-  };
+  const resuming = reopening === "resume";
+  const recovering = reopening === "recover";
 
   return (
     <div className="h-full w-full flex items-center justify-center px-4 bg-background">
-      <div className="text-center">
+      <div className="max-h-full overflow-auto py-3 text-center">
         <pre
           className={`text-[10px] md:text-xs leading-tight font-mono select-none mb-4 md:mb-6 hidden sm:block ${
             isCrashed ? "text-red-500/60" : "text-muted-foreground/25"
@@ -2805,16 +2802,18 @@ function SessionEndedSplash({
           {isCrashed ? "Session crashed unexpectedly" : "Session has ended"}
         </p>
         {!canResume && (
-          <p className="max-w-xs text-xs text-muted-foreground">
-            Recover reconnects to a running tmux session. If it has exited, start a new terminal in
-            the same project.
+          <p className="mx-auto max-w-xs text-sm text-muted-foreground">
+            {manualResume
+              ? "The conversation ID is unconfirmed. Provide the ID to resume in a new session, or recover a terminal that’s still running."
+              : "Recover reconnects to a running tmux session. If it has exited, start a new terminal in the same project."}
           </p>
         )}
-        <div className="mt-3 flex items-center justify-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {manualResume}
           {canResume && (
             <button
               type="button"
-              onClick={handleResume}
+              onClick={onResume}
               disabled={resuming || recovering}
               className="px-4 py-1.5 rounded-md text-xs font-mono text-primary border border-primary/30 bg-primary/10 hover:bg-primary/15 disabled:opacity-40 transition-colors"
             >
@@ -2823,9 +2822,9 @@ function SessionEndedSplash({
           )}
           <button
             type="button"
-            onClick={handleRecover}
+            onClick={onRecover}
             disabled={resuming || recovering}
-            className="px-4 py-1.5 rounded-md text-xs font-mono text-blue-300 border border-blue-400/30 bg-blue-500/10 hover:bg-blue-500/15 disabled:opacity-40 transition-colors"
+            className="min-h-11 px-4 py-1.5 rounded-md text-sm font-medium text-primary border border-primary/30 bg-primary/10 hover:bg-primary/15 disabled:opacity-40 transition-colors"
           >
             {recovering ? "Recovering..." : "Recover"}
           </button>

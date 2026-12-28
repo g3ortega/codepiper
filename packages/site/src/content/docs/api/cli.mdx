@@ -13,6 +13,8 @@ The CodePiper CLI communicates with the daemon over a Unix socket at `/tmp/codep
 codepiper <command> [options]
 ```
 
+Use `-h` or `--help` for local help. For example, `codepiper parallel list --help` explains how to find an earlier launch. You can also use `codepiper daemon stop --help` to read the daemon commands without stopping anything. Help after a subcommand shows its command group. Arguments after `--` are positional.
+
 ## Daemon
 
 ### `daemon`
@@ -60,6 +62,7 @@ codepiper start -p <provider> -d <directory> [options] [-- <provider-args>]
 | `--env-set` | Environment set ID (repeatable) |
 | `--workspace` | Workspace ID |
 | `--validate` | Dry-run without creating |
+| `--launch-id` | Fresh lowercase UUID v4 for an intentional launch (development checkout) |
 | `-- [args]` | Pass-through args to Claude Code or Codex |
 
 OpenCode starts an interactive tmux terminal only. Omit `--dangerous` and extra arguments. See [provider limits](/codepiper/docs/concepts/sessions/#opencode).
@@ -72,6 +75,16 @@ List sessions, optionally narrowing the list by provider and status.
 codepiper sessions
 codepiper sessions --provider codex --status RUNNING --format json
 ```
+
+To find the outcome even if your shell loses the reply, choose an ID before launching. In the development checkout use one reference per request.
+
+```bash
+reference=$(bun -e 'console.log(crypto.randomUUID())')
+codepiper start -p codex -d "$PWD" --launch-id "$reference"
+codepiper sessions --launch-id "$reference" --json
+```
+
+The last command only reads the [launch record](/codepiper/docs/api/rest/#look-up-a-session-launch). Keep the ID until you know whether the terminal started. A repeated reference on an updated daemon returns a conflict while it is retained. A separate `parallel list --launch-id` query finds parallel runs.
 
 For per-session tags and text search in the development checkout, use the [dashboard](/codepiper/docs/concepts/sessions/#tags-and-search) or [session list API](/codepiper/docs/api/rest/#list-sessions).
 

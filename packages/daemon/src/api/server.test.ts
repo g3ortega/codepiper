@@ -259,6 +259,26 @@ describe("DaemonServer", () => {
       });
     });
 
+    test("health counts missing waiting terminals before detail and list reconcile them", async () => {
+      const input = crypto.randomUUID();
+      const permission = crypto.randomUUID();
+      const base = { provider: "claude-code", cwd: tempDir } as const;
+      db.createSession({ ...base, id: input, status: "NEEDS_INPUT" });
+      db.createSession({ ...base, id: permission, status: "NEEDS_PERMISSION" });
+      const read = async (path: string) => {
+        const response = await fetch(`http://localhost${path}`, { unix: socketPath });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect(await read("/health")).toMatchObject({ zombieSessionCount: 2 });
+      expect(db.getSession(input)?.status).toBe("NEEDS_INPUT");
+      expect(await read(`/sessions/${input}`)).toMatchObject({ session: { status: "STOPPED" } });
+      expect(db.getSession(permission)?.status).toBe("NEEDS_PERMISSION");
+      await read("/sessions");
+      expect(db.getSession(permission)?.status).toBe("STOPPED");
+      expect(await read("/health")).toMatchObject({ zombieSessionCount: 0 });
+    });
+
     test("GET /version should return version info", async () => {
       const response = await fetch("http://localhost/version", {
         unix: socketPath,

@@ -1,6 +1,7 @@
 import { ChevronRight, Loader2, Mic, MicOff, Paperclip, SendHorizonal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { inputDraftKey } from "@/lib/terminalInputDrafts";
 import { IMAGE_ATTACHMENT_ACCEPT, validateImageAttachment } from "./attachmentUtils";
 
 const MAX_ROWS = 5;
@@ -90,7 +91,7 @@ function getPreferredRecordingMimeType(): string | undefined {
 }
 
 export function InputBar({ sessionId, isEnded }: InputBarProps) {
-  const storageKey = `codepiper:input:${sessionId}`;
+  const storageKey = inputDraftKey(sessionId);
 
   const [inputText, setInputText] = useState(() => {
     try {

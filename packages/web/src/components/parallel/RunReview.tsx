@@ -1,102 +1,66 @@
-import type { ParallelCandidate } from "@codepiper/core/src/parallel";
-import { Download, GitBranch, GitCommitHorizontal, RefreshCw, SquareTerminal } from "lucide-react";
-import { useCallback, useState } from "react";
-import { Link } from "react-router-dom";
+import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel";
+import { CopyPlus, Download, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { statusLabels } from "@/components/layout/sessionOrder";
-import { ProviderBadge } from "@/components/sessions/ProviderBadge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { letter } from "./changeSet";
 import { FileComparison } from "./FileComparison";
 import { warningStyle } from "./LaunchForm";
+import { RunCard } from "./RunCard";
+import { runSlots } from "./runSlots";
 import { useComparisonRequest } from "./useComparisonRequest";
 
-const linkStyle =
-  "inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
-
-function Candidate({ item, base }: { item: ParallelCandidate; base: string }) {
-  const { sessions } = useSessionNavigation();
-  const status = sessions.find((session) => session.id === item.id)?.status ?? item.status;
-  const stopped = status === "STOPPED" || status === "CRASHED";
-  const changed = item.currentBranch && item.currentBranch !== item.branch;
-  const link = `/sessions/${item.id}`;
-  const name = letter(item.index);
-  const added = item.files.reduce((sum, file) => sum + file.additions, 0);
-  const deleted = item.files.reduce((sum, file) => sum + file.deletions, 0);
-  return (
-    <article
-      aria-label={`Terminal ${name}`}
-      className="flex min-w-0 flex-col rounded-xl border bg-card"
-    >
-      <div className="flex flex-wrap items-center gap-2 p-4 pb-2">
-        <span className="grid size-7 place-items-center rounded-md border bg-muted font-mono text-xs font-semibold">
-          {name}
-        </span>
-        <ProviderBadge provider={item.provider} />
-        <span
-          className={cn(
-            "ml-auto text-xs",
-            status.startsWith("NEEDS_")
-              ? "text-amber-700 dark:text-amber-300"
-              : "text-muted-foreground"
-          )}
-        >
-          {statusLabels[status]}
-        </span>
-      </div>
-      <div className="flex flex-1 flex-col gap-2 px-4 py-2">
-        <span className="break-all font-mono text-xs">{item.currentBranch ?? item.branch}</span>
-        {changed && <p className={warningStyle}>Branch changed from {item.branch}</p>}
-        {item.error ? (
-          <p className={warningStyle}>{item.error}</p>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-3 text-sm tabular-nums">
-              <span>{item.files.length} tracked</span>
-              <span className="text-emerald-700 dark:text-emerald-400">+{added}</span>
-              <span className="text-rose-700 dark:text-rose-400">−{deleted}</span>
-              {item.untracked.length > 0 && (
-                <span className="text-muted-foreground">{item.untracked.length} new</span>
-              )}
-            </div>
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer py-1">Checkout path</summary>
-              <code className="block select-all break-all py-1">{item.cwd}</code>
-            </details>
-          </>
-        )}
-      </div>
-      <div className="mt-1 flex flex-wrap border-t p-1">
-        <Link to={`${link}/terminal`} className={cn(linkStyle, "text-foreground")}>
-          <SquareTerminal aria-hidden size={14} />
-          {stopped ? "History" : "Terminal"}
-        </Link>
-        {!item.error && (
-          <>
-            <Link className={linkStyle} to={`${link}/git`}>
-              <GitBranch aria-hidden size={14} />
-              Working changes
-            </Link>
-            {item.head !== base && (
-              <Link className={linkStyle} to={`${link}/git?base=${base}`}>
-                <GitCommitHorizontal aria-hidden size={14} />
-                Review commits
-              </Link>
-            )}
-          </>
-        )}
-      </div>
-    </article>
-  );
+export interface RunSnapshot {
+  group: ParallelGroup;
+  revision: number;
+  stale: boolean;
 }
 
-export function RunReview({ id }: { id: string }) {
-  const load = useCallback((signal: AbortSignal) => api.compareParallel(id, signal), [id]);
-  const { data: run, error, loading, refresh } = useComparisonRequest(load);
+export function RunReview({
+  id,
+  launch,
+  onReuse,
+  onSnapshot,
+  onMissing,
+}: {
+  id: string;
+  launch?: ParallelLaunch;
+  onReuse: () => void;
+  onSnapshot: (snapshot: RunSnapshot) => void;
+  onMissing: (id: string) => void;
+}) {
+  const {
+    beginRead,
+    refresh: refreshSessions,
+    error: sessionError,
+    tmuxUnavailable,
+  } = useSessionNavigation();
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      const revision = beginRead();
+      return { revision, group: await api.compareParallel(id, signal) };
+    },
+    [beginRead, id]
+  );
+  const { data: snapshot, error, missing, loading, refresh } = useComparisonRequest(load);
+  const run = snapshot?.group;
   const [downloading, setDownloading] = useState(false);
   const [reportError, setReportError] = useState("");
+  const attempts = useRef(0);
+  useEffect(() => {
+    if (missing) onMissing(id);
+    else if (snapshot) onSnapshot({ ...snapshot, stale: !!error });
+  }, [id, missing, snapshot, error, onMissing, onSnapshot]);
+  const starting = run?.slots?.some((slot) => slot.state === "starting");
+  useEffect(() => {
+    if (!starting || loading || error || attempts.current >= 6) return;
+    const timer = setTimeout(() => {
+      attempts.current++;
+      refresh();
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [starting, loading, error, refresh]);
   async function download() {
     setDownloading(true);
     setReportError("");
@@ -128,12 +92,29 @@ export function RunReview({ id }: { id: string }) {
               <code title={run.baseCommit} className="rounded border bg-card px-1.5 py-1">
                 Base {run.baseCommit.slice(0, 10)}
               </code>
-              <span>Files read at {new Date(run.capturedAt).toLocaleTimeString()}</span>
+              <span>Checked at {new Date(run.capturedAt).toLocaleTimeString()}</span>
             </div>
           )}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className="gap-2" disabled={loading} onClick={refresh}>
+          <Button
+            variant="outline"
+            className="gap-2"
+            disabled={!run || !!starting}
+            onClick={onReuse}
+          >
+            <CopyPlus size={15} aria-hidden /> Reuse setup
+          </Button>
+          <Button
+            variant="outline"
+            className="gap-2"
+            disabled={loading}
+            onClick={() => {
+              attempts.current = 0;
+              void refreshSessions();
+              refresh();
+            }}
+          >
             <RefreshCw
               size={15}
               aria-hidden
@@ -155,6 +136,12 @@ export function RunReview({ id }: { id: string }) {
       {error && (
         <p className={warningStyle} role="alert">
           {error} {run && "Showing the previous comparison."}
+          {missing && " Choose another run or start a new one."}
+        </p>
+      )}
+      {run && (sessionError || tmuxUnavailable) && (
+        <p className={warningStyle} role="status">
+          Couldn’t verify all terminal statuses. Refresh to check again.
         </p>
       )}
       {reportError && (
@@ -162,24 +149,37 @@ export function RunReview({ id }: { id: string }) {
           {reportError}
         </p>
       )}
-      {run && (
+      {snapshot && run && (
         <>
           {run.providers.length > run.members.length && (
             <p role="status" className={warningStyle}>
-              Showing {run.members.length} of {run.providers.length} terminals. Some launches failed
-              or their session history expired.
+              {run.members.length
+                ? `Showing ${run.members.length} of ${run.providers.length} terminals with session history.`
+                : "No terminal sessions are on record for this run."}{" "}
+              {starting
+                ? attempts.current < 6
+                  ? "Checking startup progress…"
+                  : "Refresh to check again."
+                : "Inspect each result before starting another run."}
             </p>
           )}
           <div
             className={cn(
               "grid gap-3 sm:grid-cols-2",
-              run.members.length === 3
+              run.providers.length === 3
                 ? "xl:grid-cols-3"
-                : run.members.length === 4 && "2xl:grid-cols-4"
+                : run.providers.length === 4 && "2xl:grid-cols-4"
             )}
           >
-            {run.members.map((member) => (
-              <Candidate key={member.id} item={member} base={run.baseCommit} />
+            {runSlots(run, launch).map((slot) => (
+              <RunCard
+                key={slot.index}
+                slot={slot}
+                member={run.members.find((item) => item.index === slot.index)}
+                retained={run.retained?.find((item) => item.index === slot.index)}
+                base={run.baseCommit}
+                revision={snapshot.revision}
+              />
             ))}
           </div>
           <FileComparison run={run} />

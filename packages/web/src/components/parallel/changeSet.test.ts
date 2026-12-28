@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ParallelCandidate, ParallelChange } from "@codepiper/core/src/parallel";
-import { changedFiles, initialSides, letter } from "./changeSet";
+import { changedFiles, comparisonCheckouts, initialSides, letter } from "./changeSet";
 
 function member(
   index: number,
@@ -30,6 +30,36 @@ const moved: ParallelChange = {
 const binary: ParallelChange = { ...changed, path: "image.png", binary: true };
 
 describe("parallel review matrix", () => {
+  test("a retained worktree can be compared without inventing a session or changing slot order", () => {
+    const a = member(0, [changed]);
+    const c = member(2, [changed]);
+    const retained = {
+      id: a.id,
+      branch: a.branch,
+      index: a.index,
+      provider: a.provider,
+      cwd: a.cwd,
+      files: a.files,
+      untracked: [],
+    };
+    const checkouts = comparisonCheckouts({
+      id: "run",
+      baseCommit: "a".repeat(40),
+      label: "Retry",
+      providers: ["codex", "codex", "codex"],
+      repoRoot: "/repo",
+      members: [c],
+      retained: [retained],
+      overlaps: [],
+      createdAt: new Date(0).toISOString(),
+      capturedAt: new Date(1).toISOString(),
+    });
+    expect(checkouts.map((item) => item.index)).toEqual([0, 2]);
+    expect(checkouts[0]).not.toHaveProperty("status");
+    const [row] = changedFiles(checkouts);
+    expect(initialSides(checkouts, row)).toEqual({ left: a.id, right: c.id });
+  });
+
   test("keeps original slot letters after a partial launch", () => {
     const slots = [member(1, [changed]), member(3, [changed])];
     expect(slots.map((s) => letter(s.index))).toEqual(["B", "D"]);

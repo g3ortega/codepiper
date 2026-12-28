@@ -5,7 +5,8 @@ import {
   type SessionHandle,
   SUPPORTED_PROVIDERS,
 } from "@codepiper/core";
-import { daemonJson, daemonPost, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { isLaunchId, LAUNCH_HEADER } from "@codepiper/core/src/sessionLaunch";
+import { daemonFetch, daemonJson, daemonPost, readErrorJson, readJson } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 
 export interface StartOptions {
@@ -18,6 +19,7 @@ export interface StartOptions {
   envSetIds?: string[];
   worktree?: { branch: string; createBranch: boolean; keep?: boolean; startPoint?: string };
   workspaceId?: string;
+  launchId?: string;
   validate?: boolean;
 }
 
@@ -42,6 +44,7 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
   let branch: string | undefined;
   let createBranch = true;
   let workspaceId: string | undefined;
+  let launchId: string | undefined;
   let validate = false;
   const additionalArgs: string[] = [];
 
@@ -100,6 +103,11 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     } else if (arg === "--workspace") {
       workspaceId = startValue(args, i, arg);
       i++;
+    } else if (arg === "--launch-id" || arg.startsWith("--launch-id=")) {
+      if (launchId !== undefined) throw new Error("Supply --launch-id only once.");
+      const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
+      if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+      launchId = value;
     } else if (arg === "--validate") {
       validate = true;
     } else if (arg === "--dangerous") {
@@ -159,6 +167,7 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
   if (workspaceId !== undefined) {
     parsed.workspaceId = workspaceId;
   }
+  if (launchId) parsed.launchId = launchId;
   if (validate) {
     parsed.validate = true;
   }
@@ -167,6 +176,9 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
 }
 
 export async function startSession(options: StartOptions): Promise<SessionHandle> {
+  const { launchId } = options;
+  if (launchId !== undefined && !isLaunchId(launchId))
+    throw new Error("Supply a lowercase UUID v4 for --launch-id.");
   const connection = { socket: options.socket };
   const cwd = options.workspaceId
     ? (
@@ -203,41 +215,51 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   if (options.envSetIds) payload.envSetIds = options.envSetIds;
   if (worktree) payload.worktree = worktree;
 
+  const lookup = `Check the same daemon with codepiper sessions --launch-id ${launchId}`;
+  let response: Response;
   try {
-    const response = await fetch("http://localhost/sessions", {
-      unix: options.socket,
+    response = await daemonFetch("/sessions", {
+      ...connection,
       method: "POST",
+      ...(launchId && { acceptedStatus: 409, redirect: "error" as const }),
       headers: {
         "Content-Type": "application/json",
+        ...(launchId && { [LAUNCH_HEADER]: launchId }),
       },
       body: JSON.stringify(payload),
     });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
+    if (response.ok) {
+      const { session } = await readJson<{ session: SessionHandle }>(response);
+      if (!session?.id) throw new Error("The daemon returned no session ID.");
+      return {
+        id: session.id,
+        provider: session.provider,
+        cwd: session.cwd,
+        status: session.status,
+        createdAt: new Date(session.createdAt),
+        updatedAt: new Date(session.updatedAt),
+        ...(session.pid !== undefined && { pid: session.pid }),
+        ...(session.transcriptPath !== undefined && { transcriptPath: session.transcriptPath }),
+        ...(session.metadata !== undefined && { metadata: session.metadata }),
+      };
     }
-
-    const data = await readJson<{ session: any }>(response);
-    const session = data.session; // API returns { session: {...} }
-
-    return {
-      id: session.id,
-      provider: session.provider,
-      cwd: session.cwd,
-      status: session.status,
-      createdAt: new Date(session.createdAt),
-      updatedAt: new Date(session.updatedAt),
-      pid: session.pid,
-      transcriptPath: session.transcriptPath,
-      metadata: session.metadata,
-    };
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
+  } catch (error) {
+    if (!launchId) throw error;
+    throw new Error(`Could not confirm session startup. ${lookup}`);
   }
+
+  const data = await readErrorJson(response);
+  const recorded = data?.launch;
+  if (
+    recorded &&
+    typeof recorded === "object" &&
+    "launchId" in recorded &&
+    recorded.launchId === launchId
+  ) {
+    throw new Error(`This session launch was already recorded. ${lookup}`);
+  }
+  if (!recorded) throw new Error("Launch declined. Check session capacity and existing terminals.");
+  throw new Error(`Could not confirm session startup. ${lookup}`);
 }
 
 // ANSI color codes

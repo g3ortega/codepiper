@@ -1,5 +1,6 @@
 import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { isLaunchId, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
+import { daemonFetch, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { getRequiredValue } from "../lib/args";
 
 export interface SessionsOptions {
@@ -7,13 +8,17 @@ export interface SessionsOptions {
   format: "table" | "json";
   provider?: ProviderId;
   status?: SessionStatus;
+  launchId?: string;
 }
 
 const VALID_FORMATS = ["table", "json"];
 
 export function parseSessionsOptions(args: string[]): SessionsOptions {
   let socket = "/tmp/codepiper.sock";
-  let format: "table" | "json" = "table";
+  let format: "table" | "json" | undefined;
+  let launchId: string | undefined;
+  let json = false;
+  const lookup = args.some((arg) => arg === "--launch-id" || arg.startsWith("--launch-id="));
   let provider: ProviderId | undefined;
   let status: SessionStatus | undefined;
 
@@ -23,17 +28,23 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       continue;
     }
 
-    if (arg === "--socket" || arg === "-s") {
+    if (arg === "--launch-id" || arg.startsWith("--launch-id=")) {
+      if (launchId !== undefined) throw new Error("Supply --launch-id only once.");
+      const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
+      if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+      launchId = value;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--socket" || arg === "-s") {
       socket = getRequiredValue(args, i, arg);
+      if (lookup && (!socket.trim() || socket.startsWith("-")))
+        throw new Error("--socket requires a path.");
       i++;
     } else if (arg === "--format" || arg === "-f") {
       const formatValue = getRequiredValue(args, i, arg);
       i++;
-      if (!VALID_FORMATS.includes(formatValue)) {
-        throw new Error(
-          `Invalid format: ${formatValue}. Valid options: ${VALID_FORMATS.join(", ")}`
-        );
-      }
+      if (!VALID_FORMATS.includes(formatValue))
+        throw new Error("Invalid format. Choose table or json.");
       format = formatValue as "table" | "json";
     } else if (arg === "--provider" || arg === "-p") {
       provider = getRequiredValue(args, i, arg) as ProviderId;
@@ -41,13 +52,18 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
     } else if (arg === "--status") {
       status = getRequiredValue(args, i, arg) as SessionStatus;
       i++;
+    } else if (lookup) {
+      throw new Error("Only --socket and output options can be used with --launch-id.");
     }
   }
-
+  if (lookup && (!launchId || provider !== undefined || status !== undefined))
+    throw new Error("Use --launch-id without provider or status filters.");
+  if (json && format === "table") throw new Error("Choose --json or --format table.");
   const options: SessionsOptions = {
     socket,
-    format,
+    format: json ? "json" : (format ?? "table"),
   };
+  if (launchId) options.launchId = launchId;
   if (provider !== undefined) {
     options.provider = provider;
   }
@@ -190,8 +206,59 @@ function formatTable(sessions: SessionHandle[]): void {
   );
 }
 
+async function lookupLaunch(launchId: string, socket: string): Promise<SessionLaunch> {
+  const response = await daemonFetch(`/session-launches/${launchId}`, {
+    socket,
+    method: "GET",
+    redirect: "error",
+    acceptedStatus: 404,
+  }).catch(() => {
+    throw new Error(
+      "Could not check the launch. Verify the daemon connection and repeat the lookup."
+    );
+  });
+  if (response.status === 404) {
+    throw new Error(
+      "No launch record found. It may be too early, the record may have expired, or this daemon may not support lookup. Check codepiper sessions and local terminals before starting again."
+    );
+  }
+  const data = await readJson<{ launch: SessionLaunch }>(response).catch(() => null);
+  const launch = data?.launch;
+  if (launch?.launchId === launchId) {
+    const { state } = launch;
+    if (state === "registered" && isLaunchId(launch.sessionId)) {
+      return { launchId, state, sessionId: launch.sessionId };
+    }
+    if (state === "starting" || state === "failed" || state === "interrupted") {
+      return { launchId, state };
+    }
+  }
+  throw new Error(
+    "Could not verify the launch record. Check existing terminals before starting again."
+  );
+}
+
+function formatLaunch(launch: SessionLaunch) {
+  const next = {
+    starting: "Wait a moment, then check this launch again.",
+    registered: "Check codepiper sessions for the current terminal status.",
+    failed: "Check for a leftover worktree before starting again.",
+    interrupted: "Inspect existing terminals and worktrees before starting again.",
+  };
+  console.log(
+    `${launch.launchId}  ${launch.state}${launch.state === "registered" ? `  ${launch.sessionId}` : ""}`
+  );
+  console.log(next[launch.state]);
+}
+
 export async function runSessionsCommand(args: string[]): Promise<void> {
   const options = parseSessionsOptions(args);
+  if (options.launchId) {
+    const launch = await lookupLaunch(options.launchId, options.socket);
+    if (options.format === "json") console.log(JSON.stringify({ launch }, null, 2));
+    else formatLaunch(launch);
+    return;
+  }
   const sessions = await listSessions(options);
 
   if (options.format === "json") {

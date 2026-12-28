@@ -56,13 +56,25 @@ POST /sessions
 | `cwd` | string | Yes | Absolute path to working directory |
 | `billingMode` | string | No | `subscription` (default) or `api` |
 | `dangerousMode` | boolean | No | Bypass CodePiper policy checks for supported providers |
-| `worktree` | boolean | No | Create a git worktree |
-| `createBranch` | string | No | Branch name for worktree |
+| `worktree` | object | No | Pass `branch` and a boolean `createBranch`. Optional `startPoint` for a new branch and `keep` to retain the checkout. |
+| `providerResume` | object | No | Pass `providerSessionId` and a `mode` of `resume` or `fork` for Claude Code or Codex. |
 | `envSetIds` | string[] | No | Encrypted environment set IDs |
 | `workspaceId` | string | No | Workspace scope |
 | `args` | string[] | No | Provider arguments for Claude Code or Codex |
 
 OpenCode starts a fresh interactive terminal. It rejects extra arguments, `dangerousMode: true` and `providerResume`.
+
+### Look up a session launch
+
+In the development checkout, send a fresh lowercase UUID v4 as `X-CodePiper-Launch-ID` on `POST /sessions`. Save it before submitting. Passing a reference in the JSON body has no effect.
+
+```
+GET /session-launches/:launchId
+```
+
+A successful lookup returns a `launch` object with `launchId` and `state`. Only `registered` includes `sessionId`. Fetch that session to see its current status. Check again for `starting`. For `failed` or `interrupted`, inspect any remaining terminals and worktrees. The lookup never starts a session.
+
+A repeated reference gets HTTP 409 with the existing launch while its record is retained, even after restart. Invalid references get HTTP 400. HTTP 404 on lookup can mean recovery is unavailable, the reference has expired or the server has yet to record it. Check before deciding to start again.
 
 ### Get Session
 
@@ -76,7 +88,7 @@ GET /sessions/:id
 POST /sessions/:id/stop
 ```
 
-Graceful stop. The agent receives a stop signal.
+For tmux, request an interrupt before shutdown. If tmux cannot confirm termination, both stop and kill can return HTTP 503. The daemon retains the session and managed checkout until termination is confirmed.
 
 ### Kill Session
 
@@ -84,7 +96,7 @@ Graceful stop. The agent receives a stop signal.
 POST /sessions/:id/kill
 ```
 
-Force kill. Terminates the tmux session immediately.
+Request immediate termination of the tmux session without the interrupt grace period.
 
 ### Resume Session
 
@@ -377,6 +389,14 @@ Top 15 tools by usage count.
 ```
 GET /analytics/policy-decisions?range=7d
 ```
+
+## Find retained worktrees
+
+```
+POST /git/retained-worktrees
+```
+
+In the development checkout, send a JSON object with `cwd` set to the absolute source directory. This read-only check uses Git registrations. It can find older paths in the CodePiper layout after history expires. A verified match indicates repository membership. Check for live terminals and unsaved work before removing any path.
 
 ## Git (per session)
 

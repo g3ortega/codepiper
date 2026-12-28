@@ -127,6 +127,10 @@ export function getProviderLaunchError(
   }
 }
 
+export function providerCommand(id: ProviderId): string {
+  return id === "claude-code" ? "claude" : id;
+}
+
 export function listSupportedProviders(): KnownProviderId[] {
   return [...SUPPORTED_PROVIDERS];
 }

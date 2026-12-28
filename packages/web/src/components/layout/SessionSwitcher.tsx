@@ -213,6 +213,16 @@ function SwitcherPanel() {
       }
       return;
     }
+    if (!inSearch && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      const row = target.closest("li");
+      if (!row) return;
+      const actions = Array.from(row.querySelectorAll<HTMLElement>("a[href], button:enabled"));
+      const index = actions.indexOf(target);
+      if (index < 0) return;
+      event.preventDefault();
+      actions[index + (event.key === "ArrowRight" ? 1 : -1)]?.focus();
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const rows = results.current?.querySelectorAll<HTMLAnchorElement>("[data-open-session]");
@@ -281,8 +291,9 @@ function SwitcherPanel() {
               </div>
             </div>
             <Dialog.Description className="sr-only">
-              Search by name, ID, project, parallel run, provider or tag. Use the arrow keys to
-              move, Enter to open the terminal, or Shift and Enter for Git.
+              Search by name, ID, project, parallel run, provider or tag. Use Up and Down between
+              results, Left and Right between actions, Enter to open the terminal, or Shift and
+              Enter for Git.
             </Dialog.Description>
             <div className="flex min-h-[46px] items-center gap-[8px] rounded-lg border bg-background px-[12px] focus-within:ring-2 focus-within:ring-ring">
               <Search className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -368,7 +379,7 @@ function SwitcherPanel() {
               All sessions
             </Link>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              ↑ ↓ Move · Enter Open · Shift Enter Git
+              ↑ ↓ Sessions · ← → Actions · Enter Open · Shift Enter Git
             </span>
             <Link to="/parallel" className={action}>
               <GitFork className="size-[16px]" aria-hidden="true" />

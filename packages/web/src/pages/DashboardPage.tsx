@@ -1,265 +1,256 @@
-import { Activity, ArrowUpRight, GitFork, MessageSquare, Monitor, Pin, Zap } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  ChartNoAxesColumn,
+  GitPullRequest,
+  Pin,
+  SquareTerminal,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { useReviewSummaries } from "@/components/git/ReviewDraftProvider";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
 import { sessionPath, statusLabels } from "@/components/layout/sessionOrder";
+import { RecentRuns } from "@/components/parallel/RecentRuns";
+import { CreateSessionDialog } from "@/components/sessions/CreateSessionDialog";
+import { FirstSession } from "@/components/sessions/FirstSession";
+import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { formatNumber } from "@/lib/formatting";
+import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 import { getProviderPresentation } from "@/lib/providerPresentation";
-import { formatRelativeTime, getStatusColor, isActiveSession, needsAttention } from "@/lib/utils";
+import {
+  cn,
+  formatRelativeTime,
+  getStatusColor,
+  isActiveSession,
+  needsAttention,
+} from "@/lib/utils";
+import type { Session } from "@/types/api";
 
-interface OverviewStats {
-  sessionsCount: number;
-  activeSessions: number;
-  totalTokens: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  totalMessages: number;
-  cacheHitRate: number;
+const card = "min-w-0 overflow-hidden rounded-xl border bg-card";
+const header =
+  "flex min-h-[69px] flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5";
+const iconLink =
+  "inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring";
+const row =
+  "flex min-w-0 flex-wrap items-center gap-3 px-4 py-3 hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-5";
+
+function badge(status: Session["status"]) {
+  if (getStatusColor(status) === "red") return "destructive";
+  if (getStatusColor(status) === "green") return "success";
+  return "secondary";
 }
 
-const statCards = [
-  {
-    key: "active",
-    label: "Active",
-    icon: Monitor,
-    gradient: "from-cyan-500/20 to-cyan-600/5",
-    iconColor: "text-cyan-400",
-    borderGlow: "shadow-[inset_0_1px_0_0_rgba(6,182,212,0.1)]",
-  },
-  {
-    key: "messages",
-    label: "Messages",
-    icon: MessageSquare,
-    gradient: "from-emerald-500/20 to-emerald-600/5",
-    iconColor: "text-emerald-400",
-    borderGlow: "shadow-[inset_0_1px_0_0_rgba(16,185,129,0.1)]",
-  },
-  {
-    key: "tokens",
-    label: "Tokens",
-    icon: Activity,
-    gradient: "from-violet-500/20 to-violet-600/5",
-    iconColor: "text-violet-400",
-    borderGlow: "shadow-[inset_0_1px_0_0_rgba(139,92,246,0.1)]",
-  },
-  {
-    key: "cache",
-    label: "Cache",
-    icon: Zap,
-    gradient: "from-amber-500/20 to-amber-600/5",
-    iconColor: "text-amber-400",
-    borderGlow: "shadow-[inset_0_1px_0_0_rgba(245,158,11,0.1)]",
-  },
-];
-
-function DashboardPage() {
-  const { sessions, live, names, pins, loading, error, refresh } = useSessionNavigation();
-  const [stats, setStats] = useState<OverviewStats | null>(null);
-
-  const loadStats = useCallback(async () => {
-    try {
-      const res = await fetch("/api/analytics/overview?range=today");
-      if (res.ok) {
-        setStats(await res.json());
-      }
-    } catch {
-      // Analytics may not have data yet
-    }
-  }, []);
-
-  useEffect(() => {
-    loadStats();
-  }, [loadStats]);
-
-  const recentSessions = useMemo(() => {
+function SessionOverview() {
+  const { sessions, live, names, pins } = useSessionNavigation();
+  const recent = useMemo(() => {
     if (live.length >= 5) return live.slice(0, 5);
     const saved = sessions
-      .filter((session) => !isActiveSession(session))
+      .filter((s) => !isActiveSession(s))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     return [...live, ...saved.slice(0, 5 - live.length)];
-  }, [live, sessions]);
-
-  const getStatValue = (key: string) => {
-    switch (key) {
-      case "active":
-        return loading || error ? "—" : live.length.toString();
-      case "messages":
-        return formatNumber(stats?.totalMessages ?? 0);
-      case "tokens":
-        return formatNumber(
-          stats?.inputTokens != null
-            ? stats.inputTokens + stats.outputTokens
-            : (stats?.totalTokens ?? 0)
-        );
-      case "cache":
-        return `${stats?.cacheHitRate ?? 0}%`;
-      default:
-        return "0";
-    }
-  };
-
-  const getStatSubtitle = (key: string) => {
-    switch (key) {
-      case "active":
-        return loading || error ? undefined : `${sessions.length} total`;
-      case "messages":
-        return "User + assistant";
-      case "tokens":
-        return stats?.cacheReadTokens ? `${formatNumber(stats.cacheReadTokens)} cached` : undefined;
-      default:
-        return undefined;
-    }
-  };
-
-  const getStatusVariant = (
-    status: string
-  ): "default" | "secondary" | "destructive" | "outline" | "success" | "warning" => {
-    const color = getStatusColor(status);
-    switch (color) {
-      case "green":
-        return "success";
-      case "yellow":
-        return "warning";
-      case "red":
-        return "destructive";
-      default:
-        return "secondary";
-    }
-  };
-
+  }, [sessions, live]);
   return (
-    <div className="p-4 md:p-8">
-      <div className="max-w-7xl mx-auto">
-        {/* Header */}
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 md:mb-8">
-          <div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Dashboard</h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Monitor your active sessions and system metrics
-            </p>
-          </div>
-          <Link
-            to="/parallel"
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <GitFork aria-hidden="true" className="size-[18px] shrink-0" />
-            Parallel sessions
-          </Link>
-        </div>
-
-        {/* Stats Grid — 2 cols on mobile, 4 on desktop */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 mb-6 md:mb-8">
-          {statCards.map((card) => {
-            const subtitle = getStatSubtitle(card.key);
-            return (
-              <div
-                key={card.key}
-                className={`relative rounded-xl border border-border bg-gradient-to-b ${card.gradient} backdrop-blur-sm p-4 md:p-5 ${card.borderGlow}`}
-              >
-                <div className="flex items-center justify-between mb-2 md:mb-3">
-                  <span className="text-[10px] md:text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                    {card.label}
-                  </span>
-                  <card.icon className={`h-3.5 w-3.5 md:h-4 md:w-4 ${card.iconColor}`} />
-                </div>
-                <div className="text-2xl md:text-3xl font-bold tracking-tight">
-                  {getStatValue(card.key)}
-                </div>
-                {subtitle && (
-                  <div className="text-[10px] md:text-xs text-muted-foreground mt-1">
-                    {subtitle}
+    <section className={card}>
+      <header className={header}>
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <SquareTerminal size={18} aria-hidden /> Sessions
+        </h2>
+        <Link to="/sessions" className={iconLink}>
+          View all <ArrowUpRight size={15} aria-hidden />
+        </Link>
+      </header>
+      <ul aria-label="Session overview" className="divide-y">
+        {recent.map((session) => {
+          const { label, icon: Icon, className } = getProviderPresentation(session.provider);
+          const active = isActiveSession(session);
+          return (
+            <li key={session.id}>
+              <Link to={sessionPath(session)} className={row}>
+                <span
+                  className={cn(
+                    "grid size-9 place-items-center rounded-lg border max-sm:hidden",
+                    className
+                  )}
+                >
+                  <Icon size={16} aria-hidden />
+                </span>
+                <div className="min-w-0 flex-1 basis-28">
+                  <div className="flex items-center gap-2">
+                    {pins.has(session.id) && active && (
+                      <Pin
+                        aria-label="Pinned"
+                        className="size-3.5 shrink-0 fill-current text-primary"
+                      />
+                    )}
+                    <bdi className="truncate text-sm font-medium">{names.get(session.id)}</bdi>
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <section className="overflow-hidden rounded-xl border border-border bg-card backdrop-blur-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 md:px-6">
-            <h2 className="text-sm font-semibold tracking-wide">Sessions</h2>
-            <Link
-              to="/sessions"
-              className="flex min-h-[44px] items-center gap-1 rounded text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              View all <ArrowUpRight aria-hidden="true" className="size-4" />
-            </Link>
-          </div>
-          {error ? (
-            <div role="alert" className="p-6 text-center text-sm">
-              Couldn’t load sessions.
-              <button
-                type="button"
-                className="ml-2 min-h-[44px] underline"
-                onClick={() => void refresh()}
-              >
-                Try again
-              </button>
-            </div>
-          ) : loading && !recentSessions.length ? (
-            <p role="status" className="p-6 text-center text-sm text-muted-foreground">
-              Loading sessions…
-            </p>
-          ) : !recentSessions.length ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">
-              <Monitor aria-hidden="true" className="mx-auto mb-3 size-8" />
-              <p>No sessions yet</p>
-              <Link
-                to="/sessions"
-                className="inline-flex min-h-[44px] items-center text-foreground underline"
-              >
-                Go to Sessions to start one
+                  <p className="mt-1 truncate text-xs text-muted-foreground">
+                    {label} · <span className="font-mono">{session.id.slice(0, 8)}</span>
+                  </p>
+                </div>
+                <Badge variant={needsAttention(session) ? "warning" : badge(session.status)}>
+                  {statusLabels[session.status]}
+                </Badge>
+                <span className="hidden w-24 text-right text-xs text-muted-foreground lg:inline">
+                  {formatRelativeTime(session.updatedAt)}
+                </span>
+                <ArrowUpRight
+                  aria-hidden
+                  className="hidden size-4 text-muted-foreground sm:inline"
+                />
               </Link>
-            </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function ReviewsInProgress() {
+  const { names } = useSessionNavigation();
+  const reviews = useReviewSummaries();
+  if (!reviews.length) return null;
+  return (
+    <section className={card}>
+      <div className={header}>
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <GitPullRequest size={18} aria-hidden /> Reviews in progress
+        </h2>
+        <span className="text-xs text-muted-foreground">
+          Only in this tab until reload or sign-out
+        </span>
+      </div>
+      <ul className="divide-y">
+        {reviews.map(({ sessionId, noteCount, reviewedCount, hasDraft }) => (
+          <li key={sessionId}>
+            <Link className={row} to={`/sessions/${encodeURIComponent(sessionId)}/git`}>
+              <div className="min-w-0 flex-1 basis-32">
+                <bdi className="block truncate text-sm font-medium">{names.get(sessionId)}</bdi>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {[
+                    hasDraft && "Unfinished note",
+                    noteCount > 0 && `${noteCount} saved ${noteCount === 1 ? "note" : "notes"}`,
+                    reviewedCount > 0 &&
+                      `${reviewedCount} ${reviewedCount === 1 ? "mark" : "marks"} to recheck`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              <span className="flex items-center gap-1 text-sm font-medium text-primary">
+                Continue review <ArrowRight size={14} aria-hidden />
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+async function readUsage(signal: AbortSignal) {
+  const response = await fetch("/api/analytics/overview?range=today", {
+    signal,
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error();
+  const stats = await response.json();
+  const { totalMessages, inputTokens, outputTokens, cacheHitRate } = stats;
+  const tokens =
+    Number.isFinite(inputTokens) && Number.isFinite(outputTokens)
+      ? inputTokens + outputTokens
+      : stats.totalTokens;
+  if (!(Number.isFinite(totalMessages) && Number.isFinite(tokens))) throw new Error();
+  return { tokens, totalMessages, cacheHitRate };
+}
+
+function UsageToday() {
+  const { data, failed, pending, retry } = useLaunchCheck(readUsage);
+  return (
+    <section
+      className={cn(
+        card,
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5"
+      )}
+    >
+      <div className="space-y-1">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <ChartNoAxesColumn size={16} aria-hidden /> Transcript usage today
+        </h2>
+        <div className="text-xs leading-5 text-muted-foreground">
+          {pending ? (
+            "Loading usage…"
+          ) : failed ? (
+            "Usage is unavailable."
+          ) : data && (data.tokens || data.totalMessages) ? (
+            <p>
+              {formatNumber(data.totalMessages)} messages · {formatNumber(data.tokens)} tokens
+              {Number.isFinite(data.cacheHitRate) ? ` · ${data.cacheHitRate}% cache hit rate` : ""}
+            </p>
           ) : (
-            <ul aria-label="Session overview">
-              {recentSessions.map((session) => (
-                <li key={session.id} className="border-b border-border/60 last:border-0">
-                  <Link
-                    to={sessionPath(session)}
-                    className="flex flex-wrap items-center gap-2 px-4 py-3 hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring md:px-6 md:py-3.5"
-                  >
-                    <div className="min-w-0 flex-1 basis-32">
-                      <div className="flex items-center gap-2">
-                        {pins.has(session.id) && isActiveSession(session) && (
-                          <Pin
-                            aria-label="Pinned"
-                            className="size-[14px] shrink-0 fill-current text-primary"
-                          />
-                        )}
-                        <bdi className="truncate text-sm font-medium">{names.get(session.id)}</bdi>
-                      </div>
-                      <p className="mt-1 truncate text-xs text-muted-foreground">
-                        {getProviderPresentation(session.provider).label} ·{" "}
-                        <span className="font-mono">{session.id.slice(0, 8)}</span>
-                      </p>
-                    </div>
-                    <Badge
-                      variant={
-                        needsAttention(session) ? "warning" : getStatusVariant(session.status)
-                      }
-                    >
-                      {statusLabels[session.status]}
-                    </Badge>
-                    <span className="hidden w-24 text-right text-xs text-muted-foreground sm:inline">
-                      {formatRelativeTime(session.updatedAt)}
-                    </span>
-                    <ArrowUpRight
-                      aria-hidden="true"
-                      className="hidden size-4 text-muted-foreground sm:inline"
-                    />
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            "No transcript usage recorded. Some providers don’t report it."
           )}
-        </section>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        {failed && (
+          <Button type="button" variant="outline" onClick={retry}>
+            Retry usage
+          </Button>
+        )}
+        <Link to="/analytics" className={iconLink}>
+          Analytics <ArrowUpRight size={15} aria-hidden />
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+export default function DashboardPage() {
+  const { sessions, live, waiting, loading, error } = useSessionNavigation();
+  const [opener, setOpener] = useState<"first" | "returning">();
+  const first = opener ? opener === "first" : !(sessions.length || loading || error);
+  const blocked = !(opener || sessions.length) && (loading || error);
+  return (
+    <div className="mx-auto max-w-6xl space-y-5 p-4 md:space-y-7 md:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">Dashboard</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {first
+              ? "Choose a tool to open a project on the CodePiper machine."
+              : error
+                ? "Session status unavailable."
+                : blocked
+                  ? "Loading sessions…"
+                  : `${live.length} active · ${waiting.length} waiting for you · ${sessions.length} total`}
+          </p>
+        </div>
+        {!(blocked || first) && (
+          <CreateSessionDialog onOpenChange={(open) => setOpener(open ? "returning" : undefined)} />
+        )}
+      </header>
+      <SessionFeedWarning />
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(18rem,1fr)]">
+        <div className="min-w-0 space-y-5">
+          {first ? (
+            <FirstSession onOpenChange={(open) => setOpener(open ? "first" : undefined)} />
+          ) : (
+            !blocked && (
+              <>
+                <ReviewsInProgress />
+                <SessionOverview />
+                <UsageToday />
+              </>
+            )
+          )}
+        </div>
+        <RecentRuns />
       </div>
     </div>
   );
 }
-
-export default DashboardPage;

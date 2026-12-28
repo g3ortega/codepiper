@@ -2,18 +2,28 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type KnownProviderId, SUPPORTED_PROVIDERS } from "@codepiper/core";
-import type {
-  ParallelComparison,
-  ParallelGroup,
-  ParallelLaunch,
-  ParallelPatch,
+import {
+  isParallelLaunchId,
+  isRecordedParallelFailure,
+  PARALLEL_LAUNCH_HEADER,
+  type ParallelComparison,
+  type ParallelGroup,
+  type ParallelLaunch,
+  type ParallelPatch,
 } from "@codepiper/core/src/parallel";
-import { daemonFetch, daemonJson, daemonPost, getSocketPath } from "../lib/api";
+import {
+  daemonFetch,
+  daemonJson,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
 
 export const parallelHelp = `Usage: codepiper parallel <command> [options]
 
-  start  -p codex -p opencode [-d <repo>] [--base <ref>] [--label <name>]
-  list
+  start  -p codex -p opencode [-d <repo>] [--base <ref>] [--label <name>] [--launch-id <uuid-v4>]
+  list   [--launch-id <uuid-v4>]
   show   <run-id>
   diff   <run-id> --path <tracked-file> --right <number> [--left <number|base>]
   report <run-id> --out <new.zip>
@@ -21,14 +31,18 @@ export const parallelHelp = `Usage: codepiper parallel <command> [options]
 Choose 2–4 providers, including repeats (${SUPPORTED_PROVIDERS.join(", ")}).
 Only committed files are checked out. Worktrees stay on disk after stop.
 Attach to each terminal to confirm trust and enter a task.
-Show includes tracked changes since launch and names of untracked files.
+Show includes failed starts, retained checkouts and tracked changes since launch.
+Use a fresh lowercase UUID v4 for each new launch. After a lost reply, look it up
+with list --launch-id before retrying. Only updated daemons reject duplicate IDs,
+and only while they retain the run history.
 Diff accepts one-based candidate numbers. The left side defaults to the starting commit.
 The ZIP lists filenames and counts. It excludes source text and terminal output.
 All commands support --socket /path/to/socket and --json.`;
 
 export function parseParallel(args: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args,
+    tokens: true,
     allowPositionals: true,
     strict: true,
     options: {
@@ -36,6 +50,7 @@ export function parseParallel(args: string[]) {
       dir: { type: "string", short: "d" },
       base: { type: "string" },
       label: { type: "string" },
+      "launch-id": { type: "string" },
       left: { type: "string" },
       right: { type: "string" },
       path: { type: "string" },
@@ -46,8 +61,8 @@ export function parseParallel(args: string[]) {
   });
   const [action = "list", id] = positionals;
   const options: Record<string, string[]> = {
-    list: [],
-    start: ["provider", "dir", "base", "label"],
+    list: ["launch-id"],
+    start: ["provider", "dir", "base", "label", "launch-id"],
     show: [],
     diff: ["left", "right", "path"],
     report: ["out"],
@@ -57,6 +72,10 @@ export function parseParallel(args: string[]) {
     if (key !== "json" && key !== "socket" && !options[action]?.includes(key))
       throw new Error(`--${key} is not valid for ${action}`);
   }
+  if (tokens.filter((token) => token.kind === "option" && token.name === "launch-id").length > 1)
+    throw new Error("Supply --launch-id only once.");
+  if (values["launch-id"] !== undefined && !isParallelLaunchId(values["launch-id"]))
+    throw new Error("Supply a lowercase UUID v4 for --launch-id.");
   if (action === "list" || action === "start") {
     if (positionals.length > 1)
       throw new Error("Unexpected argument. Enter tasks in the individual terminals.");
@@ -79,17 +98,29 @@ export function parseParallel(args: string[]) {
 }
 
 function heading(group: ParallelGroup) {
+  const gaps = group.slots
+    ?.filter((slot) => slot.state !== "started")
+    .map((slot) => `${slot.index + 1}. ${slot.provider} ${slot.state}`);
   console.log(
-    `${group.id}  ${JSON.stringify(group.label)}  ${group.baseCommit.slice(0, 12)}  ${group.members.length}/${group.providers.length} sessions`
+    `${group.id}  ${JSON.stringify(group.label)}  ${group.baseCommit.slice(0, 12)}  ${group.members.length}/${group.providers.length} sessions${gaps?.length ? `  ${gaps.join(", ")}` : ""}`
   );
 }
 
 function summary(group: ParallelComparison) {
   heading(group);
-  for (const item of group.members) {
-    console.log(
-      `\n${item.index + 1}. ${item.provider}  ${item.status}  ${item.id}\n   ${JSON.stringify(item.cwd)}`
-    );
+  for (const [index, provider] of group.providers.entries()) {
+    const slot = group.slots?.[index];
+    const member = group.members.find((entry) => entry.index === index);
+    const item = member ?? group.retained?.find((entry) => entry.index === index);
+    const state = member ? `${member.status}  ${member.id}` : (slot?.state ?? "unknown");
+    const checkout = slot?.checkout ? `  checkout ${slot.checkout}` : "";
+    console.log(`\n${index + 1}. ${provider}  ${state}${checkout}`);
+    if (slot?.cwd || item) console.log(`   ${JSON.stringify(slot?.cwd ?? item?.cwd)}`);
+    if (!item) {
+      if (slot?.branch) console.log(`   ${slot.branch}`);
+      continue;
+    }
+    if (!member) console.log("   Retained worktree only. No terminal history.");
     if (item.error) {
       console.log(`   ${item.error}`);
       continue;
@@ -112,32 +143,52 @@ function summary(group: ParallelComparison) {
 
 function side(group: ParallelGroup, value: string) {
   const member = group.members.find((candidate) => String(candidate.index + 1) === value);
-  if (!member)
-    throw new Error("Choose an available candidate number from codepiper parallel show.");
-  return member.id;
+  if (member) return member.id;
+  const slot = group.slots?.find((item) => String(item.index + 1) === value);
+  if (slot?.id && (slot.state === "failed" || slot.state === "interrupted")) return slot.id;
+  throw new Error("Choose an available candidate number from codepiper parallel show.");
+}
+
+async function readLaunch(response: Response): Promise<ParallelLaunch> {
+  if (response.ok) return readJson<ParallelLaunch>(response);
+  const data = await readErrorJson(response);
+  if (response.status === 500 && isRecordedParallelFailure(data)) return data;
+  throw new Error(responseErrorMessage(response, data));
 }
 
 export async function runParallelCommand(args: string[]) {
   const { action, id, values, providers } = parseParallel(args);
   const connection = { socket: values.socket ?? getSocketPath() };
+  const launchId = values["launch-id"];
   if (action === "list") {
     const data = await daemonJson<{ groups: ParallelGroup[] }>("/parallel", connection);
+    if (launchId) data.groups = data.groups.filter((group) => group.launchId === launchId);
     if (values.json) console.log(JSON.stringify(data));
     else if (data.groups.length) for (const group of data.groups) heading(group);
+    else if (launchId)
+      console.log(
+        "No retained run matches this launch ID. Check codepiper parallel list before retrying."
+      );
     else console.log("No parallel runs yet. Try codepiper parallel start -p codex -p opencode.");
     return;
   }
   if (action === "start") {
-    const result = await daemonPost<ParallelLaunch>(
-      "/parallel",
-      {
+    const response = await daemonFetch("/parallel", {
+      ...connection,
+      method: "POST",
+      acceptedStatus: 500,
+      headers: {
+        "Content-Type": "application/json",
+        ...(launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : {}),
+      },
+      body: JSON.stringify({
         cwd: resolve(values.dir ?? "."),
         providers,
         label: values.label,
         base: values.base,
-      },
-      connection
-    );
+      }),
+    });
+    const result = await readLaunch(response);
     if (values.json) console.log(JSON.stringify(result));
     else {
       heading(result.group);
@@ -152,9 +203,10 @@ export async function runParallelCommand(args: string[]) {
           `Candidate ${failure.index + 1} did not start. Check ${JSON.stringify(failure.cwd)} and git worktree list.`
         );
       }
-      console.log(
-        `Check each terminal for prompts. Worktrees stay on disk.\ncodepiper parallel show ${result.group.id}`
-      );
+      if (result.group.members.length)
+        console.log("Check each terminal for prompts. Worktrees stay on disk.");
+      else console.error("No terminal started. Inspect this run before trying again.");
+      console.log(`codepiper parallel show ${result.group.id}`);
     }
     if (result.failures.length) process.exitCode = 1;
     return;

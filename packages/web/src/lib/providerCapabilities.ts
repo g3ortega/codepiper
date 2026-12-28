@@ -1,3 +1,4 @@
+import { resumeTarget } from "@codepiper/core/src/providerSession.ts";
 import type { ProviderCapabilities, ProviderInfo, Session } from "../types/api";
 
 export type SessionDetailTab = "terminal" | "git" | "policies" | "logs" | "events";
@@ -155,12 +156,13 @@ export function getProviderCapabilityLabels({ capabilities }: ProviderInfo): str
 }
 
 export function canResumeProviderSession(
-  session: Pick<Session, "provider" | "status">,
+  session: Pick<Session, "provider" | "status" | "id" | "metadata">,
   providers?: readonly ProviderInfo[]
 ): boolean {
   return (
     (session.status === "STOPPED" || session.status === "CRASHED") &&
-    !getProviderInfo(session.provider, providers).capabilities.interactiveOnly
+    !getProviderInfo(session.provider, providers).capabilities.interactiveOnly &&
+    !!resumeTarget(session)
   );
 }
 

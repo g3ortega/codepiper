@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { parseStartOptions, runStartCommand, startSession } from "./start";
 
 const originalFetch = globalThis.fetch;
+const launchId = "cf61cfe6-cebf-4eeb-8761-1cc8f819b50f";
 
 describe("start command", () => {
   afterEach(() => {
@@ -124,6 +125,26 @@ describe("start command", () => {
       ]);
     });
 
+    test("accepts a single lowercase UUID v4 before the provider argument delimiter", () => {
+      const prefix = ["-p", "codex"];
+      const provider = ["--launch-id", "a provider argument", "--", "--launch-id=other"];
+      expect(parseStartOptions([...prefix, "--", ...provider]).launchId).toBeUndefined();
+      const options = parseStartOptions([...prefix, `--launch-id=${launchId}`, "--", ...provider]);
+      expect(options.launchId).toBe(launchId);
+      expect(options.additionalArgs).toEqual(provider);
+      for (const flags of [
+        ["--launch-id"],
+        ["--launch-id="],
+        ["--launch-id", "--validate"],
+        ["--launch-id", launchId.toUpperCase()],
+        ["--launch-id", launchId.replace("-4eeb-", "-7eeb-")],
+        ["--launch-id", launchId, "--launch-id", launchId],
+        [`--launch-id=${launchId}`, "--launch-id", crypto.randomUUID()],
+      ]) {
+        expect(() => parseStartOptions([...prefix, ...flags])).toThrow("--launch-id");
+      }
+    });
+
     test("parses additional args", () => {
       const args = ["--provider", "claude-code", "--dir", "/repo", "--", "arg1", "arg2"];
       const options = parseStartOptions(args);
@@ -155,6 +176,100 @@ describe("start command", () => {
   });
 
   describe("startSession", () => {
+    test("only a flagged start carries the header through workspace and validation checks", async () => {
+      const calls: { path: string; header: string | null; body?: unknown }[] = [];
+      globalThis.fetch = mock(async (url: string, init: RequestInit) => {
+        const path = new URL(url).pathname;
+        calls.push({
+          path,
+          header: new Headers(init.headers).get("X-CodePiper-Launch-ID"),
+          ...(init.body && { body: JSON.parse(String(init.body)) }),
+        });
+        if (path === "/workspaces/demo") return Response.json({ workspace: { path: "/saved" } });
+        if (path.endsWith("validate") || path.endsWith("validate-git"))
+          return Response.json({ valid: true, errors: [], warnings: [] });
+        return Response.json(
+          { session: { id: "demo", provider: "codex", cwd: "/saved" } },
+          { status: 201 }
+        );
+      }) as typeof fetch;
+      const args = ["-p", "codex", "--workspace", "demo", "--validate", "--launch-id", launchId];
+      await startSession(
+        parseStartOptions([...args, "--branch", "topic", "--", "--launch-id", "provider-value"])
+      );
+      await startSession(parseStartOptions(args));
+      await startSession(
+        parseStartOptions(["-p", "codex", "-d", "/saved", "--", "--launch-id", "provider-value"])
+      );
+      const checkout = { branch: "topic", createBranch: false };
+      const payload = { provider: "codex", cwd: "/saved" };
+      expect(calls).toEqual([
+        { path: "/workspaces/demo", header: null },
+        { path: "/sessions/validate-git", header: null, body: { cwd: "/saved", ...checkout } },
+        {
+          path: "/sessions",
+          header: launchId,
+          body: { ...payload, worktree: checkout, args: ["--launch-id", "provider-value"] },
+        },
+        { path: "/workspaces/demo", header: null },
+        { path: "/sessions/validate", header: null, body: { cwd: "/saved" } },
+        { path: "/sessions", header: launchId, body: payload },
+        {
+          path: "/sessions",
+          header: null,
+          body: { ...payload, args: ["--launch-id", "provider-value"] },
+        },
+      ]);
+    });
+
+    test("distinguishes duplicate reservations from capacity and never retries a lost launch", async () => {
+      const args = [
+        "-p",
+        "codex",
+        "--launch-id",
+        launchId,
+        "--env-set",
+        "private-env",
+        "--",
+        "private-input",
+      ];
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      const lookup = `codepiper sessions --launch-id ${launchId}`;
+      try {
+        for (const [reply, hint] of [
+          [
+            Response.json(
+              { error: "private-error", launch: { launchId, state: "starting" } },
+              { status: 409 }
+            ),
+            "already recorded",
+          ],
+          [Response.json({ error: "private-error" }, { status: 409 }), "capacity"],
+          [Response.json({ error: "private-error" }, { status: 500 }), "Could not confirm"],
+          [new Response("private-error", { status: 201 }), "Could not confirm"],
+          [new Error("private-error"), "Could not confirm"],
+        ] as const) {
+          const send = mock(async () => {
+            if (reply instanceof Error) throw reply;
+            return reply;
+          });
+          globalThis.fetch = send as typeof fetch;
+          const failure = await runStartCommand(args).then(
+            () => "",
+            (error) => String(error.message)
+          );
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(failure).toContain(hint);
+          if (hint !== "capacity") expect(failure).toContain(lookup);
+          else expect(failure).not.toContain("already recorded");
+          expect(failure).not.toContain("private-");
+        }
+        expect(log.mock.calls.flat().join("\n")).not.toMatch(/private-|successfully/);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     test("starts OpenCode without a prompt and points to its terminal controls", async () => {
       const cwd = "/tmp/demo project";
       const log = spyOn(console, "log").mockImplementation(() => {});

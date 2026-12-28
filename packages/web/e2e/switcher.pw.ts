@@ -297,8 +297,36 @@ test("pins and ten-session recency are local IDs and survive reopening the dashb
   await expect(page).toHaveURL(/\/sessions\/target\/git$/);
 });
 
+async function pasteIntoFocusedElement(page: Page, text: string, pressEnter: boolean) {
+  await page.evaluate(
+    ({ text, pressEnter }) => {
+      const target = document.activeElement;
+      if (!target) throw new Error("Expected a focused paste target");
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+      // Firefox discards clipboardData supplied to the synthetic event constructor.
+      if (event.clipboardData?.getData("text/plain") !== text)
+        Object.defineProperty(event, "clipboardData", { value: clipboardData });
+      target.dispatchEvent(event);
+      if (pressEnter) {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            code: "Enter",
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      }
+    },
+    { text, pressEnter }
+  );
+}
+
 test("waiting jump cycles and dialog navigation never sends keystrokes to tmux", async ({
   page,
+  browserName,
 }) => {
   const { trigger, dialog, search, input } = await fixture(page);
   await page.goto("/");
@@ -317,20 +345,24 @@ test("waiting jump cycles and dialog navigation never sends keystrokes to tmux",
   await page.keyboard.press("Enter");
   await expect(search).toBeFocused();
   await search.pressSequentially("question");
+  await page.keyboard.press("ArrowLeft");
+  await expect(search).toBeFocused();
+  expect(await search.evaluate((input) => (input as HTMLInputElement).selectionStart)).toBe(7);
   await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  const git = dialog.getByRole("link", { name: /^Git review for question/ });
   const pin = dialog.getByRole("button", { name: /^Pin question/ });
+  await page.keyboard.press("ArrowRight");
+  await expect(git).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(pin).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(git).toBeFocused();
+  const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.keyboard.press(tab);
   await expect(pin).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("button", { name: /^Unpin question/ })).toBeFocused();
-  await page.evaluate(() => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData("text/plain", "Do not send");
-    document.activeElement?.dispatchEvent(
-      new ClipboardEvent("paste", { clipboardData, bubbles: true })
-    );
-  });
+  await pasteIntoFocusedElement(page, "Do not send", false);
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   await terminal.focus();
@@ -346,21 +378,7 @@ for (const outcome of ["ack", "error", "disconnect"] as const) {
     const terminal = page.locator(".xterm-helper-textarea");
     await terminal.focus();
     const data = `${"a".repeat(8191)}🫒 refunded`;
-    await terminal.evaluate((el, text) => {
-      const clipboardData = new DataTransfer();
-      clipboardData.setData("text/plain", text);
-      el.dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true })
-      );
-      el.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          code: "Enter",
-          bubbles: true,
-          cancelable: true,
-        })
-      );
-    }, data);
+    await pasteIntoFocusedElement(page, data, true);
     await expect.poll(() => view.input.length).toBe(2);
     expect(view.input.join("")).toBe(data);
     if (outcome === "disconnect") await view.disconnect();

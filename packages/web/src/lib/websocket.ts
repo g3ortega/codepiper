@@ -229,6 +229,10 @@ export class WebSocketManager {
     ) {
       return;
     }
+    if (this.reconnectTimeout !== null) {
+      clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
     // A reconnect can start before the previous socket's close event arrives.
     if (this.ws) {
       this.clearPendingInputRequests();
@@ -328,7 +332,8 @@ export class WebSocketManager {
     console.log(`[WebSocket] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})...`);
 
     this.reconnectTimeout = setTimeout(() => {
-      this.connect();
+      this.reconnectTimeout = null;
+      if (!this.isIntentionallyClosed) this.connect();
     }, delay);
   }
 
@@ -547,8 +552,9 @@ export class WebSocketManager {
 
   close(): void {
     this.isIntentionallyClosed = true;
+    this.reconnectAttempts = 0;
 
-    if (this.reconnectTimeout) {
+    if (this.reconnectTimeout !== null) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
     }

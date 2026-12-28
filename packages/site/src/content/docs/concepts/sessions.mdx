@@ -179,6 +179,10 @@ Closing a browser or disconnecting an SSH client leaves tmux running on an awake
 
 Use recovery for a surviving tmux runtime. Resume starts a new provider process from a recorded Claude Code or Codex conversation when the provider ID and history are available. OpenCode only supports recovery of a live terminal.
 
+A fork has a different provider ID from its parent. If CodePiper cannot confirm the new ID, open the stopped terminal, choose **Resume by ID** and paste the child conversation ID from the provider. For a managed worktree verify its location and enter the folder yourself. Starting from this form creates a new session. CodePiper cannot infer which Codex conversation to use from the newest file in a shared folder.
+
+**Stop** also works on terminals waiting for permission or input. If tmux is unavailable, choose **Recheck terminals** before starting another session. A lost connection can leave the original terminal running.
+
 ## Cleanup
 
 The development daemon deletes eligible stopped or crashed sessions older than 24 hours at startup. Removing a session also removes its recorded events, usage, tags and transcript rows. Back up important history first. To preserve session history during an upgrade, set `CODEPIPER_RETENTION_HOURS=0` each time you start it.

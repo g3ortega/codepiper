@@ -1,14 +1,17 @@
 import { basename } from "node:path";
-import type {
-  ParallelGroup,
-  ParallelLaunch,
-  ParallelRequest,
-  ParallelRun,
-  ParallelSlot,
+import {
+  isParallelLaunchId,
+  PARALLEL_LAUNCH_HEADER,
+  type ParallelGroup,
+  type ParallelLaunch,
+  type ParallelRequest,
+  type ParallelRun,
+  type ParallelRunSlot,
+  type ParallelSlot,
 } from "@codepiper/core/src/parallel";
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import { compareGroup, compareText, reviewArchive } from "../git/parallelReview";
-import { isProviderId } from "../providers/registry";
+import { isProviderId, providerCommand } from "../providers/registry";
 import type { RouteContext } from "./routes";
 import { validateCwd } from "./validation";
 
@@ -19,8 +22,30 @@ function error(message: string, status = 400) {
   return Response.json({ error: message }, { status, headers });
 }
 
+function slotIdentity(run: ParallelRun, repoRoot: string, index: number, id: string) {
+  const provider = run.providers[index];
+  if (!provider) throw new Error("Invalid parallel slot");
+  return {
+    id,
+    index,
+    provider,
+    branch: `codepiper/${run.id.slice(0, 12)}/${index + 1}-${provider}`,
+    cwd: GitUtils.getWorktreePath(repoRoot, id),
+  };
+}
+
 function groups(ctx: Context, id?: string): ParallelGroup[] {
-  const runs = new Map<string, ParallelGroup>();
+  const runs = new Map<string, ParallelGroup & { slots: ParallelRunSlot[] }>();
+  for (const { attempts, ...run } of ctx.db.parallelHistory.list(id)) {
+    const slots = run.providers.map((provider, index): ParallelRunSlot => {
+      const attempt = attempts.find((item) => item.index === index);
+      if (!attempt) return { provider, index, state: "expired" };
+      return { ...slotIdentity(run, run.repoRoot, index, attempt.id), state: attempt.state };
+    });
+    runs.set(run.id, { ...run, members: [], slots });
+  }
+  // Session registration may have committed just before the process exited.
+  // Its row is authoritative, including for runs created before reservations.
   for (const row of ctx.db.listSessions({ parallel: id ?? true })) {
     const meta = row.metadata?.parallel as ParallelSlot | undefined;
     const checkout = row.metadata?.worktree as { branch: string; repoRoot: string } | undefined;
@@ -35,15 +60,20 @@ function groups(ctx: Context, id?: string): ParallelGroup[] {
         createdAt: meta.createdAt,
         repoRoot: checkout.repoRoot,
         members: [],
+        slots: meta.providers.map((provider, index) => ({ provider, index, state: "unknown" })),
       };
       runs.set(meta.id, group);
     }
-    group.members.push({
+    const identity = {
       id: row.id,
       index: meta.index,
       provider: row.provider,
       cwd: row.cwd,
       branch: checkout.branch,
+    };
+    group.slots[meta.index] = { ...identity, state: "started" };
+    group.members.push({
+      ...identity,
       status: ctx.sessionManager.getSession(row.id)?.status ?? row.status,
     });
   }
@@ -95,17 +125,35 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
 }
 
 export async function handleLaunch(req: Request, ctx: Context) {
+  const launchId = req.headers.get(PARALLEL_LAUNCH_HEADER) ?? undefined;
+  if (launchId !== undefined && !isParallelLaunchId(launchId))
+    return error(`Use a lowercase UUID v4 for ${PARALLEL_LAUNCH_HEADER}.`);
   const body = await parseLaunch(req);
   if (body instanceof Response) return body;
+
+  // A competing request can reserve the ID during our asynchronous Git checks.
+  function conflict() {
+    if (!launchId) return;
+    const runId = ctx.db.parallelHistory.runIdForLaunch(launchId);
+    if (runId)
+      return Response.json(
+        {
+          error: `Launch already recorded. Check history with codepiper parallel show ${runId}`,
+          runId,
+        },
+        { status: 409, headers }
+      );
+  }
+  const recorded = conflict();
+  if (recorded) return recorded;
+
   const { providers, cwd } = body;
-  const tools = [
-    "git",
-    "tmux",
-    ...providers.map((provider) => (provider === "claude-code" ? "claude" : provider)),
-  ];
+  const tools = ["git", "tmux", ...providers.map(providerCommand)];
   for (const name of new Set(tools)) {
     if (!Bun.which(name, { PATH: process.env.PATH, cwd }))
-      return error(`${name} was not found on the daemon PATH. Run codepiper doctor.`, 422);
+      return (
+        conflict() ?? error(`${name} was not found on the daemon PATH. Run codepiper doctor.`, 422)
+      );
   }
 
   let repoRoot: string;
@@ -118,10 +166,12 @@ export async function handleLaunch(req: Request, ctx: Context) {
       dirtySource: GitUtils.hasUncommittedChanges(repoRoot),
     }));
   } catch {
-    return error("Choose a local Git working directory and a revision with a commit.", 422);
+    return (
+      conflict() ?? error("Choose a local Git working directory and a revision with a commit.", 422)
+    );
   }
   if (!ctx.sessionManager.canStart(providers.length)) {
-    return error("Insufficient room for this run. Stop another session first.", 409);
+    return conflict() ?? error("Insufficient room for this run. Stop another session first.", 409);
   }
 
   const id = crypto.randomUUID();
@@ -132,41 +182,57 @@ export async function handleLaunch(req: Request, ctx: Context) {
     createdAt: new Date().toISOString(),
     providers,
   };
-  const group: ParallelGroup = { ...run, repoRoot, members: [] };
-  const failures: ParallelLaunch["failures"] = [];
-  const slots = providers.map((provider, index) => ({
-    provider,
-    index,
-    sessionId: crypto.randomUUID(),
-    branch: `codepiper/${id.slice(0, 12)}/${index + 1}-${provider}`,
-  }));
-  const outcomes = await Promise.allSettled(
-    slots.map(({ provider, index, sessionId, branch }) =>
-      ctx.sessionManager.createSession({
-        provider,
-        cwd: repoRoot,
-        sessionIdOverride: sessionId,
-        parallel: { ...run, index },
-        worktree: { createBranch: true, branch, startPoint: baseCommit, keep: true },
-      })
-    )
+  const slots = providers.map((_, index) =>
+    slotIdentity(run, repoRoot, index, crypto.randomUUID())
   );
+  const plan = { ...run, repoRoot, ...(launchId && { launchId }) };
+  try {
+    ctx.db.parallelHistory.reserve(
+      plan,
+      slots.map((slot) => slot.id)
+    );
+  } catch {
+    return conflict() ?? error("Could not save the run. No terminals were launched.", 500);
+  }
+
+  const outcomes = await Promise.allSettled(
+    slots.map(async (slot) => {
+      let failed = true;
+      try {
+        const session = await ctx.sessionManager.createSession({
+          provider: slot.provider,
+          cwd: repoRoot,
+          sessionIdOverride: slot.id,
+          parallel: { ...run, index: slot.index },
+          worktree: { createBranch: true, branch: slot.branch, startPoint: baseCommit, keep: true },
+        });
+        failed = false;
+        return session;
+      } finally {
+        ctx.db.parallelHistory.finish(slot.id, failed);
+      }
+    })
+  );
+  const failures: ParallelLaunch["failures"] = [];
+  const group: ParallelGroup = { ...plan, members: [], slots: [] };
   for (const [index, slot] of slots.entries()) {
     const outcome = outcomes[index];
     if (outcome?.status === "fulfilled") {
-      const { id, cwd, status } = outcome.value;
-      group.members.push({ id, cwd, status, index, provider: slot.provider, branch: slot.branch });
+      group.members.push({ ...slot, status: outcome.value.status });
+      group.slots?.push({ ...slot, state: "started" });
     } else {
-      failures.push({
-        index,
-        branch: slot.branch,
-        cwd: GitUtils.getWorktreePath(repoRoot, slot.sessionId),
-      });
+      failures.push({ index, branch: slot.branch, cwd: slot.cwd });
+      group.slots?.push({ ...slot, state: "failed" });
     }
   }
   if (group.members.length === 0) {
     return Response.json(
-      { error: "No terminal started. Check git worktree list and codepiper doctor.", failures },
+      {
+        error: "No terminal started. Check the run and codepiper doctor.",
+        group,
+        failures,
+        dirtySource,
+      },
       { status: 500, headers }
     );
   }

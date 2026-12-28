@@ -25,10 +25,10 @@ export function getSocketPath(): string {
 
 export async function daemonFetch(
   path: string,
-  opts?: RequestInit & { socket?: string }
+  opts?: RequestInit & { socket?: string; acceptedStatus?: number }
 ): Promise<Response> {
   const socket = opts?.socket || getSocketPath();
-  const { socket: _, ...fetchOpts } = opts || {};
+  const { socket: _, acceptedStatus, ...fetchOpts } = opts || {};
 
   try {
     const response = await fetch(`http://localhost${path}`, {
@@ -36,7 +36,7 @@ export async function daemonFetch(
       ...fetchOpts,
     });
 
-    if (!response.ok) {
+    if (!response.ok && response.status !== acceptedStatus) {
       const errorData = await readErrorJson(response);
       throw new Error(responseErrorMessage(response, errorData));
     }

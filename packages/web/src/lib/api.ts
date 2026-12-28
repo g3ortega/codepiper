@@ -9,6 +9,9 @@ import type {
   ParallelPatch,
   ParallelRequest,
 } from "@codepiper/core/src/parallel";
+import { isRecordedParallelFailure, PARALLEL_LAUNCH_HEADER } from "@codepiper/core/src/parallel";
+import type { RetainedWorktrees } from "@codepiper/core/src/retainedWorktrees";
+import { isLaunchId, LAUNCH_HEADER, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
 import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
@@ -49,7 +52,7 @@ import type {
   Workspace,
 } from "@/types/api";
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
@@ -57,6 +60,12 @@ class ApiError extends Error {
   ) {
     super(message);
     this.name = "ApiError";
+  }
+}
+
+export class LaunchOutcomeUnknown extends Error {
+  constructor() {
+    super("We couldn’t confirm the launch. Check your run history before starting another run.");
   }
 }
 
@@ -114,16 +123,48 @@ export class ApiClient {
     return this.request("/version");
   }
 
-  async getProviders(): Promise<{ providers: ProviderInfo[] }> {
-    return this.request("/providers");
+  async getProviders(signal?: AbortSignal): Promise<{ providers: ProviderInfo[] }> {
+    return this.request("/providers", { signal });
   }
 
   parallelGroups(signal: AbortSignal): Promise<{ groups: ParallelGroup[] }> {
     return this.request("/parallel", { signal });
   }
 
-  launchParallel(body: ParallelRequest): Promise<ParallelLaunch> {
-    return this.request("/parallel", { method: "POST", body: JSON.stringify(body) });
+  async launchParallel(
+    body: ParallelRequest,
+    signal?: AbortSignal,
+    launchId?: string
+  ): Promise<ParallelLaunch> {
+    try {
+      const result = await this.request<ParallelLaunch>("/parallel", {
+        method: "POST",
+        headers: launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : undefined,
+        signal,
+        body: JSON.stringify(body),
+      });
+      if (
+        !(
+          /^[a-f0-9-]{36}$/.test(result?.group?.id ?? "") &&
+          Array.isArray(result.group.members) &&
+          Array.isArray(result.failures)
+        ) ||
+        result.group.members.length + result.failures.length !== body.providers.length
+      )
+        throw new LaunchOutcomeUnknown();
+      return result;
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      if (err.status === 500 && isRecordedParallelFailure(err.response)) return err.response;
+      if (
+        err.status === 409 &&
+        launchId &&
+        typeof (err.response as { runId?: unknown })?.runId === "string"
+      )
+        throw new LaunchOutcomeUnknown();
+      if (!err.status || err.status === 408 || err.status >= 500) throw new LaunchOutcomeUnknown();
+      throw err;
+    }
   }
 
   compareParallel(id: string, signal: AbortSignal): Promise<ParallelComparison> {
@@ -150,7 +191,9 @@ export class ApiClient {
   }
 
   // Sessions
-  async getSessions(query: SessionListQuery = {}): Promise<{ sessions: Session[] }> {
+  async getSessions(
+    query: SessionListQuery = {}
+  ): Promise<{ sessions: Session[]; tmuxUnavailable?: true }> {
     const params = new URLSearchParams();
     for (const key of ["q", "tag", "provider", "status"] as const) {
       const value = query[key];
@@ -166,8 +209,11 @@ export class ApiClient {
     });
   }
 
-  async getSession(id: string): Promise<{ session: Session }> {
-    return this.request(`/sessions/${id}`);
+  async getSession(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<{ session: Session; tmuxUnavailable?: true }> {
+    return this.request(`/sessions/${id}`, { signal });
   }
 
   async updateSessionName(
@@ -180,10 +226,42 @@ export class ApiClient {
     });
   }
 
-  async createSession(req: CreateSessionRequest): Promise<{ session: Session }> {
+  async createSession(
+    req: CreateSessionRequest,
+    signal?: AbortSignal,
+    launchId?: string
+  ): Promise<{ session: Session }> {
     return this.request("/sessions", {
       method: "POST",
+      headers: launchId ? { [LAUNCH_HEADER]: launchId } : undefined,
+      signal,
       body: JSON.stringify(req),
+    });
+  }
+
+  async lookupSessionLaunch(launchId: string, signal: AbortSignal): Promise<SessionLaunch | null> {
+    if (!isLaunchId(launchId)) throw new Error("Invalid launch reference");
+    try {
+      const { launch } = await this.request<{ launch: SessionLaunch }>(
+        `/session-launches/${launchId}`,
+        { signal }
+      );
+      if (launch?.launchId === launchId) {
+        if (launch.state === "registered" && isLaunchId(launch.sessionId)) return launch;
+        if (["failed", "interrupted", "starting"].includes(launch.state)) return launch;
+      }
+      throw new Error("Unrecognized launch result");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  inspectRetainedWorktrees(cwd: string, signal: AbortSignal): Promise<RetainedWorktrees> {
+    return this.request("/git/retained-worktrees", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ cwd }),
     });
   }
 
@@ -508,8 +586,8 @@ export class ApiClient {
   }
 
   // Workspaces
-  async getWorkspaces(): Promise<{ workspaces: Workspace[] }> {
-    return this.request("/workspaces");
+  async getWorkspaces(signal?: AbortSignal): Promise<{ workspaces: Workspace[] }> {
+    return this.request("/workspaces", { signal });
   }
 
   async createWorkspace(params: { name: string; path: string }): Promise<{ workspace: Workspace }> {
@@ -534,8 +612,8 @@ export class ApiClient {
   }
 
   // Env Sets
-  async getEnvSets(): Promise<{ envSets: EnvSet[] }> {
-    return this.request("/env-sets");
+  async getEnvSets(signal?: AbortSignal): Promise<{ envSets: EnvSet[] }> {
+    return this.request("/env-sets", { signal });
   }
 
   async createEnvSet(params: {
@@ -688,25 +766,31 @@ export class ApiClient {
   }
 
   // Validation
-  async validateSession(req: ValidateSessionRequest): Promise<ValidateSessionResult> {
+  async validateSession(
+    req: ValidateSessionRequest,
+    signal?: AbortSignal
+  ): Promise<ValidateSessionResult> {
     return this.request("/sessions/validate", {
       method: "POST",
+      signal,
       body: JSON.stringify(req),
     });
   }
 
-  async validateGit(req: ValidateGitRequest): Promise<ValidateGitResult> {
+  async validateGit(req: ValidateGitRequest, signal?: AbortSignal): Promise<ValidateGitResult> {
     return this.request("/sessions/validate-git", {
       method: "POST",
+      signal,
       body: JSON.stringify(req),
     });
   }
 
   // Git
   async getGitStatus(
-    sessionId: string
+    sessionId: string,
+    signal?: AbortSignal
   ): Promise<{ status: GitStatusEntry[]; branch: string; head?: string }> {
-    return this.request(`/sessions/${sessionId}/git/status`);
+    return this.request(`/sessions/${sessionId}/git/status`, { signal });
   }
 
   async getGitLog(sessionId: string, limit = 50): Promise<{ log: GitLogEntry[] }> {

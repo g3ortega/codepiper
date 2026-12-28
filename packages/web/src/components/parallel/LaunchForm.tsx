@@ -1,88 +1,180 @@
 import type { KnownProviderId } from "@codepiper/core";
-import type { ParallelLaunch } from "@codepiper/core/src/parallel";
+import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel";
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api } from "@/lib/api";
+import { api, LaunchOutcomeUnknown } from "@/lib/api";
+import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
+import { useProviderCatalog } from "@/lib/hooks/useProviderCatalog";
 import { getProviderPresentation } from "@/lib/providerPresentation";
+import { newReference } from "@/lib/sessionAttempt";
 import { cn } from "@/lib/utils";
-import type { ValidateSessionResult } from "@/types/api";
+import { LaunchRecovery, type RecoveryProps } from "./LaunchRecovery";
+import { runProviders } from "./runProviders";
 
-const choices: KnownProviderId[] = ["codex", "opencode", "claude-code"];
+const loadWorkspaces = (signal: AbortSignal) => api.getWorkspaces(signal);
 const positions = ["A", "B", "C", "D"];
 export const selectStyle =
-  "h-10 w-full min-w-0 truncate rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring";
+  "h-11 w-full min-w-0 truncate rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring";
 export const warningStyle =
   "rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm text-amber-800 dark:text-amber-300 break-words";
 
-export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) => void }) {
+interface LaunchProps extends RecoveryProps {
+  onLaunch: (result: ParallelLaunch) => void;
+  onTrack: (id?: string) => void;
+  from?: ParallelGroup;
+  onBusy: (value: boolean) => void;
+}
+
+export function LaunchForm({
+  onLaunch,
+  launchId,
+  onTrack,
+  from,
+  onChoose,
+  onCheckHistory,
+  groups,
+  checkingHistory,
+  historyError,
+  onBusy,
+}: LaunchProps) {
   const { sessions } = useSessionNavigation();
-  const [cwd, setCwd] = useState("");
-  const [label, setLabel] = useState("");
-  const [base, setBase] = useState("");
-  const [providers, setProviders] = useState<KnownProviderId[]>(["codex", "opencode"]);
-  const [result, setResult] = useState<{ cwd: string; value: ValidateSessionResult }>();
+  const [cwd, setCwd] = useState(from?.repoRoot ?? "");
+  const [label, setLabel] = useState(from?.label ?? "");
+  const [base, setBase] = useState(from?.baseCommit ?? "");
+  const [selection, setSelection] = useState<KnownProviderId[] | undefined>(from?.providers);
   const [error, setError] = useState("");
+  const [lost, setLost] = useState(false);
   const [pending, setPending] = useState(false);
-  const [checkError, setCheckError] = useState("");
-  const [saved, setSaved] = useState<string[]>([]);
-  const paths = new Set([...saved, ...sessions.map((session) => session.cwd)]);
-  const preview = result?.cwd === cwd ? result.value : undefined;
+  const unknown = !pending && (lost || !!launchId);
+  const request = useRef<AbortController | null>(null);
+  const catalog = useProviderCatalog();
+  const roster = runProviders(catalog.providers);
+  const providers = selection ?? roster.pair;
+  const blockers = [
+    ...new Set(
+      roster.choices
+        .filter((option) => providers.includes(option.id))
+        .map((option) => option.blocked)
+        .filter(Boolean)
+    ),
+  ];
+  const { data: saved } = useLaunchCheck(loadWorkspaces);
+  const paths = new Set([
+    ...(saved?.workspaces ?? []).map((item) => item.path),
+    ...sessions.map((session) => session.cwd),
+  ]);
+  const check = useMemo(
+    () =>
+      cwd.startsWith("/") ? (signal: AbortSignal) => api.validateSession({ cwd }, signal) : null,
+    [cwd]
+  );
+  const {
+    data: preview,
+    failed: checkError,
+    pending: checkingDirectory,
+    retry: recheck,
+  } = useLaunchCheck(check, 300);
   const info = preview?.gitInfo;
+  const invalid = preview && !(preview.valid && preview.isGitRepo);
+  const canSubmit =
+    !!check &&
+    !pending &&
+    !unknown &&
+    !checkingDirectory &&
+    !invalid &&
+    !catalog.pending &&
+    !catalog.failed &&
+    !blockers.length;
 
-  useEffect(() => {
-    void api
-      .getWorkspaces()
-      .then(({ workspaces }) => setSaved(workspaces.map(({ path }) => path)))
-      .catch(() => setSaved([]));
-  }, []);
-
-  useEffect(() => {
-    if (!cwd.startsWith("/")) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      api
-        .validateSession({ cwd })
-        .then((value) => {
-          if (active) setResult({ cwd, value });
-        })
-        .catch(() => {
-          if (active)
-            setCheckError("Could not check this directory. You can still try to start a run.");
-        });
-    }, 300);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [cwd]);
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+      onBusy(false);
+    },
+    [onBusy]
+  );
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (pending) return;
+    if (!canSubmit || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
     setError("");
     setPending(true);
+    onBusy(true);
+    const timer = setTimeout(() => controller.abort(), 90_000);
     try {
-      onLaunch(
-        await api.launchParallel({
+      const id = newReference();
+      onTrack(id);
+      const result = await api.launchParallel(
+        {
           cwd,
           providers,
           label: label.trim() || undefined,
           base: base.trim() || undefined,
-        })
+        },
+        controller.signal,
+        id
       );
+      if (request.current === controller) onLaunch(result);
     } catch (err) {
+      if (request.current !== controller) return;
       setError(err instanceof Error ? err.message : "Could not launch sessions.");
+      setLost(err instanceof LaunchOutcomeUnknown);
+      if (!(err instanceof LaunchOutcomeUnknown)) onTrack();
     } finally {
-      setPending(false);
+      clearTimeout(timer);
+      if (request.current === controller) {
+        request.current = null;
+        setPending(false);
+        onBusy(false);
+      }
     }
   }
 
-  const invalid = preview && !(preview.valid && preview.isGitRepo);
   return (
     <form onSubmit={submit} className="overflow-hidden rounded-xl border bg-card shadow-sm">
+      {unknown && (
+        <LaunchRecovery
+          launchId={launchId}
+          error={error}
+          groups={groups}
+          checkingHistory={checkingHistory}
+          historyError={historyError}
+          onChoose={onChoose}
+          onCheckHistory={onCheckHistory}
+          onReset={() => {
+            setLost(false);
+            setError("");
+            onTrack();
+          }}
+        />
+      )}
+      {from && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-5 py-3 text-sm">
+          <div className="min-w-0">
+            <p className="break-words font-medium">
+              Reusing settings from {from.label} · {from.id.slice(0, 8)}
+            </p>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              The original commit is selected. Starting creates new checkouts for every terminal.
+              Existing work stays in place.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onChoose(from.id)}
+            disabled={pending}
+          >
+            Back to run
+          </Button>
+        </div>
+      )}
       <fieldset
         className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]"
         disabled={pending}
@@ -104,8 +196,7 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
               required
               onChange={(event) => {
                 setCwd(event.target.value);
-                setError("");
-                setCheckError("");
+                if (!unknown) setError("");
               }}
             />
             <datalist id="parallel-paths">
@@ -114,6 +205,16 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
               ))}
             </datalist>
           </label>
+          {cwd && !check && (
+            <p className={warningStyle} role="status">
+              Use an absolute path on the daemon host.
+            </p>
+          )}
+          {checkingDirectory && (
+            <p role="status" className="text-xs text-muted-foreground">
+              Checking repository…
+            </p>
+          )}
           {info && (
             <div className="flex items-start gap-2 text-xs text-muted-foreground">
               <CheckCircle2
@@ -128,12 +229,18 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
           )}
           {invalid && (
             <p role="alert" className={warningStyle}>
-              {preview.errors[0] ?? "Choose a Git repository."}
+              {preview.errors?.[0] ?? "Choose a Git repository."}{" "}
+              <button type="button" className="underline" onClick={recheck}>
+                Check again
+              </button>
             </p>
           )}
           {checkError && (
             <p role="status" className={warningStyle}>
-              {checkError}
+              Couldn’t check this directory. The daemon will check it at launch.{" "}
+              <button type="button" className="underline" onClick={recheck}>
+                Retry check
+              </button>
             </p>
           )}
           {info?.hasUncommittedChanges && (
@@ -164,7 +271,7 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
                 maxLength={256}
               />
               <datalist id="parallel-refs">
-                {info?.branches.map((branch) => (
+                {info?.branches?.map((branch) => (
                   <option key={branch} value={branch} />
                 ))}
               </datalist>
@@ -187,79 +294,112 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
             <span className="rounded-full border-[3px] border-primary size-3 shrink-0" />
             <span className="truncate">{base.trim() || info?.currentBranch || "HEAD"}</span>
           </div>
-          {providers.map((provider, i) => {
-            const { icon: Icon, className } = getProviderPresentation(provider);
-            const letter = positions[i];
-            return (
-              <div key={letter} className="relative flex items-center gap-2 pl-8 pt-3">
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute left-[13px] top-0 w-4 rounded-bl-lg border-b border-l border-primary/60 h-[32px]",
-                    i < providers.length - 1 &&
-                      "after:absolute after:left-[-1px] after:top-5 after:h-8 after:border-l after:border-primary/60"
-                  )}
-                />
-                <span className="font-mono text-xs text-muted-foreground">{letter}</span>
-                <span
-                  className={cn(
-                    "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-                    className
-                  )}
-                >
-                  <Icon size={16} aria-hidden />
-                </span>
-                <select
-                  className={selectStyle}
-                  aria-label={`Provider ${letter}`}
-                  value={provider}
-                  onChange={(event) =>
-                    setProviders(
-                      providers.map((value, j) =>
-                        j === i ? (event.target.value as KnownProviderId) : value
-                      )
-                    )
-                  }
-                >
-                  {choices.map((id) => (
-                    <option key={id} value={id}>
-                      {getProviderPresentation(id).label}
-                    </option>
-                  ))}
-                </select>
-                {providers.length > 2 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="shrink-0"
-                    aria-label={`Remove terminal ${letter}`}
-                    onClick={() => setProviders(providers.filter((_, j) => j !== i))}
+          {catalog.pending ? (
+            <p className="py-5 text-sm text-muted-foreground" role="status">
+              Checking provider commands…
+            </p>
+          ) : (
+            providers.map((provider, i) => {
+              const { icon: Icon, className } = getProviderPresentation(provider);
+              const letter = positions[i];
+              return (
+                <div key={letter} className="relative flex items-center gap-2 pl-8 pt-3">
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "absolute left-[13px] top-0 w-4 rounded-bl-lg border-b border-l border-primary/60 h-[32px]",
+                      i < providers.length - 1 &&
+                        "after:absolute after:left-[-1px] after:top-5 after:h-8 after:border-l after:border-primary/60"
+                    )}
+                  />
+                  <span className="font-mono text-xs text-muted-foreground">{letter}</span>
+                  <span
+                    className={cn(
+                      "flex size-9 shrink-0 items-center justify-center rounded-lg border",
+                      className
+                    )}
                   >
-                    <Minus size={16} aria-hidden />
-                  </Button>
-                )}
-              </div>
-            );
-          })}
-          {providers.length < 4 && (
+                    <Icon size={16} aria-hidden />
+                  </span>
+                  <select
+                    className={selectStyle}
+                    aria-label={`Provider ${letter}`}
+                    value={provider}
+                    onChange={(event) =>
+                      setSelection(
+                        providers.map((value, j) =>
+                          j === i ? (event.target.value as KnownProviderId) : value
+                        )
+                      )
+                    }
+                  >
+                    {roster.choices.map(({ id, blocked }) => (
+                      <option key={id} value={id} disabled={!!blocked}>
+                        {getProviderPresentation(id).label}
+                        {blocked && " · unavailable"}
+                      </option>
+                    ))}
+                  </select>
+                  {providers.length > 2 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0"
+                      aria-label={`Remove terminal ${letter}`}
+                      onClick={() => setSelection(providers.filter((_, j) => j !== i))}
+                    >
+                      <Minus size={16} aria-hidden />
+                    </Button>
+                  )}
+                </div>
+              );
+            })
+          )}
+          {!catalog.pending && roster.canLaunch && providers.length < 4 && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="mt-2 ml-5 gap-1"
-              onClick={() =>
-                setProviders([
-                  ...providers,
-                  choices.find((id) => !providers.includes(id)) ?? "codex",
-                ])
-              }
+              onClick={() => setSelection([...providers, roster.add(providers)])}
             >
               <Plus size={15} aria-hidden />
               Add terminal
             </Button>
           )}
-          <p className="mt-4 text-sm text-muted-foreground">
+          {!catalog.pending && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted-foreground">
+              {catalog.failed ? (
+                <p role="status" className={warningStyle}>
+                  The provider check failed. Recheck tools before launching.
+                </p>
+              ) : blockers.length > 0 ? (
+                <p role="status" className={warningStyle}>
+                  {blockers.join(" ")} Run <code>codepiper doctor</code> on the daemon host.
+                </p>
+              ) : (
+                <span>
+                  {roster.choices.some(
+                    (option) => providers.includes(option.id) && !option.verified
+                  )
+                    ? "Command availability is unknown."
+                    : "Selected commands found on the daemon host."}
+                </span>
+              )}
+              <button
+                type="button"
+                className="min-h-10 font-medium text-primary underline"
+                onClick={() => {
+                  if (!catalog.failed && roster.canLaunch) setSelection(providers);
+                  catalog.retry();
+                }}
+              >
+                Recheck tools
+              </button>
+            </div>
+          )}
+          <p className="mt-2 text-sm text-muted-foreground">
             You can choose the same provider more than once. Open each terminal to confirm trust and
             enter your task.
           </p>
@@ -267,15 +407,11 @@ export function LaunchForm({ onLaunch }: { onLaunch: (result: ParallelLaunch) =>
       </fieldset>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-4 sm:px-7">
         <p className="text-xs text-muted-foreground">No prompts are sent automatically.</p>
-        <Button
-          className="gap-2 max-sm:w-full"
-          type="submit"
-          disabled={pending || !cwd.startsWith("/") || !!invalid}
-        >
+        <Button className="gap-2 max-sm:w-full" type="submit" disabled={!canSubmit}>
           <GitFork size={16} aria-hidden />
           {pending ? "Starting…" : `Start ${providers.length} terminals`}
         </Button>
-        {error && (
+        {error && !unknown && (
           <p role="alert" className={cn(warningStyle, "w-full")}>
             {error}
           </p>

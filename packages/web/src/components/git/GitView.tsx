@@ -8,7 +8,7 @@ import {
   MessageSquarePlus,
   RefreshCw,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { BranchSelector } from "./BranchSelector";
 import { CommitList } from "./CommitList";
 import { DiffViewer } from "./DiffViewer";
 import { FileTree } from "./FileTree";
+import { useReviewDraft } from "./ReviewDraftProvider";
 import { NoteEditor, ReviewNotes } from "./ReviewNotes";
 import {
   type Anchor,
@@ -28,10 +29,18 @@ import {
   refLabel,
 } from "./review";
 import { checkVersions, type FileDiff, readDiff } from "./reviewData";
+import {
+  dropStaleMarks,
+  emptyReview,
+  type ReviewSession,
+  reviewTargets,
+  saveNote,
+  startDraft,
+} from "./reviewDraft";
 import { type Source, useGitFiles } from "./useGitFiles";
 
 interface GitViewProps {
-  sessionId: string;
+  session: ReviewSession;
   active: boolean;
 }
 
@@ -50,7 +59,22 @@ function storedBase(sessionId: string) {
   }
 }
 
-export function GitView({ sessionId, active }: GitViewProps) {
+export function GitView({ session, active: tabActive }: GitViewProps) {
+  const sessionId = session.id;
+  const [foreground, setForeground] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setForeground(!document.hidden);
+    const hide = () => setForeground(false);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("pageshow", update);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("pageshow", update);
+      window.removeEventListener("pagehide", hide);
+    };
+  }, []);
+  const active = tabActive && foreground;
   const [params, setParams] = useSearchParams();
   const requested = parseBase(params.get("base"));
   const [source, setSource] = useState<Source>(() => ({
@@ -63,10 +87,17 @@ export function GitView({ sessionId, active }: GitViewProps) {
   const opener = useRef<HTMLElement | null>(null);
   const [loaded, setLoaded] = useState<Selection>();
   const [failed, setFailed] = useState<string>();
-  const [reviewed, setReviewed] = useState(new Map<string, string>());
-  const [notes, setNotes] = useState<ReviewNote[]>([]);
-  const [editing, setEditing] = useState<ReviewNote>();
-  const nextId = useRef(0);
+  const [review, updateReview] = useReviewDraft(session);
+  const { notes, draft } = review;
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [result, setResult] = useState<{ refresh: number; status: "ready" | "failed" }>();
+  const validation = result?.refresh === refresh ? result.status : "pending";
+  const [versions, setVersions] = useState(new Map<string, string | null>());
+  const reviewed = validation === "ready" || !review.reviewed.size ? review.reviewed : undefined;
+  const outdatedDraft =
+    draft &&
+    versions.has(draft.note.file.key) &&
+    versions.get(draft.note.file.key) !== draft.note.version;
   const [staging, setStaging] = useState(false);
   const [inline, setInline] = useState(() => window.matchMedia("(max-width: 1023px)").matches);
   const { status, branches, commits, logError, loading, pending, error, files } = useGitFiles(
@@ -109,10 +140,10 @@ export function GitView({ sessionId, active }: GitViewProps) {
   );
 
   useEffect(() => {
-    if (!(requested && active)) return;
+    if (!requested) return;
     setSource({ kind: "changes", base: requested });
     setSelected(undefined);
-  }, [requested, active]);
+  }, [requested]);
 
   useEffect(() => {
     if (
@@ -127,24 +158,22 @@ export function GitView({ sessionId, active }: GitViewProps) {
     }
   }, [active, base, branches, status?.branch, selectSource]);
 
-  const onChecked = useCallback((versions: Map<string, string | null>) => {
-    setLoaded((current) => {
-      if (
-        !(current && versions.has(current.file.key)) ||
-        current.diff.version === versions.get(current.file.key)
-      ) {
-        return current;
-      }
-      return { ...current, stale: true };
-    });
-    setReviewed((previous) => {
-      const updated = new Map(previous);
-      for (const [key, version] of versions) {
-        if (version !== previous.get(key)) updated.delete(key);
-      }
-      return updated.size === previous.size ? previous : updated;
-    });
-  }, []);
+  const onChecked = useCallback(
+    (versions: Map<string, string | null>) => {
+      setLoaded((current) => {
+        if (
+          !(current && versions.has(current.file.key)) ||
+          current.diff.version === versions.get(current.file.key)
+        ) {
+          return current;
+        }
+        return { ...current, stale: true };
+      });
+      setVersions((previous) => new Map([...previous, ...versions]));
+      updateReview((review) => dropStaleMarks(review, versions));
+    },
+    [updateReview]
+  );
 
   useEffect(() => {
     setLoaded(undefined);
@@ -166,33 +195,40 @@ export function GitView({ sessionId, active }: GitViewProps) {
     };
   }, [sessionId, visible, onChecked, refresh]);
 
-  const checks = useRef(0);
+  const targets = useEffectEvent(() => reviewTargets(review));
   useEffect(() => {
-    if (!active) return;
-    return () => {
-      checks.current++;
-    };
-  }, [active]);
-
-  const refreshView = () => {
-    const id = ++checks.current;
-    const cancelled = () => id !== checks.current;
-    setRefresh((n) => n + 1);
-    const checked = files.filter((file) => reviewed.has(file.key) && file.key !== visible?.key);
-    if (!checked.length) return;
-    void checkVersions(sessionId, checked, cancelled).then(
+    setVersions(new Map());
+    if (!active) {
+      setEditorOpen(false);
+      setResult(undefined);
+      return;
+    }
+    const files = targets();
+    if (!files.length) {
+      setResult({ refresh, status: "ready" });
+      return;
+    }
+    let cancelled = false;
+    setResult(undefined);
+    void checkVersions(sessionId, files, () => cancelled).then(
       (versions) => {
-        if (!cancelled()) onChecked(versions);
+        if (cancelled) return;
+        onChecked(versions);
+        setResult({ refresh, status: "ready" });
       },
       () => {
-        if (!cancelled()) toast.error("Could not recheck reviewed files.");
+        if (!cancelled) setResult({ refresh, status: "failed" });
       }
     );
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [active, sessionId, onChecked, refresh]);
+
+  const refreshView = () => setRefresh((n) => n + 1);
 
   const stageFiles = async (paths: string[], stage: boolean) => {
     if (staging) return;
-    checks.current++;
     setStaging(true);
     try {
       if (stage) await api.stageFiles(sessionId, paths);
@@ -218,10 +254,14 @@ export function GitView({ sessionId, active }: GitViewProps) {
     setSelected(undefined);
     requestAnimationFrame(() => opener.current?.focus());
   };
+  const editNote = (note: ReviewNote) => {
+    updateReview((review) => (review.draft ? review : { ...review, draft: startDraft(note) }));
+    setEditorOpen(true);
+  };
   const addNote = (anchor: Anchor) => {
-    if (!current) return;
-    setEditing({
-      id: ++nextId.current,
+    if (!current || draft) return;
+    editNote({
+      id: notes.reduce((max, note) => Math.max(max, note.id), 0) + 1,
       file: current.file,
       version: current.diff.version,
       lines: current.diff.lines,
@@ -230,7 +270,7 @@ export function GitView({ sessionId, active }: GitViewProps) {
     });
   };
   const committed = source.kind === "commits";
-  const done = current && reviewed.get(current.file.key) === current.diff.version;
+  const done = current && reviewed?.get(current.file.key)?.version === current.diff.version;
   const fileNotes = current
     ? notes.filter((n) => n.file.key === current.file.key && n.version === current.diff.version)
     : [];
@@ -278,25 +318,62 @@ export function GitView({ sessionId, active }: GitViewProps) {
           sessionId={sessionId}
           notes={notes}
           current={current}
-          onEdit={setEditing}
-          onRemove={(id) => setNotes(notes.filter((note) => note.id !== id))}
+          reviewedCount={review.reviewed.size}
+          hasDraft={!!draft}
+          onResume={() => setEditorOpen(true)}
+          onEdit={editNote}
+          onClear={() => {
+            updateReview(() => emptyReview);
+            refreshView();
+          }}
+          onRemove={(id) =>
+            updateReview((review) => ({
+              ...review,
+              notes: review.notes.filter((note) => note.id !== id),
+            }))
+          }
           onChecked={onChecked}
         />
       </div>
-      {editing && (
-        <NoteEditor
-          key={editing.id}
-          note={editing}
-          onClose={() => setEditing(undefined)}
-          onSave={(note) => {
-            setNotes((existing) =>
-              existing.some((n) => n.id === note.id)
-                ? existing.map((n) => (n.id === note.id ? note : n))
-                : [...existing, note]
-            );
-            setEditing(undefined);
-          }}
-        />
+      {draft &&
+        (editorOpen ? (
+          <NoteEditor
+            key={draft.note.id}
+            draft={draft}
+            outdated={!!outdatedDraft}
+            onChange={(draft) => updateReview((review) => ({ ...review, draft }))}
+            onPause={() => setEditorOpen(false)}
+            onClose={() => {
+              updateReview((review) => ({ ...review, draft: undefined }));
+              setEditorOpen(false);
+            }}
+            onSave={(note) => {
+              updateReview((review) => saveNote(review, note));
+              setEditorOpen(false);
+            }}
+          />
+        ) : (
+          <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1 text-sm">
+            <span className="min-w-0 flex-1 truncate">
+              Draft · <bdi>{draft.note.file.path}</bdi>
+            </span>
+            <Button size="sm" variant="outline" onClick={() => setEditorOpen(true)}>
+              Resume draft
+            </Button>
+          </div>
+        ))}
+      {validation === "failed" && (review.reviewed.size > 0 || notes.length > 0 || draft) && (
+        <p role="alert" className="border-b p-2 text-sm">
+          Couldn't verify the review. Marks are hidden until the files are checked.{" "}
+          <button type="button" className="underline" onClick={refreshView}>
+            Check again
+          </button>
+        </p>
+      )}
+      {validation === "pending" && review.reviewed.size > 0 && (
+        <p role="status" className="border-b p-2 text-sm">
+          Checking reviewed files…
+        </p>
       )}
       {error || (!status && loading) ? (
         <div className="mx-auto max-w-md p-5 text-center text-sm text-muted-foreground">
@@ -435,6 +512,7 @@ export function GitView({ sessionId, active }: GitViewProps) {
                         size="sm"
                         variant="outline"
                         className="ms-auto min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                        disabled={!!draft}
                         onClick={() => addNote({ side: "file" })}
                       >
                         <MessageSquarePlus className="hidden size-4 min-[350px]:inline" />
@@ -444,12 +522,17 @@ export function GitView({ sessionId, active }: GitViewProps) {
                         size="sm"
                         variant={done ? "secondary" : "default"}
                         aria-pressed={!!done}
+                        disabled={validation !== "ready" && review !== emptyReview}
                         className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
                         onClick={() => {
-                          const next = new Map(reviewed);
-                          if (!done) next.set(current.file.key, current.diff.version);
-                          else next.delete(current.file.key);
-                          setReviewed(next);
+                          const file = current.file;
+                          const version = current.diff.version;
+                          updateReview((review) => {
+                            const reviewed = new Map(review.reviewed);
+                            if (!done) reviewed.set(file.key, { file, version });
+                            else reviewed.delete(file.key);
+                            return { ...review, reviewed };
+                          });
                         }}
                       >
                         {done && <Check className="size-4" />}
@@ -472,7 +555,8 @@ export function GitView({ sessionId, active }: GitViewProps) {
                           key={note.id}
                           type="button"
                           className="block w-full truncate py-2 text-start hover:text-foreground"
-                          onClick={() => setEditing(note)}
+                          disabled={!!draft}
+                          onClick={() => editNote(note)}
                         >
                           {note.anchor.side === "file"
                             ? "File"

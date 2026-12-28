@@ -15,7 +15,7 @@ import { type Context, contextNames, type ReviewFile } from "./review";
 interface FileTreeProps {
   files: ReviewFile[];
   selected?: string;
-  reviewed: ReadonlyMap<string, string>;
+  reviewed?: Pick<ReadonlySet<string>, "has">;
   noteCounts: ReadonlyMap<string, number>;
   onSelect: (file: ReviewFile) => void;
   onStage: (paths: string[], stage: boolean) => void;
@@ -47,40 +47,42 @@ export function FileTree({
     if (group) group.push(file);
     else groups.set(file.context, [file]);
   }
-  const count = files.filter((f) => reviewed.has(f.key)).length;
+  const count = files.filter((f) => reviewed?.has(f.key)).length;
   const start = files.findIndex((f) => f.key === selected) + 1;
   const next = [...files.slice(start), ...files.slice(0, start)].find(
-    (f) => !reviewed.has(f.key) && f.key !== selected
+    (f) => !reviewed?.has(f.key) && f.key !== selected
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="space-y-2 border-b px-3 py-2">
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium tabular-nums">
-            {count} of {files.length} reviewed
-          </span>
-          <progress
-            value={count}
-            max={files.length}
-            aria-label="Review progress"
-            className="h-1.5 w-16 flex-1 appearance-none overflow-hidden rounded-full accent-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
-          />
-          {next && (
-            <button
-              type="button"
-              className="rounded px-1 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={() => {
-                setQuery("");
-                const expanded = new Set(closed);
-                expanded.delete(next.context);
-                setClosed(expanded);
-                onSelect(next);
-              }}
-            >
-              Next to review
-            </button>
-          )}
-        </div>
+        {reviewed && (
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium tabular-nums">
+              {count} of {files.length} reviewed
+            </span>
+            <progress
+              value={count}
+              max={files.length}
+              aria-label="Review progress"
+              className="h-1.5 w-16 flex-1 appearance-none overflow-hidden rounded-full accent-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
+            />
+            {next && (
+              <button
+                type="button"
+                className="rounded px-1 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => {
+                  setQuery("");
+                  const expanded = new Set(closed);
+                  expanded.delete(next.context);
+                  setClosed(expanded);
+                  onSelect(next);
+                }}
+              >
+                Next to review
+              </button>
+            )}
+          </div>
+        )}
         <label className="flex items-center gap-2 rounded-md border bg-background px-2 focus-within:ring-2 focus-within:ring-ring">
           <Search className="size-4 text-muted-foreground" />
           <input
@@ -147,7 +149,7 @@ export function FileTree({
               {open &&
                 entries.map((file) => {
                   const active = selected === file.key;
-                  const done = reviewed.has(file.key);
+                  const done = reviewed?.has(file.key);
                   const notes = noteCounts.get(file.key);
                   const label = `${contextNames[context]} ${file.path}`;
                   const slash = file.path.lastIndexOf("/");

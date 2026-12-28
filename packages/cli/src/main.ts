@@ -59,6 +59,28 @@ const COMMANDS = {
 
 type CommandName = keyof typeof COMMANDS;
 
+const commandGroups = new Set<CommandName>([
+  "analytics",
+  "auth",
+  "daemon",
+  "env-set",
+  "parallel",
+  "policy",
+  "policy-set",
+  "workflow",
+  "workspace",
+]);
+
+function requestedHelp(command: CommandName, args: string[]) {
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (arg === "-h" || arg === "--help") return true;
+    // Flat commands can send subsequent arguments verbatim to a terminal.
+    if (!commandGroups.has(command)) break;
+  }
+  return false;
+}
+
 function printUsage(): void {
   console.log(`Usage: codepiper <command> [options]
 
@@ -70,7 +92,7 @@ Commands:
   stop          Stop a session gracefully
   kill          Force kill a session
   resize        Resize a session terminal
-  sessions      List all sessions
+  sessions      List sessions or look up a launch
   attach        Attach to a session (interactive or follow mode)
   send          Send text to a session
   keys          Send key sequences to a session
@@ -92,7 +114,7 @@ Internal Commands (called by hooks, not for direct use):
   hook-forward    Forward hook events to daemon
 
 Options:
-  -h, --help     Show help for a command
+  -h, --help     Show help for a command or subcommand
   -v, --version  Print the installed CodePiper version
 
 Examples:
@@ -102,6 +124,7 @@ Examples:
   codepiper start --provider codex --dir /path           # Start Codex session
   codepiper start --provider opencode --dir /path        # Start OpenCode terminal
   codepiper parallel start -p codex -p opencode          # Two isolated worktrees
+  codepiper parallel list --help                         # How to look up a lost launch
   codepiper stop <session-id>                            # Stop session
   codepiper sessions                                     # List sessions
   codepiper attach <session-id>                          # Attach to session
@@ -188,7 +211,12 @@ Options:
   --keep-worktree             Keep even a clean checkout on stop or kill
   --workspace <id>            Use a saved workspace path instead of --dir
   --validate                  Validate configuration before starting
+  --launch-id <uuid-v4>       Supply a fresh lowercase UUID v4 for this launch
   -- [args...]                Additional arguments to pass to the provider
+
+Save the optional launch ID before starting. If a reply is lost, run
+codepiper sessions --launch-id <uuid-v4> on the same daemon. Only updated
+daemons reject duplicate IDs, and only while they retain the record.
 
 OpenCode starts an interactive terminal with its own server (--standalone).
 It does not accept --dangerous or extra provider arguments.
@@ -197,6 +225,7 @@ Examples:
   codepiper start --provider claude-code
   codepiper start -p claude-code -d /path/to/repo
   codepiper start -p codex -d /path/to/repo
+  codepiper start -p codex --launch-id <uuid-v4>
   codepiper start -p opencode -d /path/to/repo
   codepiper start --provider claude-code --worktree --create-branch feature-x
   codepiper start --provider codex --dangerous
@@ -235,16 +264,23 @@ Examples:
 
     sessions: `Usage: codepiper sessions [options]
 
-List all sessions managed by the daemon.
+List sessions or check one launch without starting a terminal.
 
 Options:
   -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
+  --launch-id <uuid-v4>       Look up a lowercase UUID v4 from start
+  --json                      Shorthand for --format json
+
+Lookup accepts socket and output options only. A registered session may have
+stopped. A missing record does not rule out a launch. Check existing terminals
+before starting again.
 
 Examples:
   codepiper sessions
+  codepiper sessions --launch-id <uuid-v4> --json
   codepiper sessions --format json
   codepiper sessions --provider claude-code --status RUNNING`,
 
@@ -559,7 +595,8 @@ async function main(): Promise<void> {
 
   const command = args[0] as CommandName;
 
-  if (args[1] === "-h" || args[1] === "--help") {
+  const commandArgs = args.slice(1);
+  if (requestedHelp(command, commandArgs)) {
     if (command in COMMANDS) {
       printCommandHelp(command);
     } else {
@@ -573,8 +610,6 @@ async function main(): Promise<void> {
     console.error("Run 'codepiper --help' for usage information.");
     process.exit(1);
   }
-
-  const commandArgs = args.slice(1);
 
   try {
     assertRuntime();

@@ -35,6 +35,12 @@ bun run cli start -p opencode -d /path/to/project
 
 Open `http://127.0.0.1:3000` for the dashboard. Complete first-run sign-in and MFA, select the new session, then add a tag in **Sessions**. Close the browser and reopen it to return to the running terminal. For OpenCode, choose a model and provide any required approvals in the terminal itself.
 
+If you start in the browser, [choose a tool](docs/features/session-launch.md) on the empty dashboard. CodePiper looks for its command and tmux on the machine running the daemon. The provider can still ask you to sign in. Use **Recheck** on the dashboard or **Check providers again** in the launch form after installing a missing command.
+
+If the reply disappears, select **Check Sessions**. The dashboard looks up that exact attempt after a reload, even when two terminals use the same directory. **Open matched session** takes you to the existing result. The [CLI equivalent](docs/features/session-launch.md#if-a-launch-stalls) uses the same reference with `start --launch-id` and `sessions --launch-id`. A new click in a different tab can create another session.
+
+Moving to another tab or device? Select **Copy reference**. Sign in to the same daemon, open **Sessions → Find launch**, paste the reference and select **Check reference**. This checks both single sessions and parallel runs. You decide which result to open.
+
 Use a separate account or test machine for a disposable demo. This example disables automatic history deletion for this daemon. Without the override, startup removes eligible stopped and crashed sessions older than 24 hours, including their history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before opening an existing database.
 
 ## Compare two approaches
@@ -48,7 +54,11 @@ bun run cli parallel list
 
 Each terminal starts in its own Git worktree at the same commit. Check trust prompts and enter a task separately in each terminal. Use **⌘ K** or **Ctrl K** outside the terminal to jump to sessions that need attention. Refresh the comparison to see shared paths and compare a tracked file between candidates. Review a branch, select lines and preview a batch of feedback before copying it to your clipboard.
 
-Stopping a parallel terminal keeps its checkout. The comparison depends on session history, which can expire. The optional report ZIP contains filenames and counts. Review it before sharing. For a disposable test with real Git, tmux, the CLI and two daemon restarts, run `bun run test:parallel-smoke`. No model account is needed.
+If you switch projects mid-review, return through **Reviews in progress** on the dashboard. Notes and a paused draft stay in this signed-in tab until reload, sign-out, deletion or discard. The Git view checks their file versions again before copying.
+
+**Recent runs** reopens a comparison, including stopped and failed attempts. If a reply is lost, **Check run history** looks up the exact [launch reference](docs/features/parallel-sessions.md#find-a-launch-after-losing-the-reply). Inspect retained checkouts before retrying. **Reuse setup** fills out a new form with the exact starting commit. It leaves the old work in place.
+
+Stopping a parallel terminal keeps its checkout. The comparison depends on retained history, which can expire. Use **Find checkouts** in Parallel sessions to inspect the source repository’s [registered worktrees](docs/api/retained-worktrees.md), including after expiry. The optional report ZIP contains filenames and counts. Review it before sharing. For a disposable test with real Git, tmux, the CLI and daemon restarts, run `bun run test:parallel-smoke`. No model account is needed.
 
 [Parallel sessions and cleanup](docs/features/parallel-sessions.md) · [Session switcher](docs/features/session-switcher.md) · [Git review](docs/features/review.md) · [Terminal input and reconnects](docs/features/terminal-flow.md)
 
@@ -62,7 +72,9 @@ The [tests](packages/daemon/src/sessions/transcriptCheckpoint.test.ts) write a p
 
 ## Check terminal recovery
 
-`bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions, restarts the daemon and checks every pane. It needs no provider installation.
+**Recover** reconnects to a live tmux process. **Resume** starts a provider with a known conversation ID. If a fork’s own ID is missing, **Resume by ID** asks for the child ID. CodePiper leaves the parent alone. See [what can be reopened](docs/features/session-launch.md#recover-or-resume).
+
+`bun run test:terminal-smoke` starts six local shell fixtures in real tmux sessions, restarts the daemon twice and checks every pane after a simulated tmux outage. It needs no provider installation.
 
 On macOS with a native OpenCode binary on `PATH` and `sandbox-exec` available, `bun run test:opencode-offline` opens the actual [standalone terminal](https://opencode.ai/docs/cli/) in a disposable home. It types a draft, restarts the daemon and appends to that draft in the same process. The test never presses Enter. [Test scope and requirements](scripts/README.md#terminal-recovery).
 

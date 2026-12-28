@@ -6,7 +6,10 @@
  */
 
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
+import { inspectRetainedWorktrees } from "../git/retainedWorktrees";
+import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { RouteContext } from "./routes";
+import { validateCwd } from "./validation";
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   png: "image/png",
@@ -33,9 +36,42 @@ async function getSessionCwd(
     return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
   try {
-    return { cwd: await GitUtils.getRepoRoot(session.cwd) };
-  } catch {
+    await verifySessionWorktree(session);
+    return {
+      cwd: session.metadata?.worktree ? session.cwd : await GitUtils.getRepoRoot(session.cwd),
+    };
+  } catch (error) {
+    if (error instanceof WorktreeIdentityError) {
+      return Response.json({ error: error.message }, { status: 409 });
+    }
     return Response.json({ error: "Session directory is not a git repository" }, { status: 400 });
+  }
+}
+
+export async function handleRetainedWorktrees(req: Request, _ctx: RouteContext): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" };
+  const body = (await req.json().catch(() => null)) as { cwd?: unknown } | null;
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).length !== 1 ||
+    typeof body.cwd !== "string" ||
+    !validateCwd(body.cwd).valid ||
+    /\p{Cc}/u.test(body.cwd)
+  ) {
+    return Response.json(
+      { error: "Supply only cwd as an absolute repository directory." },
+      { status: 400, headers }
+    );
+  }
+  try {
+    return Response.json(await inspectRetainedWorktrees(body.cwd, req.signal), { headers });
+  } catch {
+    return Response.json(
+      { error: "Could not read the source repository. Check the directory and Git access." },
+      { status: 422, headers }
+    );
   }
 }
 
@@ -296,9 +332,6 @@ export async function handleGitStage(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  const result = await getSessionCwd(ctx, sessionId);
-  if (result instanceof Response) return result;
-
   let body: any;
   try {
     body = await req.json();
@@ -323,6 +356,8 @@ export async function handleGitStage(
     return Response.json({ error: msg }, { status: 400 });
   }
 
+  const result = await getSessionCwd(ctx, sessionId);
+  if (result instanceof Response) return result;
   try {
     await GitUtils.stageFiles(result.cwd, body.paths);
     return Response.json({ success: true });
@@ -340,9 +375,6 @@ export async function handleGitUnstage(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  const result = await getSessionCwd(ctx, sessionId);
-  if (result instanceof Response) return result;
-
   let body: any;
   try {
     body = await req.json();
@@ -367,6 +399,8 @@ export async function handleGitUnstage(
     return Response.json({ error: msg }, { status: 400 });
   }
 
+  const result = await getSessionCwd(ctx, sessionId);
+  if (result instanceof Response) return result;
   try {
     await GitUtils.unstageFiles(result.cwd, body.paths);
     return Response.json({ success: true });

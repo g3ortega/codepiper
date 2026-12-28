@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 const head = "a".repeat(40);
 const base = "b".repeat(40);
@@ -18,7 +18,7 @@ function status(path: string, indexStatus = "", workTreeStatus = "M") {
   };
 }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, live = false, auth = { signedIn: true }) {
   const changes = [status(path, "M"), status(nextPath, "?", "?"), status("removed.ts", "D", "")];
   const files = new Map([
     [`${head}/${path}`, "const oldValue = 100;\n"],
@@ -33,10 +33,12 @@ async function fixture(page: Page) {
     id,
     cwd: `/tmp/${id}`,
     provider: "opencode",
-    status: "STOPPED",
+    status: live ? "RUNNING" : "STOPPED",
     createdAt,
     updatedAt: createdAt,
   });
+  const sessions = [session("fixture"), session("other")];
+  let socket: WebSocketRoute;
   const reads: string[] = [];
   const writes: string[] = [];
   const comparisons: [string | null, string | null][] = [];
@@ -47,27 +49,42 @@ async function fixture(page: Page) {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
+        // Monaco queues a promised clipboard item on WebKit and cancels it on the next gesture.
+        write: async (items: ClipboardItem[]) => {
+          for (const item of items) {
+            const blob = await item.getType("text/plain");
+            copies.push(await blob.text());
+          }
+        },
         writeText: async (text: string) => copies.push(text),
         readText: async () => copies.join("\n"),
       },
     });
   });
-  await page.routeWebSocket("**/ws", () => undefined);
+  await page.routeWebSocket("**/ws", (ws) => {
+    socket = ws;
+  });
   await page.route("https://**", (route) => route.abort());
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const { pathname, searchParams } = new URL(request.url());
     if (request.method() !== "GET" && !pathname.includes("/notifications/")) writes.push(pathname);
+    if (pathname === "/api/auth/logout") auth.signedIn = false;
+    if (pathname === "/api/auth/login") auth.signedIn = true;
     const responses: Record<string, unknown> = {
-      "/api/auth/status": { authenticated: true, setupRequired: false, mfaEnabled: true },
+      "/api/auth/login": { ok: true },
+      "/api/auth/logout": { ok: true },
+      "/api/auth/status": { authenticated: auth.signedIn, setupRequired: false, mfaEnabled: true },
       "/api/settings/daemon": { settings: {} },
       "/api/notifications/counts": { counts: { totalUnread: 0, bySession: {} } },
-      "/api/sessions": { sessions: [session("fixture"), session("other")] },
-      "/api/sessions/fixture": { session: session("fixture") },
+      "/api/sessions": { sessions },
+      "/api/sessions/fixture": { session: sessions[0] },
       "/api/sessions/fixture/policy-sets": { policySets: [] },
       "/api/sessions/fixture/effective-policies": { policies: [] },
-      "/api/sessions/other": { session: session("other") },
+      "/api/sessions/other": { session: sessions[1] },
       "/api/providers": { providers: [] },
+      "/api/parallel": { groups: [] },
+      "/api/analytics/overview": { totalMessages: 0, totalTokens: 0 },
       "/api/policy-sets": { policySets: [] },
       "/api/policies": { policies: [] },
     };
@@ -120,7 +137,16 @@ async function fixture(page: Page) {
     }
     return route.fulfill({ status: 404, json: { error: "Fixture unavailable" } });
   });
-  return { files, reads, writes, comparisons, changes, errors };
+  return {
+    files,
+    reads,
+    writes,
+    comparisons,
+    changes,
+    errors,
+    sessions,
+    send: (event: object) => socket.send(JSON.stringify({ topic: "sessions", ...event })),
+  };
 }
 
 function button(page: Page, name: string | RegExp) {
@@ -376,10 +402,7 @@ test.describe("phone review", () => {
     await button(page, "Preview prompt").tap();
     await expect(button(page, "Copy prompt")).toBeInViewport({ ratio: 1 });
     await button(page, "Close").tap();
-    await page.evaluate(() => {
-      history.pushState(null, "", "/sessions/other/git");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    });
+    await interruptReview(page);
     await expect(button(page, "Notes (0)")).toBeVisible();
     await expect(page.getByText(/Private fixture feedback/)).toHaveCount(0);
     await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
@@ -493,7 +516,8 @@ test("a failed recheck never copies unverified text and recovers without losing 
   data.files.delete(`WORKING_TREE/${nextPath}`);
   await button(page, "Copy prompt").click();
   await expect(page.getByText(/Could not check the latest changes/)).toBeVisible();
-  await expect(button(page, "Copy prompt")).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Feedback prompt" })).toHaveCount(0);
+  await expect(button(page, "Preview prompt")).toBeDisabled();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
   data.files.set(`WORKING_TREE/${nextPath}`, "const draftValue = 400;\n");
   await button(page, "Try again").click();
@@ -503,5 +527,425 @@ test("a failed recheck never copies unverified text and recovers without losing 
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
     "Double-check this calculation."
   );
+  expect(data.errors).toEqual([]);
+});
+
+async function switchReview(page: Page, session: string) {
+  await button(page, "Switch sessions").click();
+  await page.getByRole("link", { name: new RegExp(`Git review for ${session}`, "i") }).click();
+  await expect(page).toHaveURL(`/sessions/${session}/git`);
+  await expect(page.getByRole("region", { name: "Git review" })).toBeVisible();
+}
+
+async function interruptReview(page: Page) {
+  await page.evaluate(() => {
+    history.pushState(null, "", "/sessions/other/git");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page.getByRole("heading", { name: "other", exact: true })).toBeVisible();
+}
+
+test("pauses an unfinished range, switches sessions, and resumes without mixing reviews", async ({
+  page,
+}) => {
+  const data = await fixture(page, true);
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Staged ${path}`).click();
+  await addNote(page, "Check the stage.");
+  await button(page, "Mark reviewed").click();
+  await button(page, `Unstaged ${path}`).click();
+  await button(page, "Add note").click();
+  await page.getByLabel("Attach to").selectOption("new");
+  await page.getByLabel("To", { exact: true }).fill("2");
+  const text = "Explain the fee.\nKeep the example.  ";
+  await page.getByLabel("Feedback for the agent").fill(text);
+  await button(page, "Pause").click();
+  await page.getByRole("tab", { name: "Policies" }).click();
+  await page.getByRole("tab", { name: "Git" }).click();
+  await expect(button(page, "Resume draft")).toBeVisible();
+
+  await switchReview(page, "other");
+  await expect(button(page, "Notes (0)")).toBeVisible();
+  await expect(button(page, "Resume draft")).toHaveCount(0);
+  await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+  await button(page, `Staged ${path}`).click();
+  await addNote(page, "Private to other.");
+  await switchReview(page, "fixture");
+  await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  await button(page, "Notes (1)").click();
+  await expect(button(page, "Preview prompt")).toBeDisabled();
+  await button(page, "Resume draft").click();
+  await expect(page.getByLabel("Feedback for the agent")).toHaveValue(text);
+  await expect(page.getByLabel("Attach to")).toHaveValue("new");
+  await expect(page.getByLabel("To", { exact: true })).toHaveValue("2");
+  await button(page, "Save note").click();
+  await button(page, "Preview prompt").click();
+  const prompt = await page.getByRole("textbox", { name: "Feedback prompt" }).inputValue();
+  expect(prompt).toContain("New lines 1–2");
+  expect(prompt).toContain("Check the stage.");
+  expect(prompt).toContain("Explain the fee.");
+  expect(prompt).not.toContain("Private to other.");
+  await button(page, "Close").click();
+  await switchReview(page, "other");
+  await button(page, "Notes (1)").click();
+  await expect(page.getByRole("dialog")).toContainText("Private to other.");
+  await expect(page.getByRole("dialog")).not.toContainText("Check the stage.");
+  expect(
+    JSON.stringify(await page.evaluate(() => [localStorage, sessionStorage, history.state]))
+  ).not.toMatch(/Private to other|Check the stage|Keep the example|stagedValue|currentValue/);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
+  expect(data.writes).toEqual([]);
+  expect(data.errors).toEqual([]);
+});
+
+test("an interrupted edit keeps invalid fields and rechecks both versions of a partially staged file", async ({
+  page,
+}) => {
+  const data = await fixture(page);
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Staged ${path}`).click();
+  await button(page, "Mark reviewed").click();
+  await button(page, `Unstaged ${path}`).click();
+  await button(page, "Mark reviewed").click();
+  await addNote(page, "Keep me until the edit is saved.");
+  await button(page, "Notes (1)").click();
+  await button(page, "Edit").click();
+  await page.getByLabel("Attach to").selectOption("new");
+  await page.getByLabel("From", { exact: true }).fill("");
+  await page.getByLabel("To", { exact: true }).fill("2");
+  await page.getByLabel("Feedback for the agent").fill("An interrupted edit.");
+  await interruptReview(page);
+  data.files.set(`WORKING_TREE/${path}`, "const value = 3;\nconst label = 'changed';\n");
+  const reads = data.reads.length;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/git/file?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("ref") === "WORKING_TREE") await hold;
+    return route.fallback();
+  });
+  await page.goBack();
+  await expect(page.getByText("Checking reviewed files…")).toBeVisible();
+  await expect(page.getByText("2 of 4 reviewed")).toHaveCount(0);
+  release();
+  await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  await expect(button(page, `Staged ${path}, reviewed`)).toBeVisible();
+  expect(data.reads.slice(reads)).toContain(`WORKING_TREE/${path}`);
+  expect(data.reads.slice(reads)).toContain(`${head}/${path}`);
+  await button(page, "Resume draft").click();
+  await expect(page.getByLabel("From", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("To", { exact: true })).toHaveValue("2");
+  await expect(page.getByLabel("Feedback for the agent")).toHaveValue("An interrupted edit.");
+  await expect(button(page, "Save note")).toBeDisabled();
+  await expect(page.getByRole("dialog")).toContainText("This file changed");
+  await page.getByLabel("From", { exact: true }).fill("1");
+  await button(page, "Save note").click();
+  await button(page, "Notes (1)").click();
+  await expect(page.getByText("An interrupted edit.")).toBeVisible();
+  await expect(page.getByText(/Outdated\./)).toBeVisible();
+  await expect(button(page, "Preview prompt")).toBeDisabled();
+  expect(data.errors).toEqual([]);
+});
+
+test("clear, reload and sign-out erase private notes, drafts and progress", async ({ page }) => {
+  const data = await fixture(page, true);
+  await page.goto("/sessions/fixture/git");
+  async function prepare() {
+    await button(page, `Staged ${path}`).click();
+    await addNote(page, "Local feedback.");
+    await button(page, "Mark reviewed").click();
+    await button(page, "Add note").click();
+    await page.getByLabel("Feedback for the agent").fill("An unfinished thought.");
+    await button(page, "Pause").click();
+  }
+  async function expectEmpty() {
+    await expect(button(page, "Notes (0)")).toBeVisible();
+    await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+    await expect(button(page, "Resume draft")).toHaveCount(0);
+  }
+  await prepare();
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Dashboard" })
+    .click();
+  const progress = page.getByRole("link", { name: /Continue review/ });
+  await expect(progress).toHaveAttribute("href", "/sessions/fixture/git");
+  await expect(progress).toContainText("Unfinished note");
+  await expect(progress).toContainText("1 saved note");
+  await expect(progress).toContainText("1 mark to recheck");
+  await expect(page.getByRole("main")).not.toContainText(
+    /Local feedback|unfinished thought|total amount|stagedValue/
+  );
+  await progress.click();
+  await expect(button(page, "Resume draft")).toBeVisible();
+  await button(page, "Notes (1)").click();
+  await button(page, "Clear review").click();
+  await button(page, "Keep review").click();
+  await expect(page.getByRole("dialog")).toContainText("Local feedback.");
+  await button(page, "Clear review").click();
+  await button(page, "Discard review").click();
+  await expectEmpty();
+  await prepare();
+  await page.reload();
+  await expectEmpty();
+  await prepare();
+  await switchReview(page, "other");
+  await button(page, "Sign out").click();
+  await page.getByLabel("Password").fill("isolated fixture");
+  await page.getByLabel("Authenticator Code").fill("123456");
+  await button(page, "Sign in").click();
+  await switchReview(page, "fixture");
+  await expectEmpty();
+  expect(data.errors).toEqual([]);
+});
+
+test("signing out in another tab closes the review even when an older auth check finishes late", async ({
+  page,
+  context,
+}) => {
+  const auth = { signedIn: true };
+  const data = await fixture(page, true, auth);
+  const sibling = await context.newPage();
+  const other = await fixture(sibling, true, auth);
+  await sibling.goto("/");
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Staged ${path}`).click();
+  await addNote(page, "Only in this review.");
+  await button(page, "Add note").click();
+  await page.getByLabel("Feedback for the agent").fill("Draft in the first tab");
+  await page.evaluate(() => {
+    sessionStorage.setItem("codepiper.pending-session.v1", crypto.randomUUID());
+    sessionStorage.setItem("codepiper:input:fixture", "Unsent terminal input");
+    sessionStorage.setItem("codepiper:input:other", "Other terminal input");
+    sessionStorage.setItem("unrelated", "preserve");
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/auth/status",
+    async (route) => {
+      await held;
+      return route.fulfill({
+        json: { authenticated: true, setupRequired: false, mfaEnabled: true },
+      });
+    },
+    { times: 1 }
+  );
+  const checking = page.waitForRequest("**/api/auth/status");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const request = await checking;
+  await button(sibling, "Sign out").click();
+  await expect(sibling.getByLabel("Password")).toBeVisible();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByLabel("Feedback for the agent")).toHaveCount(0);
+  const response = page.waitForResponse((reply) => reply.request() === request);
+  release();
+  await (await response).finished();
+  expect(await page.evaluate(() => ({ ...sessionStorage }))).toEqual({ unrelated: "preserve" });
+  await page.getByLabel("Password").fill("isolated fixture");
+  await page.getByLabel("Authenticator Code").fill("123456");
+  await button(page, "Sign in").click();
+  await expect(button(page, "Notes (0)")).toBeVisible();
+  await expect(button(page, "Resume draft")).toHaveCount(0);
+  expect([...data.errors, ...other.errors]).toEqual([]);
+});
+
+test("an unavailable auth check preserves the draft until a return confirms sign-out", async ({
+  page,
+}) => {
+  const auth = { signedIn: true };
+  const data = await fixture(page, true, auth);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "BroadcastChannel", {
+      value: class {
+        constructor() {
+          throw new DOMException("Channel blocked", "SecurityError");
+        }
+      },
+    });
+  });
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Staged ${path}`).click();
+  await button(page, "Add note").click();
+  const draft = page.getByLabel("Feedback for the agent");
+  await draft.fill("Keep this after an outage");
+  await page.route("**/api/auth/status", (route) => route.fulfill({ status: 503, json: {} }), {
+    times: 1,
+  });
+  const unavailable = page.waitForResponse("**/api/auth/status");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  expect((await unavailable).status()).toBe(503);
+  await expect(draft).toHaveValue("Keep this after an outage");
+  auth.signedIn = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  expect(data.errors).toEqual([]);
+});
+
+test("a failed logout keeps local input and a blocked broadcast cannot undo a confirmed logout", async ({
+  page,
+}) => {
+  const data = await fixture(page);
+  const launch = "4c9a2dcb-d6ac-41c4-a6f8-2117daa58ee2";
+  await page.addInitScript(() => {
+    BroadcastChannel.prototype.postMessage = () => {
+      throw new DOMException("Send blocked", "InvalidStateError");
+    };
+  });
+  await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 503, json: {} }), {
+    times: 1,
+  });
+  await page.goto(`/parallel?run=new&launch=${launch}`);
+  const key = "codepiper:input:fixture";
+  await page.evaluate((key) => sessionStorage.setItem(key, "Keep this input"), key);
+  await button(page, "Sign out").click();
+  await expect(page.getByText(/Couldn’t confirm sign-out/)).toBeVisible();
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), key)).toBe("Keep this input");
+  await button(page, "Sign out").click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByLabel("Authenticator Code")).toBeVisible();
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), key)).toBeNull();
+  expect(new URL(page.url()).searchParams.get("launch")).toBe(launch);
+  expect(data.errors).toEqual([]);
+});
+
+test("a session expiring without a removal event closes its commit preview and keeps other reviews", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const data = await fixture(page, true);
+  await page.goto("/sessions/other/git");
+  await button(page, `Staged ${path}`).click();
+  await addNote(page, "Keep this unrelated note.");
+  await switchReview(page, "fixture");
+  await button(page, "Commits").click();
+  await button(page, /Initial commit/).click();
+  await button(page, `Commit ${oldPath}`).click();
+  await addNote(page, "Private commit note.");
+  await button(page, "Notes (1)").click();
+  await button(page, "Preview prompt").click();
+  const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
+  await expect(prompt).toHaveValue(/Private commit note/);
+  let failure = 503;
+  await page.route("**/api/sessions/fixture", (route) =>
+    failure ? route.fulfill({ status: failure, json: { error: "Unavailable" } }) : route.fallback()
+  );
+  const unavailable = page.waitForResponse("**/api/sessions/fixture");
+  await page.clock.fastForward(5_500);
+  expect((await unavailable).status()).toBe(503);
+  await expect(page.getByText(/Last known status/)).toBeAttached();
+  await expect(prompt).toHaveValue(/Private commit note/);
+  failure = 404;
+  await page.route("**/api/sessions", (route) =>
+    route.fulfill({ json: { sessions: data.sessions.slice(1) } })
+  );
+  const list = page.waitForResponse("**/api/sessions");
+  await page.clock.fastForward(5_500);
+  await expect(page.getByText(/Session not found/)).toBeVisible();
+  await list;
+  await expect(prompt).toHaveCount(0);
+  await expect(button(page, "Copy prompt")).toHaveCount(0);
+  failure = 0;
+  await button(page, "Retry session").click();
+  await expect(button(page, "Notes (0)")).toBeVisible();
+  await switchReview(page, "other");
+  await button(page, "Notes (1)").click();
+  await expect(page.getByRole("dialog")).toContainText("Keep this unrelated note.");
+  expect(data.errors).toEqual([]);
+});
+
+test("a session removal clears its paused review even if the old ID reappears", async ({
+  page,
+}) => {
+  const data = await fixture(page, true);
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Untracked ${nextPath}`).click();
+  await addNote(page, "Remove this with my session.");
+  await switchReview(page, "other");
+  await button(page, "Switch sessions").click();
+  const entry = page.getByRole("link", { name: /Git review for fixture/i });
+  await expect(entry).toBeVisible();
+  data.send({ type: "session_deleted", sessionId: "fixture" });
+  await expect(entry).toHaveCount(0);
+  data.send({ type: "session_created", session: data.sessions[0] });
+  await entry.click();
+  await expect(button(page, "Notes (0)")).toBeVisible();
+  expect(data.errors).toEqual([]);
+});
+
+test("leaving during a copy check drops the preview and cancels the clipboard write", async ({
+  page,
+}) => {
+  const data = await fixture(page);
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Untracked ${nextPath}`).click();
+  await addNote(page, "Retain the note only.");
+  await button(page, "Notes (1)").click();
+  await button(page, "Preview prompt").click();
+  const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
+  await expect(prompt).toHaveValue(/Retain the note only/);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/git/file?**",
+    async (route) => {
+      await pending;
+      return route.fallback();
+    },
+    { times: 1 }
+  );
+  const copying = page.waitForRequest("**/git/file?**");
+  await button(page, "Copy prompt").click();
+  await copying;
+  await expect(prompt).toHaveValue("");
+  await interruptReview(page);
+  const complete = page.waitForResponse("**/git/file?**");
+  release();
+  await complete;
+  await page.goBack();
+  await expect(button(page, "Notes (1)")).toBeVisible();
+  await expect(prompt).toHaveCount(0);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
+  expect(data.errors).toEqual([]);
+});
+
+test("an unavailable file hides review progress on return and retry recovers the same marks", async ({
+  page,
+}) => {
+  const data = await fixture(page);
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Untracked ${nextPath}`).click();
+  await addNote(page, "Read this again.");
+  await button(page, "Mark reviewed").click();
+  await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  await button(page, "Add note").click();
+  const feedback = page.getByLabel("Feedback for the agent");
+  await feedback.fill("A private thought.");
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(feedback).toHaveCount(0);
+  data.files.delete(`WORKING_TREE/${nextPath}`);
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await expect(page.getByText(/Couldn't verify the review/)).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "Review progress" })).toHaveCount(0);
+  await expect(button(page, "Next to review")).toHaveCount(0);
+  await expect(button(page, "Notes (1)")).toBeVisible();
+  data.files.set(`WORKING_TREE/${nextPath}`, "const draftValue = 400;\n");
+  await button(page, "Check again").click();
+  await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  await button(page, "Resume draft").click();
+  await expect(feedback).toHaveValue("A private thought.");
+  await button(page, "Cancel").click();
+  await button(page, "Discard changes").click();
+  await button(page, "Notes (1)").click();
+  await button(page, "Preview prompt").click();
+  const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
+  await expect(prompt).toHaveValue(/Read this again/);
+  await expect(prompt).not.toHaveValue(/private thought/);
   expect(data.errors).toEqual([]);
 });

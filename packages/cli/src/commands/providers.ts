@@ -71,8 +71,16 @@ function printProviderTable(providers: ProviderInfo[]): void {
     return;
   }
 
+  function availability({ availability: tools }: ProviderInfo) {
+    if (!tools) return "unknown";
+    if (!(tools.tmuxOnPath || tools.onPath)) return `no tmux or ${tools.command}`;
+    if (!tools.tmuxOnPath) return "no tmux";
+    return tools.onPath ? "found" : `no ${tools.command}`;
+  }
+
   const rows = providers.map((provider) => [
     provider.id,
+    availability(provider),
     provider.runtime,
     provider.capabilities.nativeHooks ? "yes" : "no",
     provider.capabilities.policyChannel,
@@ -81,8 +89,16 @@ function printProviderTable(providers: ProviderInfo[]): void {
     provider.capabilities.supportsDangerousMode ? "yes" : "no",
   ]);
 
-  console.log(`${colors.bold}Available Providers${colors.reset}\n`);
-  console.log(table(["ID", "RUNTIME", "HOOKS", "POLICY", "METRICS", "MODEL", "DANGEROUS"], rows));
+  console.log(`${colors.bold}Supported Providers${colors.reset}\n`);
+  console.log(
+    table(
+      ["ID", "DAEMON PATH", "RUNTIME", "HOOKS", "POLICY", "METRICS", "MODEL", "DANGEROUS"],
+      rows
+    )
+  );
+  if (providers.some(({ availability: tools }) => tools && !(tools.onPath && tools.tmuxOnPath))) {
+    console.log("\nRun codepiper doctor on the daemon host to check missing commands.");
+  }
   for (const provider of providers) {
     if (provider.capabilities.interactiveOnly) {
       console.log(`\n${provider.label} supports new interactive terminals only.`);

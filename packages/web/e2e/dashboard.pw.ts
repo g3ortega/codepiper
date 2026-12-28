@@ -179,6 +179,12 @@ test("edits in bundled Monaco, validates duplicate IDs and saves only a new copy
   const posts: unknown[] = [];
   const externalScripts: string[] = [];
   const editorAssets: string[] = [];
+  // Firefox can load the worker script before Playwright lists the worker.
+  const workerResponses: string[] = [];
+  page.on("response", (response) => {
+    if (response.ok() && response.url().includes("/assets/json.worker-"))
+      workerResponses.push(response.url());
+  });
   page.on("request", (request) => {
     if (/\/assets\/(?:monaco|editor[.-])/.test(request.url())) editorAssets.push(request.url());
     if (request.resourceType() === "script" && request.url().startsWith("https://")) {
@@ -201,21 +207,19 @@ test("edits in bundled Monaco, validates duplicate IDs and saves only a new copy
   await expect(editor).toBeVisible();
   await expectHighlighted(editor);
   expect(editorAssets.length).toBeGreaterThan(0);
-  expect(page.workers().some((worker) => worker.url().includes("json.worker-"))).toBe(false);
+  const workerPrefix = new URL("/assets/json.worker-", page.url()).href;
+  const jsonWorkerStarted = () =>
+    workerResponses.some((url) => url.startsWith(workerPrefix)) ||
+    page.workers().some((worker) => worker.url().startsWith(workerPrefix));
+  expect(jsonWorkerStarted()).toBe(false);
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.insertText(
-    "name: Review copy\nsteps: [{name: report, type: log, message: Done}]"
-  );
+  await page.keyboard.insertText("name: Review copy");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("steps: [{name: report, type: log, message: Done}]");
   await dialog.getByRole("button", { name: "Convert to JSON" }).click();
   await expect(dialog.getByRole("button", { name: "Convert to YAML" })).toBeVisible();
-  await expect
-    .poll(() =>
-      page
-        .workers()
-        .some((worker) => worker.url().startsWith(new URL("/assets/json.worker-", page.url()).href))
-    )
-    .toBe(true);
+  await expect.poll(jsonWorkerStarted).toBe(true);
   const id = dialog.getByLabel("Workflow ID");
   const save = dialog.getByRole("button", { name: "Save as new copy" });
   await id.fill("review");

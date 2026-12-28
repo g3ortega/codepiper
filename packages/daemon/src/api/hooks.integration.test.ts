@@ -75,6 +75,45 @@ describe("Hooks Integration", () => {
   });
 
   describe("SessionStart event", () => {
+    test("a forwarded SessionStart binds only a distinct fork ID once", async () => {
+      const parentId = crypto.randomUUID();
+      const child = crypto.randomUUID();
+      db.updateSession(sessionId, {
+        metadata: {
+          providerSession: { mode: "fork", parentId },
+          ui: { customName: "Receipt revisions" },
+        },
+      });
+      const session = db.getSession(sessionId);
+      if (!session) throw new Error("Missing test session");
+      sessionManager.registerSession(session, {
+        closed: false,
+        pid: 42,
+        write: () => {},
+        kill: async () => {},
+      } as any);
+      for (const value of [parentId, child, crypto.randomUUID()]) {
+        const response = await fetch("http://localhost/hooks/claude", {
+          unix: socketPath,
+          method: "POST",
+          headers: hookHeaders(),
+          body: JSON.stringify({
+            sessionId,
+            event: "SessionStart",
+            data: { source: "resume", session_id: value, cwd: session.cwd },
+          }),
+        });
+        expect(response.status).toBe(200);
+        await response.json();
+        const metadata = db.getSession(sessionId)?.metadata;
+        expect(metadata?.providerSession).toMatchObject(
+          value === parentId ? { mode: "fork", parentId } : { id: child, mode: "resume" }
+        );
+        expect(metadata?.ui).toEqual({ customName: "Receipt revisions" });
+        expect(sessionManager.getSession(sessionId)?.metadata).toEqual(metadata);
+      }
+    });
+
     test("should handle SessionStart event end-to-end", async () => {
       // Send SessionStart hook event
       const response = await fetch("http://localhost/hooks/claude", {
@@ -350,6 +389,28 @@ describe("Hooks Integration", () => {
         [sessionId]: 1,
       });
     });
+
+    for (const status of ["STOPPED", "CRASHED"] as const) {
+      test(`a late Stop after ${status} remains in history without a misleading next-prompt notification`, async () => {
+        server.db.updateDaemonSettings({
+          notificationsEnabled: true,
+          notificationEventDefaults: { "session.turn_completed": true },
+        });
+        server.db.updateSession(sessionId, { status });
+        const response = await fetch("http://localhost/hooks/claude", {
+          unix: socketPath,
+          method: "POST",
+          headers: hookHeaders(),
+          body: JSON.stringify({ sessionId, event: "Stop", data: { reason: "turn_complete" } }),
+        });
+        expect(response.status).toBe(200);
+        expect(server.db.getEventsBySessionId(sessionId).map((event) => event.type)).toEqual([
+          "Stop",
+        ]);
+        expect(server.db.getSession(sessionId)?.status).toBe(status);
+        expect(server.db.listSessionNotifications({ sessionId })).toHaveLength(0);
+      });
+    }
 
     test("skips session notification for Stop when session is muted", async () => {
       server.db.updateDaemonSettings({

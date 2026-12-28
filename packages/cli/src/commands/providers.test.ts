@@ -58,6 +58,33 @@ describe("providers command", () => {
       }
     });
 
+    test("distinguishes missing commands from unknown status without changing JSON", async () => {
+      const providers = [
+        { id: "claude-code", availability: { command: "claude", onPath: false, tmuxOnPath: true } },
+        { id: "codex", availability: { command: "codex", onPath: true, tmuxOnPath: true } },
+        { id: "opencode" },
+      ].map((item) => ({
+        ...item,
+        runtime: "tmux",
+        capabilities: { policyChannel: "none", metricsChannel: "none" },
+      }));
+      globalThis.fetch = mock(async () => Response.json({ providers })) as typeof fetch;
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await runProvidersCommand([]);
+        const table = log.mock.calls.flat().join("\n");
+        expect(table).toContain("no claude");
+        expect(table).toContain("found");
+        expect(table).toContain("unknown");
+        expect(table).toContain("codepiper doctor");
+        log.mockClear();
+        await runProvidersCommand(["--format", "json"]);
+        expect(JSON.parse(log.mock.calls[0][0])).toEqual(providers);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     test("returns providers from daemon", async () => {
       globalThis.fetch = mock(async (url: string, options: any) => {
         expect(url).toBe("http://localhost/providers");

@@ -1,8 +1,8 @@
 import type {
-  ParallelCandidate,
   ParallelChange,
   ParallelComparison,
   ParallelPatch,
+  ParallelRetainedCandidate,
 } from "@codepiper/core/src/parallel";
 import { ArrowRight, ChevronRight, FileDiff, Search } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { getProviderPresentation } from "@/lib/providerPresentation";
 import { cn } from "@/lib/utils";
-import { changedFiles, type FileRow, initialSides, letter } from "./changeSet";
+import { changedFiles, comparisonCheckouts, type FileRow, initialSides, letter } from "./changeSet";
 import { selectStyle, warningStyle } from "./LaunchForm";
 import { useComparisonRequest } from "./useComparisonRequest";
 
@@ -77,24 +77,25 @@ function Patch({ patch }: { patch: ParallelPatch }) {
 }
 
 function DiffPanel({ run, row }: { run: ParallelComparison; row: FileRow }) {
-  const [selection, setSides] = useState(() => initialSides(run.members, row));
-  const readable = (member: ParallelCandidate) => {
+  const checkouts = comparisonCheckouts(run);
+  const [selection, setSides] = useState(() => initialSides(checkouts, row));
+  const readable = (member: ParallelRetainedCandidate) => {
     const change = row.changes.get(member.id);
     return (
       !member.error && change !== "untracked" && !(typeof change === "object" && change.binary)
     );
   };
-  const available = new Set(run.members.filter(readable).map((member) => member.id));
+  const available = new Set(checkouts.filter(readable).map((member) => member.id));
   const { left, right } =
     available.has(selection.right) && (selection.left === "base" || available.has(selection.left))
       ? selection
-      : initialSides(run.members, row);
+      : initialSides(checkouts, row);
   const load = useCallback(
     (signal: AbortSignal) => api.parallelPatch(run.id, { left, right, path: row.path }, signal),
     [run, left, right, row.path]
   );
   const { data: patch, error, loading } = useComparisonRequest(load);
-  const option = (member: ParallelCandidate) => (
+  const option = (member: ParallelRetainedCandidate) => (
     <option key={member.id} value={member.id} disabled={!available.has(member.id)}>
       {letter(member.index)} · {getProviderPresentation(member.provider).label}
     </option>
@@ -116,7 +117,7 @@ function DiffPanel({ run, row }: { run: ParallelComparison; row: FileRow }) {
           }}
         >
           <option value="base">Base · {run.baseCommit.slice(0, 8)}</option>
-          {run.members.filter((member) => left !== "base" || member.id !== right).map(option)}
+          {checkouts.filter((member) => left !== "base" || member.id !== right).map(option)}
         </select>
         <ArrowRight className="text-muted-foreground" size={16} aria-hidden />
         <select
@@ -128,7 +129,7 @@ function DiffPanel({ run, row }: { run: ParallelComparison; row: FileRow }) {
             setSides({ left: next === left ? right : left, right: next });
           }}
         >
-          {run.members.map(option)}
+          {checkouts.map(option)}
         </select>
       </div>
       {error ? (
@@ -147,7 +148,8 @@ function DiffPanel({ run, row }: { run: ParallelComparison; row: FileRow }) {
 }
 
 export function FileComparison({ run }: { run: ParallelComparison }) {
-  const rows = useMemo(() => changedFiles(run.members), [run.members]);
+  const checkouts = useMemo(() => comparisonCheckouts(run), [run]);
+  const rows = useMemo(() => changedFiles(checkouts), [checkouts]);
   const [query, setQuery] = useState("");
   const [shared, setShared] = useState(false);
   const [selected, setSelected] = useState("");
@@ -158,18 +160,27 @@ export function FileComparison({ run }: { run: ParallelComparison }) {
   );
   const visible = matches.slice(0, limit);
   const row = visible.find((row) => row.path === selected);
-  if (!rows.length)
+  if (!rows.length) {
+    const readable = checkouts.some((item) => !item.error);
+    const active = run.members.some(
+      (item) => !item.error && item.status !== "STOPPED" && item.status !== "CRASHED"
+    );
     return (
       <div className="rounded-xl border border-dashed p-8 text-center">
         <FileDiff size={22} className="mx-auto mb-2 text-muted-foreground" aria-hidden />
         <h3 className="font-semibold">
-          {run.members.some((m) => m.error) ? "No readable changes" : "No file changes yet"}
+          {!readable ? "No readable checkouts" : "No file changes yet"}
         </h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Open a terminal to start work, then refresh to compare edits.
+          {!readable
+            ? "Check the terminal details above. Refresh after any checkout becomes available."
+            : active
+              ? "Open a terminal to start work, then refresh to compare edits."
+              : "Available checkouts match the base. Refresh after making changes on disk."}
         </p>
       </div>
     );
+  }
   return (
     <section aria-label="Changed paths" className="overflow-hidden rounded-xl border bg-card">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b p-4">
@@ -213,7 +224,7 @@ export function FileComparison({ run }: { run: ParallelComparison }) {
             <span className="min-w-0 flex-1 break-words">
               {matches.length} {matches.length === 1 ? "path" : "paths"}
             </span>
-            {run.members.map((member) => (
+            {checkouts.map((member) => (
               <span key={member.id} className="w-10 shrink-0 text-center sm:w-12">
                 {letter(member.index)}
               </span>
@@ -236,7 +247,7 @@ export function FileComparison({ run }: { run: ParallelComparison }) {
               <span className="min-w-0 flex-1 break-all whitespace-pre-wrap font-mono">
                 {file.path}
               </span>
-              {run.members.map((member) => (
+              {checkouts.map((member) => (
                 <span
                   className="w-10 shrink-0 break-all text-center font-mono text-[11px] tabular-nums sm:w-12"
                   key={member.id}
