@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { parseDaemonStart } from "../../../core/src/daemonOptions";
 import { daemonJson } from "../lib/api";
-import { getFlag, getSocket } from "../lib/args";
+import { socketPositionals } from "../lib/args";
 import { colors, info, success } from "../lib/format";
 
 const PID_FILE = path.join(os.homedir(), ".codepiper", "daemon.pid");
@@ -28,10 +29,10 @@ function isProcessRunning(pid: number): boolean {
 
 async function startDaemon(args: string[]): Promise<void> {
   const daemonScript = path.resolve(__dirname, "../../../daemon/src/main.ts");
-  const detach = getFlag(args, "detach");
+  const { detach } = parseDaemonStart(args);
 
-  // Pass through all args to the daemon process
-  const daemonArgs = ["run", daemonScript, ...args];
+  // A second .env lookup could select a different database or retention policy.
+  const daemonArgs = [process.execPath, "--no-env-file", "--no-install", daemonScript, ...args];
 
   if (detach) {
     // In detach mode, the daemon main.ts handles backgrounding itself
@@ -40,7 +41,7 @@ async function startDaemon(args: string[]): Promise<void> {
     console.log("Starting CodePiper daemon...");
   }
 
-  const proc = Bun.spawn(["bun", ...daemonArgs], {
+  const proc = Bun.spawn(daemonArgs, {
     stdio: detach ? ["ignore", "inherit", "inherit"] : ["inherit", "inherit", "inherit"],
     env: process.env,
   });
@@ -102,7 +103,8 @@ async function stopDaemon(): Promise<void> {
 }
 
 async function showStatus(args: string[]): Promise<void> {
-  const socket = getSocket(args);
+  const { socket, positionals } = socketPositionals(args);
+  if (positionals.length) throw new Error("daemon status only accepts --socket <path>.");
   const pid = readPid();
 
   console.log(`${colors.bold}Daemon Status${colors.reset}\n`);
@@ -158,7 +160,6 @@ export async function runDaemonCommand(args: string[]): Promise<void> {
     case "start":
       return startDaemon(args.slice(1));
     default:
-      // No subcommand or unknown — treat as start (backward compatible)
       return startDaemon(args);
   }
 }

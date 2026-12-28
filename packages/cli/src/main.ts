@@ -20,6 +20,7 @@ import { runPolicyCommand } from "./commands/policy";
 import { runPolicySetCommand } from "./commands/policy-set";
 import { runProvidersCommand } from "./commands/providers";
 import { runResizeCommand } from "./commands/resize";
+import { runRetentionCommand } from "./commands/retention";
 import { runSendCommand } from "./commands/send";
 import { runSessionsCommand } from "./commands/sessions";
 import { runSlashCommand } from "./commands/slash";
@@ -32,6 +33,7 @@ import { runWorkspaceCommand } from "./commands/workspace";
 const COMMANDS = {
   auth: runAuthCommand,
   daemon: runDaemonCommand,
+  retention: runRetentionCommand,
   start: runStartCommand,
   parallel: runParallelCommand,
   stop: runStopCommand,
@@ -63,6 +65,7 @@ const commandGroups = new Set<CommandName>([
   "analytics",
   "auth",
   "daemon",
+  "retention",
   "env-set",
   "parallel",
   "policy",
@@ -86,6 +89,7 @@ function printUsage(): void {
 Commands:
   auth          Manage authentication (status, reset-password, reset-mfa, sessions)
   daemon        Start/stop/status of the codepiper daemon
+  retention     Preview startup history cleanup without starting the daemon
   start         Start a new session
   parallel      Launch isolated worktrees and compare the results
   stop          Stop a session gracefully
@@ -117,6 +121,7 @@ Options:
   -v, --version  Print the installed CodePiper version
 
 Examples:
+  codepiper retention                                    # Preview history cleanup
   codepiper daemon --detach                              # Start daemon in background
   codepiper daemon stop                                  # Stop daemon
   codepiper start --provider claude-code --dir /path     # Start session
@@ -162,6 +167,22 @@ Examples:
   codepiper auth sessions
   codepiper auth revoke-all`,
 
+    retention: `Usage: codepiper retention [--json]
+
+Preview the next startup using this shell's environment. Reads only the local
+SQLite database. Does not contact the daemon, run migrations or delete history.
+
+By default, startup removes eligible stopped and crashed sessions older than
+24 hours. Set CODEPIPER_RETENTION_HOURS=0 on every launch to keep all sessions.
+
+Options:
+  --json       Print counts and effective settings without paths or session data
+
+Examples:
+  codepiper retention
+  CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+  CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention`,
+
     daemon: `Usage: codepiper daemon [start|stop|status] [options]
 
 Start, stop, or check status of the codepiper daemon.
@@ -175,10 +196,12 @@ Options:
   -s, --socket <path>         Unix socket path (default: /tmp/codepiper.sock)
   --detach                    Start daemon in background
   --web                       Enable web dashboard
-  --port <port>               HTTP port for web dashboard (default: 3000)
+  --port <port>               HTTP port for web dashboard (default: 3000, 0 disables HTTP)
   --web-dir <directory>       Custom web assets directory
 
 Examples:
+  codepiper retention                       # Preview history cleanup first
+  CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web  # Keep all saved sessions
   codepiper daemon                          # Start daemon (foreground)
   codepiper daemon --detach                 # Start daemon (background)
   codepiper daemon --detach --socket /tmp/codepiper-dev.sock
@@ -189,6 +212,7 @@ Examples:
 Environment Variables:
   CODEPIPER_SOCKET       Unix socket path (default: /tmp/codepiper.sock)
   CODEPIPER_DB_PATH      SQLite database path (default: ~/.codepiper/codepiper.db)
+  CODEPIPER_RETENTION_HOURS  Cleanup cutoff on start (default: 24, 0 disables)
   CODEPIPER_WS_PORT      WebSocket port (default: 9999)
   CODEPIPER_HTTP_PORT    HTTP port (default: 3000, overridden by --port)`,
 

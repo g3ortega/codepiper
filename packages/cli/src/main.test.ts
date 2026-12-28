@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { spawn } from "bun";
@@ -143,6 +143,36 @@ describe("CLI entry point", () => {
       ]);
     } finally {
       await server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("unknown daemon requests fail before starting a child or creating a data directory", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "codepiper-args-"));
+    try {
+      for (const args of [
+        ["statsu"],
+        ["--dry-run"],
+        ["start", "--web", "--poort", "9000"],
+        ["start", "--port", "3000private"],
+        ["--web-dir", "--detach"],
+        ["status", "start"],
+        ["status", "--web"],
+      ]) {
+        const result = await runCLI(["daemon", ...args], {
+          PATH: process.env.PATH,
+          HOME: home,
+          CODEPIPER_SOCKET: path.join(home, "unused.sock"),
+          TMUX_TMPDIR: home,
+        });
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).not.toContain("3000private");
+        expect(result.stderr).toMatch(/daemon|requires|Unknown option/);
+        expect(existsSync(path.join(home, ".codepiper"))).toBe(false);
+        expect(existsSync(path.join(home, "unused.sock"))).toBe(false);
+      }
+    } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });

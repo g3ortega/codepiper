@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import type { SessionHandle, SessionStatus } from "@codepiper/core";
 import { Database } from "./db/db";
 import { createWorkflowDb } from "./db/workflowDb";
-import { parseSessionRetentionMs, SESSION_RETENTION_MS, startSessionCleanup } from "./maintenance";
+import {
+  parseSessionRetentionMs,
+  reconcileStartupHistory,
+  SESSION_RETENTION_MS,
+  startSessionCleanup,
+} from "./maintenance";
 
 describe("session cleanup", () => {
   let db: Database;
@@ -22,6 +27,69 @@ describe("session cleanup", () => {
     db.createSession({ id, status, provider: "codex", cwd: "/fixture" });
     db.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(updatedAt, id);
   }
+
+  function assistant(sessionId: string, timestamp: Date) {
+    return db.insertEvent({
+      sessionId,
+      timestamp,
+      type: "assistant",
+      source: "transcript",
+      payload: { message: { model: "example", usage: { input_tokens: 5, output_tokens: 9 } } },
+    });
+  }
+
+  test("a restart restores missing usage once at its original event time", () => {
+    insert("keep", "STOPPED");
+    insert("remove", "CRASHED");
+    const then = new Date(123456789);
+    const eventId = assistant("keep", then);
+    const laterId = assistant("keep", new Date(then.getTime() + 1));
+    assistant("remove", then);
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(reconcileStartupHistory(db, SESSION_RETENTION_MS, ["keep"])).toEqual({
+        cleaned: 1,
+        backfilled: 2,
+      });
+      expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 0 });
+    } finally {
+      clock.mockRestore();
+    }
+    const rows = db.getTokenUsageBySessionId("keep").sort((a, b) => a.id - b.id);
+    expect(rows.map((row) => row.eventId)).toEqual([eventId, laterId]);
+    expect(rows[0]).toMatchObject({ timestamp: then, totalTokens: 14, model: "example" });
+    expect(db.getTokenUsageBySessionId("remove")).toHaveLength(0);
+  });
+
+  test("an unreadable transcript row does not hide later usage when retention is off", () => {
+    insert("old", "STOPPED");
+    const bad = assistant("old", new Date(1));
+    db.db.run("UPDATE events SET payload_json = ? WHERE id = ?", ["{", bad]);
+    const good = assistant("old", new Date(2));
+    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 1 });
+    expect(db.getTokenUsageBySessionId("old").map((row) => row.eventId)).toEqual([good]);
+  });
+
+  test("a failed usage write rolls back cleanup and leaves both events available to retry", () => {
+    insert("expired", "STOPPED", 1);
+    insert("keep", "RUNNING");
+    assistant("keep", new Date(1234));
+    assistant("expired", new Date(1000));
+    db.db.run(`CREATE TRIGGER protect_usage BEFORE INSERT ON token_usage
+      BEGIN SELECT RAISE(ABORT, 'simulate usage write failure'); END`);
+    expect(() => reconcileStartupHistory(db, SESSION_RETENTION_MS, [])).toThrow(
+      "simulate usage write failure"
+    );
+    expect(db.getSession("expired")).toBeDefined();
+    expect(db.getEventsBySessionId("expired")).toHaveLength(1);
+    expect(db.getTokenUsageBySessionId("keep")).toHaveLength(0);
+    db.db.run("DROP TRIGGER protect_usage");
+    expect(reconcileStartupHistory(db, SESSION_RETENTION_MS, [])).toEqual({
+      cleaned: 1,
+      backfilled: 1,
+    });
+    expect(db.getSession("expired")).toBeUndefined();
+  });
 
   function start(
     intervalMinutes: string | undefined,

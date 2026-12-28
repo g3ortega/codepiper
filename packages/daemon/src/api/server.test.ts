@@ -163,6 +163,22 @@ describe("DaemonServer", () => {
       expect(fs.existsSync(socketPath)).toBe(true);
     });
 
+    test("an explicit zero disables the dashboard even with an HTTP port in the environment", async () => {
+      const previous = process.env.CODEPIPER_HTTP_PORT;
+      try {
+        process.env.CODEPIPER_HTTP_PORT = String(await getAvailablePort());
+        server = await createServer(socketPath, sessionManager, db, eventBus, {
+          webDir: tempDir,
+          httpPort: 0,
+        });
+        expect(server.httpPort).toBe(0);
+        expect(fs.existsSync(socketPath)).toBe(true);
+      } finally {
+        if (previous === undefined) delete process.env.CODEPIPER_HTTP_PORT;
+        else process.env.CODEPIPER_HTTP_PORT = previous;
+      }
+    });
+
     test("should throw if socket already exists", async () => {
       // Create server first time
       server = await createServer(socketPath, sessionManager, db, eventBus);

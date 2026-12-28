@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
 import { ParallelHistory } from "./parallelHistory";
+import { expiredSessionIds } from "./retention";
 import { SessionLaunches } from "./sessionLaunches";
 
 /**
@@ -895,26 +896,20 @@ export class Database implements IDatabase {
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) return 0;
 
     const cutoff = Date.now() - olderThanMs;
-    this.parallelHistory.cleanup(cutoff, limit ?? -1);
-    this.sessionLaunches.cleanup(cutoff, limit ?? -1);
+    const batchSize = limit ?? -1;
+    return this.db.transaction(() => {
+      this.parallelHistory.cleanup(cutoff, batchSize);
+      this.sessionLaunches.cleanup(cutoff, batchSize);
 
-    // Deleting a session clears its workflow step reference. Protect active
-    // executions in the same statement, including at startup before recovery.
-    return this.db
-      .query(
-        `DELETE FROM sessions WHERE id IN (
-          SELECT id FROM sessions
-          WHERE status IN ('STOPPED', 'CRASHED') AND updated_at < ?
-            AND id NOT IN (SELECT value FROM json_each(?))
-            AND id NOT IN (
-              SELECT step.session_id FROM workflow_steps AS step
-              JOIN workflow_executions AS execution ON execution.id = step.execution_id
-              WHERE execution.status IN ('pending', 'running') AND step.session_id IS NOT NULL
-            )
-          ORDER BY updated_at, id LIMIT ?
-        )`
-      )
-      .run(cutoff, JSON.stringify(managedIds), limit ?? -1).changes;
+      // Keep active workflow links intact even when the last step has already stopped.
+      return this.db
+        .query(
+          `DELETE FROM sessions WHERE id IN (
+            ${expiredSessionIds} ORDER BY updated_at, id LIMIT $limit
+          )`
+        )
+        .run({ $cutoff: cutoff, $managed: JSON.stringify(managedIds), $limit: batchSize }).changes;
+    })();
   }
 
   /**

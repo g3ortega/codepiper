@@ -210,9 +210,20 @@ codepiper model abc123def
 codepiper model abc123def opus
 ```
 
+### retention
+
+In the development build, preview what startup would remove before you run the daemon. Both forms work offline. They read the local database selected by the current home and `CODEPIPER_DB_PATH`.
+
+```bash
+codepiper retention
+CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+```
+
+[Check retention settings](../../docs/api/metrics-and-maintenance.md#keep-history-during-an-upgrade) if you need to keep older sessions. Running a preview leaves the policy unchanged.
+
 ### daemon
 
-Start the CodePiper daemon.
+Start the CodePiper daemon. Unrecognized commands and malformed startup options now fail before the daemon opens SQLite. Set `CODEPIPER_RETENTION_HOURS=0` for each launch that must preserve session history.
 
 ```bash
 codepiper daemon

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
+import { reconcileStartupHistory } from "../maintenance";
 import { SessionManager } from "./sessionManager";
 import { TranscriptTailer } from "./transcriptTailer";
 
@@ -168,6 +169,40 @@ async function fixture(create: boolean, beforeExit?: () => void) {
     },
   };
 }
+
+test("live ingestion and recovery agree on malformed counters and the event timestamp", async () => {
+  const sample = {
+    type: "assistant",
+    message: {
+      model: 17,
+      usage: {
+        input_tokens: "6",
+        output_tokens: 8,
+        cache_creation_input_tokens: -1,
+        cache_read_input_tokens: 2,
+      },
+    },
+  };
+  writeFileSync(path, `${JSON.stringify(sample)}\n`);
+  const f = await fixture(true);
+  try {
+    await f.start();
+    const [live] = f.db.getTokenUsageBySessionId("test");
+    if (!live) throw new Error("Expected a token usage record");
+    expect(live).toMatchObject({
+      promptTokens: 0,
+      completionTokens: 8,
+      model: "unknown",
+      totalTokens: 10,
+    });
+    f.db.db.run("DELETE FROM token_usage WHERE id = ?", [live.id]);
+    expect(reconcileStartupHistory(f.db, 0, []).backfilled).toBe(1);
+    const [rebuilt] = f.db.getTokenUsageBySessionId("test");
+    expect(rebuilt).toEqual({ ...live, id: rebuilt?.id });
+  } finally {
+    await f.close();
+  }
+});
 
 test("event, usage and offset commit together before the first notification", async () => {
   const partial = last.slice(0, 4);

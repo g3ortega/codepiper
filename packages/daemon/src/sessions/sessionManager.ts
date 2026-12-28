@@ -33,6 +33,7 @@ import {
 } from "./tmuxSession";
 import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
 import { TranscriptTailer } from "./transcriptTailer";
+import { transcriptUsage } from "./transcriptUsage";
 
 export interface CreateSessionOptions {
   provider: ProviderId;
@@ -1507,33 +1508,8 @@ export class SessionManager {
     const record = { sessionId, source: "transcript" as const, type, timestamp, payload: parsed };
     const id = db.insertEvent(record);
 
-    const message = parsed.message;
-    if (type === "assistant" && message && typeof message === "object" && "usage" in message) {
-      const usage = message.usage;
-      if (usage && typeof usage === "object") {
-        const tokens = (name: string) => {
-          const value = (usage as Record<string, unknown>)[name];
-          return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-        };
-        const promptTokens = tokens("input_tokens");
-        const completionTokens = tokens("output_tokens");
-        const cacheCreationInputTokens = tokens("cache_creation_input_tokens");
-        const cacheReadInputTokens = tokens("cache_read_input_tokens");
-        db.insertTokenUsage({
-          sessionId,
-          eventId: id,
-          timestamp,
-          model:
-            "model" in message && typeof message.model === "string" ? message.model : "unknown",
-          promptTokens,
-          completionTokens,
-          cacheCreationInputTokens,
-          cacheReadInputTokens,
-          totalTokens:
-            promptTokens + completionTokens + cacheCreationInputTokens + cacheReadInputTokens,
-        });
-      }
-    }
+    const usage = type === "assistant" ? transcriptUsage(parsed) : undefined;
+    if (usage) db.insertTokenUsage({ sessionId, eventId: id, timestamp, ...usage });
     return { id, ...record };
   }
 

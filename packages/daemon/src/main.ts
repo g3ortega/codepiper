@@ -7,51 +7,23 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBusAdapter, SQLiteEventBus } from "../../core";
+import { daemonDatabasePath, parseDaemonStart } from "../../core/src/daemonOptions";
 import { assertRuntime } from "../../core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
-import { parseSessionRetentionMs, startSessionCleanup } from "./maintenance";
+import {
+  parseSessionRetentionMs,
+  reconcileStartupHistory,
+  startSessionCleanup,
+} from "./maintenance";
 import { SessionManager } from "./sessions/sessionManager";
 import { reconcileSessions } from "./sessions/sessionRecovery";
 
 const DEFAULT_SOCKET_PATH = "/tmp/codepiper.sock";
-const DEFAULT_DB_PATH = path.join(os.homedir(), ".codepiper", "codepiper.db");
 const DEFAULT_WEB_DIR = path.resolve(__dirname, "../../web/dist");
 const DETACHED_STARTUP_GRACE_MS = 1500;
 
 const PID_FILE = path.join(os.homedir(), ".codepiper", "daemon.pid");
-
-function parseArgs(argv: string[]) {
-  const args = argv.slice(2);
-  let web = false;
-  let port: number | undefined;
-  let webDir: string | undefined;
-  let socketPath: string | undefined;
-  let detach = false;
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const next = args[i + 1];
-
-    if (arg === "--web") {
-      web = true;
-    } else if (arg === "--port" && next) {
-      port = Number.parseInt(next, 10);
-      i++;
-    } else if (arg === "--web-dir" && next) {
-      webDir = next;
-      i++;
-    } else if (arg === "--socket" || arg === "-s") {
-      if (!next?.trim() || next.startsWith("-")) throw new Error("Daemon socket path is required.");
-      socketPath = next;
-      i++;
-    } else if (arg === "--detach") {
-      detach = true;
-    }
-  }
-
-  return { web, port, webDir, socketPath, detach };
-}
 
 function cleanupPidFile(expectedPid?: number) {
   try {
@@ -167,7 +139,7 @@ async function reconcileOrphanedSessions(
 
 async function main() {
   assertRuntime();
-  const cliArgs = parseArgs(process.argv);
+  const cliArgs = parseDaemonStart(process.argv.slice(2));
 
   // Handle --detach: re-spawn self in background without --detach flag
   if (cliArgs.detach) {
@@ -178,10 +150,13 @@ async function main() {
     }
 
     const filteredArgs = process.argv.slice(2).filter((a) => a !== "--detach");
-    const child = Bun.spawn([runtimeBin, entryScript, ...filteredArgs], {
-      stdio: ["ignore", "ignore", "ignore"],
-      env: process.env,
-    });
+    const child = Bun.spawn(
+      [runtimeBin, "--no-env-file", "--no-install", entryScript, ...filteredArgs],
+      {
+        stdio: ["ignore", "ignore", "ignore"],
+        env: process.env,
+      }
+    );
     const earlyExitCode = await waitForDetachedStartup(child);
     if (earlyExitCode !== null) {
       console.error(`Failed to start daemon in background (exit code: ${earlyExitCode})`);
@@ -196,7 +171,7 @@ async function main() {
 
   // Get socket path from environment or use default
   const socketPath = cliArgs.socketPath || process.env.CODEPIPER_SOCKET || DEFAULT_SOCKET_PATH;
-  const dbPath = process.env.CODEPIPER_DB_PATH || DEFAULT_DB_PATH;
+  const dbPath = daemonDatabasePath();
 
   // Create .codepiper directory if it doesn't exist (for persistent DB)
   // Use restrictive permissions (owner-only) to protect session data and credentials
@@ -243,47 +218,6 @@ async function main() {
   console.log(`Database initialized: ${dbPath === ":memory:" ? "in-memory" : dbPath}`);
 
   const retentionMs = parseSessionRetentionMs(process.env.CODEPIPER_RETENTION_HOURS);
-  const cleaned = db.cleanupOldSessions(retentionMs);
-  if (cleaned > 0) {
-    console.log(`Cleaned up ${cleaned} old session(s) from database`);
-  }
-
-  // Backfill token_usage from existing transcript assistant events
-  const backfillRows = db.query(`
-    SELECT e.id, e.session_id, e.payload_json FROM events e
-    WHERE e.source = 'transcript' AND e.type = 'assistant'
-    AND e.id NOT IN (SELECT event_id FROM token_usage WHERE event_id IS NOT NULL)
-  `) as Array<{ id: number; session_id: string; payload_json: string }>;
-
-  let backfilled = 0;
-  for (const row of backfillRows) {
-    try {
-      const parsed = JSON.parse(row.payload_json);
-      if (parsed.message?.usage) {
-        const usage = parsed.message.usage;
-        const promptTokens = usage.input_tokens || 0;
-        const completionTokens = usage.output_tokens || 0;
-        const cacheCreation = usage.cache_creation_input_tokens || 0;
-        const cacheRead = usage.cache_read_input_tokens || 0;
-        db.insertTokenUsage({
-          sessionId: row.session_id,
-          eventId: row.id,
-          model: parsed.message.model || "unknown",
-          promptTokens,
-          completionTokens,
-          cacheCreationInputTokens: cacheCreation,
-          cacheReadInputTokens: cacheRead,
-          totalTokens: promptTokens + completionTokens + cacheCreation + cacheRead,
-        });
-        backfilled++;
-      }
-    } catch {
-      // Skip unparseable events
-    }
-  }
-  if (backfilled > 0) {
-    console.log(`Backfilled ${backfilled} token usage record(s) from existing events`);
-  }
 
   // Create SQLite event bus (shares same database file for zero dependencies)
   const sqliteEventBus = new SQLiteEventBus({
@@ -379,7 +313,7 @@ async function main() {
 
     const args = process.argv.slice(2).filter((arg) => arg !== "--detach");
     try {
-      const child = Bun.spawn([runtimeBin, entryScript, ...args], {
+      const child = Bun.spawn([runtimeBin, "--no-env-file", "--no-install", entryScript, ...args], {
         stdio: ["ignore", "ignore", "ignore"],
         env: process.env,
       });
@@ -456,8 +390,18 @@ async function main() {
   // Wire WebSocket manager to session manager for PTY streaming
   sessionManager.setWebSocketManager(server.wsManager);
 
-  // Write PID only after startup succeeds to avoid stale/clobbered pid files.
-  writePidFile(process.pid);
+  // A busy port or failed PID write must leave the user's saved history intact.
+  try {
+    writePidFile(process.pid);
+    const managed = sessionManager.listSessions().map((session) => session.id);
+    const { cleaned, backfilled } = reconcileStartupHistory(db, retentionMs, managed);
+    if (cleaned > 0) console.log(`Cleaned up ${cleaned} old session(s) from database`);
+    if (backfilled > 0)
+      console.log(`Backfilled ${backfilled} token usage record(s) from existing events`);
+  } catch (error) {
+    await server.stop();
+    throw error;
+  }
 
   stopSessionCleanup = startSessionCleanup({
     db,

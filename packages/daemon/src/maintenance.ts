@@ -1,8 +1,10 @@
 import type { Database } from "./db/db";
+import { sessionRetention } from "./db/retention";
 import type { SessionManager } from "./sessions/sessionManager";
+import { transcriptUsage } from "./sessions/transcriptUsage";
 
-const HOUR_MS = 60 * 60 * 1000;
-export const SESSION_RETENTION_MS = 24 * HOUR_MS;
+export { SESSION_RETENTION_MS } from "./db/retention";
+
 const MAX_SESSIONS_PER_PASS = 25;
 
 interface CleanupOptions {
@@ -20,14 +22,42 @@ function scheduleInterval(tick: () => void, intervalMs: number): () => void {
 }
 
 export function parseSessionRetentionMs(hours: string | undefined): number {
-  if (hours === undefined) return SESSION_RETENTION_MS;
-  const value = hours.trim();
-  const ms = Number(value) * HOUR_MS;
-  if (/^\d+$/.test(value) && Number.isSafeInteger(ms)) return ms;
-  console.warn(
-    "Invalid CODEPIPER_RETENTION_HOURS. Use a whole number of hours or 0. Automatic session cleanup disabled."
-  );
-  return 0;
+  return sessionRetention(hours).ms;
+}
+
+interface StoredEvent {
+  id: number;
+  session_id: string;
+  ts: number;
+  payload_json: string;
+}
+
+export function reconcileStartupHistory(db: Database, retentionMs: number, managedIds: string[]) {
+  return db.db.transaction(() => {
+    const cleaned = db.cleanupOldSessions(retentionMs, { managedIds });
+    const missing = db.db.query<StoredEvent, []>(`
+      SELECT e.id, e.session_id, e.ts, e.payload_json FROM events e
+      WHERE e.source = 'transcript' AND e.type = 'assistant'
+        AND e.id NOT IN (SELECT event_id FROM token_usage WHERE event_id IS NOT NULL)
+      ORDER BY e.id
+    `);
+    let backfilled = 0;
+    // Stream old payloads and attribute usage to the event, even after a long absence.
+    for (const row of missing.iterate()) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        continue;
+      }
+      const usage = transcriptUsage(payload);
+      const timestamp = new Date(row.ts);
+      if (!(usage && Number.isFinite(timestamp.getTime()))) continue;
+      db.insertTokenUsage({ sessionId: row.session_id, eventId: row.id, timestamp, ...usage });
+      backfilled++;
+    }
+    return { cleaned, backfilled };
+  })();
 }
 
 export function startSessionCleanup(

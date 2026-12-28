@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { SessionLaunch } from "../../../core/src/sessionLaunch";
+import { abandonedLaunchIds } from "./retention";
 
 interface LaunchRow {
   session_id: string;
@@ -55,13 +56,9 @@ export class SessionLaunches {
     this.db
       .query(
         `DELETE FROM session_launches WHERE launch_id IN (
-           SELECT l.launch_id FROM session_launches l
-           WHERE l.updated_at < ?
-             AND l.session_id NOT IN (SELECT value FROM json_each(?))
-             AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = l.session_id)
-           ORDER BY l.updated_at LIMIT ?
-         )`
+          ${abandonedLaunchIds} ORDER BY l.updated_at LIMIT $limit
+        )`
       )
-      .run(cutoff, JSON.stringify([...this.active]), limit);
+      .run({ $cutoff: cutoff, $managed: JSON.stringify([...this.active]), $limit: limit });
   }
 }

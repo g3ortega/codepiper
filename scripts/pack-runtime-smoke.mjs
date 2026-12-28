@@ -162,8 +162,16 @@ function verifyInstall(
       cwd: installedPackageRoot,
     }
   );
-  for (const command of [[], ["daemon"], ["providers"], ["parallel"]]) {
+  for (const command of [[], ["daemon"], ["providers"], ["parallel"], ["retention"]]) {
     run(cli, [...command, "--help"], installed);
+  }
+  const previewPath = join(prefixDir, "missing.db");
+  const preview = run(cli, ["retention", "--json"], {
+    ...installed,
+    env: { ...commandEnv, CODEPIPER_DB_PATH: previewPath },
+  });
+  if (JSON.parse(preview.stdout).database !== "missing" || existsSync(previewPath)) {
+    fail("Installed retention preview must leave a missing database alone");
   }
   const help = run(cli, ["parallel", "list", "--help"], installed);
   if (!help.stdout.includes("list --launch-id")) fail("Missing parallel recovery help");
@@ -236,6 +244,8 @@ function main() {
         }
       );
     if (args["with-parallel"]) {
+      console.log("[pack:smoke] comparing startup previews with the installed daemon...");
+      installedFixture("terminal-lifecycle-smoke.ts", "--retention");
       console.log("[pack:smoke] checking the installed CLI and daemon in disposable worktrees...");
       installedFixture("terminal-lifecycle-smoke.ts", "--parallel");
     }

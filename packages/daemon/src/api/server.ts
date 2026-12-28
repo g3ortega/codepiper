@@ -1203,9 +1203,8 @@ export async function createServer(
     cleanupSocketFile(socketPath);
     if (err?.code === "EADDRINUSE") {
       throw new Error(
-        `WebSocket port ${wsPort} is already in use. Another daemon may be running.\n` +
-          `  Kill it with: pkill -f "bun.*daemon" or lsof -ti:${wsPort} | xargs kill\n` +
-          `  Or use a different port: CODEPIPER_WS_PORT=9998 codepiper daemon`
+        `WebSocket port ${wsPort} is already in use. Check codepiper daemon status.\n` +
+          "To choose another port, set CODEPIPER_WS_PORT before starting the daemon."
       );
     }
     throw err;
@@ -1215,9 +1214,8 @@ export async function createServer(
   const isDevelopment = process.env.NODE_ENV === "development";
   const webDir = options?.webDir;
   const shouldStartHttp = isDevelopment || webDir;
-  const httpPort = options?.httpPort
-    ? options.httpPort
-    : Number.parseInt(process.env.CODEPIPER_HTTP_PORT || "3000", 10);
+  const httpPort =
+    options?.httpPort ?? Number.parseInt(process.env.CODEPIPER_HTTP_PORT || "3000", 10);
   let httpServer: Server<unknown> | null = null;
 
   // Create HTTP request handler that serves API + static files (with auth)
@@ -1404,9 +1402,8 @@ export async function createServer(
       cleanupSocketFile(socketPath);
       if (err?.code === "EADDRINUSE") {
         throw new Error(
-          `HTTP port ${httpPort} is already in use.\n` +
-            `  Kill the process: lsof -ti:${httpPort} | xargs kill\n` +
-            `  Or use a different port: codepiper daemon --web --port ${httpPort + 1}`
+          `HTTP port ${httpPort} is already in use. Check codepiper daemon status.\n` +
+            "Choose an available dashboard port with --port, or use --port 0 to disable HTTP."
         );
       }
       throw err;

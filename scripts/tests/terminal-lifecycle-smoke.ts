@@ -492,6 +492,108 @@ async function smoke() {
   return sessions.length;
 }
 
+async function verifyBusyPorts() {
+  const blocker = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    reusePort: false,
+    fetch: () => new Response("fixture"),
+  });
+  try {
+    const port = String(blocker.port);
+    for (const listener of ["WebSocket", "HTTP"] as const) {
+      const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", entrypoint], {
+        cwd: root,
+        env: {
+          ...env,
+          NODE_ENV: "development",
+          [listener === "HTTP" ? "CODEPIPER_HTTP_PORT" : "CODEPIPER_WS_PORT"]: port,
+        },
+        timeout: 12_000,
+      });
+      assert.equal(child.exitCode, 1);
+      const error = child.stderr.toString();
+      assert.ok(error.includes(`${listener} port ${port} is already in use`));
+      assert.ok(error.includes(listener === "HTTP" ? "--port" : "CODEPIPER_WS_PORT"));
+      assert.doesNotMatch(error, /\b(?:kill|pkill)\b/i);
+      assert.equal(existsSync(socket), false);
+      assert.equal(existsSync(pidFile), false);
+      const db = new Database(env.CODEPIPER_DB_PATH, { readonly: true });
+      try {
+        assert.deepEqual(
+          db
+            .query(`SELECT (SELECT count(*) FROM sessions) AS sessions,
+              (SELECT count(*) FROM events) AS events,
+              (SELECT count(session_id) FROM workflow_steps) AS links`)
+            .get(),
+          { sessions: 3, events: 3, links: 3 },
+          listener
+        );
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    await blocker.stop(true);
+  }
+}
+
+function verifyInterruptedCleanup() {
+  const db = new Database(env.CODEPIPER_DB_PATH);
+  try {
+    db.run(`CREATE TRIGGER prevent_expiry BEFORE DELETE ON sessions
+      BEGIN SELECT RAISE(ABORT, 'fixture cleanup interrupted'); END`);
+    const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", entrypoint], {
+      cwd: root,
+      env,
+      timeout: 12_000,
+    });
+    assert.equal(child.exitCode, 1);
+    assert.match(child.stderr.toString(), /fixture cleanup interrupted/);
+    assert.equal(existsSync(socket), false);
+    assert.equal(existsSync(pidFile), false);
+    assert.deepEqual(db.query("SELECT count(*) AS n FROM sessions").get(), { n: 3 });
+  } finally {
+    db.run("DROP TRIGGER IF EXISTS prevent_expiry");
+    db.close();
+  }
+}
+
+function verifyPreview(hours?: string) {
+  const cli = resolve(packageRoot, "bin/codepiper");
+  const before = readFileSync(env.CODEPIPER_DB_PATH);
+  function run(script: string, args: string[]) {
+    return Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", script, ...args], {
+      cwd: root,
+      env: { ...env, ...(hours !== undefined && { CODEPIPER_RETENTION_HOURS: hours }) },
+      timeout: 5_000,
+    });
+  }
+  if (hours === undefined) {
+    for (const result of [run(cli, ["daemon", "statsu"]), run(entrypoint, ["--dry-run"])]) {
+      assert.equal(result.exitCode, 1);
+      assert.match(result.stderr.toString(), /Unknown daemon command or option/);
+    }
+  }
+  const result = run(cli, ["retention", "--json"]);
+  assert.equal(result.exitCode, 0);
+  const report = JSON.parse(result.stdout.toString());
+  const removed = hours === undefined ? 1 : 0;
+  assert.equal(report.retentionHours, Number(hours ?? 24));
+  assert.equal(report.totalSessions, 3);
+  assert.equal(report.protectedByWorkflow, removed ? 2 : 0);
+  assert.deepEqual(report.wouldRemove, {
+    sessions: removed,
+    events: removed,
+    transcriptEntries: 0,
+    singleLaunches: 0,
+    parallelSlots: 0,
+  });
+  assert.equal(existsSync(socket), false);
+  assert.equal(existsSync(pidFile), false);
+  assert.ok(before.equals(readFileSync(env.CODEPIPER_DB_PATH)), "Preview changed the database");
+}
+
 process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
 let count = 0;
@@ -499,6 +601,11 @@ try {
   if (retentionOnly) {
     installFixtureTmux(root);
     await verifyStartupRetention(env.CODEPIPER_DB_PATH, async (hours) => {
+      if (hours === undefined) {
+        await verifyBusyPorts();
+        verifyInterruptedCleanup();
+      }
+      verifyPreview(hours);
       await startDaemon(hours);
       await stopDaemon();
     });
@@ -517,7 +624,7 @@ try {
 }
 if (retentionOnly) {
   console.log(
-    "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved"
+    "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved, all previews matched, both busy ports kept history, interrupted cleanup rolled back"
   );
 } else if (parallel) {
   console.log(

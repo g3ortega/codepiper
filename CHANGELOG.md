@@ -8,6 +8,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Preview startup cleanup with `codepiper retention` or `codepiper retention --json` before opening an existing database with the daemon.
 - Type a single line with `send --draft`, inspect it in the live terminal and submit separately. Use `--` to send literal bullets and option names.
 - Choose an installed CLI from the empty dashboard. Look up an interrupted session or parallel run by launch reference from another tab or the CLI.
 - Inspect retained worktrees, compare edits after partial starts and reuse the original Git commit. Reopen review drafts while switching sessions in the same signed-in tab.
@@ -28,6 +29,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Wait until the daemon can open its listeners and write its PID before expiring saved sessions. If a cleanup or usage write fails, roll back that pass, including failed launch records.
+- Rebuild missing token usage at the saved event time. Use the same counters for live and recovered transcript events, and read old payloads one at a time.
+- Reject mistyped daemon commands and malformed startup flags before opening a database. A typo such as `daemon statsu` could previously start the service and remove old sessions. Respect an explicit `--port 0` even when a dashboard port is configured.
 - Reject unknown input options and contradictory Enter flags before sending. Earlier clients could drop parts of a prompt or press Enter after a typo.
 - Honor `CODEPIPER_SOCKET` across session and workflow commands. Keep socket paths separate from session IDs, bind new provider callbacks to the selected socket and support `daemon -s`.
 - Install the CLI and daemon without creating workspace links at install time. The manual npm release job checks the archive selected by the package tests and uses that file for publication.

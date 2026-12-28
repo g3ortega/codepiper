@@ -38,6 +38,24 @@ scrape_configs:
 
 ## Keep history during an upgrade
 
+Run the development CLI on the daemon host **before** you start the service. Use the same account, database and environment you plan to launch with. Use `bun run cli retention` in a checkout or the following commands with an installed development package.
+
+```sh
+codepiper retention
+CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+```
+
+The first command shows what the next startup would remove right now. The second previews a week of retention. Both open SQLite read-only. They leave the schema and session data unchanged and never start a service. The npm 0.2.1 release lacks this command. Use a consistent SQLite backup if you want to inspect a copy. Copying a live database file by itself can miss committed changes in the write-ahead log.
+
+```sh
+CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention
+```
+
+- The preview reads `CODEPIPER_DB_PATH` or the current user's default database. Changing the socket does not select a different database. A missing file stays missing. An unreadable database or an unsupported schema produces an error.
+- JSON includes the check time, effective policy, total sessions, and the count of older sessions protected by unfinished workflows. `wouldRemove` counts sessions, events, transcript entries, single launch records and parallel slots. It omits identifiers, paths and conversation contents.
+- A failed attempt may lose its launch record even if no terminal ever existed. Linked launch records follow their sessions. A parallel run disappears with its last slot. Cleanup does not remove Git checkouts.
+- The estimate is for startup. Waiting, changing the environment or finishing a workflow can change the result. It does not describe the active daemon's scheduled passes.
+
 Set `CODEPIPER_RETENTION_HOURS=0` **before starting the development daemon** to disable both startup and scheduled session deletion. Use the setting on each launch that should preserve history. For a service, put it in the service environment. It does not restore previously removed rows or prevent manual deletion.
 
 ```sh
@@ -45,6 +63,10 @@ CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web
 ```
 
 With no override, the daemon removes eligible `STOPPED` and `CRASHED` sessions last updated **more than 24 hours ago** at startup. To keep a week instead, set `CODEPIPER_RETENTION_HOURS=168`. The value must be a whole number of hours. Empty, negative, fractional or unrepresentable values log a warning and disable automatic deletion. A session exactly at the cutoff survives that pass.
+
+Startup waits for the Unix socket, WebSocket port, optional HTTP port and PID file before it expires saved sessions. If a port is busy, check `codepiper daemon status` first. Choose an available WebSocket port with `CODEPIPER_WS_PORT` or change the dashboard port with `--port`. A failed startup can still initialize the database or apply schema migrations. Back up your history before upgrading.
+
+A cleanup pass removes eligible launch records and sessions in one SQLite transaction. At startup, the same transaction also rebuilds missing usage for retained assistant events. It uses the time recorded with each event, reads payloads one at a time and skips malformed JSON. A failed write rolls back the whole pass. Correcting the error and starting again retries it. Existing usage rows keep their original values.
 
 Startup and scheduled cleanup both skip sessions linked to steps of a pending or running workflow. A completed step still needs its history while the rest of the workflow runs. When the execution finishes, the next cleanup can remove its old sessions.
 

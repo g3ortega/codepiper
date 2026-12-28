@@ -5,7 +5,7 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true
   },
-  "include": ["src/**/*.ts", "../core/src/**/*.ts"],
+  "include": ["src/**/*.ts", "../core/src/**/*.ts", "../daemon/src/db/retention.ts"],
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.spec.ts",

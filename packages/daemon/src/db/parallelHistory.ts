@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { ParallelRun } from "../../../core/src/parallel";
+import { abandonedSlotIds } from "./retention";
 
 interface PlannedRun extends ParallelRun {
   repoRoot: string;
@@ -117,13 +118,9 @@ export class ParallelHistory {
     this.db
       .query(
         `DELETE FROM parallel_slots WHERE id IN (
-           SELECT p.id FROM parallel_slots p
-           WHERE p.updated_at < ?
-             AND p.id NOT IN (SELECT value FROM json_each(?))
-             AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = p.id)
-           ORDER BY p.updated_at LIMIT ?
-         )`
+          ${abandonedSlotIds} ORDER BY p.updated_at LIMIT $limit
+        )`
       )
-      .run(cutoff, JSON.stringify([...this.active]), limit);
+      .run({ $cutoff: cutoff, $managed: JSON.stringify([...this.active]), $limit: limit });
   }
 }

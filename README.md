@@ -22,6 +22,7 @@ From the checkout, with Bun 1.5, Node 24, tmux and the provider installed on thi
 ```sh
 bun install --frozen-lockfile
 bun run build:web
+bun run cli retention
 CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
 ```
 
@@ -41,7 +42,7 @@ If the reply disappears, select **Check Sessions**. The dashboard looks up that 
 
 Moving to another tab or device? Select **Copy reference**. Sign in to the same daemon, open **Sessions → Find launch**, paste the reference and select **Check reference**. This checks both single sessions and parallel runs. You decide which result to open.
 
-Use a separate account or test machine for a disposable demo. This example disables automatic history deletion for this daemon. Without the override, startup removes eligible stopped and crashed sessions older than 24 hours, including their history. See [retention and metrics](docs/api/metrics-and-maintenance.md) before opening an existing database.
+**Returning after a break?** Run `bun run cli retention` in this checkout before you start the daemon. The preview reads the local database without migrating it. By default, startup removes stopped and crashed sessions older than 24 hours, including their history, unless an unfinished workflow still needs them. Use `CODEPIPER_RETENTION_HOURS=0` on every launch to keep all saved sessions. [Check the counts on a copy](docs/api/metrics-and-maintenance.md#keep-history-during-an-upgrade) before changing a service. Use a separate account or test machine for a disposable demo.
 
 ## Compare two approaches
 
@@ -429,6 +430,7 @@ codepiper <command> [options]
 
 | Command      | Description                | Example                                   |
 | ------------ | -------------------------- | ----------------------------------------- |
+| `retention`  | Preview history cleanup    | `codepiper retention --json`              |
 | `daemon`     | Start the daemon           | `codepiper daemon --web --port 3456`      |
 | `stop`       | Stop a session             | `codepiper stop <id>`                     |
 | `kill`       | Force kill a session       | `codepiper kill <id>`                     |
