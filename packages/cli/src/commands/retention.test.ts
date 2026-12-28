@@ -1,6 +1,14 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,7 +39,7 @@ describe("codepiper retention", () => {
       {
         env: { HOME: home, CODEPIPER_SOCKET: join(home, "unused.sock"), ...env },
         cwd: home,
-        timeout: 4000,
+        timeout: 8000,
       }
     );
     const stdout = result.stdout.toString();
@@ -121,6 +129,28 @@ describe("codepiper retention", () => {
       db.close();
     }
   });
+
+  test("reads a restored copy that has no WAL files", () => {
+    const original = join(home, "original.db");
+    seed(original, true).close();
+    copyFileSync(original, path);
+    expect(report({ CODEPIPER_DB_PATH: path }).wouldRemove.sessions).toBe(1);
+    expect(existsSync(`${path}-wal`)).toBe(false);
+  });
+
+  test("says when the history is in use instead of blaming the file", () => {
+    const db = seed(path);
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      const result = run([], { CODEPIPER_DB_PATH: path });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("history is in use");
+      db.exec("COMMIT");
+      expect(run([], { CODEPIPER_DB_PATH: path }).code).toBe(0);
+    } finally {
+      db.close();
+    }
+  }, 10_000);
 
   test("rejects an unreadable database or malformed arguments without presenting a zero estimate", () => {
     writeFileSync(path, secret);

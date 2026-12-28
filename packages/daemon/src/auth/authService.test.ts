@@ -1,30 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as crypto from "node:crypto";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { Database } from "../db/db";
 import { AuthError, AuthService, hashToken } from "./authService";
 
 describe("AuthService", () => {
   let db: Database;
   let authService: AuthService;
-  const testDbPath = "/tmp/codepiper-auth-test.db";
   const encryptionKey = crypto.randomBytes(32);
 
   beforeEach(async () => {
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
-    db = new Database(testDbPath);
+    db = new Database(":memory:");
     await db.init();
     authService = new AuthService(db, encryptionKey);
   });
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
   });
 
   describe("Setup", () => {

@@ -713,6 +713,14 @@ export class Database implements IDatabase {
 
     // Enable foreign keys
     this.db.run("PRAGMA foreign_keys = ON");
+    this.db.run("PRAGMA busy_timeout = 1000");
+    // With WAL, a reader such as `codepiper retention` cannot make the daemon lose a write.
+    try {
+      this.db.run("PRAGMA journal_mode = WAL");
+    } catch (error) {
+      // Another process is reading the file right now. The next start switches it.
+      if ((error as { code?: string }).code !== "SQLITE_BUSY") throw error;
+    }
   }
 
   /**

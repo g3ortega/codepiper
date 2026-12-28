@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { createPolicyDb } from "../db/policyDb";
@@ -17,15 +15,9 @@ import type { RouteContext } from "./routes";
 describe("Policy API Routes", () => {
   let db: Database;
   let ctx: RouteContext;
-  const testDbPath = "/tmp/codepiper-policy-routes-test.db";
 
   beforeEach(async () => {
-    // Clean up any existing test database
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
-
-    db = new Database(testDbPath);
+    db = new Database(":memory:");
     await db.init();
 
     const eventBus = new EventBus();
@@ -40,9 +32,6 @@ describe("Policy API Routes", () => {
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
   });
 
   describe("GET /policies", () => {

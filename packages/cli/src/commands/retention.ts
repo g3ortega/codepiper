@@ -1,5 +1,6 @@
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { statSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { daemonDatabasePath } from "../../../core/src/daemonOptions";
 import { HOUR_MS, previewRetention, sessionRetention } from "../../../daemon/src/db/retention";
 
@@ -13,6 +14,24 @@ const empty = {
   parallelSlots: 0,
 };
 
+function openHistory(path: string): Database {
+  const db = new Database(path, { readonly: true });
+  try {
+    db.run("PRAGMA busy_timeout = 2000");
+    db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    return db;
+  } catch (error) {
+    db.close();
+    if ((error as { code?: string }).code !== "SQLITE_CANTOPEN") throw error;
+    // A restored copy has no WAL files, and a read-only connection cannot create them.
+    // Without them no daemon has the file open, so reading it as fixed is safe.
+    return new Database(
+      `${pathToFileURL(path).href}?immutable=1`,
+      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI
+    );
+  }
+}
+
 function inspectHistory(path: string, cutoff: number | null) {
   if (path === ":memory:") return { database: "memory", ...empty };
   try {
@@ -21,13 +40,16 @@ function inspectHistory(path: string, cutoff: number | null) {
     if (!stats.isFile()) throw new Error("Expected a database file.");
     if (stats.size === 0) return { database: "empty", ...empty };
 
-    const db = new Database(path, { readonly: true });
+    const db = openHistory(path);
     try {
       return { database: "existing", ...previewRetention(db, cutoff) };
     } finally {
       db.close();
     }
-  } catch {
+  } catch (error) {
+    if ((error as { code?: string }).code?.startsWith("SQLITE_BUSY")) {
+      throw new Error("CodePiper history is in use. Try again in a moment. No cleanup ran.");
+    }
     throw new Error(
       "Could not read CodePiper history. Check CODEPIPER_DB_PATH, read access and the database format. No cleanup ran."
     );

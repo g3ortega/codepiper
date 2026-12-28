@@ -232,12 +232,16 @@ curl -sS http://127.0.0.1:3000/api/health
 
 ## 9) Backup and Restore
 
-Back up at minimum:
+Back up `~/.codepiper/codepiper.db` and any environment or config files used to launch the daemon.
 
-- `~/.codepiper/codepiper.db`
-- any local environment/config files used to launch daemon
+- **Daemon stopped:** run `codepiper daemon stop`, then copy `codepiper.db`. If `codepiper.db-wal` is not empty, the daemon did not stop cleanly. Copy that file too, because it holds the latest changes.
+- **Daemon running:** do not copy the file. Ask SQLite for a complete copy:
 
-Restore by replacing DB and restarting daemon.
+```sh
+sqlite3 ~/.codepiper/codepiper.db ".backup 'codepiper-backup.db'"
+```
+
+To restore, stop the daemon and remove `codepiper.db-wal` and `codepiper.db-shm`. Put the backup in place of `codepiper.db`, with its own `-wal` file if you saved one, and start the daemon.
 
 ## 10) Security Hardening Checklist
 

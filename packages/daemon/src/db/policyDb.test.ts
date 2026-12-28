@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { Database } from "./db";
 import type { PolicyDb } from "./policyDb";
 import { createPolicyDb } from "./policyDb";
@@ -8,23 +6,15 @@ import { createPolicyDb } from "./policyDb";
 describe("PolicyDb", () => {
   let db: Database;
   let policyDb: PolicyDb;
-  const testDbPath = "/tmp/codepiper-policy-test.db";
 
   beforeEach(async () => {
-    // Clean up any existing test database
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
-    db = new Database(testDbPath);
+    db = new Database(":memory:");
     await db.init();
     policyDb = createPolicyDb(db);
   });
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
   });
 
   describe("Policy CRUD Operations", () => {

@@ -1,27 +1,56 @@
+import { Database as BunDatabase } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProviderId, SessionStatus } from "@codepiper/core";
 import { Database } from "./db";
 
 describe("Database", () => {
   let db: Database;
-  const testDbPath = "/tmp/codepiper-test.db";
+  let dir: string;
+  let testDbPath: string;
 
   beforeEach(async () => {
-    // Clean up any existing test database
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
+    dir = mkdtempSync(join(tmpdir(), "cp-db-"));
+    testDbPath = join(dir, "test.db");
     db = new Database(testDbPath);
     await db.init();
   });
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("saves an event while another process reads the file", () => {
+    db.createSession({ id: "live", provider: "claude-code", cwd: "/work", status: "RUNNING" });
+    const reader = new BunDatabase(testDbPath, { readonly: true });
+    try {
+      reader.run("BEGIN");
+      reader.query("SELECT * FROM events").all();
+      db.insertEvent({ sessionId: "live", source: "hook", type: "Stop", payload: {} });
+      expect(db.getEventsBySessionId("live")).toHaveLength(1);
+    } finally {
+      reader.close();
     }
+  });
+
+  it("starts while an older file is being read, and switches it to WAL the next time", () => {
+    const path = join(dir, "older.db");
+    const reader = new BunDatabase(path);
+    reader.run("CREATE TABLE example (id)");
+    reader.run("BEGIN");
+    reader.query("SELECT * FROM example").all();
+    const mode = () => {
+      const opened = new Database(path);
+      const [row] = opened.query("PRAGMA journal_mode");
+      opened.close();
+      return row;
+    };
+    expect(mode()).toEqual({ journal_mode: "delete" });
+    reader.close();
+    expect(mode()).toEqual({ journal_mode: "wal" });
   });
 
   it("opening a database from an older version removes its queued event copies", async () => {
