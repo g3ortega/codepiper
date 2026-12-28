@@ -88,10 +88,8 @@ export function Sidebar() {
 
   return (
     <aside className="hidden md:flex w-[60px] border-r border-border bg-card flex-col items-center relative overflow-visible">
-      {/* Subtle gradient glow */}
       <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-b from-cyan-500/[0.04] to-transparent pointer-events-none" />
 
-      {/* Logo */}
       <button
         type="button"
         onClick={() => navigate("/")}
@@ -105,7 +103,6 @@ export function Sidebar() {
         />
       </button>
 
-      {/* New Session */}
       <div className="pb-2 relative group">
         <CreateSessionDialog>
           <button
@@ -119,10 +116,8 @@ export function Sidebar() {
         <NavTooltip label="New Session" />
       </div>
 
-      {/* Divider */}
       <div className="w-6 border-t border-border/60 mb-1" />
 
-      {/* Main Navigation */}
       <nav aria-label="Primary" className="flex-1 flex flex-col items-center gap-0.5 py-1 relative">
         {navBefore.map((item) => (
           <NavItem

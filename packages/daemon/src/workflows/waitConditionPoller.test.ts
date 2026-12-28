@@ -1,7 +1,3 @@
-/**
- * Tests for WaitConditionPoller
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { Database } from "../db/db.ts";
@@ -19,7 +15,6 @@ describe("WaitConditionPoller", () => {
     poller = new WaitConditionPoller(db, 50); // 50ms poll interval for faster tests
     sessionId = "test-session-123";
 
-    // Create a test session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -162,7 +157,6 @@ describe("WaitConditionPoller", () => {
     test("should resolve when Stop event exists", async () => {
       const condition: WaitCondition = { type: "stop" };
 
-      // Insert Stop event
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -220,7 +214,6 @@ describe("WaitConditionPoller", () => {
     test("should resolve when any condition is met", async () => {
       const conditions: WaitCondition[] = [{ type: "idle_prompt" }, { type: "stop" }];
 
-      // Insert stop event (first to arrive)
       setTimeout(() => {
         db.insertEvent({
           sessionId,

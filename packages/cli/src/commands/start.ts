@@ -5,6 +5,12 @@ import {
   type SessionHandle,
   SUPPORTED_PROVIDERS,
 } from "../../../core";
+import {
+  type LaunchModel,
+  launchModelError,
+  launchModelFields,
+  modelLabel,
+} from "../../../core/src/launchModel";
 import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import {
   daemonFetch,
@@ -15,8 +21,10 @@ import {
   readJson,
 } from "../lib/api";
 import { commandValue } from "../lib/args";
+import { colors, formatStatus } from "../lib/format";
+import { checkLaunchModels } from "./model";
 
-export interface StartOptions {
+export interface StartOptions extends LaunchModel {
   provider: ProviderId;
   dir: string;
   socket: string;
@@ -48,6 +56,7 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
   let launchId: string | undefined;
   let validate = false;
   const additionalArgs: string[] = [];
+  const choice: LaunchModel = {};
 
   let inAdditionalArgs = false;
 
@@ -70,6 +79,17 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     if (arg === "--provider" || arg === "-p") {
       provider = commandValue(args, i, arg);
       i++;
+    } else if (
+      arg === "--model" ||
+      arg === "--effort" ||
+      arg.startsWith("--model=") ||
+      arg.startsWith("--effort=")
+    ) {
+      const name = arg.startsWith("--model") ? "model" : "effort";
+      if (choice[name] !== undefined) throw new Error(`Supply --${name} only once.`);
+      choice[name] = arg.includes("=")
+        ? arg.slice(arg.indexOf("=") + 1)
+        : commandValue(args, i++, arg);
     } else if (arg === "--dir" || arg === "-d") {
       dir = resolve(commandValue(args, i, arg));
       i++;
@@ -139,7 +159,10 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     }
   }
 
+  const issue = launchModelError(resolvedProvider, choice, additionalArgs);
+  if (issue) throw new Error(issue);
   const parsed: ParsedStartOptions = {
+    ...choice,
     provider: resolvedProvider,
     dir,
     socket,
@@ -180,7 +203,11 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   const { launchId } = options;
   if (launchId !== undefined && !isLaunchId(launchId))
     throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+  const issue = launchModelError(options.provider, options, options.additionalArgs);
+  if (issue) throw new Error(issue);
   const connection = { socket: options.socket };
+  if (options.model || options.effort)
+    await checkLaunchModels(options.socket, [options.provider], [options]);
   const cwd = options.workspaceId
     ? (
         await daemonJson<{ workspace: { path: string } }>(
@@ -210,6 +237,7 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
     provider: options.provider,
     cwd,
     args: options.additionalArgs,
+    ...launchModelFields(options),
   };
   if (options.billingMode) payload.billingMode = options.billingMode;
   if (options.dangerous) payload.dangerousMode = true;
@@ -263,71 +291,25 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   throw new Error(`Could not confirm session startup. ${lookup}`);
 }
 
-// ANSI color codes
-const colors = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m",
-  gray: "\x1b[90m",
-};
-
 export async function runStartCommand(args: string[]): Promise<void> {
   const options = parseStartOptions(args);
-
-  console.log(
-    `${colors.dim}Starting ${colors.cyan}${options.provider}${colors.dim} session in ${colors.reset}${options.workspaceId ? `workspace ${options.workspaceId}` : options.dir}${colors.dim}...${colors.reset}`
-  );
-  if (options.dangerous) {
-    console.log(
-      `${colors.yellow}Warning:${colors.reset} dangerous mode enabled — CodePiper policy checks are bypassed for this session.`
-    );
-  }
-
+  if (options.dangerous) console.warn("Dangerous mode bypasses CodePiper policy checks.");
   const session = await startSession(options);
-
-  console.log(
-    `\n${colors.green}✓${colors.reset} ${colors.bold}Session created successfully!${colors.reset}`
-  );
-  console.log(
-    `  ${colors.dim}ID:${colors.reset}        ${colors.cyan}${session.id}${colors.reset}`
-  );
-  console.log(`  ${colors.dim}Provider:${colors.reset}  ${session.provider}`);
-  console.log(`  ${colors.dim}Directory:${colors.reset} ${session.cwd}`);
-  console.log(
-    `  ${colors.dim}Status:${colors.reset}    ${colors.yellow}${session.status}${colors.reset}`
-  );
-
+  console.log(`  ID: ${colors.cyan}${session.id}${colors.reset}`);
+  console.log(`  Provider: ${session.provider}  ${formatStatus(session.status)}`);
+  const choice = modelLabel(options);
+  if (choice) console.log(`  Requested: ${choice}`);
+  console.log(`  Directory: ${session.cwd}`);
   if (options.worktree) {
     console.log(
       `  Branch: ${options.worktree.branch}${options.worktree.keep ? " (checkout retained)" : ""}`
     );
   }
-  if (session.pid) {
-    console.log(`  ${colors.dim}PID:${colors.reset}       ${session.pid}`);
-  }
-
-  // Show output log location
-  console.log(
-    `  ${colors.dim}Output:${colors.reset}    ${colors.gray}~/.codepiper/sessions/${session.id}/output.log${colors.reset}`
-  );
-
-  console.log(`\n${colors.bold}Next steps:${colors.reset}`);
-  console.log(
-    `  ${colors.cyan}codepiper attach ${session.id}${colors.reset}     ${colors.dim}# Attach to session${colors.reset}`
-  );
+  if (session.pid) console.log(`  PID: ${session.pid}`);
+  console.log(`\ncodepiper attach ${session.id}`);
   if (session.provider === "opencode") {
     console.log(
-      "  In OpenCode, use /models to choose a model or /sessions to reopen a conversation."
+      "In OpenCode, use /models to choose a model or /sessions to reopen a conversation."
     );
-    return;
   }
-  console.log(
-    `  ${colors.cyan}codepiper send ${session.id} "prompt"${colors.reset}  ${colors.dim}# Send input${colors.reset}`
-  );
-  console.log(
-    `  ${colors.cyan}codepiper logs ${session.id}${colors.reset}            ${colors.dim}# View events${colors.reset}`
-  );
 }

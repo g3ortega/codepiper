@@ -98,3 +98,31 @@ test("the API client keeps the default URL, encodes filters and sends an explici
     server.stop(true);
   }
 });
+
+test("retention edits survive stale runtime messages, independently of tags", () => {
+  const rows = applySessionMessage([session], {
+    type: "session_keep_updated",
+    sessionId: session.id,
+    kept: true,
+  });
+  const next = applySessionMessage(rows, {
+    type: "session_updated",
+    session: { ...session, kept: false, status: "STOPPED" },
+  });
+  expect(next[0]?.kept).toBe(true);
+  expect(next[0]?.status).toBe("STOPPED");
+  expect(
+    applySessionMessage(next, {
+      type: "session_keep_updated",
+      sessionId: session.id,
+      kept: "false",
+    })
+  ).toBe(next);
+  expect(
+    applySessionMessage(next, {
+      type: "session_keep_updated",
+      sessionId: session.id,
+      kept: false,
+    })[0]?.kept
+  ).toBe(false);
+});

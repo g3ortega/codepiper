@@ -1,131 +1,18 @@
-# Built-in Workflows
+# Workflow examples
 
-This directory contains pre-built workflow examples that demonstrate various orchestration patterns.
+These files are templates. Save one from the dashboard or create a workflow from the repository root. Set `CWD` to the absolute path on the daemon host. Configure `ANTHROPIC_API_KEY` on that host first. Each session can incur API charges.
 
-## Available Workflows
+| File                                        | Inputs           | What it does                                                                                                |
+| ------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| [Sequential review](sequential-review.yaml) | `CWD`, `FEATURE` | Implements one change, asks a second session for a finding and starts a fixer only when there is a finding. |
+| [Parallel research](parallel-research.yaml) | `CWD`, `TOPIC`   | Reads three sources concurrently, then passes the three summaries to a fourth session.                      |
+| [Test and fix](test-and-fix.yaml)           | `CWD`            | Runs tests, checks the number of failures and asks for a fix and a rerun if needed.                         |
 
-### 1. Sequential Code Review (`sequential-review.yaml`)
+Try the review in a disposable checkout.
 
-**Pattern:** Sequential multi-agent workflow
-
-A three-step code review workflow:
-
-1. **Developer** - Implements a feature
-2. **Reviewer** - Reviews the code and provides feedback
-3. **Fixer** - Applies review feedback
-
-**Variables:**
-
-- `CWD` - Working directory (required)
-- `FEATURE` - Feature description (required)
-
-**Usage:**
-
-```bash
-codepiper workflow create packages/daemon/src/workflows/builtin/sequential-review.yaml
-codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var FEATURE="user authentication"
+```sh
+codepiper workflow create packages/daemon/src/workflows/builtin/sequential-review.yaml --id review
+codepiper workflow run review --var CWD="$PWD" --var FEATURE="Add a test for an empty search"
 ```
 
-### 2. Parallel Research (`parallel-research.yaml`)
-
-**Pattern:** Parallel execution with synthesis
-
-Research a topic from multiple sources simultaneously:
-
-1. **Parallel Research Phase:**
-   - `research-docs` - Official documentation
-   - `research-code` - Codebase analysis
-   - `research-community` - Community examples
-2. **Synthesis Phase:**
-   - Combines all findings into comprehensive guide
-
-**Variables:**
-
-- `CWD` - Working directory (required)
-- `TOPIC` - Research topic (required)
-
-**Usage:**
-
-```bash
-codepiper workflow create packages/daemon/src/workflows/builtin/parallel-research.yaml
-codepiper workflow run <workflow-id> --var CWD=/path/to/repo --var TOPIC="React hooks"
-```
-
-### 3. Test and Fix (`test-and-fix.yaml`)
-
-**Pattern:** Conditional branching
-
-Automated test-fix-retest workflow:
-
-1. **Run Tests** - Execute test suite
-2. **Conditional Check:**
-   - If tests fail → Fix tests → Rerun tests
-   - If tests pass → Success
-
-**Variables:**
-
-- `CWD` - Working directory (required)
-
-**Usage:**
-
-```bash
-codepiper workflow create packages/daemon/src/workflows/builtin/test-and-fix.yaml
-codepiper workflow run <workflow-id> --var CWD=/path/to/repo
-```
-
-## Workflow Patterns
-
-### Sequential
-
-Steps execute one after another. Each step can pass results to the next.
-
-```yaml
-steps:
-  - name: step1
-    # ...
-  - name: step2
-    # Uses results from step1
-    prompt: "Process ${steps.step1.result}"
-```
-
-### Parallel
-
-Multiple steps execute concurrently, with results combined later.
-
-```yaml
-steps:
-  - name: parallel-tasks
-    type: parallel
-    wait_for: all
-    steps:
-      - name: task-a
-        # ...
-      - name: task-b
-        # ...
-```
-
-### Conditional
-
-Steps execute based on runtime conditions.
-
-```yaml
-steps:
-  - name: check
-    type: if
-    condition: "${steps.previous.status} == 'failed'"
-    then:
-      - name: fix
-        # ...
-    else:
-      - name: continue
-        # ...
-```
-
-## Creating Custom Workflows
-
-1. Create a YAML file with your workflow definition
-2. Use built-in examples as templates
-3. Test with `codepiper workflow create <file>`
-4. Execute with `codepiper workflow run <workflow-id>`
-
-See the [Workflow system feature doc](../../../../../docs/features/workflow-system.md) for syntax and operational details.
+Each step starts its own conversation. The files on disk and the [explicitly extracted values](../WORKFLOW_DSL.md#extract-fields) carry information to the next session. A model can misreport a count or overlook a change. Check the diff and run the tests yourself before using the result.

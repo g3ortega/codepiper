@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test";
+import type { Event } from "../../types/api";
+import { parseTranscriptEvents } from "./conversationHistory";
+
+function row(id: number, type: string, content: unknown): Event {
+  return {
+    id,
+    sessionId: "fixture",
+    timestamp: "2026-03-02T00:00:00Z",
+    source: "transcript",
+    type,
+    payload: { message: { content } },
+  };
+}
+
+test("conversation preserves event order and joins tool results by ID across later user records", () => {
+  const messages = parseTranscriptEvents([
+    row(4, "user", "Continue"),
+    row(3, "user", [
+      { type: "tool_result", tool_use_id: "two", content: "Error", is_error: true },
+      {
+        type: "tool_result",
+        tool_use_id: "one",
+        content: [{ type: "text", text: "<persisted-output>Okay</persisted-output>" }],
+      },
+    ]),
+    row(2, "assistant", [
+      { type: "tool_use", name: "Read", id: "one", input: { file: "fixture" } },
+      { type: "tool_use", name: "Check", id: "two", input: "make" },
+    ]),
+    row(1, "user", "Start"),
+  ]);
+  expect(messages.map((message) => message.id)).toEqual([1, 2, 4]);
+  expect(messages[1].toolUses.map((tool) => tool.result)).toEqual([
+    { content: "Okay", isError: false },
+    { content: "Error", isError: true },
+  ]);
+});
+
+test("conversation ignores malformed blocks, metadata and reminders", () => {
+  const messages = parseTranscriptEvents([
+    row(5, "assistant", [null, { type: "text", text: {} }, false]),
+    { ...row(4, "user", ""), payload: { isMeta: true, content: "internal" } },
+    row(3, "user", "</system-reminder>Stay<system-reminder>hidden</system-reminder>"),
+    row(2, "progress", 42),
+    row(1, "user", [null, "Hello", { type: "image" }]),
+  ]);
+  expect(messages.map((message) => message.content)).toEqual([
+    "Hello\n[Image]",
+    "</system-reminder>Stay",
+  ]);
+});
+
+test("conversation folds slash-command output into its preceding command", () => {
+  const messages = parseTranscriptEvents([
+    row(3, "user", "<local-command-stderr>warning</local-command-stderr>"),
+    row(2, "user", "<local-command-stdout>\u001b[01moutput\u001b[0m</local-command-stdout>"),
+    row(1, "user", "<command-name>/model</command-name><command-args>example</command-args>"),
+  ]);
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({
+    role: "command",
+    commandName: "/model",
+    commandArgs: "example",
+    commandStdout: "output",
+    commandStderr: "warning",
+  });
+});

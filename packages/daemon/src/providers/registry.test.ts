@@ -2,6 +2,42 @@ import { describe, expect, test } from "bun:test";
 import { getProviderDefinition, isProviderId, listSupportedProviders } from "./registry";
 
 describe("provider registry command builders", () => {
+  test("keeps model choices on a provider fork alongside policy flags and ordinary arguments", () => {
+    const args = {
+      sessionId: "session",
+      providerArgs: ["--verbose"],
+      dangerousMode: true,
+      providerResume: { providerSessionId: "previous", mode: "fork" as const },
+      model: "example",
+      effort: "high",
+    };
+    expect(getProviderDefinition("claude-code").buildCommand(args)).toEqual([
+      "claude",
+      "--resume",
+      "previous",
+      "--fork-session",
+      "--dangerously-skip-permissions",
+      "--model",
+      "example",
+      "--effort",
+      "high",
+      "--verbose",
+    ]);
+    expect(
+      getProviderDefinition("codex").buildCommand({ ...args, providerArgs: ["--no-alt-screen"] })
+    ).toEqual([
+      "codex",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "fork",
+      "--model",
+      "example",
+      "-c",
+      'model_reasoning_effort="high"',
+      "--no-alt-screen",
+      "previous",
+    ]);
+  });
+
   test("builds claude command with dangerous mode", () => {
     const claude = getProviderDefinition("claude-code");
     const command = claude.buildCommand({
@@ -72,7 +108,6 @@ describe("provider registry command builders", () => {
         providerArgs: [],
         dangerousMode: false,
         codexHostAccessProfileEnabled: true,
-        terminalFeatures: { codexAppServerSpikeEnabled: true },
       })
     ).toEqual(["opencode", "--standalone"]);
   });

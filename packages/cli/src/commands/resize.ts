@@ -1,21 +1,23 @@
 import { daemonPost } from "../lib/api";
 import { socketPositionals } from "../lib/args";
 import { colors, success } from "../lib/format";
+import { resolveSessionId } from "../lib/sessionId";
 
 export async function runResizeCommand(args: string[]): Promise<void> {
   const { socket, positionals } = socketPositionals(args);
-  const [sessionId, colsStr, rowsStr] = positionals;
-  if (positionals.length !== 3 || !sessionId || !colsStr || !rowsStr) {
+  const [ref, colsStr, rowsStr] = positionals;
+  if (positionals.length !== 3 || !ref || !colsStr || !rowsStr) {
     throw new Error("Usage: codepiper resize <session-id> <cols> <rows>");
   }
 
-  const cols = Number.parseInt(colsStr, 10);
-  const rows = Number.parseInt(rowsStr, 10);
+  const cols = Number(colsStr);
+  const rows = Number(rowsStr);
 
-  if (Number.isNaN(cols) || Number.isNaN(rows) || cols < 1 || rows < 1) {
+  if (!(Number.isSafeInteger(cols) && Number.isSafeInteger(rows)) || cols < 1 || rows < 1) {
     throw new Error("cols and rows must be positive integers");
   }
 
+  const sessionId = await resolveSessionId(ref, socket);
   await daemonPost(`/sessions/${sessionId}/resize`, { cols, rows }, { socket });
 
   success(

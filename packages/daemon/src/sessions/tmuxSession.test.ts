@@ -10,7 +10,19 @@ import { createServer } from "../api/server";
 import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
-import { type TerminalCursor, TmuxSession } from "./tmuxSession";
+import { paneAcceptsPrompt, type TerminalCursor, TmuxSession } from "./tmuxSession";
+
+test("only sends the first workflow prompt to an active input row", () => {
+  const claude = "Claude\n❯\u00a0\n─\n";
+  const codex = "Codex\n› What should we work on?\n";
+  expect(paneAcceptsPrompt("claude-code", `${claude}1:0:0:1:2\n`)).toBe(true);
+  expect(paneAcceptsPrompt("codex", `${codex}1:0:0:1:2\n`)).toBe(true);
+  expect(paneAcceptsPrompt("claude-code", `${codex}1:0:0:1:2`)).toBe(false);
+  expect(paneAcceptsPrompt("claude-code", "Trust folder?\n❯ 1. Yes\n\n1:0:0:2:0")).toBe(false);
+  for (const state of ["", "0:0:0:1:2", "1:1:0:1:2", "1:0:1:1:2", "1:0:0:2:2", "1:0:0:1:12"]) {
+    expect(paneAcceptsPrompt("claude-code", claude + state)).toBe(false);
+  }
+});
 
 async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,
@@ -316,6 +328,30 @@ exec "$dir/real-tmux" "$@"
   });
 
   describe("Input/Output", () => {
+    test("multi-line prompts use bracketed paste when requested by the program", async () => {
+      const session = new TmuxSession({
+        sessionName: `test-prompt-${randomUUID()}`,
+        command: [
+          "sh",
+          "-c",
+          "stty raw -echo && printf '\\033[?2004h' && touch ready && exec cat > input",
+        ],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await session.create();
+      expect(await waitForCondition(() => existsSync(path.join(testDir, "ready")))).toBe(true);
+      const prompt = "Checklist:\n保存\nDo not submit;";
+      await session.pastePrompt(prompt);
+      const expected = `\x1b[200~${prompt}\x1b[201~`;
+      expect(
+        await waitForCondition(
+          async () => (await Bun.file(path.join(testDir, "input")).text()) === expected
+        )
+      ).toBe(true);
+    });
+
     test("WebSocket text, Enter and a 2 MiB multibyte paste reach the real pane in order", async () => {
       const id = randomUUID();
       const session = new TmuxSession({
@@ -771,6 +807,42 @@ exec "$dir/real-tmux" "$@"
 
       expect(output.trim()).toBe("120x40");
     });
+
+    test("adoption preserves the live window and applies only the last deferred resize", async () => {
+      const calls = await traceTmux("none");
+      const options = { sessionName: "window-recovery", cwd: testDir, command: ["bash"], env: {} };
+      const running = new TmuxSession(options);
+      sessions.push(running);
+      await running.create();
+      await running.resize(180, 50);
+      running.detach();
+
+      const outputLogPath = path.join(testDir, "adopted", "output.log");
+      const adopted = new TmuxSession({ ...options, onData: () => {}, outputLogPath });
+      sessions.push(adopted);
+      await adopted.adopt();
+      const resizes = async () =>
+        (await calls()).filter((command) => command === "resize-window").length;
+      await adopted.enterScrollMode();
+      await adopted.exitScrollMode();
+      expect(await adopted.getTerminalInfo()).toMatchObject({ cols: 180, rows: 50 });
+      expect(await resizes()).toBe(1);
+      await adopted.enterScrollMode();
+      await adopted.resize(140, 37);
+      await adopted.resize(142, 38);
+      expect(await resizes()).toBe(1);
+      await adopted.exitScrollMode();
+      expect(await resizes()).toBe(2);
+      expect(await adopted.getTerminalInfo()).toMatchObject({ cols: 142, rows: 38 });
+      adopted.write("printf 'snapshot-%s\\n' 42");
+      await adopted.flush();
+      await adopted.sendKey("Enter");
+      expect(
+        await waitForCondition(async () =>
+          (await fs.readFile(outputLogPath, "utf8")).includes("snapshot-42")
+        )
+      ).toBe(true);
+    }, 15000);
 
     test("throws error when resizing closed session", async () => {
       const sessionName = `test-resize-closed-${randomUUID().slice(0, 8)}`;

@@ -1,7 +1,3 @@
-/**
- * Tests for daemon settings API routes (including default policy action)
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -386,7 +382,7 @@ describe("Settings Routes", () => {
       expect(data.settings.terminalFeatures.wsPtyPasteEnabled).toBe(false);
       expect(data.settings.terminalFeatures.latencyProbesEnabled).toBe(false);
       expect(data.settings.terminalFeatures.diagnosticsPanelEnabled).toBe(true);
-      expect(data.settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(true);
+      expect(data.settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(data.settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(45);
       expect(data.settings.terminalFeatures.latencyProbesCanaryPercent).toBe(20);
       expect(data.settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(10);

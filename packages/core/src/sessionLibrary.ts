@@ -1,7 +1,11 @@
+import { requestedModel } from "./launchModel";
 import type { SessionHandle } from "./types";
 
 // The daemon uses Date objects and the dashboard receives ISO strings.
-type Session = Pick<SessionHandle, "id" | "provider" | "cwd" | "status" | "tags" | "metadata"> & {
+type Session = Pick<
+  SessionHandle,
+  "id" | "provider" | "cwd" | "status" | "tags" | "kept" | "metadata"
+> & {
   createdAt: Date | string;
 };
 
@@ -12,6 +16,7 @@ export const MAX_SESSION_QUERY_LENGTH = 256;
 export interface SessionListQuery {
   q?: string;
   tag?: string;
+  kept?: boolean;
   provider?: string;
   status?: string;
 }
@@ -59,12 +64,14 @@ export function filterSessions<T extends Session>(
   // Default labels like "repo [2]" must refer to the entire library even when filtered.
   const names = search ? (displayNames ?? buildSessionDisplayNameMap(sessions)) : undefined;
   return sessions.filter((session) => {
+    if (query.kept && !session.kept) return false;
     if (status && session.status !== status) return false;
     if (provider && searchText(session.provider) !== provider) return false;
     if (tag && !session.tags?.includes(tag)) return false;
     if (!search) return true;
 
     const { root, run } = sessionProject(session);
+    const choice = requestedModel(session);
     return [
       root,
       run?.label ?? "",
@@ -73,6 +80,8 @@ export function filterSessions<T extends Session>(
       session.cwd,
       session.provider,
       session.provider.replace(/[-_]/g, " "),
+      choice?.model ?? "",
+      choice?.effort ?? "",
       ...(session.tags ?? []),
     ].some((value) => searchText(value).includes(search));
   });

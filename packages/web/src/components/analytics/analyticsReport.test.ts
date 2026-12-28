@@ -86,6 +86,53 @@ describe("analytics export", () => {
     expect(analyticsCsv(data)).not.toContain("Token usage");
   });
 
+  test("exports missing prices explicitly, keeping a separate known subtotal", async () => {
+    const report = await loadAnalytics("7d", new AbortController().signal, async (url) => {
+      if (url.includes("/overview?"))
+        return Response.json({
+          ...overview,
+          costEstimate: null,
+          pricedSubtotal: 0.04,
+          unpricedRequests: 2,
+          pricedRequests: 4,
+          pricingDate: "2026-12-28",
+        });
+      if (url.includes("/tokens-by-model?"))
+        return Response.json([
+          {
+            model: "unknown",
+            tokens: 33,
+            prompt_tokens: 30,
+            completion_tokens: 3,
+            cache_read: 0,
+            cache_creation: 0,
+            requests: 2,
+            costEstimate: null,
+          },
+        ]);
+      return Response.json([]);
+    });
+    const csv = analyticsCsv(report);
+    expect(csv).toContain("7d,Overview,,,Estimated API cost (USD),Unknown");
+    expect(csv).toContain("7d,Overview,,,Priced subtotal (USD),0.04");
+    expect(csv).toContain("7d,Overview,,,Rate date,2026-12-28");
+    expect(csv).toContain("7d,Tokens by model,,unknown,Estimated API cost (USD),Unknown");
+  });
+
+  test("rejects malformed costs instead of displaying them as unpriced", async () => {
+    for (const patch of [
+      { costEstimate: "0" },
+      { pricedSubtotal: "$1" },
+      { unpricedRequests: -1 },
+      { pricingDate: 4 },
+    ]) {
+      const task = loadAnalytics("7d", new AbortController().signal, async (url) =>
+        Response.json(url.includes("/overview?") ? { ...overview, ...patch } : [])
+      );
+      await expect(task).rejects.toThrow();
+    }
+  });
+
   test("refuses partial exports on a failed or malformed series", async () => {
     for (const failure of [new Response(null, { status: 500 }), Response.json([{ count: null }])]) {
       const pending = loadAnalytics("7d", new AbortController().signal, async (url) => {

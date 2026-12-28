@@ -36,6 +36,17 @@ scrape_configs:
       - targets: ["127.0.0.1:3000"]
 ```
 
+## Estimate token costs
+
+Open Analytics or request `GET /analytics/overview?range=7d`. `/analytics/tokens-by-model` breaks down the total. Estimates use the [standard Claude API rates](https://platform.claude.com/docs/en/about-claude/pricing) reviewed on `pricingDate`. Subscription charges, account discounts, region and service-tier adjustments are outside this calculation.
+
+- `totalTokens` includes ordinary input, output, cache reads and cache writes. A zero-token synthetic line contributes nothing. Missing transcript data can make the result incomplete.
+- A reply can appear on multiple tool lines or in a copied conversation. For a shared provider message ID, CodePiper uses the row with the most complete usage, breaking ties by earliest stored row. Records without a message ID count individually. The [event history](history.md) keeps the original lines. See [Claude’s guidance on duplicate usage](https://code.claude.com/docs/en/agent-sdk/cost-tracking).
+- `cacheWriteHourTokens` identifies writes reported with a one-hour duration. Writes of unknown duration (`cacheUnspecifiedTokens`) use the five-minute estimate. The [cache durations](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) have different prices. CodePiper tests the long-input threshold for each request, including cached input.
+- `costEstimate` is `null` if any request has no known price. `pricedSubtotal` covers only priced requests, or is `null` if there are none. Check `unpricedModels`, `unpricedRequests` and `unpricedTokens` before using a subtotal. The CLI, dashboard and CSV keep this distinction.
+
+The [rate table](../../packages/daemon/src/config/pricing.ts) uses explicit model families and versions. When adding a model, test aliases, dated IDs, provider prefixes, all cache categories and unmatched IDs. The dashboard cannot infer a price from the model requested at launch.
+
 ## Keep history during an upgrade
 
 Run the development CLI on the daemon host **before** you start the service. Use the same account, database and environment you plan to launch with. Use `bun run cli retention` in a checkout or the following commands with an installed development package.
@@ -54,7 +65,7 @@ CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention
 - The preview reads `CODEPIPER_DB_PATH` or the current user's default database. Changing the socket does not select a different database. A missing file stays missing. An unreadable database or an unsupported schema produces an error.
 - JSON includes the check time, effective policy, total sessions, and the count of older sessions protected by unfinished workflows. `wouldRemove` counts sessions, events, transcript entries, single launch records and parallel slots. It omits identifiers, paths and conversation contents.
 - A failed attempt may lose its launch record even if no terminal ever existed. Linked launch records follow their sessions. A parallel run disappears with its last slot. Cleanup does not remove Git checkouts.
-- The estimate is for startup. Waiting, changing the environment or finishing a workflow can change the result. It does not describe the active daemon's scheduled passes.
+- Sessions marked [Keep history](../features/session-library.md#keep-history) are excluded from `wouldRemove`. The estimate is for startup. Waiting, changing the environment or finishing a workflow can change the result. It does not describe the active daemon's scheduled passes.
 
 Set `CODEPIPER_RETENTION_HOURS=0` **before starting the development daemon** to disable both startup and scheduled session deletion. Use the setting on each launch that should preserve history. For a service, put it in the service environment. It does not restore previously removed rows or prevent manual deletion.
 

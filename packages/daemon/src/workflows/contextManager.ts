@@ -9,11 +9,6 @@ export class ContextManager {
     this.context = {};
   }
 
-  /**
-   * Set a context value
-   * @param key - Context key
-   * @param value - Value to store
-   */
   set(key: string, value: any): void {
     this.context[key] = value;
   }
@@ -74,9 +69,6 @@ export class ContextManager {
     return { ...this.context };
   }
 
-  /**
-   * Clear all context
-   */
   clear(): void {
     this.context = {};
   }

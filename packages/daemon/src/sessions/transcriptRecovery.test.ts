@@ -50,7 +50,6 @@ describe("Transcript Crash Recovery", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -79,10 +78,8 @@ describe("Transcript Crash Recovery", () => {
 
     writeFileSync(transcriptPath, `${events1.map((e) => JSON.stringify(e)).join("\n")}\n`);
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
-    // Verify events processed
     const storedEvents1 = db.getEventsBySessionId(sessionId, { source: "transcript" });
     expect(storedEvents1.length).toBe(3);
 
@@ -114,7 +111,6 @@ describe("Transcript Crash Recovery", () => {
     await sessionManager2.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 200));
 
-    // Verify no duplicates
     const allEvents = db.getEventsBySessionId(sessionId, { source: "transcript" });
 
     // Count occurrences of each event
@@ -163,7 +159,6 @@ describe("Transcript Crash Recovery", () => {
       `${JSON.stringify({ type: "event1" })}\n${JSON.stringify({ type: "event2" })}\n`
     );
 
-    // Start tailer and let it process some events
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 100));
 
@@ -241,7 +236,6 @@ describe("Transcript Crash Recovery", () => {
         currentEventNum++;
       }
 
-      // Start tailer
       await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
       // Stop cleanly

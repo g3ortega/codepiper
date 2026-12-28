@@ -1,5 +1,6 @@
 import { readErrorJson, responseErrorMessage } from "../lib/api";
 import { socketPositionals } from "../lib/args";
+import { resolveSessionId } from "../lib/sessionId";
 
 export interface KeysOptions {
   sessionId: string;
@@ -48,6 +49,7 @@ export async function sendKeys(options: KeysOptions): Promise<void> {
 
 export async function runKeysCommand(args: string[]): Promise<void> {
   const options = parseKeysOptions(args);
+  options.sessionId = await resolveSessionId(options.sessionId, options.socket);
 
   await sendKeys(options);
 

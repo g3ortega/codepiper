@@ -1,11 +1,67 @@
-import { ChevronRight, Loader2, Mic, MicOff, Paperclip, SendHorizonal, X } from "lucide-react";
+import { Loader2, Mic, MicOff, Paperclip, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { inputDraftKey } from "@/lib/terminalInputDrafts";
-import { IMAGE_ATTACHMENT_ACCEPT, validateImageAttachment } from "./attachmentUtils";
+import {
+  describeAttachmentUploadError,
+  extractImageFilesFromDataTransfer,
+  IMAGE_ATTACHMENT_ACCEPT,
+  MAX_IMAGE_ATTACHMENTS_PER_BATCH,
+  validateImageAttachment,
+} from "./attachmentUtils";
 
 const MAX_ROWS = 5;
 const MAX_HISTORY = 50;
+const ENTER_SENDS = "codepiper:send-on-enter";
+
+function enterSendsByDefault() {
+  try {
+    const choice = localStorage.getItem(ENTER_SENDS);
+    if (choice !== null) return choice === "true";
+  } catch {
+    // The preference still works for this terminal when storage is blocked.
+  }
+  return window.matchMedia("(pointer: fine)").matches;
+}
+
+interface DraftImage {
+  id: number;
+  file: File;
+  path?: string;
+}
+
+function ImagePreview({
+  file,
+  disabled,
+  remove,
+}: {
+  file: File;
+  disabled: boolean;
+  remove: () => void;
+}) {
+  const [preview, setPreview] = useState("");
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return (
+    <div className="relative shrink-0">
+      {preview && (
+        <img src={preview} alt={file.name} className="size-16 rounded border object-cover" />
+      )}
+      <button
+        type="button"
+        aria-label={`Remove ${file.name}`}
+        onClick={remove}
+        disabled={disabled}
+        className="absolute end-0 top-0 flex size-11 items-start justify-end p-1 disabled:opacity-50"
+      >
+        <X className="size-6 rounded-full bg-background p-1 text-foreground shadow" />
+      </button>
+    </div>
+  );
+}
 
 interface InputBarProps {
   sessionId: string;
@@ -43,23 +99,11 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructorLike | n
     return null;
   }
 
-  const candidate = (
-    window as Window & {
-      SpeechRecognition?: SpeechRecognitionConstructorLike;
-      webkitSpeechRecognition?: SpeechRecognitionConstructorLike;
-    }
-  ).SpeechRecognition;
-  if (candidate) {
-    return candidate;
-  }
-
-  return (
-    (
-      window as Window & {
-        webkitSpeechRecognition?: SpeechRecognitionConstructorLike;
-      }
-    ).webkitSpeechRecognition ?? null
-  );
+  const speech = window as Window & {
+    SpeechRecognition?: SpeechRecognitionConstructorLike;
+    webkitSpeechRecognition?: SpeechRecognitionConstructorLike;
+  };
+  return speech.SpeechRecognition ?? speech.webkitSpeechRecognition ?? null;
 }
 
 function supportsMediaRecorderTranscription(): boolean {
@@ -101,9 +145,25 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
     }
   });
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [pendingImage, setPendingImage] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const checkKey = `${storageKey}:check`;
+  const [delivery, setDelivery] = useState<"idle" | "retry" | "check">(() => {
+    try {
+      return sessionStorage.getItem(checkKey) ? "check" : "idle";
+    } catch {
+      return "idle";
+    }
+  });
+  const [sendError, setSendError] = useState<string | null>(
+    delivery === "check"
+      ? "Check the terminal before resending. Reattach any missing images."
+      : null
+  );
+  const [images, setImages] = useState<DraftImage[]>([]);
+  const [enterSends, setEnterSends] = useState(enterSendsByDefault);
+  const [composing, setComposing] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  const nextId = useRef(0);
+  const attempt = useRef<symbol | null>(null);
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [voiceFallbackSupported, setVoiceFallbackSupported] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
@@ -115,11 +175,11 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
+  const microphoneRequest = useRef<symbol | null>(null);
   const historyRef = useRef<string[]>([]);
   const historyIndexRef = useRef(-1);
   const draftRef = useRef("");
 
-  // Persist input text to sessionStorage
   useEffect(() => {
     try {
       if (inputText) {
@@ -132,19 +192,14 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
     }
   }, [inputText, storageKey]);
 
-  // No auto-focus — keyboard events pass through to the session via the
-  // global keydown handler. Users click the input bar to focus it explicitly.
-
-  // Place cursor at end when mounting with restored text
   useEffect(() => {
     const el = textareaRef.current;
     if (el && el.value.length > 0) {
       el.selectionStart = el.value.length;
       el.selectionEnd = el.value.length;
     }
-  }, []); // eslint-disable-line -- mount only
+  }, []);
 
-  // Auto-grow textarea
   const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -154,49 +209,34 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, []);
 
-  const isMultiline = inputText.includes("\n");
-
-  // Adjust on mount (for restored text) and when text changes
   // biome-ignore lint/correctness/useExhaustiveDependencies: inputText drives re-measurement when text changes (e.g. history navigation)
   useLayoutEffect(() => {
     adjustHeight();
   }, [inputText, adjustHeight]);
 
-  // Stage an image for upload
-  const stageImage = useCallback(
-    (file: File) => {
-      const validationError = validateImageAttachment(file);
-      if (validationError) {
-        setSendError(validationError);
-        return;
-      }
-      if (imagePreviewUrl) {
-        URL.revokeObjectURL(imagePreviewUrl);
-      }
-      setPendingImage(file);
-      setImagePreviewUrl(URL.createObjectURL(file));
+  useLayoutEffect(
+    () => () => {
+      attempt.current = null;
     },
-    [imagePreviewUrl]
+    []
   );
 
-  const clearImage = useCallback(() => {
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
-    setPendingImage(null);
-    setImagePreviewUrl(null);
-  }, [imagePreviewUrl]);
-
-  // Revoke preview URL on unmount to prevent memory leaks
-  const imagePreviewUrlRef = useRef(imagePreviewUrl);
-  imagePreviewUrlRef.current = imagePreviewUrl;
-  useEffect(() => {
-    return () => {
-      if (imagePreviewUrlRef.current) {
-        URL.revokeObjectURL(imagePreviewUrlRef.current);
+  function stageImages(files: File[]) {
+    if (sending || isEnded || !files.length) return;
+    const accepted: DraftImage[] = [];
+    let error: string | null = null;
+    for (const file of files) {
+      if (images.length + accepted.length === MAX_IMAGE_ATTACHMENTS_PER_BATCH) {
+        error = `Attach up to ${MAX_IMAGE_ATTACHMENTS_PER_BATCH} images. Remove one to add another.`;
+        break;
       }
-    };
-  }, []);
+      const issue = validateImageAttachment(file);
+      if (issue) error = issue;
+      else accepted.push({ id: ++nextId.current, file });
+    }
+    if (accepted.length) setImages([...images, ...accepted]);
+    if (delivery !== "check") setSendError(error);
+  }
 
   useEffect(() => {
     setVoiceSupported(Boolean(getSpeechRecognitionConstructor()));
@@ -231,6 +271,11 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
 
   useEffect(() => {
     return () => {
+      microphoneRequest.current = null;
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.ondataavailable = null;
+      }
       if (voiceRecognitionRef.current) {
         try {
           voiceRecognitionRef.current.stop();
@@ -243,18 +288,19 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
   }, [releaseVoiceMediaResources]);
 
   const handleToggleVoice = useCallback(() => {
-    if (sending || isEnded || voiceProcessing) return;
+    if (sending || isEnded || voiceProcessing || delivery === "check") return;
 
     if (voiceListening) {
       try {
-        voiceRecognitionRef.current?.stop();
         if (mediaRecorderRef.current?.state === "recording") {
           mediaRecorderRef.current.stop();
         } else {
-          releaseVoiceMediaResources();
+          voiceRecognitionRef.current?.stop();
         }
-      } finally {
+      } catch {
+        releaseVoiceMediaResources();
         setVoiceListening(false);
+        setSendError("Could not finish recording.");
       }
       return;
     }
@@ -313,10 +359,17 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
       return;
     }
 
+    const request = Symbol();
+    microphoneRequest.current = request;
+    setVoiceProcessing(true);
     void (async () => {
       try {
         setSendError(null);
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (microphoneRequest.current !== request) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
         mediaStreamRef.current = stream;
         mediaChunksRef.current = [];
 
@@ -331,6 +384,8 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
           }
         };
         recorder.onerror = () => {
+          recorder.onstop = null;
+          releaseVoiceMediaResources();
           setSendError("Voice recording failed.");
           setVoiceListening(false);
         };
@@ -370,10 +425,16 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
         releaseVoiceMediaResources();
         setVoiceListening(false);
         setSendError(error instanceof Error ? error.message : "Unable to start voice recording");
+      } finally {
+        if (microphoneRequest.current === request) {
+          microphoneRequest.current = null;
+          setVoiceProcessing(false);
+        }
       }
     })();
   }, [
     appendTranscriptToInput,
+    delivery,
     isEnded,
     releaseVoiceMediaResources,
     sending,
@@ -383,291 +444,343 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
     voiceProcessing,
   ]);
 
-  const handleSend = useCallback(async () => {
-    const hasText = inputText.trim().length > 0;
-    const hasImage = pendingImage !== null;
-    if (!(hasText || hasImage) || sending || isEnded) return;
-
-    try {
-      setSending(true);
-      setSendError(null);
-
-      let finalText = inputText;
-
-      if (pendingImage) {
-        const { path } = await api.uploadImage(sessionId, pendingImage);
-        finalText = hasText ? `${inputText}\n\n${path}` : path;
-        clearImage();
-      }
-
-      // Use daemon's newline path for submit because it flushes buffered tmux writes
-      // before sending Enter, avoiding races where Enter can arrive first.
-      await api.sendText(sessionId, { text: finalText, newline: true });
-
-      // Add to history
-      if (hasText) {
-        historyRef.current.push(inputText);
-        if (historyRef.current.length > MAX_HISTORY) {
-          historyRef.current.shift();
-        }
-      }
-      historyIndexRef.current = -1;
-      draftRef.current = "";
-
-      setInputText("");
-      try {
-        sessionStorage.removeItem(storageKey);
-      } catch {
-        // ignore
-      }
-      textareaRef.current?.focus();
-    } catch (err) {
-      console.error("Failed to send:", err);
-      setSendError(err instanceof Error ? err.message : "Failed to send");
-    } finally {
-      setSending(false);
-    }
-  }, [inputText, pendingImage, sending, isEnded, sessionId, clearImage, storageKey]);
-
-  // Auto-submit when an image is staged
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only fire when pendingImage changes
-  useEffect(() => {
-    if (pendingImage && !sending) {
-      handleSend();
-    }
-  }, [pendingImage]);
-
-  const isOnFirstLine = useCallback((): boolean => {
-    const el = textareaRef.current;
-    if (!el) return true;
-    return !el.value.substring(0, el.selectionStart).includes("\n");
-  }, []);
-
-  const isOnLastLine = useCallback((): boolean => {
-    const el = textareaRef.current;
-    if (!el) return true;
-    return !el.value.substring(el.selectionStart).includes("\n");
-  }, []);
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // Enter (no Shift) or Cmd/Ctrl+Enter → submit
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        handleSend();
-        return;
-      }
-
-      // Escape → clear input
-      if (e.key === "Escape") {
-        if (inputText) {
-          e.preventDefault();
-          setInputText("");
-          historyIndexRef.current = -1;
-          draftRef.current = "";
-        }
-        return;
-      }
-
-      // ArrowUp → command history (when on first line or empty)
-      if (e.key === "ArrowUp" && (inputText === "" || isOnFirstLine())) {
-        const history = historyRef.current;
-        if (history.length === 0) return;
-
-        e.preventDefault();
-        if (historyIndexRef.current === -1) {
-          draftRef.current = inputText;
-        }
-        const newIndex = Math.min(historyIndexRef.current + 1, history.length - 1);
-        historyIndexRef.current = newIndex;
-        setInputText(history[history.length - 1 - newIndex]);
-        return;
-      }
-
-      // ArrowDown → command history (when on last line)
-      if (e.key === "ArrowDown" && historyIndexRef.current >= 0 && isOnLastLine()) {
-        e.preventDefault();
-        const newIndex = historyIndexRef.current - 1;
-        historyIndexRef.current = newIndex;
-        if (newIndex < 0) {
-          setInputText(draftRef.current);
-        } else {
-          const history = historyRef.current;
-          setInputText(history[history.length - 1 - newIndex]);
-        }
-        return;
-      }
-    },
-    [handleSend, inputText, isOnFirstLine, isOnLastLine]
-  );
-
-  const handlePaste = useCallback(
-    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) stageImage(file);
-          return;
-        }
-      }
-    },
-    [stageImage]
-  );
-
+  const hasText = inputText.trim().length > 0;
+  const canSend =
+    (hasText || images.length > 0) &&
+    !isEnded &&
+    !sending &&
+    !voiceListening &&
+    !voiceProcessing &&
+    !composing;
   const voiceAvailable = voiceSupported || voiceFallbackSupported;
 
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: drop zone for image upload
-    <div
-      className="border-t border-border px-2.5 md:px-4 py-2.5 md:py-3 bg-card/85 backdrop-blur-sm"
-      style={{ paddingBottom: "max(0.625rem, env(safe-area-inset-bottom, 0px))" }}
-      role="presentation"
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const file = e.dataTransfer.files[0];
-        if (file?.type.startsWith("image/")) {
-          stageImage(file);
+  function remember(text: string) {
+    const history = historyRef.current;
+    if (text && history[history.length - 1] !== text) {
+      history.push(text);
+      if (history.length > MAX_HISTORY) history.shift();
+    }
+    historyIndexRef.current = -1;
+    draftRef.current = "";
+  }
+
+  function markUnconfirmed(unconfirmed: boolean) {
+    try {
+      if (unconfirmed) sessionStorage.setItem(checkKey, "1");
+      else sessionStorage.removeItem(checkKey);
+    } catch {
+      // The warning still applies until this tab reloads.
+    }
+  }
+
+  function clearDraft() {
+    markUnconfirmed(false);
+    remember(inputText);
+    setInputText("");
+    setCleared(false);
+    setImages([]);
+    setDelivery("idle");
+    setSendError(null);
+  }
+
+  async function handleSend() {
+    if (!canSend || attempt.current) return;
+    if (
+      delivery === "check" &&
+      !window.confirm("Check the terminal first. Send another copy of this message?")
+    )
+      return;
+
+    const request = Symbol();
+    attempt.current = request;
+    setSending(true);
+    setSendError(null);
+    let submitting = false;
+    try {
+      const paths: string[] = [];
+      for (const image of images) {
+        let path = image.path;
+        if (!path) {
+          const uploaded = await api.uploadImage(sessionId, image.file);
+          if (attempt.current !== request) return;
+          if (typeof uploaded?.path !== "string" || !uploaded.path.trim())
+            throw new Error("No file path was returned.");
+          path = uploaded.path;
+          setImages((current) =>
+            current.map((item) => (item.id === image.id ? { ...item, path } : item))
+          );
         }
+        paths.push(path);
+      }
+      const text = [hasText ? inputText : "", paths.join("\n")].filter(Boolean).join("\n\n");
+      submitting = true;
+      markUnconfirmed(true);
+      await api.sendText(sessionId, { text, newline: true });
+      if (attempt.current !== request) return;
+      clearDraft();
+      textareaRef.current?.focus();
+    } catch (error) {
+      if (attempt.current !== request) return;
+      if (!submitting) {
+        setSendError(`${describeAttachmentUploadError(error)} No message was sent.`);
+        setDelivery("retry");
+        return;
+      }
+      const response = error instanceof ApiError ? error.response : null;
+      const pasted =
+        response &&
+        typeof response === "object" &&
+        "textDelivered" in response &&
+        response.textDelivered === true;
+      const uncertain = !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+      const message = error instanceof Error ? error.message : "Could not confirm delivery.";
+      setSendError(
+        uncertain && !pasted
+          ? `${message} The message may have arrived. Check the terminal before retrying.`
+          : message
+      );
+      if (!(pasted || uncertain)) markUnconfirmed(false);
+      setDelivery(pasted || uncertain ? "check" : "retry");
+    } finally {
+      if (attempt.current === request) {
+        attempt.current = null;
+        setSending(false);
+      }
+    }
+  }
+
+  function recall(direction: "older" | "newer") {
+    const history = historyRef.current;
+    if (historyIndexRef.current < 0) draftRef.current = inputText;
+    const index = historyIndexRef.current + (direction === "older" ? 1 : -1);
+    historyIndexRef.current = Math.max(-1, Math.min(index, history.length - 1));
+    setInputText(
+      historyIndexRef.current < 0
+        ? draftRef.current
+        : history[history.length - 1 - historyIndexRef.current]
+    );
+    setCleared(false);
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || sending)
+      return;
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      (enterSends || event.ctrlKey || event.metaKey)
+    ) {
+      event.preventDefault();
+      if (!event.repeat && delivery === "idle") void handleSend();
+      return;
+    }
+    if (event.key === "Escape" && inputText) {
+      event.preventDefault();
+      remember(inputText);
+      setInputText("");
+      setCleared(true);
+      return;
+    }
+    const { selectionStart, selectionEnd } = event.currentTarget;
+    if (
+      selectionStart !== selectionEnd ||
+      event.shiftKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    )
+      return;
+    if (
+      event.key === "ArrowUp" &&
+      historyRef.current.length &&
+      !inputText.slice(0, selectionStart).includes("\n")
+    ) {
+      event.preventDefault();
+      recall("older");
+    }
+    if (
+      event.key === "ArrowDown" &&
+      historyIndexRef.current >= 0 &&
+      !inputText.slice(selectionStart).includes("\n")
+    ) {
+      event.preventDefault();
+      recall("newer");
+    }
+  }
+
+  return (
+    <section
+      aria-label="Message composer"
+      data-message-composer=""
+      className="min-w-0 shrink-0 border-t border-border bg-card px-2 py-1.5"
+      style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom, 0px))" }}
+      onPaste={(event) => {
+        const files = extractImageFilesFromDataTransfer(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        stageImages(files);
+      }}
+      onDragOver={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        stageImages(Array.from(event.dataTransfer.files));
       }}
     >
-      {/* Send error */}
       {sendError && (
-        <div className="flex items-center gap-2 mb-2 px-2 py-1.5 rounded-md bg-destructive/10 border border-destructive/20 text-destructive text-xs">
-          <span className="truncate">{sendError}</span>
-          <button
-            type="button"
-            onClick={() => setSendError(null)}
-            className="shrink-0 hover:text-destructive/80"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      )}
-      {/* Image preview */}
-      {pendingImage && imagePreviewUrl && (
-        <div className="flex items-center gap-2 mb-2 px-1">
-          <div className="relative group/preview">
-            <img
-              src={imagePreviewUrl}
-              alt="Upload preview"
-              className="h-16 w-16 object-cover rounded-md border border-border"
-            />
+        <div
+          role="alert"
+          className="mb-1 flex items-center gap-2 rounded-md bg-destructive/10 px-2 text-sm text-destructive"
+        >
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{sendError}</span>
+          {delivery === "check" ? (
+            <button type="button" onClick={clearDraft} className="min-h-11 shrink-0 underline">
+              Clear draft
+            </button>
+          ) : (
             <button
               type="button"
-              onClick={clearImage}
-              className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-background border border-border flex items-center justify-center opacity-0 group-hover/preview:opacity-100 transition-opacity hover:bg-destructive hover:border-destructive hover:text-destructive-foreground"
+              aria-label="Dismiss error"
+              onClick={() => setSendError(null)}
+              className="grid size-11 shrink-0 place-items-center"
             >
-              <X className="h-3 w-3" />
+              <X className="size-4" />
             </button>
-          </div>
-          <div className="text-xs text-muted-foreground/60 font-mono min-w-0">
-            <div className="truncate">{pendingImage.name}</div>
-            <div>{(pendingImage.size / 1024).toFixed(0)} KB</div>
-          </div>
+          )}
         </div>
       )}
-
-      <div
-        className={`flex gap-2 md:gap-3 group rounded-lg border border-border/60 bg-muted/30 focus-within:border-cyan-500/40 focus-within:bg-muted/50 focus-within:shadow-[0_0_0_1px_rgba(6,182,212,0.1)] transition-all px-2.5 md:px-3 py-2 ${
-          isMultiline ? "items-end" : "items-center"
-        }`}
-      >
-        <ChevronRight
-          className={`h-4 w-4 text-cyan-500/30 shrink-0 group-focus-within:text-cyan-400 transition-colors ${
-            isMultiline ? "self-start mt-[5px]" : ""
-          }`}
-        />
+      {images.length > 0 && (
+        <fieldset aria-label="Attached images" className="mb-1 min-w-0 flex gap-2 overflow-x-auto">
+          {images.map(({ file, id }) => (
+            <ImagePreview
+              key={id}
+              file={file}
+              disabled={sending}
+              remove={() => {
+                setImages(images.filter((item) => item.id !== id));
+                if (delivery !== "check") setSendError(null);
+              }}
+            />
+          ))}
+        </fieldset>
+      )}
+      <div className="rounded-lg border border-border bg-muted/30 px-2 pt-2 focus-within:border-primary">
         <textarea
           ref={textareaRef}
           rows={1}
-          placeholder={
-            pendingImage ? "Add a message (optional)..." : "Message... (Shift+Enter for new line)"
-          }
+          aria-label="Message"
+          enterKeyHint={enterSends ? "send" : "enter"}
+          placeholder={images.length ? "Add a message (optional)" : "Message"}
           value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          disabled={sending}
-          className="flex-1 bg-transparent text-sm font-mono text-foreground placeholder:text-muted-foreground/40 outline-none min-w-0 resize-none overflow-y-auto leading-[20px]"
-          style={{ maxHeight: `${20 * MAX_ROWS}px` }}
-        />
-        {(inputText.trim() || pendingImage) && (
-          <kbd className="hidden sm:inline text-[10px] text-muted-foreground/40 font-mono border border-border rounded px-1.5 py-0.5 bg-muted/50 shrink-0">
-            Enter
-          </kbd>
-        )}
-        {/* File browse button */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={IMAGE_ATTACHMENT_ACCEPT}
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) stageImage(file);
-            e.target.value = "";
+          onChange={(event) => {
+            setInputText(event.target.value);
+            setCleared(false);
+            historyIndexRef.current = -1;
           }}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
+          onKeyDown={handleKeyDown}
+          readOnly={sending}
+          className="block w-full resize-none overflow-y-auto bg-transparent font-mono text-base leading-5 outline-none"
         />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          title="Attach image"
-          className={`h-9 w-9 md:h-8 md:w-8 rounded-lg flex items-center justify-center transition-all shrink-0 ${
-            pendingImage
-              ? "bg-cyan-500/20 text-cyan-400"
-              : "text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/60"
-          }`}
-        >
-          <Paperclip className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={handleToggleVoice}
-          disabled={!voiceAvailable || sending || voiceProcessing}
-          title={
-            voiceProcessing
-              ? "Transcribing voice input..."
-              : voiceAvailable
-                ? voiceListening
-                  ? "Stop voice input"
-                  : voiceSupported
-                    ? "Start voice input"
-                    : "Start voice recording"
-                : "Voice input unsupported on this browser"
-          }
-          className={`h-9 w-9 md:h-8 md:w-8 rounded-lg flex items-center justify-center transition-all shrink-0 ${
-            voiceListening
-              ? "bg-emerald-500/20 text-emerald-300"
-              : voiceProcessing
-                ? "bg-cyan-500/20 text-cyan-300"
-                : "text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/60"
-          } disabled:opacity-30 disabled:cursor-not-allowed`}
-        >
-          {voiceListening ? (
-            <MicOff className="h-4 w-4" />
-          ) : voiceProcessing ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Mic className="h-4 w-4" />
+        {cleared && !inputText && (
+          <button
+            type="button"
+            className="min-h-11 text-sm text-primary underline"
+            onClick={() => {
+              recall("older");
+              textareaRef.current?.focus();
+            }}
+          >
+            Undo clear
+          </button>
+        )}
+        <div className="flex flex-wrap items-center gap-1">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={IMAGE_ATTACHMENT_ACCEPT}
+            multiple
+            className="hidden"
+            onChange={(event) => {
+              stageImages(Array.from(event.currentTarget.files ?? []));
+              event.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            aria-label="Attach images"
+            disabled={sending || images.length >= MAX_IMAGE_ATTACHMENTS_PER_BATCH}
+            className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-accent disabled:opacity-50"
+          >
+            <Paperclip className="size-5" />
+          </button>
+          {voiceAvailable && (
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              disabled={sending || voiceProcessing || delivery === "check"}
+              aria-label={
+                voiceProcessing
+                  ? "Transcribing"
+                  : voiceListening
+                    ? "Stop voice input"
+                    : "Start voice input"
+              }
+              aria-pressed={voiceListening}
+              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-accent aria-pressed:text-primary disabled:opacity-50"
+            >
+              {voiceListening ? (
+                <MicOff className="size-5" />
+              ) : voiceProcessing ? (
+                <Loader2 className="size-5 animate-spin" />
+              ) : (
+                <Mic className="size-5" />
+              )}
+            </button>
           )}
-        </button>
-        <button
-          type="button"
-          onClick={handleSend}
-          disabled={sending || !(inputText.trim() || pendingImage)}
-          className="h-9 w-9 md:h-8 md:w-8 rounded-lg flex items-center justify-center bg-cyan-500/10 text-cyan-400/60 hover:bg-cyan-500/20 hover:text-cyan-400 active:bg-cyan-500/30 disabled:opacity-20 disabled:cursor-not-allowed transition-all shrink-0"
-        >
-          <SendHorizonal className="h-4 w-4" />
-        </button>
+          <label className="flex min-h-11 items-center gap-1.5 px-1 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={enterSends}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setEnterSends(checked);
+                try {
+                  localStorage.setItem(ENTER_SENDS, String(checked));
+                } catch {
+                  // Private tabs can block preference storage.
+                }
+              }}
+            />
+            Enter sends
+          </label>
+          <button
+            type="button"
+            onClick={handleSend}
+            disabled={!canSend}
+            className="ms-auto flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {sending ? (
+              <>
+                <Loader2 aria-hidden className="size-4 animate-spin" />
+                Sending…
+              </>
+            ) : delivery === "check" ? (
+              "Send again"
+            ) : delivery === "retry" ? (
+              "Retry"
+            ) : (
+              "Send"
+            )}
+          </button>
+        </div>
       </div>
-    </div>
+    </section>
   );
 }

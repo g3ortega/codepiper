@@ -1,670 +1,153 @@
-# API Documentation
+# Daemon API
 
-Primary API reference for the CodePiper daemon.
+Use the Unix socket on the daemon host. The dashboard serves the same API under `/api` and upgrades WebSockets at `/ws`. In the examples below, replace `:id` with a full ID. The CLI resolves unambiguous short IDs before it makes a request.
 
-## HTTP API
-
-The paths below use the local Unix socket (`/tmp/codepiper.sock`). With `--web --port <port>`, prefix HTTP API paths with `/api`. For example, `/sessions` becomes `/api/sessions`. WebSocket upgrades use `/ws`. Authentication and CLI management endpoints have transport-specific restrictions.
-
-### Health & Version
-
-| Method | Path       | Description                                                                             |
-| ------ | ---------- | --------------------------------------------------------------------------------------- |
-| `GET`  | `/health`  | Health check                                                                            |
-| `GET`  | `/version` | Package version and Bun runtime                                                         |
-| `GET`  | `/metrics` | [Prometheus gauges](metrics-and-maintenance.md) for process, session and workflow state |
-
-`GET /health` returns:
-
-```json
-{
-  "status": "ok",
-  "zombieSessionCount": 0
-}
+```sh
+socket="${CODEPIPER_SOCKET:-/tmp/codepiper.sock}"
+curl -fsS --unix-socket "$socket" http://localhost/health
+curl -fsS --unix-socket "$socket" http://localhost/providers
+curl -fsS --unix-socket "$socket" 'http://localhost/sessions?kept=1'
 ```
 
-- `zombieSessionCount` counts stored `STARTING`, `RUNNING`, `NEEDS_INPUT` and `NEEDS_PERMISSION` sessions with no managed runtime or live tmux session.
-- At startup and during session reads, CodePiper reattaches live tmux sessions, preserving pending input and permission states. A missing terminal becomes `STOPPED`. The health check only counts missing terminals.
-- If tmux status cannot be verified, `GET /health`, `GET /sessions` and `GET /sessions/:id` can add `tmuxUnavailable: true` to the top-level response. Saved states remain available. The count excludes terminals with an unknown result. Check tmux access and retry the read before starting more sessions. Explicit recovery and resume can return `503` while tmux is unavailable.
-
-### Provider discovery
-
-`GET /providers` returns `{ providers: [...] }` with each provider's supported features and optional executable discovery. A typical entry includes `"availability": { "command": "claude", "onPath": false, "tmuxOnPath": true }`. The daemon uses [Bun.which](https://bun.com/reference/bun/which) on each request without starting commands or returning their paths. A missing field means unknown on older daemons. A match says nothing about provider sign-in, versions or whether the launch will succeed. Run `codepiper doctor` on the daemon host for a local diagnostic.
-
-### Parallel runs and Git review
-
-[Start and compare isolated worktrees](parallel.md) with `POST /parallel`, `GET /parallel`, `GET /parallel/:id`, `GET /parallel/:id/diff` and `GET /parallel/:id/report.zip`. The same guide covers single-session Git endpoints, patch size limits, error handling and checkout retention. Use [`POST /git/retained-worktrees`](retained-worktrees.md) to inspect matching paths in Git after history expires.
-
-### Session Management
-
-[Launch references](session-launches.md) let a client match a lost `POST /sessions` reply by calling `GET /session-launches/:launchId`. This includes provider resume and fork requests made through the create endpoint. The server records no request body in the mapping.
-
-An uncertain tmux termination returns `503`. The daemon retains the registered terminal until it confirms shutdown. For provider resume after a fork use the [child conversation ID](../features/session-launch.md#recover-or-resume).
-
-The [session library](../features/session-library.md) covers tag limits, filter matching, errors and the `session_tags_updated` broadcast. See the [provider matrix](../features/provider-capability-matrix.md) before sending launch arguments. For an interactive OpenCode session, provide only `{"provider":"opencode","cwd":"/absolute/path/to/project"}`. The daemon rejects provider resume, extra arguments and dangerous mode for that provider.
-
-| Method | Path                    | Description                                                                        |
-| ------ | ----------------------- | ---------------------------------------------------------------------------------- |
-| `GET`  | `/sessions`             | List sessions and tags. Optional filters are `q`, `tag`, `provider` and `status`.  |
-| `PUT`  | `/sessions/:id/tags`    | Replace all tags with `{"tags":["release","review"]}`. An empty array clears them. |
-| `POST` | `/sessions`             | Create new session                                                                 |
-| `GET`  | `/sessions/:id`         | Get session details                                                                |
-| `PUT`  | `/sessions/:id/name`    | Set or clear custom session display name                                           |
-| `POST` | `/sessions/:id/stop`    | Stop session gracefully (Ctrl+D, SIGTERM)                                          |
-| `POST` | `/sessions/:id/kill`    | Force kill session (SIGKILL)                                                       |
-| `POST` | `/sessions/:id/resume`  | Reopen a stopped/crashed session via provider-native resume                        |
-| `POST` | `/sessions/:id/recover` | Recover an orphaned live tmux session (re-adopt)                                   |
-
-**Create session:**
-
-```json
-POST /sessions
-{
-  "provider": "claude-code",
-  "cwd": "/path/to/repo",
-  "billingMode": "subscription",
-  "dangerousMode": false,
-  "envSetIds": ["dev-env"],
-  "providerResume": {
-    "providerSessionId": "019c7285-ba64-7462-bbfc-4227f3e24e88",
-    "mode": "resume"
-  },
-  "env": { "CUSTOM_VAR": "value" },
-  "args": ["--verbose"]
-}
-```
-
-Optional `worktree` fields are `branch`, `createBranch`, `startPoint` for a new branch and `keep` to preserve a clean checkout. [Worktree examples](../features/parallel-sessions.md).
-
-**Set/clear custom session name:**
-
-```json
-PUT /sessions/:id/name
-{ "name": "Operator Alpha" }
-```
-
-Use `null` (or empty string) to clear the custom name and fall back to auto-generated labels.
-
-### Session Input
-
-| Method | Path                         | Description                      |
-| ------ | ---------------------------- | -------------------------------- |
-| `POST` | `/sessions/:id/send`         | Send text to session             |
-| `POST` | `/sessions/:id/keys`         | Send key sequences               |
-| `POST` | `/sessions/:id/upload-image` | Upload image for session context |
-
-**Send text:**
-
-```json
-POST /sessions/:id/send
-{ "text": "Hello world", "newline": true }
-```
-
-**Send keys:**
-
-```json
-POST /sessions/:id/keys
-{ "keys": ["ctrl+c", "enter"] }
-```
-
-### Session Terminal
-
-| Method | Path                                | Description                                          |
-| ------ | ----------------------------------- | ---------------------------------------------------- |
-| `GET`  | `/sessions/:id/output`              | Get current terminal output (tmux capture-pane)      |
-| `POST` | `/sessions/:id/resize`              | Resize terminal (updates tmux pane dimensions)       |
-| `GET`  | `/sessions/:id/terminal/info`       | Get terminal mode, scroll position, and history size |
-| `POST` | `/sessions/:id/terminal/mode`       | Set terminal mode (`interactive`, `scroll`)          |
-| `POST` | `/sessions/:id/terminal/scroll`     | Scroll history (`up`, `down`, page, edge)            |
-| `POST` | `/sessions/:id/terminal/search`     | Search in terminal history                           |
-| `POST` | `/sessions/:id/terminal/transcribe` | Speech-to-text transcription for uploaded audio      |
-
-**Resize:**
-
-```json
-POST /sessions/:id/resize
-{ "cols": 120, "rows": 40 }
-```
-
-**Set mode:**
-
-```json
-POST /sessions/:id/terminal/mode
-{ "mode": "scroll" }
-```
-
-**Scroll:**
-
-```json
-POST /sessions/:id/terminal/scroll
-{ "direction": "up", "lines": 5 }
-```
-
-### Model Switching
-
-| Method | Path                  | Description                                             |
-| ------ | --------------------- | ------------------------------------------------------- |
-| `GET`  | `/sessions/:id/model` | Get current model plus provider model-switch capability |
-| `PUT`  | `/sessions/:id/model` | Switch model (claude-code only)                         |
-
-**Switch model:**
-
-```json
-PUT /sessions/:id/model
-{ "model": "opus" }
-```
-
-`PUT /sessions/:id/model` returns `409` when the session provider does not support model switching
-(e.g. Codex). `GET` always returns capability metadata:
-
-```json
-{
-  "model": "claude-sonnet-4-5",
-  "provider": "claude-code",
-  "supportsModelSwitch": true
-}
-```
-
-### Events & Logs
-
-| Method | Path                   | Description                                                           |
-| ------ | ---------------------- | --------------------------------------------------------------------- |
-| `GET`  | `/sessions/:id/events` | Get session events (query params: `source`, `type`, `since`, `limit`) |
-
-**Query parameters for events:**
-
-- `source` — Filter by source: `hook`, `transcript`, `pty`, `statusline`
-- `type` — Filter by event type
-- `since` — Return events after this event ID
-- `limit` — Max events to return
-
-### Notifications
-
-| Method   | Path                                | Description                                              |
-| -------- | ----------------------------------- | -------------------------------------------------------- |
-| `GET`    | `/notifications`                    | List notifications (global or filtered)                  |
-| `GET`    | `/notifications/counts`             | Get unread counts (global + per session)                 |
-| `POST`   | `/notifications/:id/read`           | Mark one notification as read (idempotent)               |
-| `POST`   | `/notifications/read`               | Bulk mark notifications as read                          |
-| `GET`    | `/notifications/push/status`        | Get daemon web-push runtime status                       |
-| `POST`   | `/notifications/push/test`          | Trigger a test push notification to stored subscriptions |
-| `GET`    | `/notifications/push/subscriptions` | List stored web-push subscriptions                       |
-| `PUT`    | `/notifications/push/subscriptions` | Upsert a web-push subscription                           |
-| `DELETE` | `/notifications/push/subscriptions` | Remove a web-push subscription by endpoint               |
-| `GET`    | `/sessions/:id/notifications/prefs` | Get per-session notification preference override         |
-| `PUT`    | `/sessions/:id/notifications/prefs` | Set per-session notification preference override         |
-
-**Query parameters for notifications (`GET /notifications`):**
-
-- `sessionId` — Filter by session ID
-- `eventType` — Filter by notification event type (e.g. `session.turn_completed`)
-- `unreadOnly` — `true` or `false`
-- `before` — Cursor (`id < before`)
-- `limit` — Max rows, `1..200`
-
-**Mark single notification read:**
-
-```json
-POST /notifications/:id/read
-{ "readSource": "click" }
-```
-
-**Mark notifications read in bulk:**
-
-```json
-POST /notifications/read
-{ "sessionId": "session-uuid", "readSource": "open_session" }
-```
-
-**Set session notification prefs:**
-
-```json
-PUT /sessions/:id/notifications/prefs
-{ "enabled": false }
-```
-
-**Upsert push subscription:**
-
-```json
-PUT /notifications/push/subscriptions
-{
-  "endpoint": "https://push.example/...",
-  "expirationTime": 1800000000000,
-  "keys": {
-    "p256dh": "<public-key>",
-    "auth": "<auth-secret>"
-  }
-}
-```
-
-**Get push runtime status:**
-
-```json
-GET /notifications/push/status
-{
-  "status": {
-    "enabled": false,
-    "configured": false,
-    "publicKey": null,
-    "reasons": [
-      "feature_disabled"
-    ]
-  }
-}
-```
-
-**Send test push notification:**
-
-```json
-POST /notifications/push/test
-{ "title": "CodePiper test notification", "body": "Push delivery is working." }
-```
-
-**Delete push subscription:**
-
-```json
-DELETE /notifications/push/subscriptions
-{ "endpoint": "https://push.example/..." }
-```
-
-Push delivery is daemon-side and optional. It runs only when:
-
-- `CODEPIPER_PUSH_ENABLED=1`
-- `CODEPIPER_PUSH_PUBLIC_KEY` and `CODEPIPER_PUSH_PRIVATE_KEY` are configured
-- one or more web-push subscriptions are stored
-
-Push is attempted for every created session notification (`notification:created`). Notification
-creation still follows daemon/session notification settings and event defaults.
-
-For web enrollment, `VITE_PUSH_PUBLIC_KEY` should match `CODEPIPER_PUSH_PUBLIC_KEY`.
-Platform caveats:
-
-- Push/system notifications require secure context (`https://` or `localhost`).
-- iOS/iPadOS web push typically requires Home Screen installed web app context.
-- Cross-device/mobile push requires the dashboard origin to be reachable over HTTPS from the target device.
-- Local-only `127.0.0.1` deployments limit push reachability to the same local browser context.
-
-### Hooks
-
-| Method | Path            | Description                        |
-| ------ | --------------- | ---------------------------------- |
-| `POST` | `/hooks/claude` | Claude Code hook callback endpoint |
-
-Receives JSON payloads from `codepiper hook-forward` for events:
-
-- `SessionStart` — Captures session_id, transcript_path, cwd, model
-- `Notification` — `notification_type` is permission_prompt, idle_prompt or auth_success. The first two set the session to waiting until the answer reaches the transcript or the turn ends
-- `PermissionRequest` — Returns allow/deny/ask decision JSON
-- `Stop` — Marks turn completed and, when daemon notifications are enabled, creates `session.turn_completed`
-
-A permission prompt sets `NEEDS_PERMISSION` and an idle prompt sets `NEEDS_INPUT`. Managed terminals also send a `session_updated` message to subscribers. A completed turn clears a pending permission request and leaves an explicit idle prompt waiting for input. A session start clears either state. Sending keys alone cannot establish that the provider accepted them. Delayed start, prompt and turn completion events remain in history without reviving a stopped or crashed session or asking for another prompt.
-
-### Policies (Individual)
-
-| Method   | Path            | Description         |
-| -------- | --------------- | ------------------- |
-| `GET`    | `/policies`     | List all policies   |
-| `POST`   | `/policies`     | Create a new policy |
-| `GET`    | `/policies/:id` | Get policy by ID    |
-| `PUT`    | `/policies/:id` | Update a policy     |
-| `DELETE` | `/policies/:id` | Delete a policy     |
-
-**Per-session policy (legacy):**
-
-| Method | Path                   | Description                 |
-| ------ | ---------------------- | --------------------------- |
-| `GET`  | `/sessions/:id/policy` | Get session's direct policy |
-| `PUT`  | `/sessions/:id/policy` | Set session's direct policy |
-
-**Create policy:**
-
-```json
-POST /policies
-{
-  "id": "uuid",
-  "name": "Allow Reads",
-  "description": "Allow all read operations",
-  "enabled": true,
-  "priority": 10,
-  "rules": [
-    { "id": "rule-1", "action": "allow", "tool": ["Read", "Glob", "Grep"] },
-    { "id": "rule-2", "action": "deny", "tool": "Bash" }
-  ]
-}
-```
-
-### Policy Sets
-
-| Method   | Path               | Description                                       |
-| -------- | ------------------ | ------------------------------------------------- |
-| `GET`    | `/policy-sets`     | List all policy sets (with member/session counts) |
-| `POST`   | `/policy-sets`     | Create a new policy set                           |
-| `GET`    | `/policy-sets/:id` | Get policy set with full policy details           |
-| `PUT`    | `/policy-sets/:id` | Update policy set metadata                        |
-| `DELETE` | `/policy-sets/:id` | Delete policy set (cascades session bindings)     |
-
-**Create policy set:**
-
-```json
-POST /policy-sets
-{
-  "id": "uuid",
-  "name": "Production Rules",
-  "description": "Standard production permission set",
-  "isDefault": true,
-  "policyIds": ["policy-id-1", "policy-id-2"]
-}
-```
-
-**Response:**
-
-```json
-{
-  "policySet": {
-    "id": "uuid",
-    "name": "Production Rules",
-    "description": "Standard production permission set",
-    "is_default": 1,
-    "created_at": 1739600000,
-    "updated_at": 1739600000,
-    "policies": [...]
-  }
-}
-```
-
-### Policy Set Membership
-
-| Method   | Path                                  | Description                |
-| -------- | ------------------------------------- | -------------------------- |
-| `POST`   | `/policy-sets/:id/policies`           | Add a policy to a set      |
-| `DELETE` | `/policy-sets/:id/policies/:policyId` | Remove a policy from a set |
-
-**Add policy to set:**
-
-```json
-POST /policy-sets/:id/policies
-{ "policyId": "policy-uuid" }
-```
-
-### Session Policy Sets
-
-| Method   | Path                               | Description                                                     |
-| -------- | ---------------------------------- | --------------------------------------------------------------- |
-| `GET`    | `/sessions/:id/policy-sets`        | Get policy sets applied to session                              |
-| `POST`   | `/sessions/:id/policy-sets`        | Apply a policy set to session                                   |
-| `DELETE` | `/sessions/:id/policy-sets/:setId` | Remove a policy set from session                                |
-| `GET`    | `/sessions/:id/effective-policies` | Get resolved policy list (direct + sets + global, deduplicated) |
-
-**Apply set to session:**
-
-```json
-POST /sessions/:id/policy-sets
-{ "policySetId": "set-uuid" }
-```
-
-### Policy Decisions (Audit Log)
-
-| Method | Path                | Description                               |
-| ------ | ------------------- | ----------------------------------------- |
-| `GET`  | `/policy-decisions` | List policy decisions across all sessions |
-
-**Query parameters:**
-
-- `sessionId` — Filter by session
-- `decision` — Filter by decision: `allow`, `deny`, `ask`
-- `limit` — Max results (default: 100)
-
-**Response:**
-
-```json
-{
-  "decisions": [
-    {
-      "id": 1,
-      "sessionId": "session-uuid",
-      "policyId": "policy-uuid",
-      "toolName": "Bash",
-      "args": { "command": "rm -rf /" },
-      "decision": "deny",
-      "reason": "Destructive operation blocked",
-      "timestamp": "YYYY-MM-DDTHH:mm:ss.sssZ"
-    }
-  ]
-}
-```
-
-### Analytics
-
-| Method | Path                              | Description                                                         |
-| ------ | --------------------------------- | ------------------------------------------------------------------- |
-| `GET`  | `/analytics/overview`             | Dashboard summary (active sessions, total tokens, cost, cache rate) |
-| `GET`  | `/analytics/activity-timeline`    | Activity over time (query: `days`, default 7)                       |
-| `GET`  | `/analytics/tokens-by-model`      | Token usage breakdown by model                                      |
-| `GET`  | `/analytics/token-usage`          | Token usage over time (query: `days`, default 7)                    |
-| `GET`  | `/analytics/sessions-by-provider` | Session count by provider                                           |
-| `GET`  | `/analytics/tool-usage`           | Tool usage frequency                                                |
-| `GET`  | `/analytics/policy-decisions`     | Policy decision breakdown (allow/deny/ask counts)                   |
-
-### Daemon Settings
-
-| Method | Path                       | Description                        |
-| ------ | -------------------------- | ---------------------------------- |
-| `GET`  | `/settings/daemon`         | Get daemon-wide settings           |
-| `PUT`  | `/settings/daemon`         | Update one or more daemon settings |
-| `POST` | `/settings/daemon/restart` | Request daemon restart             |
-
-**Update daemon settings:**
-
-```json
-PUT /settings/daemon
-{
-  "preserveSessions": true,
-  "defaultPolicyAction": "ask",
-  "forwardSshAuthSock": true,
-  "codexHostAccessProfileEnabled": false,
-  "notificationsEnabled": true,
-  "systemNotificationsEnabled": false,
-  "notificationSoundsEnabled": true,
-  "notificationEventDefaults": {
-    "session.turn_completed": true
-  },
-  "notificationSoundMap": {
-    "session.turn_completed": "chime"
-  },
-  "terminalFeatures": {
-    "wsPtyPasteEnabled": true,
-    "latencyProbesEnabled": true,
-    "diagnosticsPanelEnabled": false,
-    "codexAppServerSpikeEnabled": false
-  }
-}
-```
-
-**Validation rules:**
-
-- `preserveSessions`, `forwardSshAuthSock`, and `codexHostAccessProfileEnabled` must be booleans
-- `notificationsEnabled`, `systemNotificationsEnabled`, and `notificationSoundsEnabled` must be booleans
-- `defaultPolicyAction` must be `"ask"` or `"deny"`
-- `notificationEventDefaults` must be an object with boolean values
-- `notificationSoundMap` must be an object with string values
-- `terminalFeatures.*Enabled` must be booleans
-- `terminalFeatures.*CanaryPercent` is optional/legacy and must be a number in `[0, 100]` when provided
-
-**Behavior notes:**
-
-- `defaultPolicyAction` applies only when no policy rule matches
-- `forwardSshAuthSock` only affects **new** sessions (existing sessions keep current env)
-- `codexHostAccessProfileEnabled` only affects **new Codex sessions** and sets runtime args to `--sandbox danger-full-access -a on-request`
-- `notificationsEnabled` controls whether notifications are produced/rendered by clients
-- `systemNotificationsEnabled` and `notificationSoundsEnabled` are client behavior flags persisted daemon-wide
-- Dashboard rollout controls are boolean-only for single-user deployments; canary percent fields are retained only for backward compatibility
-- Codex app-server scaffold is currently metadata-only (`tmux-cli-fallback`)
-- Restart endpoint responds with `202 Accepted` and schedules daemon restart asynchronously
-
-### Workflows
-
-Automated Claude Code session steps require API billing and a configured key. Codex steps cannot wait for provider hooks or extract a structured transcript. OpenCode is available for interactive use only. A cancellation signals pending waits and retries. Cleanup is bounded and cannot undo external work already performed. Read the execution again to check its recorded state.
-
-| Method   | Path                                       | Description                    |
-| -------- | ------------------------------------------ | ------------------------------ |
-| `GET`    | `/workflows`                               | List all workflows             |
-| `POST`   | `/workflows`                               | Create a workflow              |
-| `GET`    | `/workflows/:id`                           | Get workflow details           |
-| `DELETE` | `/workflows/:id`                           | Delete a workflow              |
-| `POST`   | `/workflows/:id/execute`                   | Execute a workflow             |
-| `GET`    | `/workflows/:id/executions`                | List executions for a workflow |
-| `GET`    | `/workflows/:id/executions/:execId`        | Get execution details          |
-| `POST`   | `/workflows/:id/executions/:execId/cancel` | Cancel a running execution     |
-
-**Create workflow:**
-
-```json
-POST /workflows
-{
-  "name": "review-pipeline",
-  "description": "Sequential code review",
-  "definition": {
-    "steps": [
-      {
-        "name": "review",
-        "type": "session",
-        "provider": "claude-code",
-        "cwd": "/path/to/repo",
-        "prompt": "Review the latest changes",
-        "wait_for": "stop"
-      }
-    ]
-  }
-}
-```
-
-## WebSocket API
-
-### Connection
-
-```
-ws://127.0.0.1:3000/ws
-```
-
-The dashboard connects at `/ws` on its own origin, using `wss://` for HTTPS. A separate WebSocket listener defaults to port 9999 and can be configured with `CODEPIPER_WS_PORT`. Browser clients should forward the same-origin upgrade through their existing dashboard proxy.
-
-### Protocol
-
-Send terminal input with `pty_input`, `pty_key` or ordered `pty_paste` chunks. Include a `requestId` to correlate the matching acknowledgement or error. The daemon dispatches complete operations in order per session. A slow reader may receive the newest full screen in place of consecutive live snapshots. See [terminal flow and limits](../features/terminal-flow.md) and [message examples](../../packages/daemon/src/api/WEBSOCKET.md#message-format).
-
-Subscribe to topics by sending JSON:
-
-```json
-{ "op": "subscribe", "topic": "session:<id>:pty" }
-```
-
-Unsubscribe:
-
-```json
-{ "op": "unsubscribe", "topic": "session:<id>:pty" }
-```
-
-### Topics
-
-| Topic                 | Data                   | Description                       |
-| --------------------- | ---------------------- | --------------------------------- |
-| `session:<id>:pty`    | Terminal output (ANSI) | Real-time PTY output from tmux    |
-| `session:<id>:events` | Hook events (JSON)     | Structured events from hooks      |
-| `sessions`            | Session changes        | Session lifecycle and tag updates |
-| `notifications`       | Notification changes   | Dashboard notifications           |
-
-### Message Format
-
-```json
-{
-  "topic": "session:abc-123:pty",
-  "type": "pty_output",
-  "seq": 42,
-  "data": "<ANSI content>"
-}
-```
-
-For a terminal subscription, send `"sinceSeq": 42` alongside `op` and `topic` to request recent frames after that sequence. Replay uses a bounded buffer. A full frame is a terminal snapshot. Use the execution endpoints for workflow progress.
+The [route table](../../packages/daemon/src/api/server.ts) defines the accepted methods and paths. Requests with a body use JSON unless a route specifies multipart data. On failure check the HTTP status and the `error` field. After an uncertain write, check the current state before retrying.
 
 ## Authentication
 
-### Unix Socket (Default)
+Access to the local socket grants control of the daemon. Restrict it to the owner. For another machine, use [SSH forwarding](../operations/production-deployment.md). The daemon listens on loopback.
 
-- Socket permissions restrict to current user
-- Secret token in `~/.codepiper/secrets.json` (chmod 600)
+1. Open the dashboard. `GET /auth/status` reports whether setup, sign-in or MFA enrollment is pending.
+2. On first startup, use the generated password in the daemon terminal. `POST /auth/login` starts enrollment and issues an onboarding cookie.
+3. `POST /auth/mfa/setup` supplies the QR code and secret. `POST /auth/mfa/verify` finishes enrollment and issues a session cookie.
+4. On later visits, use `POST /auth/login` with password and authenticator code. Use `POST /auth/logout` to close the current session.
 
-### Web Auth Flow (HTTP `/api/*`)
+`GET /auth/sessions` lists sessions. `POST /auth/sessions/revoke-all` invalidates them and `POST /auth/password` changes the password. Password recovery and MFA reset use the socket-only routes `POST /auth/cli/reset-password` and `POST /auth/cli/reset-mfa`. Use `codepiper auth --help` on the host.
 
-- `GET /auth/status` returns `setupRequired`, `mfaEnabled`, `mfaSetupRequired`, `onboardingPending`, `authenticated`.
-- First-run onboarding is mandatory bootstrap-password sign-in + MFA:
-  1. Daemon auto-generates a secure bootstrap password on first web startup when auth is unconfigured.
-  2. `POST /auth/login` with that password returns `mfaSetupRequired: true` and an onboarding cookie.
-  3. `POST /auth/mfa/setup` returns QR/secret for authenticator enrollment.
-  4. `POST /auth/mfa/verify` completes onboarding and issues the normal auth session.
-- During onboarding, no normal auth session is issued until MFA verification succeeds.
-- MFA disable is CLI-only via `POST /auth/cli/reset-mfa` (Unix socket route).
-- CLI password rotation supports generated secrets via `POST /auth/cli/reset-password` with body `{ "generate": true }`.
-- If MFA is not enabled at password-reset time, onboarding is marked pending again before next sign-in.
+Browser writes and WebSocket upgrades check the request origin. When using a reverse proxy, forward the upgrade and configure `CODEPIPER_ALLOWED_ORIGINS` for the public origin. Enable `CODEPIPER_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that replaces client-supplied forwarding headers.
 
-Cookie security notes:
+## HTTP API
 
-- Auth cookies are `HttpOnly` + `SameSite=Strict`.
-- `Secure` is set automatically for HTTPS requests.
-- `CODEPIPER_FORCE_SECURE_COOKIES=1` can force secure cookies behind TLS-terminating proxies.
-- `CODEPIPER_TRUST_PROXY_HEADERS=1` enables trusted proxy header extraction from
-  `X-Forwarded-For`/`X-Real-IP` (rate limiting) and `X-Forwarded-Proto`/`Forwarded` (secure-cookie inference).
+### Health and version
 
-Origin validation:
+- `GET /version` returns the package and runtime versions. `GET /providers` reports supported launch options. Run `codepiper doctor` on the host to check installed executables.
+- `GET /health` includes `zombieSessionCount`. A saved active record with no managed runtime and no live tmux pane needs reconciliation.
+- `GET /health`, `GET /sessions` and `GET /sessions/:id` can return `tmuxUnavailable: true`. A saved status may then be stale. Recheck before starting a replacement.
+- `GET /metrics` serves [Prometheus gauges](metrics-and-maintenance.md).
 
-- WebSocket upgrades are gated by `Origin` header — only `localhost` and hostnames in `CODEPIPER_ALLOWED_ORIGINS` are accepted (prevents Cross-Site WebSocket Hijacking).
-- Browser-originated state-changing requests (`POST`/`PUT`/`PATCH`/`DELETE`) on `/api/*` routes are gated by `Origin`/`Referer` — must match the target origin or an allowed hostname (CSRF mitigation).
-- Non-browser clients (no `Origin`/`Referer` header) are not affected.
+### Session management
 
-### Remote Access (SSH Tunneling)
+Use a unique [launch reference](session-launches.md) for each intentional creation. If the response is lost, read `GET /session-launches/:launchId`. A reference is a lookup key. It cannot reopen a provider conversation.
 
-```bash
-ssh -L 8080:localhost:8080 remote-host
+```http
+POST /sessions HTTP/1.1
+Content-Type: application/json
+X-CodePiper-Launch-ID: cf61cfe6-cebf-4eeb-8761-1cc8f819b50f
+
+{"provider":"claude-code","cwd":"/projects/example","model":"sonnet","effort":"high"}
 ```
 
-## Input Validation
+Optional launch fields include `billingMode`, `envSetIds`, `env`, `args` and `dangerousMode`. [Provider support](../features/provider-capability-matrix.md) varies. Use `POST /sessions/validate` to check the directory and `POST /sessions/validate-git` to check the repository. A `worktree` can specify `branch`, `createBranch`, `startPoint` and `keep`.
 
-All API endpoints validate input and return appropriate status codes:
+| Request                      | Result                                                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /sessions`              | Live and saved sessions. Combine [filters](../features/session-library.md) such as `q`, `tag`, `provider`, `status` and `kept=1`. |
+| `GET /sessions/:id`          | One session.                                                                                                                      |
+| `PUT /sessions/:id/name`     | Set `{"name":"Review"}`. Use `null` as the name to go back to the generated label.                                                |
+| `PUT /sessions/:id/tags`     | Replace all tags with `{"tags":["review"]}`. Send an empty list to clear them.                                                    |
+| `PUT /sessions/:id/keep`     | Send `{"kept":true}` to protect history from automatic deletion.                                                                  |
+| `POST /sessions/:id/stop`    | Request graceful termination.                                                                                                     |
+| `POST /sessions/:id/kill`    | Force termination. If the daemon cannot confirm termination, it returns `503` and keeps the record.                               |
+| `POST /sessions/:id/recover` | Reconnect to an existing tmux process.                                                                                            |
+| `POST /sessions/:id/resume`  | Reopen a known provider conversation. A worktree conflict can return `409`.                                                       |
 
-- **201 Created** — Resource created successfully
-- **400 Bad Request** — Invalid input (malformed JSON, missing fields)
-- **404 Not Found** — Resource not found
-- **405 Method Not Allowed** — Wrong HTTP method for endpoint
-- **500 Internal Server Error** — Server error
+To start from a known provider ID, add `"providerResume":{"mode":"resume","providerSessionId":"…" }` to a new session request. Use `"fork"` for a separate conversation. See [recovery rules](../features/session-launch.md#recover-or-resume).
 
-### Validation Rules
+### Models
 
-- **cwd**: Must be absolute path, max 4096 chars, no null bytes
-- **text**: Max 1MB
-- **keys**: Array of strings, max 100 items
-- **env**: Object, max 1000 variables
-- **args**: Array of strings, max 100 items
+`GET /providers/codex/models` reads the installed CLI's bundled list. `GET /sessions/:id/model` separates a launch request from observed replies. `PUT /sessions/:id/model` returns `409`. Use the provider’s picker in an empty terminal prompt. See [model fields, effort and errors](models.md).
 
-## Client Libraries
+### Session input
 
-### Bun/TypeScript
+```http
+POST /sessions/abc-123/send HTTP/1.1
+Content-Type: application/json
 
-```typescript
-const response = await fetch("http://localhost/sessions", {
-  unix: "/tmp/codepiper.sock",
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    provider: "claude-code",
-    cwd: "/path/to/repo",
-  }),
-});
+{"text":"Inspect the failing test","newline":false}
 ```
 
-### cURL
+`newline` defaults to `false` on the API. Set it to `true` to press Enter after the text. The CLI's `send` command requests Enter by default. For one line without Enter, use `codepiper send ID --draft -- "Inspect the failing test"`.
 
-```bash
-curl --unix-socket /tmp/codepiper.sock \
-  -X POST http://localhost/sessions \
-  -H "Content-Type: application/json" \
-  -d '{"provider":"claude-code","cwd":"/tmp"}'
-```
+The daemon serializes composed prompts per session. When a known permission question blocks submission, `409` includes `textDelivered`. With `true` the text reached the terminal before CodePiper withheld Enter. Inspect the pane. With `false` the daemon withheld the text too. A missing response leaves delivery unknown.
+
+- `POST /sessions/:id/keys` sends a sequence such as `{"keys":["escape"]}`.
+- `POST /sessions/:id/upload-image` accepts multipart field `image`, up to 10 MiB of PNG, JPEG, GIF or WebP. Keep the returned `path` for the prompt. The server chooses a distinct path for each upload. Uploading alone does not submit input.
+
+### Session terminal
+
+`GET /sessions/:id/output` returns a screen snapshot. `POST /sessions/:id/resize` takes `cols` and `rows`. Under `/sessions/:id/terminal`, use `GET /info` for dimensions, mode and scroll position. Use `POST /mode`, `/scroll` and `/search` to move through scrollback. `POST /transcribe` handles voice input.
+
+### Events & logs
+
+`POST /sessions/:id/history` reads [bounded pages with search and context](history.md). Use this for the conversation and event inspector. A cursor can advance even on a page with no matching rows.
+
+`GET /sessions/:id/events` returns stored events. Filter by `source` or `type`. Use `since` for IDs above a cursor or `before` for IDs below it. Set `order=desc` and a `limit` for the newest events. `GET /sessions/:id/transcript/events` reads the transcript stream. [CLI logs](../../packages/cli/README.md#find-an-earlier-decision) present the selected events in chronological order.
+
+### Parallel runs and Git
+
+[Parallel runs](parallel.md) have their own IDs. `POST /parallel` creates the group, `GET /parallel` lists it and `GET /parallel/:id` compares the slots. Read a patch at `GET /parallel/:id/diff` or the summary at `GET /parallel/:id/report.zip`. [Retained checkouts](retained-worktrees.md) can outlive the group.
+
+Under `/sessions/:id/git`, read `/status`, `/branches`, `/log`, `/diff`, `/diff-stat`, `/file` and `/file-raw` with GET. Use POST for `/stage` and `/unstage`. Check the [files and review notes](../features/review.md) before changing the index.
+
+### Notifications
+
+`GET /notifications` accepts `sessionId`, `eventType`, `unreadOnly`, `before` and `limit` (1–200). `GET /notifications/counts` supplies the unread totals. Mark one with `POST /notifications/:id/read` or a session's alerts with `POST /notifications/read` and `{"sessionId":"abc-123","readSource":"open_session"}`.
+
+Read or update `/sessions/:id/notifications/prefs` with GET or PUT. For example, `{"enabled":false}` silences the session. [Global defaults](../features/daemon-settings.md) control which events create alerts.
+
+For browser push, set `CODEPIPER_PUSH_ENABLED=1` and configure the daemon's `CODEPIPER_PUSH_PUBLIC_KEY` and `CODEPIPER_PUSH_PRIVATE_KEY`. Build the dashboard with the matching `VITE_PUSH_PUBLIC_KEY`. Use a secure browser context. Keep private keys on the daemon.
+
+| Request                                    | Purpose                                                         |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| `GET /notifications/push/status`           | Inspect push availability.                                      |
+| `GET /notifications/push/subscriptions`    | List registered subscriptions.                                  |
+| `PUT /notifications/push/subscriptions`    | Register the browser’s subscription with its endpoint and keys. |
+| `DELETE /notifications/push/subscriptions` | Remove the given `endpoint`.                                    |
+| `POST /notifications/push/test`            | Send a test notification to registered devices.                 |
+
+### Hooks
+
+`POST /hooks/claude` requires `X-CodePiper-Secret`. [The forwarder](../../packages/cli/src/commands/hook-forward.md) handles this for managed Claude sessions.
+
+| Claude event        | Daemon action                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SessionStart`      | Associate the provider conversation and transcript with the session.                                                                        |
+| `Notification`      | Read `notification_type`. A permission prompt sets `NEEDS_PERMISSION` and an idle prompt sets `NEEDS_INPUT`.                                |
+| `PermissionRequest` | Evaluate `tool_name` and `tool_input`. The forwarder returns allow or deny through Claude’s hook. An ask leaves the prompt to the operator. |
+| `Stop`              | Finish the turn and create the configured alert. A later idle prompt for the same turn need not alert twice.                                |
+
+### Policies (individual)
+
+Manage `/policies` and `/policy-sets` with GET and POST. Use GET, PUT or DELETE on an individual `/:id`. Read or replace a direct session policy at `/sessions/:id/policy`. Check [how rules match](../../packages/daemon/src/sessions/POLICY_ENGINE.md) before applying a rule.
+
+- `POST /policy-sets/:id/policies` adds a member. `DELETE /policy-sets/:id/policies/:policyId` removes it.
+- `GET /sessions/:id/policy-sets` lists assignments. Use POST to assign a set and DELETE with `/:setId` to remove the assignment.
+- `GET /sessions/:id/effective-policies` shows the resulting rules. `GET /policy-decisions` reads the audit history.
+
+### Daemon settings and workspaces
+
+Read and update [`/settings/daemon`](../features/daemon-settings.md) with GET and PUT. `POST /settings/daemon/restart` returns `202` when accepted. Manage `/workspaces` and `/env-sets` with GET and POST on the collection and GET, PUT or DELETE on a single `/:id`.
+
+### Analytics
+
+`GET /analytics/overview` includes [token counts and pricing coverage](metrics-and-maintenance.md#estimate-token-costs). Also available under `/analytics` are `/activity-timeline`, `/tokens-by-model`, `/token-usage`, `/sessions-by-provider`, `/tool-usage` and `/policy-decisions`. Use `range=today`, `7d`, `30d` or `all`. The default is `7d`.
+
+### Workflows
+
+`POST /workflows` accepts an `id`, a `name` and a [definition](../../packages/daemon/src/workflows/WORKFLOW_DSL.md). Read the collection or a single workflow with GET. DELETE operates on `/workflows/:id`.
+
+`POST /workflows/:id/execute` starts a run. `GET /workflows/:id/executions` lists runs. Read one at `GET /workflows/executions/:executionId` or append `/cancel` and use POST to request cancellation. Both routes also work under `/workflows/:id/executions/:executionId`.
+
+## WebSocket API
+
+Connect to `/ws` on the authenticated dashboard origin. Send `{"op":"subscribe","topic":"sessions"}` to follow changes to the list. Read the [wire protocol](../../packages/daemon/src/api/WEBSOCKET.md) for terminal subscriptions, input acknowledgments, frame sequences and replay.
+
+After a disconnect, refresh the session list and subscribe again. Read the [delivery rules](../features/terminal-flow.md) before retrying any input whose acknowledgment was lost.

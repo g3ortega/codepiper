@@ -34,6 +34,17 @@ codepiper daemon [--socket <path>] [--web] [--port <port>] [--detach]
 
 In the development checkout, set `CODEPIPER_RETENTION_HOURS=0` to keep all session history on startup and while the daemon runs. Otherwise the default cutoff is 24 hours. `CODEPIPER_CLEANUP_INTERVAL_MINUTES` enables [periodic cleanup](/codepiper/docs/concepts/sessions/#cleanup) when set to an integer from 1 to 1440. The timer is off by default.
 
+### `retention`
+
+In the source checkout, preview the cleanup policy on the daemon host. This command opens the database read-only and does not start a daemon. Use the same home and environment as the daemon you intend to start.
+
+```bash
+codepiper retention
+CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+```
+
+The counts are a snapshot. To preserve everything while upgrading, start with `CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web`.
+
 ### `daemon stop`
 
 Stop the process listed in `~/.codepiper/daemon.pid`. This command accepts no arguments.
@@ -57,9 +68,14 @@ codepiper start -p <provider> -d <directory> [options] [-- <provider-args>]
 | `-p, --provider` | Required. `claude-code`, `codex` or `opencode` (development checkout) |
 | `-d, --dir` | Working directory (default: cwd) |
 | `--billing` | `subscription` (default) or `api` |
+| `--model` | Request a Claude Code alias or an explicit Claude Code or Codex model ID (source only) |
+| `--effort` | Request an effort level supported by that provider and model (source only) |
 | `--dangerous` | Bypass CodePiper policy checks on supported providers |
 | `--worktree` | Create git worktree |
 | `--create-branch` | Branch name for worktree |
+| `--base` | Revision for a new worktree branch (source only) |
+| `--branch` | Existing local branch to check out (source only) |
+| `--keep-worktree` | Preserve even a clean checkout on stop or kill (source only) |
 | `--env-set` | Environment set ID (repeatable) |
 | `--workspace` | Workspace ID |
 | `--validate` | Dry-run without creating |
@@ -87,7 +103,22 @@ codepiper sessions --launch-id "$reference" --json
 
 The last command only reads the [launch record](/codepiper/docs/api/rest/#look-up-a-session-launch). Keep the ID until you know whether the terminal started. A repeated reference on an updated daemon returns a conflict while it is retained. A separate `parallel list --launch-id` query finds parallel runs.
 
-For per-session tags and text search in the development checkout, use the [dashboard](/codepiper/docs/concepts/sessions/#tags-and-search) or [session list API](/codepiper/docs/api/rest/#list-sessions).
+In the development checkout, combine library filters or list records excluded from automatic cleanup.
+
+```bash
+codepiper sessions --search frontend --tag review --provider codex
+codepiper sessions --kept
+```
+
+Use `--search` for a case-insensitive substring and `--tag` for an [exact tag](/codepiper/docs/concepts/sessions/#tags-and-search). The [session list API](/codepiper/docs/api/rest/#list-sessions) exposes the same filters.
+
+### `keep`
+
+```bash
+codepiper keep <session-id> [--off] [--socket <path>]
+```
+
+The development daemon skips kept sessions during automatic cleanup. The mark survives restarts. Use `--off` to restore the current policy. If the record is already old, it may expire on the next pass. This setting has no effect on Git worktrees or running processes.
 
 ### `stop`
 
@@ -180,16 +211,15 @@ codepiper tail <session-id> [--follow]
 
 ## Model
 
-### `model`
-
-Get or switch the Claude Code model.
+In the development checkout, set a model or effort when you start Claude Code or Codex. Omit both to use provider defaults. Avoid passing model overrides after `--` alongside structured options.
 
 ```bash
-codepiper model <session-id>           # Get current model
-codepiper model <session-id> <model>   # Switch model
+codepiper start -p claude-code --model sonnet --effort high
+codepiper start -p codex --effort medium
+codepiper model <session-id>
 ```
 
-Model aliases: `sonnet`, `opus`, `haiku`, `opusplan`. Also accepts full model IDs like `claude-sonnet-4-5`.
+The last command reads the saved launch request and the most recent model reported in a Claude Code transcript. If there is no observation, it shows `unknown`. To change models in a running session, use the [provider’s terminal picker](/codepiper/docs/concepts/sessions/#choose-a-model).
 
 ## Policies
 
@@ -305,6 +335,18 @@ codepiper env-set delete <env-set-id>
 
 ## Observability
 
+### `history`
+
+Search stored Claude Code messages or events in the source checkout.
+
+```bash
+codepiper history <session-id> --search "retry budget" --role assistant
+codepiper history <session-id> --around 184
+codepiper history <session-id> --events --source hook --limit 10 --json
+```
+
+Replace `184` with an entry ID from the first response. Use `--before` or `--after` for another page. Context queries use `--around` without filters. The [history API](/codepiper/docs/api/rest/#search-session-history) lists accepted sources, roles and limits. For sensitive phrases, use [dashboard search](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) because your shell can record command arguments.
+
 ### `logs`
 
 View session event logs.
@@ -319,7 +361,10 @@ List supported providers and their capabilities.
 
 ```bash
 codepiper providers --format json
+codepiper providers --models codex
 ```
+
+The second command reads the model list bundled with the installed Codex CLI in the source checkout. Your account may offer a different set.
 
 ### `doctor`
 
@@ -329,7 +374,7 @@ Run diagnostics.
 codepiper doctor
 ```
 
-Checks: platform, Bun version, tmux version, provider binaries, API key status, daemon connectivity.
+Checks the platform, tmux version, provider binaries, whether `ANTHROPIC_API_KEY` is set and whether the daemon responds. Use `bun --version` to check the runtime.
 
 ## Internal
 

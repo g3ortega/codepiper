@@ -29,23 +29,19 @@ describe("Hooks Integration", () => {
   });
 
   beforeEach(async () => {
-    // Create temp directory
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-test-"));
     socketPath = path.join(tempDir, "test.sock");
 
-    // Initialize database and event bus
     db = new Database(":memory:");
     await db.init();
     eventBus = new EventBus();
 
-    // Create session manager
     sessionManager = new SessionManager(db, eventBus);
 
     // Start server (with in-memory database)
     server = await createServer(socketPath, sessionManager, db, eventBus);
     hookSecret = process.env.CODEPIPER_SECRET || "";
 
-    // Create a test session in database
     sessionId = "test-session-123";
     server.db.createSession({
       id: sessionId,
@@ -169,7 +165,6 @@ describe("Hooks Integration", () => {
 
       expect(response.status).toBe(200);
 
-      // Verify session status updated
       const session = server.db.getSession(sessionId);
       expect(session?.status).toBe("NEEDS_PERMISSION");
 
@@ -235,7 +230,6 @@ describe("Hooks Integration", () => {
 
   describe("PermissionRequest event", () => {
     beforeEach(async () => {
-      // Create a default policy that allows read operations
       server.db.createPolicy({
         id: "test-policy",
         name: "Test Policy",
@@ -444,7 +438,6 @@ describe("Hooks Integration", () => {
         emittedEvent = event;
       });
 
-      // Send hook event
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -504,7 +497,6 @@ describe("Hooks Integration", () => {
 
   describe("Multiple events flow", () => {
     test("should handle sequence of events correctly", async () => {
-      // 1. SessionStart
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -531,7 +523,6 @@ describe("Hooks Integration", () => {
         }),
       });
 
-      // 3. Stop
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -543,7 +534,6 @@ describe("Hooks Integration", () => {
         }),
       });
 
-      // 4. Notification
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",

@@ -980,3 +980,148 @@ test("slow session details survive polling and recover in place after a failed r
   await expect(stop).toBeEnabled();
   expect(view.posts).toHaveLength(0);
 });
+
+const modelProvider = {
+  ...provider("codex"),
+  launchHints: {
+    dangerousModeFlags: [],
+    model: { efforts: ["low", "medium", "high"], bundled: true },
+  },
+};
+
+test("model selection reads the installed list on demand and separates a request from a reply", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  await page.setViewportSize({ width: 375, height: 770 });
+  let reads = 0;
+  await page.route("**/api/providers", (route) =>
+    route.fulfill({ json: { providers: [modelProvider] } })
+  );
+  await page.route("**/api/providers/codex/models", (route) => {
+    reads++;
+    return route.fulfill({
+      json: { models: [{ id: "example-v2", efforts: ["medium", "high"], defaultEffort: "high" }] },
+    });
+  });
+  const choice = { model: "example-v2", effort: "medium" };
+  await page.route("**/api/sessions/created-demo/model", (route) =>
+    route.fulfill({
+      json: {
+        launch: choice,
+        model: "example-v3",
+        source: "transcript",
+        observedAt: stamp,
+        previous: [{ eventId: 42, model: "first-reply", observedAt: stamp }],
+      },
+    })
+  );
+  await view.start();
+  await view.cwd.fill(demo.cwd);
+  await expect(view.create).toBeEnabled();
+  expect(reads).toBe(0);
+  await view.dialog.getByLabel(/Model and effort/).click();
+  await view.dialog.getByLabel("Model", { exact: true }).selectOption("example-v2");
+  const levels = view.dialog.getByLabel("Reasoning effort", { exact: true });
+  await expect(levels.locator("option")).toHaveText(["Default (high)", "medium", "high"]);
+  await levels.selectOption("medium");
+  await expect(view.summary).toContainText("example-v2 · medium effort");
+  await view.dialog.getByRole("button", { name: /Advanced Options/ }).click();
+  const args = view.dialog.getByLabel("Provider arguments");
+  await args.fill("-m other");
+  await expect(view.create).toBeDisabled();
+  await expect(view.dialog.getByText(/Remove model and effort overrides/)).toBeVisible();
+  await args.clear();
+  await view.create.click();
+  await expect(page).toHaveURL(/created-demo\/terminal$/);
+  expect(view.posts).toEqual([
+    { ...choice, provider: "codex", cwd: demo.cwd, dangerousMode: false },
+  ]);
+  expect(reads).toBe(1);
+  await page.getByRole("button", { name: "Codex model details" }).click();
+  const details = page.getByRole("dialog", { name: "Codex model" });
+  await expect(details).toContainText("example-v2 · medium effort");
+  await expect(details).toContainText("example-v3");
+  await details.getByText("Earlier replies").click();
+  await expect(details.getByText("first-reply")).toBeVisible();
+  await expect(details).toContainText("empty prompt");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("a missing catalog keeps custom IDs usable and switching provider drops the selection", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  await page.route("**/api/providers", (route) =>
+    route.fulfill({ json: { providers: [modelProvider, provider("opencode")] } })
+  );
+  await page.route("**/api/providers/codex/models", (route) =>
+    route.fulfill({ status: 503, json: { error: "Older CLI" } })
+  );
+  await view.start();
+  await view.cwd.fill(demo.cwd);
+  await view.dialog.getByLabel(/Model and effort/).click();
+  await expect(view.dialog.getByText(/Couldn't read the local list/)).toBeVisible();
+  await view.dialog.getByLabel("Model", { exact: true }).selectOption({ label: "Enter model ID…" });
+  const id = view.dialog.getByLabel("Model ID", { exact: true });
+  await id.fill("not a model");
+  await expect(view.create).toBeDisabled();
+  await id.fill("lab/future-42");
+  await expect(view.create).toBeEnabled();
+  await view.dialog.getByRole("button", { name: "OpenCode" }).click();
+  await expect(view.dialog.getByLabel(/Model and effort/)).toHaveCount(0);
+  await view.create.click();
+  await expect.poll(() => view.posts.length).toBe(1);
+  expect(view.posts[0]).toEqual({ provider: "opencode", cwd: demo.cwd, dangerousMode: false });
+});
+
+test("kept history can be found by model, survives live updates, and needs confirmation to release", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  const current = { ...demo, metadata: { launch: { model: "example-next", effort: "high" } } };
+  const writes: boolean[] = [];
+  await page.route("**/api/sessions", (route) =>
+    route.fulfill({
+      json: {
+        sessions: [
+          current,
+          { ...demo, id: "older-02", provider: "opencode", status: "NEEDS_INPUT" },
+        ],
+      },
+    })
+  );
+  await page.route("**/api/sessions/created-demo/keep", (route) => {
+    expect(route.request().method()).toBe("PUT");
+    const { kept } = route.request().postDataJSON();
+    writes.push(kept);
+    return route.fulfill({ json: { kept } });
+  });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/sessions");
+  const main = page.getByRole("main");
+  const rows = main.getByRole("link", { name: /^Open / });
+  await expect(rows.first()).toHaveAccessibleName(/older-02/);
+  await main.getByRole("searchbox").fill("EXAMPLE-next");
+  await expect(rows).toHaveCount(1);
+  const more = main.getByRole("button", { name: /More actions/ });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Keep history", exact: true }).click();
+  await expect(main.getByText("Kept", { exact: true })).toBeVisible();
+  await main.getByRole("searchbox").clear();
+  await main.getByLabel("Kept only").check();
+  view.send({ type: "session_updated", session: { ...current, status: "STOPPED" } });
+  await expect(main.getByText("STOPPED", { exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await more.click();
+  await page.getByRole("menuitem", { name: /Stop keeping/ }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(writes).toEqual([true]);
+  await more.click();
+  await page.getByRole("menuitem", { name: /Stop keeping/ }).click();
+  await page.getByRole("button", { name: "Allow cleanup" }).click();
+  await expect(rows).toHaveCount(0);
+  expect(writes).toEqual([true, false]);
+  view.send({ type: "session_keep_updated", sessionId: "older-02", kept: true });
+  await expect(rows.first()).toHaveAccessibleName(/older-02/);
+});

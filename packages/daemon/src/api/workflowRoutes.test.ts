@@ -1,7 +1,3 @@
-/**
- * Tests for workflow API routes
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";

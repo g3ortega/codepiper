@@ -44,6 +44,9 @@ async function fixture(page: Page, withWorker = false) {
   const state = {
     run,
     sessions,
+    authenticated: true,
+    opened: 0,
+    drop: () => socket.close(),
     failedList: false,
     detailError: 0,
     listReads: 0,
@@ -51,12 +54,13 @@ async function fixture(page: Page, withWorker = false) {
   };
   await page.routeWebSocket("**/ws", (ws) => {
     socket = ws;
+    state.opened++;
   });
   await page.route("https://**", (route) => route.abort());
   const api = (pathname: string) => {
     const reply = (json: unknown, status = 200) => ({ json, status });
     if (pathname === "/api/auth/status")
-      return reply({ authenticated: true, setupRequired: false, mfaEnabled: true });
+      return reply({ authenticated: state.authenticated, setupRequired: false, mfaEnabled: true });
     if (pathname === "/api/settings/daemon") return reply({ settings: {} });
     if (pathname === "/api/notifications/counts")
       return reply({ counts: { totalUnread: 0, bySession: {} } });
@@ -321,4 +325,62 @@ test("dashboard refresh uses fresh run history and still accepts later terminal 
   await expect(link).toContainText("Stopped");
   state.send({ type: "session_updated", session: { ...state.sessions[1], status: "NEEDS_INPUT" } });
   await expect(link).toContainText("1 of 2 live");
+});
+
+async function interruptFeed(page: Page) {
+  const state = await fixture(page);
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /Original run/ })).toContainText("2 of 2 live");
+  await expect.poll(() => state.opened).toBeGreaterThan(0);
+  // A refused WebSocket can coincide with a working HTTP connection.
+  await page.evaluate(() => {
+    const socket = window.WebSocket;
+    window.WebSocket = new Proxy(socket, {
+      construct() {
+        throw new DOMException("Socket unavailable", "NetworkError");
+      },
+    });
+    window.addEventListener(
+      "restore-test-socket",
+      () => {
+        window.WebSocket = socket;
+      },
+      { once: true }
+    );
+  });
+  await state.drop();
+  await expect(button(page, "Retry now")).toBeVisible();
+  return state;
+}
+
+test("a returning tab reconnects once and reconciles the missed session list", async ({ page }) => {
+  const state = await interruptFeed(page);
+  const prior = state.opened;
+  const reads = state.listReads;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("restore-test-socket"));
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(button(page, "Retry now")).toBeHidden();
+  await expect.poll(() => state.listReads).toBeGreaterThan(reads);
+  expect(state.opened).toBe(prior + 1);
+  state.send({ type: "session_updated", session: { ...state.sessions[0], status: "STOPPED" } });
+  await expect(page.getByRole("link", { name: /Original run/ })).toContainText("1 of 2 live");
+});
+
+test("reconnecting after logout brings back sign-in and stops the retry loop", async ({ page }) => {
+  const state = await interruptFeed(page);
+  const prior = state.opened;
+  state.authenticated = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(button(page, "Sign in")).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("restore-test-socket"));
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(button(page, "Retry now")).toBeHidden();
+  expect(state.opened).toBe(prior);
 });

@@ -72,7 +72,6 @@ export function EnvSetList() {
         <CreateEnvSetDialog onCreated={loadEnvSets} />
       </div>
 
-      {/* Disclaimer */}
       <div className="border border-amber-500/20 bg-amber-500/[0.04] rounded-lg px-4 py-3 mb-4">
         <p className="text-xs text-amber-300/80 leading-relaxed">
           Environment variables are encrypted at rest but this is not intended for critical secrets
@@ -145,7 +144,6 @@ export function EnvSetList() {
                   </div>
                 </div>
 
-                {/* Expanded variable list */}
                 {isExpanded && (
                   <div className="border-t border-border px-4 py-3">
                     <div className="space-y-1.5">

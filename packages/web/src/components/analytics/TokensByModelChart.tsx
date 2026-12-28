@@ -1,3 +1,4 @@
+import { displayCost } from "@codepiper/core/src/costEstimate";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatNumber } from "@/lib/formatting";
@@ -10,7 +11,7 @@ interface ModelData {
   cache_read: number;
   cache_creation: number;
   requests: number;
-  costEstimate?: number;
+  costEstimate?: number | null;
 }
 
 interface TokensByModelChartProps {
@@ -18,14 +19,6 @@ interface TokensByModelChartProps {
 }
 
 const COLORS = ["#06b6d4", "#8b5cf6", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
-
-function shortenModelName(model: string): string {
-  return model
-    .replace("claude-", "")
-    .replace("-20250929", "")
-    .replace("-20251001", "")
-    .replace("-20260214", "");
-}
 
 export function TokensByModelChart({ data }: TokensByModelChartProps) {
   if (data.length === 0) {
@@ -98,17 +91,21 @@ export function TokensByModelChart({ data }: TokensByModelChartProps) {
                     style={{ backgroundColor: COLORS[idx % COLORS.length] }}
                   />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-mono [overflow-wrap:anywhere]">
-                      {shortenModelName(item.model)}
-                    </div>
+                    <div className="text-xs font-mono [overflow-wrap:anywhere]">{item.model}</div>
                     <div className="text-xs text-muted-foreground">
                       {formatNumber(used)} tokens ({pct}%)
                       {(item.cache_read ?? 0) > 0 && (
                         <span> &middot; {formatNumber(item.cache_read)} cached</span>
                       )}
                       <span> &middot; {item.requests} req</span>
-                      {item.costEstimate != null && item.costEstimate > 0 && (
-                        <span> &middot; ~${item.costEstimate.toFixed(2)}</span>
+                      {item.costEstimate !== undefined && (
+                        <span>
+                          {" "}
+                          &middot;{" "}
+                          {item.costEstimate === null
+                            ? "Price unknown"
+                            : displayCost(item.costEstimate)}
+                        </span>
                       )}
                     </div>
                   </div>

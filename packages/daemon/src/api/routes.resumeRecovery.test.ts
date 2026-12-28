@@ -104,6 +104,26 @@ describe("session create/resume/recover routes", () => {
     );
   });
 
+  test("invalid launch choices stop before any provider starts", async () => {
+    const ctx = createContext({});
+    for (const fields of [
+      { model: 42 },
+      { model: "--bad" },
+      { model: null },
+      { effort: [] },
+      { effort: "bogus" },
+      { model: "valid", args: ["-c", "model=other"] },
+      { provider: "opencode", model: "example" },
+    ]) {
+      const req = new Request("http://localhost/sessions", {
+        method: "POST",
+        body: JSON.stringify({ cwd: process.cwd(), provider: "codex", ...fields }),
+      });
+      expect((await handleCreateSession(req, ctx)).status).toBe(400);
+    }
+    expect(ctx.sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
   test("rejects unsupported OpenCode options before session creation", async () => {
     const ctx = createContext({});
     for (const options of [

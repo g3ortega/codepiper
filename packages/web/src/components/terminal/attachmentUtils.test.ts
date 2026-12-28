@@ -60,6 +60,19 @@ describe("attachmentUtils", () => {
     expect(files.map((file) => file.name)).toEqual(["one.png", "two.jpg"]);
   });
 
+  it("keeps screenshots with equal metadata while merging the two clipboard lists", () => {
+    const options = { type: "image/png", lastModified: 1 };
+    const a = new File(["a"], "image.png", options);
+    const b = new File(["b"], "image.png", options);
+    const items = [a, b].map((file) => ({ type: file.type, file }));
+    for (const files of [[], [a], [a, b]]) {
+      const images = extractImageFilesFromDataTransfer(createTransfer({ files, items }));
+      expect(images).toHaveLength(2);
+      expect(images[0]).toBe(a);
+      expect(images[1]).toBe(b);
+    }
+  });
+
   it("keeps single-file helper behavior", () => {
     const png = new File(["png"], "one.png", { type: "image/png" });
     const transfer = createTransfer({ files: [png] });

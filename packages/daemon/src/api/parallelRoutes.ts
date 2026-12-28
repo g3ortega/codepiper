@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { launchModelError } from "../../../core/src/launchModel";
 import {
   isParallelLaunchId,
   PARALLEL_LAUNCH_HEADER,
@@ -11,6 +12,7 @@ import {
 } from "../../../core/src/parallel";
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import { compareGroup, compareText, reviewArchive } from "../git/parallelReview";
+import { bundledEffortError } from "../providers/codexCatalog";
 import { isProviderId, providerCommand } from "../providers/registry";
 import type { RouteContext } from "./routes";
 import { validateCwd } from "./validation";
@@ -56,6 +58,7 @@ function groups(ctx: Context, id?: string): ParallelGroup[] {
         id: meta.id,
         label: meta.label,
         providers: meta.providers,
+        ...(meta.models && { models: meta.models }),
         baseCommit: meta.baseCommit,
         createdAt: meta.createdAt,
         repoRoot: checkout.repoRoot,
@@ -89,13 +92,17 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
   const body = (await req.json().catch(() => null)) as Partial<ParallelRequest> | null;
   if (!body || typeof body !== "object" || Array.isArray(body))
     return error("Expected a JSON object.");
-  if (Object.keys(body).some((key) => !["cwd", "providers", "base", "label"].includes(key))) {
-    return error("Use only cwd, providers, base and label. Each terminal accepts its own input.");
+  if (
+    Object.keys(body).some((key) => !["cwd", "providers", "models", "base", "label"].includes(key))
+  ) {
+    return error(
+      "Use only cwd, providers, models, base and label. Each terminal accepts its own input."
+    );
   }
   if (typeof body.cwd !== "string") return error("Specify a repository directory.");
   const location = validateCwd(body.cwd);
   if (!location.valid) return error(location.error ?? "Invalid directory.");
-  const { providers, label, base } = body;
+  const { providers, models, label, base } = body;
   if (
     !Array.isArray(providers) ||
     providers.length < 2 ||
@@ -103,6 +110,26 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
     !providers.every((provider) => typeof provider === "string" && isProviderId(provider))
   ) {
     return error("Choose two to four supported providers.");
+  }
+  if (models !== undefined) {
+    if (!Array.isArray(models) || models.length !== providers.length) {
+      return error("Supply one model setting per terminal. Use null for the provider default.");
+    }
+    for (const [index, provider] of providers.entries()) {
+      const choice = models[index];
+      if (choice === null) continue;
+      if (
+        !choice ||
+        typeof choice !== "object" ||
+        Array.isArray(choice) ||
+        Object.keys(choice).some((key) => key !== "model" && key !== "effort") ||
+        (choice.model === undefined && choice.effort === undefined)
+      ) {
+        return error("Each model setting must contain a model or effort, or be null.");
+      }
+      const issue = launchModelError(provider, choice);
+      if (issue) return error(`Terminal ${index + 1}: ${issue}`);
+    }
   }
   if (
     label !== undefined &&
@@ -121,7 +148,13 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
       return error("Supply one starting revision.");
     }
   }
-  return { cwd: body.cwd, providers, base, label: label?.trim() };
+  return {
+    cwd: body.cwd,
+    providers,
+    ...(models?.some(Boolean) && { models }),
+    base,
+    label: label?.trim(),
+  };
 }
 
 export async function handleLaunch(req: Request, ctx: Context) {
@@ -147,7 +180,14 @@ export async function handleLaunch(req: Request, ctx: Context) {
   const recorded = conflict();
   if (recorded) return recorded;
 
-  const { providers, cwd } = body;
+  const { providers, cwd, models } = body;
+  if (models) {
+    const issues = await Promise.all(
+      providers.map((provider, i) => bundledEffortError(provider, models[i]))
+    );
+    const index = issues.findIndex(Boolean);
+    if (index !== -1) return conflict() ?? error(`Terminal ${index + 1}: ${issues[index]}`);
+  }
   const tools = ["git", "tmux", ...providers.map(providerCommand)];
   for (const name of new Set(tools)) {
     if (!Bun.which(name, { PATH: process.env.PATH, cwd }))
@@ -181,6 +221,7 @@ export async function handleLaunch(req: Request, ctx: Context) {
     baseCommit,
     createdAt: new Date().toISOString(),
     providers,
+    ...(body.models && { models: body.models }),
   };
   const slots = providers.map((_, index) =>
     slotIdentity(run, repoRoot, index, crypto.randomUUID())
@@ -201,6 +242,7 @@ export async function handleLaunch(req: Request, ctx: Context) {
       try {
         const session = await ctx.sessionManager.createSession({
           provider: slot.provider,
+          ...run.models?.[slot.index],
           cwd: repoRoot,
           sessionIdOverride: slot.id,
           parallel: { ...run, index: slot.index },

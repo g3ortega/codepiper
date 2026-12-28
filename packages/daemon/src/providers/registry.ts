@@ -1,6 +1,13 @@
 import { type KnownProviderId, type ProviderId, SUPPORTED_PROVIDERS } from "../../../core";
+import {
+  CLAUDE_EFFORTS,
+  CODEX_EFFORTS,
+  type LaunchModel,
+  launchModelArgs,
+  launchModelError,
+} from "../../../core/src/launchModel";
 import { generateOverlaySettings } from "../../../providers/claude-code/src/overlaySettings";
-import { buildCodexCommand } from "./codexAppServerScaffold";
+import { buildCodexCommand } from "./codexCommand";
 import type { ProviderDefinition, ProviderResumeTarget } from "./types";
 
 const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
@@ -11,13 +18,14 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
     capabilities: {
       nativeHooks: true,
       supportsDangerousMode: true,
-      supportsModelSwitch: true,
+      supportsModelSwitch: false,
       supportsTranscriptTailing: true,
       supportsTmuxAdoption: true,
       policyChannel: "native-hooks",
       metricsChannel: "transcript",
     },
     launchHints: {
+      model: { efforts: CLAUDE_EFFORTS },
       dangerousModeFlags: ["--dangerously-skip-permissions"],
       resumeCommands: {
         resume: "claude --resume {id}",
@@ -59,7 +67,7 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       if (args.settingsPath) {
         command.push("--settings", args.settingsPath);
       }
-      command.push(...args.providerArgs);
+      command.push(...launchModelArgs("claude-code", args), ...args.providerArgs);
       return command;
     },
   },
@@ -77,6 +85,7 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       metricsChannel: "pty",
     },
     launchHints: {
+      model: { efforts: CODEX_EFFORTS, bundled: true },
       dangerousModeFlags: ["--dangerously-bypass-approvals-and-sandbox"],
       resumeCommands: {
         resume: "codex resume {id}",
@@ -112,7 +121,11 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
 
 export function getProviderLaunchError(
   provider: ProviderDefinition,
-  options: { args?: string[]; dangerousMode?: boolean; providerResume?: ProviderResumeTarget }
+  options: LaunchModel & {
+    args?: string[];
+    dangerousMode?: boolean;
+    providerResume?: ProviderResumeTarget;
+  }
 ): string | undefined {
   if (options.dangerousMode && !provider.capabilities.supportsDangerousMode) {
     return `dangerousMode is not supported for provider ${provider.id}`;
@@ -125,6 +138,7 @@ export function getProviderLaunchError(
       return `providerResume is not supported for ${provider.label}. Open a new terminal to select a conversation.`;
     }
   }
+  return launchModelError(provider.id, options, options.args ?? []);
 }
 
 export function providerCommand(id: ProviderId): string {

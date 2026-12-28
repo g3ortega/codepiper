@@ -1,7 +1,3 @@
-/**
- * Workflow API route handlers
- */
-
 import {
   createWorkflowDb,
   type WorkflowDb,
@@ -11,6 +7,7 @@ import {
 import { parseWorkflow } from "../workflows/workflowParser";
 import { WorkflowRunner } from "../workflows/workflowRunner";
 import { validateWorkflow } from "../workflows/workflowValidator";
+import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
 import type { RouteContext } from "./routes";
 
 const activeWorkflowRunners = new Map<string, WorkflowRunner>();
@@ -241,7 +238,6 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  // Validate required fields
   if (!body.id) {
     return Response.json({ error: "Missing required field: id" }, { status: 400 });
   }
@@ -409,7 +405,6 @@ export async function handleExecuteWorkflow(
       return Response.json({ error: `Workflow not found: ${workflowId}` }, { status: 404 });
     }
 
-    // Generate execution ID
     const executionId = crypto.randomUUID();
 
     // Create execution record with pending status
@@ -426,6 +421,15 @@ export async function handleExecuteWorkflow(
         sessionManager: ctx.sessionManager,
         database: ctx.db,
         eventBus: ctx.eventBus,
+        checkInput: async (sessionId, input) => {
+          assertInputPolicyAllowed(
+            await enforceInputPolicyPreflight(ctx, sessionId, {
+              kind: "text",
+              input,
+              newline: true,
+            })
+          );
+        },
       });
 
       activeWorkflowRunners.set(executionId, runner);

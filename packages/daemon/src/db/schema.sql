@@ -34,6 +34,10 @@ BEGIN
   DELETE FROM session_launches WHERE session_id = OLD.id;
 END;
 
+CREATE TABLE IF NOT EXISTS session_keeps (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
 -- Library tags survive runtime metadata changes and follow session retention.
 CREATE TABLE IF NOT EXISTS session_tags (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -53,6 +57,11 @@ CREATE TABLE IF NOT EXISTS parallel_runs (
   providers_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS parallel_models (
+  run_id TEXT PRIMARY KEY REFERENCES parallel_runs(id) ON DELETE CASCADE,
+  models_json TEXT NOT NULL
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS parallel_launch_ids (
   launch_id TEXT PRIMARY KEY,
@@ -94,17 +103,19 @@ CREATE TABLE IF NOT EXISTS events (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- Index for querying events by session
-CREATE INDEX IF NOT EXISTS idx_events_session_id ON events(session_id);
-
 -- Index for querying events by session and id (for "since" queries)
 CREATE INDEX IF NOT EXISTS idx_events_session_id_id ON events(session_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_session_assistant_events ON events(session_id, ts DESC, id DESC)
+  WHERE source = 'transcript' AND type = 'assistant';
 
 -- Index for filtering events by type
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
 
--- Index for filtering events by source
-CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);
+CREATE INDEX IF NOT EXISTS idx_events_source_type_ts ON events(source, type, ts);
+CREATE INDEX IF NOT EXISTS idx_events_session_source_id ON events(session_id, source, id);
+DROP INDEX IF EXISTS idx_events_source;
+DROP INDEX IF EXISTS idx_events_session_id;
 
 -- session_notifications table
 -- Durable user-facing notifications derived from provider events
@@ -213,6 +224,7 @@ CREATE TABLE IF NOT EXISTS policy_decisions (
 );
 
 -- Index for querying decisions by session
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_event ON policy_decisions(event_id);
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions(session_id);
 
 -- Index for querying decisions by timestamp
@@ -272,7 +284,6 @@ CREATE INDEX IF NOT EXISTS idx_workflow_steps_session ON workflow_steps(session_
 
 -- token_usage table
 -- Stores token usage data with cache metrics for cost tracking
--- Separating from events table provides 85% storage savings and 10-300x query speedup
 CREATE TABLE IF NOT EXISTS token_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,
@@ -287,11 +298,15 @@ CREATE TABLE IF NOT EXISTS token_usage (
   estimated_cost_usd REAL,
   actual_cost_usd REAL,
   cost_difference_usd REAL,
+  message_id TEXT,
+  reported_at INTEGER,
+  cache_write_hour_tokens INTEGER,
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
   FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL
 );
 
 -- Index for querying token usage by session
+CREATE INDEX IF NOT EXISTS idx_token_usage_event ON token_usage(event_id);
 CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(session_id);
 
 -- Index for querying token usage by timestamp
@@ -336,6 +351,7 @@ CREATE TABLE IF NOT EXISTS transcript_content (
 );
 
 -- Index for querying transcript content by session
+CREATE INDEX IF NOT EXISTS idx_transcript_content_event ON transcript_content(event_id);
 CREATE INDEX IF NOT EXISTS idx_transcript_content_session ON transcript_content(session_id);
 
 -- Index for querying transcript content by timestamp
@@ -457,7 +473,6 @@ CREATE TABLE IF NOT EXISTS daemon_settings (
   terminal_ws_pty_paste_enabled INTEGER NOT NULL DEFAULT 1,
   terminal_latency_probes_enabled INTEGER NOT NULL DEFAULT 1,
   terminal_diagnostics_panel_enabled INTEGER NOT NULL DEFAULT 0,
-  terminal_codex_app_server_spike_enabled INTEGER NOT NULL DEFAULT 0,
   terminal_ws_pty_paste_canary_percent INTEGER NOT NULL DEFAULT 100,
   terminal_latency_probes_canary_percent INTEGER NOT NULL DEFAULT 100,
   terminal_diagnostics_panel_canary_percent INTEGER NOT NULL DEFAULT 0,

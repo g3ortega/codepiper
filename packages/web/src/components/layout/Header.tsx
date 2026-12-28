@@ -500,7 +500,6 @@ export function Header() {
             <WaitingJump />
           </div>
 
-          {/* Right side */}
           <div className="flex shrink-0 items-center gap-[4px] md:flex-1 md:justify-end md:gap-2">
             <div className="md:hidden">
               <span className="sr-only">{wsConnected ? "Connected" : "Disconnected"}</span>
@@ -544,7 +543,6 @@ export function Header() {
 
             <ThemeMenuButton className="max-md:h-[44px] max-md:w-[44px]" />
 
-            {/* Sign out */}
             <button
               type="button"
               onClick={logout}

@@ -1,723 +1,200 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import type { ProviderEvent, StartSessionOptions } from "@codepiper/core";
 import { ClaudeCodeProvider } from "./provider";
 
+type SpawnOptions = {
+  cwd: string;
+  env: Record<string, string>;
+  terminal: {
+    data(terminal: unknown, bytes: Uint8Array): void;
+    exit(terminal: unknown, status: number, signal: string | null): void;
+  };
+};
+
+function terminal() {
+  const write = mock((_data: string) => {});
+  const close = mock(() => {});
+  const kill = mock(() => {});
+  const spawn = mock((_argv: string[], _options: SpawnOptions) => ({
+    pid: 12345,
+    terminal: { write, close, closed: false },
+    kill,
+    exited: Promise.resolve(0),
+  }));
+  return { write, close, kill, spawn };
+}
+
 describe("ClaudeCodeProvider", () => {
+  const originalSpawn = Bun.spawn;
+  const id = "fixture";
   let provider: ClaudeCodeProvider;
-  let tempDir: string;
+  let pty: ReturnType<typeof terminal>;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     provider = new ClaudeCodeProvider();
-    tempDir = await mkdtemp(join(tmpdir(), "codepiper-provider-test-"));
+    pty = terminal();
+    Bun.spawn = pty.spawn as unknown as typeof Bun.spawn;
   });
-
   afterEach(async () => {
-    // Clean up any active sessions
-    const sessions = provider.getSessions();
-    for (const sessionId of sessions) {
-      try {
-        await provider.stopSession(sessionId);
-      } catch (_error) {
-        // Ignore cleanup errors
-      }
-    }
-
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true });
-    }
+    Bun.spawn = originalSpawn;
+    for (const sessionId of provider.getSessions()) await provider.stopSession(sessionId);
   });
 
-  describe("provider interface", () => {
-    it("should have correct provider id", () => {
-      expect(provider.id).toBe("claude-code");
-    });
+  function start(fields: Partial<StartSessionOptions> = {}) {
+    return provider.startSession({ id, cwd: "/fixture", env: { PATH: "/bin" }, ...fields });
+  }
+  function launched() {
+    const call = pty.spawn.mock.calls[0];
+    if (!call) throw new Error("Expected a PTY launch");
+    return { argv: call[0], options: call[1] };
+  }
 
-    it("should implement all provider methods", () => {
-      expect(typeof provider.startSession).toBe("function");
-      expect(typeof provider.sendText).toBe("function");
-      expect(typeof provider.sendKeys).toBe("function");
-      expect(typeof provider.stopSession).toBe("function");
-      expect(typeof provider.onEvent).toBe("function");
+  for (const billingMode of [undefined, "subscription", "api"] as const) {
+    test(`${billingMode ?? "default"} billing preserves unrelated values and leaves the caller's environment alone`, async () => {
+      const env = { PATH: "/fixture", ANTHROPIC_API_KEY: "fixture-value" };
+      await start({ env, ...(billingMode && { billingMode }) });
+      expect(launched().options.env).toEqual(billingMode === "api" ? env : { PATH: "/fixture" });
+      expect(env.ANTHROPIC_API_KEY).toBe("fixture-value");
     });
+  }
+
+  test("launches the overlay and model arguments without exposing the hook secret", async () => {
+    const launch = { model: "sonnet", effort: "high" };
+    const handle = await start({ ...launch, args: ["--verbose"] });
+    const { argv, options } = launched();
+    const path = argv[4];
+    if (!path) throw new Error("Missing settings path");
+    expect(path).toEndWith(`/${id}.json`);
+    expect(existsSync(path)).toBe(true);
+    expect(argv).toEqual([
+      "claude",
+      "--session-id",
+      id,
+      "--settings",
+      path,
+      "--model",
+      "sonnet",
+      "--effort",
+      "high",
+      "--verbose",
+    ]);
+    expect(options.cwd).toBe("/fixture");
+    expect(handle).toMatchObject({
+      id,
+      provider: "claude-code",
+      cwd: options.cwd,
+      pid: 12345,
+      status: "STARTING",
+      createdAt: expect.any(Date),
+      updatedAt: expect.any(Date),
+    });
+    expect(handle.metadata).toEqual({ settingsPath: path, launch });
+    expect(provider.getSessions()).toEqual([id]);
   });
 
-  describe("startSession", () => {
-    it("should scrub ANTHROPIC_API_KEY in subscription mode (default)", async () => {
-      const sessionId = "test-session-scrub-key";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: {
-          PATH: process.env.PATH || "",
-          ANTHROPIC_API_KEY: "should-be-removed",
-          OTHER_VAR: "should-remain",
-        },
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedEnv: Record<string, string> | undefined;
-
-      try {
-        // @ts-expect-error - mock for testing
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedEnv = opts.env;
-          throw new Error("Test mock - preventing actual spawn");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected to fail with our mock
-        }
-
-        expect(capturedEnv).toBeDefined();
-        expect(capturedEnv?.ANTHROPIC_API_KEY).toBeUndefined();
-        expect(capturedEnv?.OTHER_VAR).toBe("should-remain");
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should preserve ANTHROPIC_API_KEY in api billing mode", async () => {
-      const sessionId = "test-session-api-mode";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: {
-          PATH: process.env.PATH || "",
-          ANTHROPIC_API_KEY: "my-api-key",
-          OTHER_VAR: "should-remain",
-        },
-        billingMode: "api",
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedEnv: Record<string, string> | undefined;
-
-      try {
-        // @ts-expect-error - mock for testing
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedEnv = opts.env;
-          throw new Error("Test mock - preventing actual spawn");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected to fail with our mock
-        }
-
-        expect(capturedEnv).toBeDefined();
-        expect(capturedEnv?.ANTHROPIC_API_KEY).toBe("my-api-key");
-        expect(capturedEnv?.OTHER_VAR).toBe("should-remain");
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should pass --session-id flag to claude command", async () => {
-      const sessionId = "test-session-flag";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: { PATH: process.env.PATH || "" },
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedCmd: string[] | undefined;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedCmd = cmd;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedCmd).toBeDefined();
-        expect(capturedCmd).toContain("--session-id");
-        expect(capturedCmd).toContain(sessionId);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should pass --settings flag with overlay settings path", async () => {
-      const sessionId = "test-session-settings";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: { PATH: process.env.PATH || "" },
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedCmd: string[] | undefined;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedCmd = cmd;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedCmd).toBeDefined();
-        expect(capturedCmd).toContain("--settings");
-
-        // Should have a settings path after --settings flag
-        const settingsIndex = capturedCmd?.indexOf("--settings");
-        expect(settingsIndex).toBeGreaterThanOrEqual(0);
-        expect(capturedCmd?.[settingsIndex + 1]).toBeDefined();
-        expect(capturedCmd?.[settingsIndex + 1]).toContain(sessionId);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should use claude command by default", async () => {
-      const sessionId = "test-session-cmd";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: { PATH: process.env.PATH || "" },
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedCmd: string[] | undefined;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedCmd = cmd;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedCmd).toBeDefined();
-        expect(capturedCmd?.[0]).toBe("claude");
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should pass additional args if provided", async () => {
-      const sessionId = "test-session-args";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: { PATH: process.env.PATH || "" },
-        args: ["--verbose", "--max-tokens", "1000"],
-      };
-
-      const originalSpawn = Bun.spawn;
-      let capturedCmd: string[] | undefined;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedCmd = cmd;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession(options);
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedCmd).toBeDefined();
-        expect(capturedCmd).toContain("--verbose");
-        expect(capturedCmd).toContain("--max-tokens");
-        expect(capturedCmd).toContain("1000");
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should return session handle with correct fields", async () => {
-      const sessionId = "test-session-handle";
-      const options: StartSessionOptions = {
-        id: sessionId,
-        cwd: tempDir,
-        env: { PATH: process.env.PATH || "" },
-      };
-
-      const originalSpawn = Bun.spawn;
-
-      try {
-        // Create a mock that returns a valid-looking process
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: () => {},
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        const handle = await provider.startSession(options);
-
-        expect(handle.id).toBe(sessionId);
-        expect(handle.provider).toBe("claude-code");
-        expect(handle.cwd).toBe(tempDir);
-        expect(handle.status).toBe("STARTING");
-        expect(handle.pid).toBe(12345);
-        expect(handle.createdAt).toBeInstanceOf(Date);
-        expect(handle.updatedAt).toBeInstanceOf(Date);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
+  test("invalid or competing launch settings never reach the PTY", async () => {
+    await expect(start({ model: "--verbose" })).rejects.toThrow("model ID");
+    await expect(start({ model: "sonnet", args: ["--model", "opus"] })).rejects.toThrow(
+      "arguments"
+    );
+    provider = new ClaudeCodeProvider({ enableStatusline: true });
+    await expect(start()).rejects.toThrow("enableStatusline");
+    expect(pty.spawn).not.toHaveBeenCalled();
   });
 
-  describe("sendText", () => {
-    it("should throw error for non-existent session", async () => {
-      await expect(provider.sendText("non-existent", "test")).rejects.toThrow();
-    });
-
-    it("should write text to PTY process", async () => {
-      // We'll test with a mock session
-      const sessionId = "test-session-text";
-      const originalSpawn = Bun.spawn;
-      const writtenData: string[] = [];
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: (data: string) => {
-                writtenData.push(data);
-              },
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        await provider.sendText(sessionId, "hello world");
-
-        expect(writtenData.length).toBeGreaterThan(0);
-        expect(writtenData.join("")).toContain("hello world");
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
+  test("only one concurrent start can own an ID", async () => {
+    const launch = start();
+    await expect(start()).rejects.toThrow("already started");
+    await launch;
+    await expect(start()).rejects.toThrow("already started");
+    expect(pty.spawn).toHaveBeenCalledTimes(1);
   });
 
-  describe("sendKeys", () => {
-    it("should throw error for non-existent session", async () => {
-      await expect(provider.sendKeys("non-existent", ["enter"])).rejects.toThrow();
+  test("a failed spawn releases its overlay and its ID", async () => {
+    pty.spawn.mockImplementationOnce(() => {
+      throw new Error("fixture failure");
     });
-
-    it("should translate key names to control sequences", async () => {
-      const sessionId = "test-session-keys";
-      const originalSpawn = Bun.spawn;
-      const writtenData: string[] = [];
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: (data: string) => {
-                writtenData.push(data);
-              },
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        await provider.sendKeys(sessionId, ["enter", "ctrl+c", "tab"]);
-
-        expect(writtenData.length).toBeGreaterThan(0);
-        const allData = writtenData.join("");
-        expect(allData).toContain("\r"); // enter
-        expect(allData).toContain("\x03"); // ctrl+c
-        expect(allData).toContain("\t"); // tab
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should support arrow keys", async () => {
-      const sessionId = "test-session-arrows";
-      const originalSpawn = Bun.spawn;
-      const writtenData: string[] = [];
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: (data: string) => {
-                writtenData.push(data);
-              },
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        await provider.sendKeys(sessionId, ["up", "down", "left", "right"]);
-
-        const allData = writtenData.join("");
-        expect(allData).toContain("\x1b[A"); // up
-        expect(allData).toContain("\x1b[B"); // down
-        expect(allData).toContain("\x1b[D"); // left
-        expect(allData).toContain("\x1b[C"); // right
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
+    await expect(start()).rejects.toThrow("fixture failure");
+    const path = launched().argv[4];
+    if (!path) throw new Error("Missing settings path");
+    expect(existsSync(dirname(path))).toBe(false);
+    expect(provider.getSessions()).toEqual([]);
+    await start();
   });
 
-  describe("stopSession", () => {
-    it("should throw error for non-existent session", async () => {
-      await expect(provider.stopSession("non-existent")).rejects.toThrow();
-    });
-
-    it("should kill PTY process", async () => {
-      const sessionId = "test-session-stop";
-      const originalSpawn = Bun.spawn;
-      let killCalled = false;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: () => {},
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {
-                killCalled = true;
-              },
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {
-              killCalled = true;
-            },
-            exited: Promise.resolve(0),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        await provider.stopSession(sessionId);
-
-        expect(killCalled).toBe(true);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should remove session from active sessions", async () => {
-      const sessionId = "test-session-remove";
-      const originalSpawn = Bun.spawn;
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          return {
-            pid: 12345,
-            terminal: {
-              write: () => {},
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: Promise.resolve(0),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        expect(provider.getSessions()).toContain(sessionId);
-
-        await provider.stopSession(sessionId);
-
-        expect(provider.getSessions()).not.toContain(sessionId);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
+  test("text stays literal and named keys use terminal sequences", async () => {
+    await start();
+    await provider.sendText(id, "draft");
+    await provider.sendKeys(id, [
+      "enter",
+      "Ctrl+C",
+      "tab",
+      "up",
+      "down",
+      "left",
+      "right",
+      "F5",
+      "ctrl+z",
+      "constructor",
+      "x",
+    ]);
+    expect(pty.write.mock.calls.flat()).toEqual([
+      "draft",
+      "\r",
+      "\x03",
+      "\t",
+      "\x1b[A",
+      "\x1b[B",
+      "\x1b[D",
+      "\x1b[C",
+      "\x1b[15~",
+      "\x1a",
+      "constructor",
+      "x",
+    ]);
   });
 
-  describe("onEvent", () => {
-    it("should register event callback", () => {
-      const callback = mock(() => {});
+  test("an exit signal caused by stop counts as an intentional stop", async () => {
+    const handle = await start();
+    const { terminal } = launched().options;
+    pty.kill.mockImplementationOnce(() => terminal.exit(null, 143, "SIGTERM"));
+    await provider.stopSession(id);
+    expect(handle.status).toBe("STOPPED");
+  });
 
-      provider.onEvent(callback);
+  test("stopping closes the terminal, removes its files and rejects further input", async () => {
+    const handle = await start();
+    const path = launched().argv[4];
+    if (!path) throw new Error("Missing settings path");
+    await provider.stopSession(id);
+    expect(pty.close).toHaveBeenCalledTimes(1);
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(handle.status).toBe("STOPPED");
+    expect(existsSync(dirname(path))).toBe(false);
+    expect(provider.getSessions()).toEqual([]);
+    await expect(provider.sendText(id, "x")).rejects.toThrow("not found");
+    await expect(provider.sendKeys(id, ["enter"])).rejects.toThrow("not found");
+    await expect(provider.stopSession(id)).rejects.toThrow("not found");
+  });
 
-      // Should not throw
-      expect(callback).toBeDefined();
-    });
-
-    it("should emit PTY output events", async () => {
-      const sessionId = "test-session-events";
-      const originalSpawn = Bun.spawn;
+  for (const code of [0, 1]) {
+    test(`publishes output and removes the session on exit ${code}`, async () => {
       const events: ProviderEvent[] = [];
-      let dataCallback: ((terminal: any, data: Uint8Array) => void) | undefined;
-
-      provider.onEvent((evt) => {
-        events.push(evt);
-      });
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          dataCallback = opts.terminal.data;
-          return {
-            pid: 12345,
-            terminal: {
-              write: () => {},
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        // Simulate PTY output
-        expect(dataCallback).toBeDefined();
-        const testData = new TextEncoder().encode("test output");
-        dataCallback?.(null as any, testData);
-
-        // Wait a bit for event processing
-        await new Promise((resolve) => setTimeout(resolve, 10));
-
-        expect(events.length).toBeGreaterThan(0);
-        const ptyEvent = events.find((e) => e.type === "pty_output");
-        expect(ptyEvent).toBeDefined();
-        expect(ptyEvent?.sessionId).toBe(sessionId);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
+      provider.onEvent((event) => events.push(event));
+      const handle = await start();
+      const { argv, options } = launched();
+      options.terminal.data(null, new TextEncoder().encode("hello"));
+      options.terminal.exit(null, code, null);
+      expect(events).toMatchObject([
+        { type: "pty_output", sessionId: id, payload: { data: "hello" } },
+        { type: "pty_exit", sessionId: id, payload: { exitCode: code, signal: null } },
+      ]);
+      expect(handle.status).toBe(code === 0 ? "STOPPED" : "CRASHED");
+      expect(provider.getSessions()).toEqual([]);
+      if (!argv[4]) throw new Error("Missing settings path");
+      expect(existsSync(dirname(argv[4]))).toBe(false);
     });
-
-    it("should emit exit events", async () => {
-      const sessionId = "test-session-exit";
-      const originalSpawn = Bun.spawn;
-      const events: ProviderEvent[] = [];
-      let exitCallback: ((terminal: any, code: number, signal: string | null) => void) | undefined;
-
-      provider.onEvent((evt) => {
-        events.push(evt);
-      });
-
-      try {
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          exitCallback = opts.terminal.exit;
-          return {
-            pid: 12345,
-            terminal: {
-              write: () => {},
-              resize: () => {},
-              setRawMode: () => {},
-              close: () => {},
-              closed: false,
-              ref: () => {},
-              unref: () => {},
-            },
-            kill: () => {},
-            exited: new Promise(() => {}),
-          };
-        };
-
-        await provider.startSession({
-          id: sessionId,
-          cwd: tempDir,
-          env: { PATH: process.env.PATH || "" },
-        });
-
-        // Simulate process exit
-        expect(exitCallback).toBeDefined();
-        exitCallback?.(null as any, 0, null);
-
-        // Wait for event processing
-        await new Promise((resolve) => setTimeout(resolve, 10));
-
-        expect(events.length).toBeGreaterThan(0);
-        const exitEvent = events.find((e) => e.type === "pty_exit");
-        expect(exitEvent).toBeDefined();
-        expect(exitEvent?.sessionId).toBe(sessionId);
-      } finally {
-        Bun.spawn = originalSpawn;
-      }
-    });
-  });
-
-  describe("environment scrubbing", () => {
-    it("should remove ANTHROPIC_API_KEY from parent env in subscription mode (default)", async () => {
-      const sessionId = "test-session-parent-env";
-      const originalEnv = process.env.ANTHROPIC_API_KEY;
-      const originalSpawn = Bun.spawn;
-      let capturedEnv: Record<string, string> | undefined;
-
-      try {
-        // Set API key in parent process
-        process.env.ANTHROPIC_API_KEY = "parent-key";
-
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedEnv = opts.env;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession({
-            id: sessionId,
-            cwd: tempDir,
-            env: { ...process.env, PATH: process.env.PATH || "" },
-            // billingMode omitted → defaults to "subscription"
-          });
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedEnv).toBeDefined();
-        expect(capturedEnv?.ANTHROPIC_API_KEY).toBeUndefined();
-      } finally {
-        if (originalEnv) {
-          process.env.ANTHROPIC_API_KEY = originalEnv;
-        } else {
-          delete process.env.ANTHROPIC_API_KEY;
-        }
-        Bun.spawn = originalSpawn;
-      }
-    });
-
-    it("should preserve ANTHROPIC_API_KEY from parent env in api mode", async () => {
-      const sessionId = "test-session-parent-env-api";
-      const originalEnv = process.env.ANTHROPIC_API_KEY;
-      const originalSpawn = Bun.spawn;
-      let capturedEnv: Record<string, string> | undefined;
-
-      try {
-        process.env.ANTHROPIC_API_KEY = "parent-key";
-
-        // @ts-expect-error
-        Bun.spawn = (cmd: string[], opts: any) => {
-          capturedEnv = opts.env;
-          throw new Error("Test mock");
-        };
-
-        try {
-          await provider.startSession({
-            id: sessionId,
-            cwd: tempDir,
-            env: { ...process.env, PATH: process.env.PATH || "" },
-            billingMode: "api",
-          });
-        } catch (_error) {
-          // Expected
-        }
-
-        expect(capturedEnv).toBeDefined();
-        expect(capturedEnv?.ANTHROPIC_API_KEY).toBe("parent-key");
-      } finally {
-        if (originalEnv) {
-          process.env.ANTHROPIC_API_KEY = originalEnv;
-        } else {
-          delete process.env.ANTHROPIC_API_KEY;
-        }
-        Bun.spawn = originalSpawn;
-      }
-    });
-  });
+  }
 });

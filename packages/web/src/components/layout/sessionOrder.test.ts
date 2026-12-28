@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { buildSessionDisplayNameMap } from "../../lib/sessionPresentation";
 import type { Session } from "../../types/api";
 import {
+  libraryOrder,
   matchLiveSessions,
   nextWaiting,
   orderLiveSessions,
@@ -122,4 +123,15 @@ describe("session navigation", () => {
     expect(visitSession(prefs, "8")).toBe(prefs);
     expect(prefs.pinned).toEqual(["two"]);
   });
+});
+
+test("the library puts the oldest pending request first and finds model and effort", () => {
+  const old = {
+    ...session("old", 1, "NEEDS_INPUT"),
+    metadata: { launch: { model: "example-next", effort: "high" } },
+  };
+  const rows = [session("newer", 4), session("permission", 2, "NEEDS_PERMISSION"), old];
+  const names = buildSessionDisplayNameMap(rows);
+  expect(matchLiveSessions(rows, names, "EXAMPLE-Next high")).toEqual([old]);
+  expect(rows.sort(libraryOrder).map((row) => row.id)).toEqual(["old", "permission", "newer"]);
 });

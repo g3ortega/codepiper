@@ -410,28 +410,6 @@ pre {
   display: none;
 }
 
-/* ─── Feature Card Hover Glow ─── */
-
-.feature-card {
-  transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
-}
-.feature-card:hover[data-color="primary"] {
-  border-color: rgba(6, 182, 212, 0.2);
-  box-shadow: 0 0 24px -8px rgba(6, 182, 212, 0.12);
-}
-.feature-card:hover[data-color="secondary"] {
-  border-color: rgba(139, 92, 246, 0.2);
-  box-shadow: 0 0 24px -8px rgba(139, 92, 246, 0.12);
-}
-.feature-card:hover[data-color="emerald"] {
-  border-color: rgba(16, 185, 129, 0.2);
-  box-shadow: 0 0 24px -8px rgba(16, 185, 129, 0.12);
-}
-.feature-card:hover[data-color="amber"] {
-  border-color: rgba(245, 158, 11, 0.2);
-  box-shadow: 0 0 24px -8px rgba(245, 158, 11, 0.12);
-}
-
 /* ─── Reduced Motion ─── */
 
 @media (prefers-reduced-motion: reduce) {

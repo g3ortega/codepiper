@@ -33,12 +33,10 @@ export class WaitConditionPoller {
 
     while (true) {
       signal?.throwIfAborted();
-      // Check timeout
       if (minTimeout !== Infinity && Date.now() - startTime > minTimeout) {
         throw new Error(`Wait condition timeout after ${minTimeout}ms for session ${sessionId}`);
       }
 
-      // Check each condition
       for (const condition of conditions) {
         if (this.checkCondition(sessionId, condition)) {
           return; // Condition met, resolve
@@ -50,9 +48,6 @@ export class WaitConditionPoller {
     }
   }
 
-  /**
-   * Get minimum timeout from all conditions
-   */
   private getMinTimeout(conditions: WaitCondition[]): number {
     const timeouts = conditions.map((c) => c.timeout ?? Infinity).filter((t) => t !== undefined);
 

@@ -1,14 +1,15 @@
-/**
- * API route handlers
- */
-
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { version } from "../../../../package.json";
-import type { EventBus } from "../../../core";
+import type { EventBus, SessionHandle } from "../../../core";
 import { SessionNotFoundError } from "../../../core";
+import { launchModelFields } from "../../../core/src/launchModel";
 import { filterSessions } from "../../../core/src/sessionLibrary";
 import type { Database, EventSource } from "../db/db";
 import { validateGitRef } from "../git/gitUtils";
+import { CheckoutRestoreError, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { PushNotifier } from "../notifications/pushNotifier";
+import { bundledEffortError } from "../providers/codexCatalog";
 import {
   getProviderDefinition,
   getProviderLaunchError,
@@ -19,7 +20,7 @@ import {
 } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import type { SessionManager } from "../sessions/sessionManager";
+import { PromptBlockedError, type SessionManager } from "../sessions/sessionManager";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "../sessions/sessionRecovery";
 import {
   listTmuxSessionNames,
@@ -41,7 +42,6 @@ import {
   validateEnv,
   validateImageUpload,
   validateKeys,
-  validateModel,
   validateText,
 } from "./validation";
 
@@ -102,6 +102,8 @@ function upsertSessionCustomName(
 }
 
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
+  if (error instanceof CheckoutRestoreError || error instanceof WorktreeIdentityError)
+    return Response.json({ error: error.message }, { status: 409 });
   if (error instanceof TmuxUnavailableError) {
     return Response.json({ error: error.message }, { status: 503 });
   }
@@ -205,8 +207,13 @@ export async function handleListSessions(req: Request, ctx: RouteContext): Promi
   }
 
   const tags = ctx.db.listSessionTags();
+  const kept = ctx.db.listKeptSessionIds();
   const sessions = [...activeSessions, ...adoptedSessions, ...remainingDbSessions].map(
-    (session) => ({ ...session, tags: tags.get(session.id) ?? [] })
+    (session) => ({
+      ...session,
+      tags: tags.get(session.id) ?? [],
+      ...(kept.has(session.id) && { kept: true }),
+    })
   );
   return Response.json({
     sessions: filterSessions(sessions, query),
@@ -225,7 +232,6 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  // Validate required fields
   if (!body?.provider) {
     return Response.json({ error: "Missing required field: provider" }, { status: 400 });
   }
@@ -368,11 +374,21 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     }
   }
 
+  if (body.provider === "codex" && body.model && body.effort) {
+    const issue = await bundledEffortError(body.provider, body);
+    if (issue)
+      return (
+        (launchId && sessionLaunchConflict(ctx, launchId)) ||
+        Response.json({ error: issue }, { status: 400 })
+      );
+  }
+
   const options = {
     provider: body.provider,
     cwd: body.cwd,
     env: body.env,
-    args: body.args,
+    args: body.args ?? undefined,
+    ...launchModelFields(body),
     billingMode: body.billingMode,
     dangerousMode: body.dangerousMode,
     envSetIds: body.envSetIds,
@@ -395,34 +411,33 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   }
 }
 
+function sessionSnapshot(ctx: RouteContext, session: SessionHandle, unavailable = false) {
+  return Response.json({
+    session: ctx.db.isSessionKept(session.id) ? { ...session, kept: true } : session,
+    ...(unavailable && { tmuxUnavailable: true }),
+  });
+}
+
 export async function handleGetSession(
   _req: Request,
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Try in-memory first (active sessions), then fall back to DB (stopped/crashed)
-  const inMemory = ctx.sessionManager.getSession(sessionId);
-  if (inMemory) {
-    return Response.json({ session: inMemory });
-  }
-
+  const live = ctx.sessionManager.getSession(sessionId);
+  if (live) return sessionSnapshot(ctx, live);
   const session = ctx.db.getSession(sessionId);
-  if (!session) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
+  if (!session) return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
+  if (!ACTIVE_SESSION_STATUSES.includes(session.status)) return sessionSnapshot(ctx, session);
 
-  if (ACTIVE_SESSION_STATUSES.includes(session.status)) {
-    try {
-      return Response.json({ session: await ctx.sessionManager.adoptSession(sessionId) });
-    } catch (error) {
-      return Response.json({
-        session: ctx.db.getSession(sessionId) ?? session,
-        tmuxUnavailable: error instanceof TmuxUnavailableError || undefined,
-      });
-    }
+  try {
+    return sessionSnapshot(ctx, await ctx.sessionManager.adoptSession(sessionId));
+  } catch (error) {
+    return sessionSnapshot(
+      ctx,
+      ctx.db.getSession(sessionId) ?? session,
+      error instanceof TmuxUnavailableError
+    );
   }
-
-  return Response.json({ session });
 }
 
 async function endSession(ctx: RouteContext, id: string, method: "stopSession" | "killSession") {
@@ -463,7 +478,7 @@ export async function handleResumeSession(
 ): Promise<Response> {
   try {
     const session = await ctx.sessionManager.resumeSession(sessionId);
-    return Response.json({ session });
+    return sessionSnapshot(ctx, session);
   } catch (error) {
     return errorResponse(error, 400);
   }
@@ -474,16 +489,14 @@ export async function handleRecoverSession(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Already in memory — already active
   const inMemory = ctx.sessionManager.getSession(sessionId);
   if (inMemory) {
-    return Response.json({ session: inMemory });
+    return sessionSnapshot(ctx, inMemory);
   }
 
-  // Try to adopt the orphaned session
   try {
     const session = await ctx.sessionManager.recoverSession(sessionId);
-    return Response.json({ session });
+    return sessionSnapshot(ctx, session);
   } catch (error) {
     if (error instanceof TmuxUnavailableError) return errorResponse(error);
     const msg = error instanceof Error ? error.message : "Failed to recover session";
@@ -534,7 +547,7 @@ export async function handleUpdateSessionName(
   const activeSession = ctx.sessionManager.getSession(sessionId);
   if (activeSession) {
     const session = ctx.sessionManager.setSessionCustomName(sessionId, normalizedName);
-    return Response.json({ session });
+    return sessionSnapshot(ctx, session);
   }
 
   const dbSession = ctx.db.getSession(sessionId);
@@ -546,7 +559,7 @@ export async function handleUpdateSessionName(
   ctx.db.updateSession(sessionId, { metadata: nextMetadata });
 
   const updatedSession = ctx.db.getSession(sessionId);
-  return Response.json({ session: updatedSession ?? { ...dbSession, metadata: nextMetadata } });
+  return sessionSnapshot(ctx, updatedSession ?? { ...dbSession, metadata: nextMetadata });
 }
 
 export async function handleSendText(
@@ -554,18 +567,14 @@ export async function handleSendText(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  // Validate text field
-  if (typeof body.text !== "string") {
+  const body: unknown = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("text" in body) || typeof body.text !== "string") {
     return Response.json({ error: "Missing required field: text" }, { status: 400 });
   }
-
+  if ("newline" in body && typeof body.newline !== "boolean") {
+    return Response.json({ error: "newline must be a boolean" }, { status: 400 });
+  }
+  const submit = "newline" in body && body.newline === true;
   const textValidation = validateText(body.text);
   if (!textValidation.valid) {
     return Response.json({ error: textValidation.error }, { status: 400 });
@@ -575,7 +584,7 @@ export async function handleSendText(
     const policyCheck = await enforceInputPolicyPreflight(ctx, sessionId, {
       kind: "text",
       input: body.text,
-      newline: body.newline === true,
+      newline: submit,
     });
     if (!policyCheck.allowed) {
       return Response.json(
@@ -588,21 +597,19 @@ export async function handleSendText(
       );
     }
 
-    // Send the text
-    await ctx.sessionManager.sendText(sessionId, body.text);
-
-    // If newline requested, flush writes and send Enter key
-    if (body.newline) {
-      // Flush any batched writes before sending Enter
-      ctx.sessionManager.flushWrites(sessionId);
-      // Small delay to ensure flush completed
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      // Send Enter key
-      await ctx.sessionManager.sendKeys(sessionId, ["enter"]);
-    }
-
+    await ctx.sessionManager.sendText(sessionId, body.text, { submit });
     return Response.json({ success: true });
   } catch (error) {
+    if (error instanceof PromptBlockedError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: "waiting_for_permission",
+          textDelivered: error.textDelivered,
+        },
+        { status: 409 }
+      );
+    }
     return errorResponse(error);
   }
 }
@@ -697,77 +704,6 @@ export async function handleGetTranscriptEvents(
     }
 
     return Response.json({ events, hasMore });
-  } catch (error) {
-    return errorResponse(error);
-  }
-}
-
-export async function handleSwitchModel(
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  const session = ctx.sessionManager.getSession(sessionId);
-  if (!session) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
-
-  const capabilities = getProviderDefinition(session.provider).capabilities;
-  if (!capabilities.supportsModelSwitch) {
-    return Response.json(
-      {
-        error: `Model switching is not supported for provider ${session.provider}`,
-        provider: session.provider,
-        supportsModelSwitch: false,
-      },
-      { status: 409 }
-    );
-  }
-
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  // Validate model field
-  if (typeof body.model !== "string") {
-    return Response.json({ error: "Missing required field: model" }, { status: 400 });
-  }
-
-  const modelValidation = validateModel(body.model);
-  if (!modelValidation.valid) {
-    return Response.json({ error: modelValidation.error }, { status: 400 });
-  }
-
-  try {
-    await ctx.sessionManager.switchModel(sessionId, body.model);
-
-    return Response.json({ success: true });
-  } catch (error) {
-    return errorResponse(error);
-  }
-}
-
-export async function handleGetModel(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  try {
-    const session = ctx.sessionManager.getSession(sessionId);
-    if (!session) {
-      return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-    }
-    const capabilities = getProviderDefinition(session.provider).capabilities;
-    const model = ctx.sessionManager.getCurrentModel(sessionId);
-
-    return Response.json({
-      model,
-      provider: session.provider,
-      supportsModelSwitch: capabilities.supportsModelSwitch,
-    });
   } catch (error) {
     return errorResponse(error);
   }
@@ -934,13 +870,8 @@ export async function handleUploadImage(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Verify session exists (in-memory or DB)
-  const session = ctx.sessionManager.getSession(sessionId);
-  if (!session) {
-    const dbSession = ctx.db.getSession(sessionId);
-    if (!dbSession) {
-      return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-    }
+  if (!(ctx.sessionManager.getSession(sessionId) || ctx.db.getSession(sessionId))) {
+    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
 
   let formData: Awaited<ReturnType<Request["formData"]>>;
@@ -954,33 +885,19 @@ export async function handleUploadImage(
   }
 
   const validation = validateImageUpload(formData);
-  if (!(validation.valid && validation.file)) {
+  if (!validation.valid) {
     return Response.json({ error: validation.error }, { status: 400 });
   }
 
   const imageDir = ctx.sessionManager.getImageDir(sessionId);
-  const filename = `upload-${Date.now()}-${validation.sanitizedName}`;
-  const filePath = `${imageDir}/${filename}`;
-
+  const filePath = join(imageDir, `upload-${Bun.randomUUIDv7()}-${validation.sanitizedName}`);
   try {
-    // Ensure directory exists (may have been cleaned up if session was stopped)
-    const fs = await import("node:fs");
-    if (!fs.existsSync(imageDir)) {
-      fs.mkdirSync(imageDir, { recursive: true, mode: 0o700 });
-    }
-    try {
-      fs.chmodSync(imageDir, 0o700);
-    } catch {
-      // best-effort on non-POSIX filesystems
-    }
-
-    // Write the file using Bun.write for optimal performance
-    await Bun.write(filePath, validation.file);
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      // best-effort on non-POSIX filesystems
-    }
+    await mkdir(imageDir, { recursive: true, mode: 0o700 });
+    await chmod(imageDir, 0o700);
+    await writeFile(filePath, new Uint8Array(await validation.file.arrayBuffer()), {
+      flag: "wx",
+      mode: 0o600,
+    });
 
     return Response.json({
       path: filePath,

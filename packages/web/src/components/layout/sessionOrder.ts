@@ -52,9 +52,7 @@ export function orderLiveSessions(sessions: Session[], preferences: SessionPrefe
   }
 
   // Visiting or pinning a waiting session must not change the order of the next jump.
-  waiting.sort(
-    (a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id)
-  );
+  waiting.sort(waitingOrder);
   const rank = (id: string) => pins.get(id) ?? pins.size + (recent.get(id) ?? recent.size);
   other.sort(
     (a, b) =>
@@ -63,6 +61,28 @@ export function orderLiveSessions(sessions: Session[], preferences: SessionPrefe
       a.id.localeCompare(b.id)
   );
   return { live: [...waiting, ...other], waiting, pins, recent };
+}
+
+function waitingOrder(a: Session, b: Session) {
+  return Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id);
+}
+
+const statusOrder = {
+  NEEDS_PERMISSION: 0,
+  NEEDS_INPUT: 0,
+  RUNNING: 1,
+  STARTING: 2,
+  STOPPED: 3,
+  CRASHED: 4,
+};
+
+export function libraryOrder(a: Session, b: Session) {
+  const rank = statusOrder[a.status] ?? 5;
+  const diff = rank - (statusOrder[b.status] ?? 5);
+  if (diff) return diff;
+  return rank === 0
+    ? waitingOrder(a, b)
+    : Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
 }
 
 export function nextWaiting(waiting: Session[], currentTerminalId?: string) {

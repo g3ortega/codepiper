@@ -37,9 +37,18 @@ The execution should complete with a message for each topic. The workflow ID can
 
 ## Save an edited copy
 
-In the **development checkout**, open **Workflows** in the dashboard. You can create a definition from YAML or JSON. To change an existing definition, select **Edit as copy**, give it a distinct name and select **Save as new copy**. For example, add `navigation` to the checklist and call the copy **Review checklist with navigation**.
+In the [source checkout](/codepiper/docs/getting-started/installation/#from-source), open **Workflows** and select the checklist.
 
-Select the new workflow before running it. Its ID and execution history are separate from the original. Open the original to review its earlier runs.
+1. Choose **Edit as copy** and set the workflow ID to `review-navigation`. It must differ from the original ID.
+2. Add `navigation` to `items` so the value is `"installation,search,navigation"`.
+3. Select **Preview steps**. You should see `announce` followed by the `topics` loop and its `topic` step. The preview checks the definition in your browser. It runs no commands and omits log messages and prompts.
+4. Choose **Save as new copy**. The daemon validates and stores the definition. Select the copy to run it. The original keeps its existing runs.
+
+### Pause or change format
+
+Choose **Pause** or press Escape after an edit. Return to **Workflows → Resume draft** to continue. Each signed-in tab holds one draft in memory. Reloading, closing the tab or signing out clears it. If the workflow list fails to load, you can still edit and preview. Pause the draft and choose **Try again** before saving.
+
+**Convert to JSON** keeps the original YAML in the draft. Convert back before editing to recover comments and spacing. After a JSON edit, **Restore original YAML** discards those changes, while **Convert to YAML** carries the edits forward and replaces the original. Saving stores the parsed definition without comments. Use **Plain text** if you prefer a textarea.
 
 ## Use a Claude Code result
 

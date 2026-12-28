@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { commandValue } from "../lib/args";
+import { resolveSessionId } from "../lib/sessionId";
 
 export interface SendOptions {
   sessionId: string;
@@ -149,6 +150,7 @@ export async function sendText(options: SendOptions): Promise<void> {
 
 export async function runSendCommand(args: string[]): Promise<void> {
   const options = parseSendOptions(args);
+  options.sessionId = await resolveSessionId(options.sessionId, options.socket);
   let tmpFile: string | undefined;
 
   try {

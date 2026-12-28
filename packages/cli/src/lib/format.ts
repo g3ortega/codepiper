@@ -1,4 +1,3 @@
-// ANSI color codes
 export const colors = {
   reset: "\x1b[0m",
   bold: "\x1b[1m",
@@ -40,14 +39,12 @@ export function truncate(str: string, maxLen: number): string {
 }
 
 export function table(headers: string[], rows: string[][]): string {
-  // Calculate column widths
   const widths = headers.map((h, i) =>
-    Math.max(h.length, ...rows.map((r) => stripAnsi(r[i] ?? "").length))
+    rows.reduce((n, row) => Math.max(n, Bun.stringWidth(row[i] ?? "")), Bun.stringWidth(h))
   );
 
   const lines: string[] = [];
 
-  // Header
   const headerLine = headers.map((h, i) => h.padEnd(widths[i] ?? h.length)).join("  ");
   lines.push(`${colors.bold}${headerLine}${colors.reset}`);
   lines.push(
@@ -56,14 +53,13 @@ export function table(headers: string[], rows: string[][]): string {
       colors.reset
   );
 
-  // Rows
   for (const row of rows) {
     const line = row
       .map((cell, i) => {
         const value = cell ?? "";
-        const stripped = stripAnsi(value);
-        const width = widths[i] ?? stripped.length;
-        const padding = width - stripped.length;
+        const visible = Bun.stringWidth(value);
+        const width = widths[i] ?? visible;
+        const padding = width - visible;
         return value + " ".repeat(Math.max(0, padding));
       })
       .join("  ");
@@ -71,13 +67,6 @@ export function table(headers: string[], rows: string[][]): string {
   }
 
   return lines.join("\n");
-}
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI escape codes requires matching control chars
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-function stripAnsi(str: string): string {
-  return str.replace(ANSI_RE, "");
 }
 
 export function success(msg: string): void {
@@ -90,4 +79,10 @@ export function error(msg: string): void {
 
 export function info(label: string, value: string): void {
   console.log(`  ${colors.dim}${label}:${colors.reset} ${value}`);
+}
+
+export function terminalText(text: string) {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
 }

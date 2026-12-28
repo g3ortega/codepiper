@@ -175,6 +175,7 @@ export function RunReview({
               <RunCard
                 key={slot.index}
                 slot={slot}
+                model={run.models?.[slot.index]}
                 member={run.members.find((item) => item.index === slot.index)}
                 retained={run.retained?.find((item) => item.index === slot.index)}
                 base={run.baseCommit}

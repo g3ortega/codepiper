@@ -104,7 +104,6 @@ export function getOrCreateEncryptionKey(): Buffer {
     return Buffer.from(secrets.encryptionKey, "hex");
   }
 
-  // Generate a new key
   const key = crypto.randomBytes(KEY_BYTES);
   secrets.encryptionKey = key.toString("hex");
   writeSecretsFile(secrets);
@@ -186,9 +185,6 @@ export function encryptVars(vars: Record<string, string>, key: Buffer): string {
   return JSON.stringify(blob);
 }
 
-/**
- * Decrypt an encrypted vars JSON string back to a Record<string, string>.
- */
 export function decryptVars(encryptedJson: string, key: Buffer): Record<string, string> {
   const blob: EncryptedBlob = JSON.parse(encryptedJson);
   const plaintext = decrypt(blob, key);

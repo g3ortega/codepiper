@@ -1,39 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildCodexCommand, resolveCodexAppServerSpikeState } from "./codexAppServerScaffold";
+import { buildCodexCommand } from "./codexCommand";
 
-describe("codexAppServerScaffold", () => {
-  test("is disabled by default", () => {
-    const state = resolveCodexAppServerSpikeState({
-      terminalFeatures: undefined,
-    });
-
-    expect(state.configured).toBe(false);
-    expect(state.enrolled).toBe(false);
-    expect(state.mode).toBe("tmux-cli-fallback");
-  });
-
-  test("enrolls when enabled", () => {
-    const state = resolveCodexAppServerSpikeState({
-      terminalFeatures: {
-        codexAppServerSpikeEnabled: true,
-      },
-    });
-
-    expect(state.configured).toBe(true);
-    expect(state.enrolled).toBe(true);
-  });
-
-  test("does not enroll when disabled", () => {
-    const state = resolveCodexAppServerSpikeState({
-      terminalFeatures: {
-        codexAppServerSpikeEnabled: false,
-      },
-    });
-
-    expect(state.configured).toBe(false);
-    expect(state.enrolled).toBe(false);
-  });
-
+describe("codexCommand", () => {
   test("builds codex command with optional dangerous mode flag", () => {
     const safe = buildCodexCommand({
       sessionId: "s1",

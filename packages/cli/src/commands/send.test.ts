@@ -279,7 +279,6 @@ describe("send command", () => {
 
       global.fetch = mockFetch as any;
 
-      // Create a small temp file for testing
       const tmpPath = `/tmp/codepiper-test-${Date.now()}.png`;
       // Write a minimal valid PNG (1x1 pixel)
       const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

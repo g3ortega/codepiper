@@ -1,7 +1,3 @@
-/**
- * Workspace API route handlers
- */
-
 import * as fs from "node:fs";
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";

@@ -86,7 +86,6 @@ export interface WebSocketTransportTelemetrySnapshot {
   connectionsClosed: number;
   reconnectSchedules: number;
   reconnectSuccesses: number;
-  maxReconnectExhausted: number;
   messagesReceived: number;
   parseErrors: number;
   invalidMessageShape: number;
@@ -131,7 +130,6 @@ interface WebSocketTransportTelemetryCounters {
   connectionsClosed: number;
   reconnectSchedules: number;
   reconnectSuccesses: number;
-  maxReconnectExhausted: number;
   messagesReceived: number;
   parseErrors: number;
   invalidMessageShape: number;
@@ -171,7 +169,6 @@ export class WebSocketManager {
   private connectionStateHandlers = new Set<ConnectionStateHandler>();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
   private isIntentionallyClosed = false;
   private connected = false;
   private pendingInputRequests = new Map<string, PendingInputRequest>();
@@ -186,7 +183,6 @@ export class WebSocketManager {
     connectionsClosed: 0,
     reconnectSchedules: 0,
     reconnectSuccesses: 0,
-    maxReconnectExhausted: 0,
     messagesReceived: 0,
     parseErrors: 0,
     invalidMessageShape: 0,
@@ -248,7 +244,6 @@ export class WebSocketManager {
 
       this.ws.onopen = () => {
         if (this.ws !== socket) return;
-        console.log("[WebSocket] Connected");
         this.telemetry.connectionsOpened += 1;
         this.serverHelloAcknowledged = false;
         this.serverNegotiatedPtyPatch = false;
@@ -261,7 +256,6 @@ export class WebSocketManager {
         this.setConnectedState(true);
         this.sendHello();
 
-        // Resubscribe to all topics
         for (const topic of this.subscribers.keys()) {
           this.sendSubscribe(topic, this.subscriptionOptions.get(topic));
         }
@@ -295,45 +289,35 @@ export class WebSocketManager {
         }
       };
 
-      this.ws.onerror = (error) => {
-        console.error("[WebSocket] Error:", error);
-      };
-
       this.ws.onclose = () => {
         if (this.ws !== socket) return;
         this.clearPendingInputRequests();
         this.pendingPasteSends.clear();
-        console.log("[WebSocket] Disconnected");
         this.telemetry.connectionsClosed += 1;
         this.setConnectedState(false);
 
-        if (!this.isIntentionallyClosed) {
-          this.scheduleReconnect();
-        }
+        this.scheduleReconnect();
       };
-    } catch (error) {
-      console.error("[WebSocket] Connection failed:", error);
+    } catch {
+      this.setConnectedState(false);
       this.scheduleReconnect();
     }
   }
 
+  retry(): void {
+    if (!this.isIntentionallyClosed) this.connect();
+  }
+
   private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.telemetry.maxReconnectExhausted += 1;
-      console.error("[WebSocket] Max reconnect attempts reached");
-      return;
-    }
-
-    // Exponential backoff: 1s, 2s, 4s, 8s, 16s, max 30s
-    const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 30000);
+    if (this.isIntentionallyClosed || this.reconnectTimeout !== null) return;
+    // A machine waking up can bring several dashboards back at once.
+    const ceiling = Math.min(1000 * 2 ** Math.min(this.reconnectAttempts, 5), 30_000);
+    const delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
     this.reconnectAttempts++;
-    this.telemetry.reconnectSchedules += 1;
-
-    console.log(`[WebSocket] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})...`);
-
+    this.telemetry.reconnectSchedules++;
     this.reconnectTimeout = setTimeout(() => {
       this.reconnectTimeout = null;
-      if (!this.isIntentionallyClosed) this.connect();
+      this.retry();
     }, delay);
   }
 
@@ -593,7 +577,6 @@ export class WebSocketManager {
       connectionsClosed: this.telemetry.connectionsClosed,
       reconnectSchedules: this.telemetry.reconnectSchedules,
       reconnectSuccesses: this.telemetry.reconnectSuccesses,
-      maxReconnectExhausted: this.telemetry.maxReconnectExhausted,
       messagesReceived: this.telemetry.messagesReceived,
       parseErrors: this.telemetry.parseErrors,
       invalidMessageShape: this.telemetry.invalidMessageShape,

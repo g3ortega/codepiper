@@ -1,210 +1,52 @@
 ---
 title: Troubleshooting
-description: Common issues, error messages, and how to fix them.
+description: Diagnose a missing provider, an uncertain launch, an empty terminal and gaps in saved history.
 section: guides
 order: 5
 ---
 
-## Diagnostics First
+## Check the daemon host
 
-Before troubleshooting manually, run:
+Run the following commands in the same shell environment you use to start CodePiper. From a [source checkout](/codepiper/docs/getting-started/installation/#from-source), use `bun run cli` in place of `codepiper`.
 
 ```bash
+bun --version
 codepiper doctor
-```
-
-This checks your platform, Bun version, tmux version, provider binaries, API key status, and daemon connectivity. Most issues show up here.
-
-## Installation Issues
-
-### "bun: command not found"
-
-Bun isn't installed or not in your PATH.
-
-```bash
-# Install Bun
-curl -fsSL https://bun.sh/install | bash
-
-# Reload your shell
-source ~/.bashrc   # or ~/.zshrc
-```
-
-### "tmux: command not found"
-
-```bash
-# macOS
-brew install tmux
-
-# Ubuntu/Debian
-sudo apt install tmux
-
-# Fedora
-sudo dnf install tmux
-```
-
-### "codepiper: command not found"
-
-If installed via npm:
-
-```bash
-npm i -g codepiper
-```
-
-If installed from source, make sure you ran `bun link` in the repository root.
-
-## Daemon Issues
-
-### "Error: Socket already in use"
-
-Another daemon instance is already running, or a stale socket file exists.
-
-```bash
-# Check if a daemon is running
 codepiper daemon status
-
-# If nothing is running, remove the stale socket
-rm /tmp/codepiper.sock
-
-# Start fresh
-codepiper daemon --web
 ```
 
-### "Web UI shows a blank page"
+A stopped daemon is expected before the first start. If a command is missing, check [installation](/codepiper/docs/getting-started/installation/). If the CLI reports an occupied socket, check `CODEPIPER_SOCKET` and the `--socket` argument first. Point the CLI at the existing daemon. Deleting a live socket can disconnect its clients.
 
-The web dashboard assets may not be built. Rebuild them:
+## Dashboard fails to load
 
-```bash
-bun run build:web
-```
+Try `http://127.0.0.1:3000` on the host. Confirm the daemon started with `--web`. If you passed `--port`, use that port instead. For a source checkout, run `bun run build:web` in the repository root after changing versions. The build must produce `packages/web/dist/index.html`.
 
-Then restart the daemon. If using a source install, make sure `packages/web/dist/` exists and contains the built files.
+If the dashboard works on the host but fails on a second device, check [remote access](/codepiper/docs/guides/remote-access/overview/). If the page loads but a running terminal is blank, look for a successful upgrade on `/ws` in the browser’s network panel. A reverse proxy must forward the [WebSocket](/codepiper/docs/api/websocket/) upgrade and the daemon must accept your dashboard origin.
 
-### Daemon won't start
+## Provider or model is missing
 
-Check for port conflicts:
+Run `codepiper providers --format json` against the running daemon. The integration can be present even if the provider CLI is absent from the daemon's `PATH` or has not been signed in on that host.
 
-```bash
-# Check if port 3000 is in use
-lsof -i :3000
+- **OpenCode** needs the development checkout and an `opencode` binary with `--standalone` support. Remove extra provider arguments and dangerous mode.
+- **Codex** lists the models bundled with its CLI. A model can appear there and still be unavailable to your account.
+- **Claude Code** can start with a requested alias. [The model shown in history](/codepiper/docs/concepts/sessions/#choose-a-model) comes from a transcript and may appear later.
 
-# Check if port 9999 is in use
-lsof -i :9999
-```
+## Launch reply disappeared
 
-Use a custom port if needed:
+Open **Find launch** on the dashboard. Check the [launch reference](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before submitting another request. If an existing session is stuck starting or has crashed, use `codepiper sessions` and `tmux list-sessions` on the daemon host. Check that the working directory exists there and that the chosen provider launches from that directory.
 
-```bash
-codepiper daemon --web --port 8080
-```
+After a restart, use [recovery or resume](/codepiper/docs/concepts/sessions/#session-persistence) to reconnect to existing work.
 
-## Session Issues
+## Message failed to send
 
-### OpenCode is missing or refuses to start
+Read the terminal first. If a permission question is waiting, answer it there. The message text can already be in the prompt when CodePiper stops before pressing Enter. If a [mobile upload](/codepiper/docs/guides/multi-device/#compose-on-a-phone) fails, keep the composer open and retry once the connection recovers.
 
-The npm 0.2.1 release does not include OpenCode. Run `codepiper providers --format json` against the running daemon. For a [source installation](/codepiper/docs/getting-started/installation/#from-source), rebuild the dashboard, restart the matching daemon and verify that `opencode` on its PATH supports `--standalone`. Remove extra provider arguments and dangerous mode.
+## History or cost is missing
 
-### Session stuck in "Starting"
+Search **Logs** for Claude Code messages or **Events** for recorded payloads. **Search earlier** can find matches beyond the current page. Check the [cleanup policy](/codepiper/docs/concepts/sessions/#cleanup) on the host before restarting with older sessions.
 
-The provider binary might not be found or tmux failed to create the session.
+An **Unknown** cost can mean a model has no matching price. See [usage and cost reports](/codepiper/docs/concepts/analytics/) for the difference between an estimated subtotal and the complete cost.
 
-```bash
-# Verify provider is installed
-which claude    # or: which codex / which opencode
+## Report a reproducible issue
 
-# Check tmux sessions directly
-tmux list-sessions
-
-# Force kill the stuck session
-codepiper kill <session-id>
-```
-
-### Session crashed immediately
-
-Check terminal output. For Claude Code, inspect hook events as well.
-
-```bash
-codepiper logs <session-id> --source hook
-```
-
-Common causes:
-
-- **Missing API key**: API billing mode requires `ANTHROPIC_API_KEY` in the environment or an env set
-- **Invalid working directory**: The path must exist on the daemon's machine
-- **Provider error**: The selected provider CLI failed (check the terminal output)
-
-### Can't attach to session
-
-```bash
-# Check session status
-codepiper sessions
-
-# If the session exists but attach fails, try via tmux directly
-tmux attach -t codepiper-<session-id>
-```
-
-### Terminal output looks garbled
-
-This usually happens with tmux version mismatches. Verify your version:
-
-```bash
-tmux -V
-```
-
-CodePiper recommends tmux 3.0+. If you're on an older version, upgrade.
-
-## Authentication Issues
-
-### "MFA locked out"
-
-If you've lost access to your authenticator app, use a recovery code to log in. If you don't have recovery codes:
-
-```bash
-# Reset MFA from the CLI (requires Unix socket access)
-codepiper auth reset-mfa
-```
-
-This clears the TOTP secret and revokes all active sessions. You'll need to set up MFA again on next login.
-
-### "Forgot password"
-
-```bash
-# Reset password interactively
-codepiper auth reset-password
-
-# Or generate a new random password
-codepiper auth reset-password --generate
-```
-
-Password and MFA resets can only be done from the CLI (Unix socket access), not from the web dashboard. This is a security measure.
-
-### "Too many login attempts"
-
-The daemon rate-limits login attempts per IP. Wait a few minutes and try again, or restart the daemon to clear the rate limiter.
-
-## Network Issues
-
-### WebSocket connection fails
-
-The dashboard opens `/ws` on the same host and port as the page. Check the request in the browser's network panel.
-
-- For SSH, forward the dashboard port with `-L 3000:localhost:3000`.
-- For a reverse proxy, make sure the proxy forwards the WebSocket upgrade on `/ws`.
-- For HTTPS, check the authenticated session cookie and ensure `CODEPIPER_ALLOWED_ORIGINS` includes the exact dashboard origin.
-
-### Dashboard loads but terminal is blank
-
-Check for a successful upgrade on `/ws` and confirm that the session is still running with `codepiper sessions`. See the [WebSocket guide](/codepiper/docs/api/websocket/) for the terminal subscription format.
-
-## Getting Help
-
-If you're stuck:
-
-1. Run `codepiper doctor` and note any failures
-2. Check `codepiper logs <session-id>` for error details
-3. Open an issue at [github.com/g3ortega/codepiper/issues](https://github.com/g3ortega/codepiper/issues) with the diagnostic output
-
-## What's next
-
-- **[Installation](/codepiper/docs/getting-started/installation/)**: System requirements and setup
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access details
-- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnel and reverse proxy config
+Include the CodePiper version, installation method, OS, provider version, steps and exact error in a [GitHub issue](https://github.com/g3ortega/codepiper/issues). Remove personal paths, credentials, private prompts and terminal content from any diagnostic output you share.

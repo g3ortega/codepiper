@@ -33,8 +33,9 @@ import {
 import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { Button } from "@/components/ui/button";
 import { useTheme } from "@/contexts/ThemeContext";
-import { useInfiniteEvents } from "@/hooks/useInfiniteEvents";
+import { useConversation, useSkipEmptyPages } from "@/hooks/useInfiniteEvents";
 import { api } from "@/lib/api";
 import { getTerminalFeatureFlags, type TerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
 import { type WebSocketTransportTelemetrySnapshot, websocketManager } from "@/lib/websocket";
@@ -56,6 +57,7 @@ import {
   supportsClipboardImageRead,
   validateImageAttachment,
 } from "./attachmentUtils";
+import { parseTranscriptEvents, type ToolUseBlock } from "./conversationHistory";
 import { InputBar } from "./InputBar";
 import {
   isTextEditingTarget,
@@ -2115,9 +2117,7 @@ export function TerminalView({
 
   return (
     <div className="flex flex-col h-full">
-      {/* Toolbar */}
       <div className="flex items-center justify-between border-b border-border px-2 md:px-3 py-1 md:py-1.5 bg-card/80 backdrop-blur-sm gap-2">
-        {/* Mode toggle */}
         <div className="flex items-center gap-2 md:gap-3 min-w-0">
           <div className="flex gap-0.5 bg-muted/40 rounded-lg p-0.5 shrink-0">
             <button
@@ -2206,7 +2206,6 @@ export function TerminalView({
               </>
             ) : null}
 
-            {/* Scroll/search mode controls */}
             {viewMode === "terminal" &&
               !isEnded &&
               (terminalMode === "interactive" ? (
@@ -2297,10 +2296,8 @@ export function TerminalView({
         </div>
       </div>
 
-      {/* Collapsible actions row */}
       {showActions && viewMode === "terminal" && !isEnded && (
         <div className="flex items-center gap-1 border-b border-border/60 px-2 md:px-3 py-1.5 bg-muted/20 overflow-x-auto scrollbar-none">
-          {/* Key shortcuts */}
           <span className="text-[10px] text-muted-foreground/40 font-mono mr-1 shrink-0">Keys</span>
           {shortcutKeys.map((btn) => (
             <button
@@ -2314,7 +2311,6 @@ export function TerminalView({
             </button>
           ))}
 
-          {/* Separator + disclaimer */}
           <div className="w-px h-4 bg-border/40 mx-1 shrink-0" />
           <span className="text-[10px] text-muted-foreground/30 font-mono shrink-0 hidden sm:inline">
             {conversationViewEnabled
@@ -2324,7 +2320,6 @@ export function TerminalView({
         </div>
       )}
 
-      {/* Content area */}
       <div className="flex-1 min-h-0 relative">
         {viewMode === "terminal" ? (
           isEnded ? (
@@ -2339,7 +2334,6 @@ export function TerminalView({
             />
           ) : (
             <>
-              {/* Loading overlay */}
               {!initialLoaded && (
                 <div
                   className="absolute inset-0 z-10 flex items-center justify-center"
@@ -2387,7 +2381,7 @@ export function TerminalView({
         ) : viewMode === "attach" ? (
           <AttachView sessionId={sessionId} sessionStatus={sessionStatus} />
         ) : conversationViewEnabled ? (
-          <ConversationView sessionId={sessionId} sessionStatus={sessionStatus} />
+          <ConversationView key={sessionId} sessionId={sessionId} sessionStatus={sessionStatus} />
         ) : null}
 
         {viewMode === "terminal" && !isEnded && !IS_TOUCH_DEVICE && (
@@ -2597,14 +2591,12 @@ export function TerminalView({
         /* Scroll controls bar */
         <div className="border-t border-border px-2 md:px-4 py-2 md:py-3 bg-card/80 backdrop-blur-sm">
           <div className="flex items-center gap-1 md:gap-2">
-            {/* Scroll position — compact on mobile */}
             {scrollInfo && (
               <span className="text-[10px] font-mono text-muted-foreground/50 tabular-nums shrink-0">
                 {scrollInfo.position}/{scrollInfo.total}
               </span>
             )}
 
-            {/* Navigation buttons — grouped tightly */}
             <div className="flex items-center bg-muted/30 rounded-md border border-border/40">
               <button
                 type="button"
@@ -2640,7 +2632,6 @@ export function TerminalView({
               </button>
             </div>
 
-            {/* Search button */}
             <button
               type="button"
               onClick={() => void startSearchMode()}
@@ -2652,7 +2643,6 @@ export function TerminalView({
 
             <div className="flex-1" />
 
-            {/* Exit scroll mode */}
             <button
               type="button"
               onClick={handleExitMode}
@@ -2668,7 +2658,6 @@ export function TerminalView({
         /* Search bar */
         <div className="border-t border-border px-2 md:px-4 py-2 md:py-3 bg-card/80 backdrop-blur-sm">
           <div className="flex items-center gap-1 md:gap-2">
-            {/* Search input — takes remaining space */}
             <div className="flex-1 flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 focus-within:border-amber-500/40 px-2 py-1.5 min-w-0">
               <Search className="h-3.5 w-3.5 text-amber-400/40 shrink-0" />
               <input
@@ -2694,7 +2683,6 @@ export function TerminalView({
                 }}
                 className="flex-1 bg-transparent text-sm font-mono text-foreground placeholder:text-muted-foreground/40 outline-none min-w-0"
               />
-              {/* Position indicator inside search bar */}
               {scrollInfo && (
                 <span className="text-[10px] font-mono text-muted-foreground/40 tabular-nums shrink-0">
                   {scrollInfo.position}/{scrollInfo.total}
@@ -2919,7 +2907,6 @@ function AttachView({ sessionId, sessionStatus }: { sessionId: string; sessionSt
           </div>
         )}
 
-        {/* Primary: tmux attach */}
         <div className="space-y-1.5">
           <h2 className="text-xs font-semibold text-muted-foreground/70 uppercase tracking-wider">
             Tmux (direct)
@@ -2936,7 +2923,6 @@ function AttachView({ sessionId, sessionStatus }: { sessionId: string; sessionSt
           />
         </div>
 
-        {/* CLI alternative */}
         <div className="space-y-1.5">
           <h2 className="text-xs font-semibold text-muted-foreground/70 uppercase tracking-wider">
             CLI
@@ -2948,7 +2934,6 @@ function AttachView({ sessionId, sessionStatus }: { sessionId: string; sessionSt
           />
         </div>
 
-        {/* Tips */}
         <div className="rounded-lg border border-border/60 bg-muted/10 px-4 py-3 space-y-2">
           <h3 className="text-xs font-semibold text-muted-foreground/60 uppercase tracking-wider">
             Tips
@@ -2995,34 +2980,6 @@ function AttachView({ sessionId, sessionStatus }: { sessionId: string; sessionSt
 
 // ---- Conversation View ----
 
-interface ConversationMessage {
-  role: "user" | "assistant" | "system" | "command";
-  content: string;
-  toolUses: ToolUseBlock[];
-  toolResults: ToolResultBlock[];
-  timestamp: Date;
-  tokens?: { input: number; output: number };
-  costUsd?: number;
-  model?: string;
-  thinkingContent?: string;
-  // Command-specific fields (role === "command")
-  commandName?: string;
-  commandArgs?: string;
-  commandStdout?: string;
-  commandStderr?: string;
-}
-
-interface ToolUseBlock {
-  name: string;
-  input: string;
-}
-
-interface ToolResultBlock {
-  toolName: string;
-  content: string;
-  isError?: boolean;
-}
-
 function ConversationView({
   sessionId,
   sessionStatus,
@@ -3030,77 +2987,35 @@ function ConversationView({
   sessionId: string;
   sessionStatus?: string;
 }) {
-  const {
-    events: rawEvents,
-    loading,
-    loadingMore,
-    hasMore,
-    sentinelRef,
-  } = useInfiniteEvents({
-    sessionId,
-    source: "transcript",
-    order: "desc",
-    poll: true,
-    pollInterval: 3000,
-  });
-
-  // parseTranscriptEvents sorts by timestamp ASC internally
-  const messages = useMemo(() => parseTranscriptEvents(rawEvents), [rawEvents]);
-
+  const [following, setFollowing] = useState(true);
+  const history = useConversation(sessionId, following);
+  const { page, request, failed, load } = history;
+  const messages = useMemo(() => parseTranscriptEvents(page?.entries ?? []), [page?.entries]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
-  const prevMessageCountRef = useRef(0);
-  const prevScrollHeightRef = useRef(0);
-  const userScrolledUpRef = useRef(false);
-  const initialScrollDone = useRef(false);
+  const anchor = useRef<{ id: number; offset: number } | null>(null);
+  const loadOlder = () => {
+    const first = scrollRef.current?.querySelector<HTMLElement>("[data-message]");
+    if (first)
+      anchor.current = {
+        id: Number(first.dataset.message),
+        offset: first.getBoundingClientRect().top,
+      };
+    load("older");
+  };
+  useSkipEmptyPages(history, !messages.length);
 
-  // Track whether the user has scrolled away from the bottom
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-
-    const handleScroll = () => {
-      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      userScrolledUpRef.current = distanceFromBottom > 60;
-    };
-
-    el.addEventListener("scroll", handleScroll, { passive: true });
-    return () => el.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  // Preserve scroll position when older messages are prepended
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || loading) return;
-
-    if (!initialScrollDone.current && messages.length > 0) {
-      // Initial load — scroll to bottom
+    if (!(el && messages.length)) return;
+    if (anchor.current) {
+      const item = el.querySelector<HTMLElement>(`[data-message="${anchor.current.id}"]`);
+      if (item) el.scrollTop += item.getBoundingClientRect().top - anchor.current.offset;
+      anchor.current = null;
+    } else if (following) {
       el.scrollTop = el.scrollHeight;
-      initialScrollDone.current = true;
-      prevMessageCountRef.current = messages.length;
-      prevScrollHeightRef.current = el.scrollHeight;
-      return;
     }
-
-    const newCount = messages.length;
-    const delta = newCount - prevMessageCountRef.current;
-
-    if (delta > 0) {
-      if (userScrolledUpRef.current) {
-        // Older messages were prepended -- preserve scroll position
-        const heightDelta = el.scrollHeight - prevScrollHeightRef.current;
-        if (heightDelta > 0) {
-          el.scrollTop += heightDelta;
-        }
-      } else {
-        // New messages at bottom -- auto-scroll
-        el.scrollTop = el.scrollHeight;
-      }
-    }
-
-    prevMessageCountRef.current = newCount;
-    prevScrollHeightRef.current = el.scrollHeight;
-  }, [messages, loading]);
+  }, [messages, following]);
 
   const toggleTool = (key: string) => {
     setExpandedTools((prev) => {
@@ -3114,52 +3029,52 @@ function ConversationView({
     });
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full bg-background">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-          <span className="text-sm">Loading conversation...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (messages.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-full bg-background">
-        <div className="text-center">
-          <MessageSquare className="h-8 w-8 text-muted-foreground/20 mx-auto mb-3" />
-          <p className="text-sm text-muted-foreground/60">No conversation data yet.</p>
-          <p className="text-xs text-muted-foreground/40 mt-1">Send a message to get started.</p>
-        </div>
-      </div>
-    );
-  }
-
   const isEnded = sessionStatus === "STOPPED" || sessionStatus === "CRASHED";
   const isCrashed = sessionStatus === "CRASHED";
 
   return (
-    <div ref={scrollRef} className="h-full overflow-auto bg-background">
+    <div
+      ref={scrollRef}
+      className="h-full overflow-auto bg-background [overflow-wrap:anywhere]"
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 60);
+      }}
+    >
       <div className="max-w-4xl mx-auto py-4 md:py-6 px-3 md:px-4 space-y-1">
-        {/* Sentinel at top for loading older messages */}
-        {hasMore && (
-          <div ref={sentinelRef} className="flex items-center justify-center py-3">
-            {loadingMore ? (
-              <div className="flex items-center gap-3 text-muted-foreground">
-                <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-                <span className="text-xs">Loading older messages...</span>
-              </div>
-            ) : (
-              <span className="text-xs text-muted-foreground/30">Scroll up for more</span>
-            )}
+        {failed && (
+          <div
+            role="alert"
+            className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-md bg-muted px-3 text-sm"
+          >
+            Couldn’t load the conversation.
+            <Button type="button" variant="link" className="h-11" onClick={() => load(failed)}>
+              Retry
+            </Button>
           </div>
         )}
-
-        {messages.map((msg, idx) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: messages have no stable ID
-          <div key={idx}>
+        {page?.older != null && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!request}
+            className="h-11 w-full"
+            onClick={loadOlder}
+          >
+            {request === "older" ? "Loading earlier messages…" : "Load earlier messages"}
+          </Button>
+        )}
+        {!(messages.length || failed) && (
+          <p role="status" className="py-6 text-center text-sm text-muted-foreground">
+            {request
+              ? "Loading conversation…"
+              : page?.older || page?.newer
+                ? "No messages in this part of the session."
+                : "No conversation data yet."}
+          </p>
+        )}
+        {messages.map((msg) => (
+          <div key={msg.id} data-message={msg.id}>
             {msg.role === "user" ? (
               <UserMessage content={msg.content} timestamp={msg.timestamp} />
             ) : msg.role === "assistant" ? (
@@ -3167,14 +3082,13 @@ function ConversationView({
                 content={msg.content}
                 thinkingContent={msg.thinkingContent}
                 toolUses={msg.toolUses}
-                toolResults={msg.toolResults}
                 tokens={msg.tokens}
                 costUsd={msg.costUsd}
                 model={msg.model}
                 timestamp={msg.timestamp}
                 expandedTools={expandedTools}
                 onToggleTool={toggleTool}
-                msgIndex={idx}
+                eventId={msg.id}
               />
             ) : msg.role === "command" ? (
               <CommandBlock
@@ -3190,8 +3104,18 @@ function ConversationView({
           </div>
         ))}
 
-        {/* Session ended marker */}
-        {isEnded && messages.length > 0 && (
+        {page?.newer != null && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!request}
+            className="h-11 w-full"
+            onClick={() => load("newer")}
+          >
+            Load newer messages
+          </Button>
+        )}
+        {!page?.newer && isEnded && messages.length > 0 && (
           <div className="pt-6 pb-2">
             <div className="flex items-center gap-3">
               <div className="flex-1 h-px bg-border" />
@@ -3232,26 +3156,24 @@ function AssistantMessage({
   content,
   thinkingContent,
   toolUses,
-  toolResults,
   tokens,
   costUsd,
   model,
   timestamp,
   expandedTools,
   onToggleTool,
-  msgIndex,
+  eventId,
 }: {
   content: string;
   thinkingContent?: string;
   toolUses: ToolUseBlock[];
-  toolResults: ToolResultBlock[];
   tokens?: { input: number; output: number };
   costUsd?: number;
   model?: string;
   timestamp: Date;
   expandedTools: Set<string>;
   onToggleTool: (key: string) => void;
-  msgIndex: number;
+  eventId: number;
 }) {
   return (
     <div className="py-4">
@@ -3269,7 +3191,6 @@ function AssistantMessage({
       </div>
 
       <div className="ml-8 space-y-3">
-        {/* Thinking block */}
         {thinkingContent && (
           <details className="group">
             <summary className="text-xs text-muted-foreground/60 cursor-pointer hover:text-muted-foreground select-none flex items-center gap-1">
@@ -3282,16 +3203,16 @@ function AssistantMessage({
           </details>
         )}
 
-        {/* Tool uses */}
         {toolUses.map((tool, tIdx) => {
-          const key = `${msgIndex}-tool-${tIdx}`;
+          const key = `${eventId}-tool-${tool.id || tIdx}`;
           const isExpanded = expandedTools.has(key);
-          const matchingResult = toolResults[tIdx];
+          const matchingResult = tool.result;
 
           return (
             <div key={key} className="rounded-lg overflow-hidden border border-border bg-muted/30">
               <button
                 type="button"
+                aria-expanded={isExpanded}
                 onClick={() => onToggleTool(key)}
                 className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-accent/50 transition-colors"
               >
@@ -3331,10 +3252,8 @@ function AssistantMessage({
           );
         })}
 
-        {/* Main content - rendered as Markdown */}
         {content && <MarkdownRenderer content={content} />}
 
-        {/* Token/cost footer */}
         {tokens && (
           <div className="flex gap-3 text-[11px] text-muted-foreground/50 font-mono">
             <span>{tokens.input.toLocaleString()} in</span>
@@ -3396,307 +3315,6 @@ function CommandBlock({
       )}
     </div>
   );
-}
-
-// ---- XML / ANSI helpers ----
-
-/** Strip ANSI escape sequences (colors, bold, etc.) */
-function stripAnsi(str: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences use control chars by definition
-  return str.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
-}
-
-/** Extract content between XML tags. Returns null if not found. */
-function extractXmlTag(str: string, tagName: string): string | null {
-  const open = `<${tagName}>`;
-  const close = `</${tagName}>`;
-  const start = str.indexOf(open);
-  const end = str.indexOf(close);
-  if (start === -1 || end === -1) return null;
-  return str.slice(start + open.length, end).trim();
-}
-
-/** Check if a string contains a specific XML tag */
-function hasXmlTag(str: string, tagName: string): boolean {
-  return str.includes(`<${tagName}>`);
-}
-
-/** Strip <system-reminder> blocks from content */
-function stripSystemReminders(str: string): string {
-  let result = str;
-  while (result.includes("<system-reminder>")) {
-    const start = result.indexOf("<system-reminder>");
-    const end = result.indexOf("</system-reminder>");
-    if (end === -1) break;
-    result = result.slice(0, start) + result.slice(end + "</system-reminder>".length);
-  }
-  return result.trim();
-}
-
-/** Strip <persisted-output> wrapper, keep inner text */
-function cleanPersistedOutput(str: string): string {
-  const inner = extractXmlTag(str, "persisted-output");
-  return inner || str;
-}
-
-// ---- Parsing helpers ----
-
-function parseTranscriptEvents(events: any[]): ConversationMessage[] {
-  const messages: ConversationMessage[] = [];
-
-  const transcriptEvents = events
-    .filter((e: any) => e.source === "transcript")
-    .sort((a: any, b: any) => {
-      const ta = typeof a.timestamp === "string" ? new Date(a.timestamp).getTime() : a.timestamp;
-      const tb = typeof b.timestamp === "string" ? new Date(b.timestamp).getTime() : b.timestamp;
-      return ta - tb;
-    });
-
-  for (const event of transcriptEvents) {
-    const payload = typeof event.payload === "string" ? JSON.parse(event.payload) : event.payload;
-    const ts =
-      typeof event.timestamp === "string" ? new Date(event.timestamp) : new Date(event.timestamp);
-    const type = event.type || payload.type;
-
-    // Skip isMeta events (caveats, auto-generated prompts)
-    if (payload.isMeta) continue;
-
-    if (type === "user") {
-      const rawContent = getRawStringContent(payload.message?.content || payload.content);
-
-      // Skip local-command-caveat messages
-      if (hasXmlTag(rawContent, "local-command-caveat")) continue;
-
-      // Handle slash command messages: <command-name>/model</command-name>
-      if (hasXmlTag(rawContent, "command-name")) {
-        const cmdName = extractXmlTag(rawContent, "command-name") || "";
-        const cmdArgs = extractXmlTag(rawContent, "command-args") || "";
-        messages.push({
-          role: "command",
-          content: "",
-          commandName: cmdName,
-          commandArgs: cmdArgs || undefined,
-          toolUses: [],
-          toolResults: [],
-          timestamp: ts,
-        });
-        continue;
-      }
-
-      // Handle command stdout — attach to previous command if exists
-      if (hasXmlTag(rawContent, "local-command-stdout")) {
-        const stdout = stripAnsi(extractXmlTag(rawContent, "local-command-stdout") || "");
-        const lastMsg = messages[messages.length - 1];
-        if (lastMsg?.role === "command") {
-          lastMsg.commandStdout = stdout;
-        }
-        continue;
-      }
-
-      // Handle command stderr — attach to previous command if exists
-      if (hasXmlTag(rawContent, "local-command-stderr")) {
-        const stderr = stripAnsi(extractXmlTag(rawContent, "local-command-stderr") || "");
-        const lastMsg = messages[messages.length - 1];
-        if (lastMsg?.role === "command") {
-          lastMsg.commandStderr = stderr;
-        }
-        continue;
-      }
-
-      // Regular user message
-      const msgContent = payload.message?.content || payload.content;
-      const content = extractTextContent(msgContent);
-      if (content) {
-        messages.push({
-          role: "user",
-          content: stripSystemReminders(content),
-          toolUses: [],
-          toolResults: extractToolResults(msgContent),
-          timestamp: ts,
-        });
-      }
-    } else if (type === "assistant") {
-      const msgContent = payload.message?.content || payload.content;
-      const textContent = extractTextContent(msgContent);
-      const thinkingContent = extractThinkingContent(msgContent);
-      const toolUses = extractToolUses(msgContent);
-      const usage = payload.message?.usage || payload.usage;
-
-      messages.push({
-        role: "assistant",
-        content: textContent,
-        thinkingContent,
-        toolUses,
-        toolResults: [],
-        timestamp: ts,
-        tokens: usage
-          ? {
-              input: usage.input_tokens || 0,
-              output: usage.output_tokens || 0,
-            }
-          : undefined,
-        costUsd: payload.costUSD || payload.cost_usd,
-        model: payload.message?.model || payload.model,
-      });
-    } else if (type === "system") {
-      const subtype = payload.subtype;
-
-      // Skip internal system events that aren't useful to display
-      if (subtype === "turn_duration" || subtype === "stop_hook_summary") continue;
-
-      const rawContent = payload.content || "";
-
-      // Handle system-level local commands (e.g., /fork)
-      if (subtype === "local_command") {
-        if (hasXmlTag(rawContent, "command-name")) {
-          const cmdName = extractXmlTag(rawContent, "command-name") || "";
-          const cmdArgs = extractXmlTag(rawContent, "command-args") || "";
-          messages.push({
-            role: "command",
-            content: "",
-            commandName: cmdName,
-            commandArgs: cmdArgs || undefined,
-            toolUses: [],
-            toolResults: [],
-            timestamp: ts,
-          });
-          continue;
-        }
-        if (hasXmlTag(rawContent, "local-command-stdout")) {
-          const stdout = stripAnsi(extractXmlTag(rawContent, "local-command-stdout") || "");
-          const lastMsg = messages[messages.length - 1];
-          if (lastMsg?.role === "command") {
-            lastMsg.commandStdout = stdout;
-          }
-          continue;
-        }
-        if (hasXmlTag(rawContent, "local-command-stderr")) {
-          const stderr = stripAnsi(extractXmlTag(rawContent, "local-command-stderr") || "");
-          const lastMsg = messages[messages.length - 1];
-          if (lastMsg?.role === "command") {
-            lastMsg.commandStderr = stderr;
-          }
-          continue;
-        }
-      }
-
-      // Compact boundary
-      if (subtype === "compact_boundary") {
-        messages.push({
-          role: "system",
-          content: "Conversation compacted",
-          toolUses: [],
-          toolResults: [],
-          timestamp: ts,
-        });
-        continue;
-      }
-
-      // Generic system message
-      const content = extractTextContent(
-        payload.message?.content || payload.content || payload.text
-      );
-      if (content) {
-        messages.push({
-          role: "system",
-          content: stripSystemReminders(content),
-          toolUses: [],
-          toolResults: [],
-          timestamp: ts,
-        });
-      }
-    }
-  }
-
-  return messages;
-}
-
-/** Get raw string content from message.content (string or array) for XML tag detection */
-function getRawStringContent(content: unknown): string {
-  if (!content) return "";
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((item: any) => {
-        if (typeof item === "string") return item;
-        if (item.type === "text") return item.text || "";
-        if (item.type === "tool_result" && typeof item.content === "string") return item.content;
-        return "";
-      })
-      .join("\n");
-  }
-  return "";
-}
-
-function extractTextContent(content: unknown): string {
-  if (!content) return "";
-  if (typeof content === "string") return content;
-
-  if (Array.isArray(content)) {
-    return content
-      .filter((item: any) => item.type === "text")
-      .map((item: any) => item.text || "")
-      .join("\n")
-      .trim();
-  }
-
-  if (typeof content === "object" && content !== null && "text" in content) {
-    return (content as any).text;
-  }
-
-  return "";
-}
-
-function extractThinkingContent(content: unknown): string | undefined {
-  if (!Array.isArray(content)) return undefined;
-
-  const thinking = content
-    .filter((item: any) => item.type === "thinking")
-    .map((item: any) => item.thinking || item.text || "")
-    .join("\n")
-    .trim();
-
-  return thinking || undefined;
-}
-
-function extractToolUses(content: unknown): ToolUseBlock[] {
-  if (!Array.isArray(content)) return [];
-
-  return content
-    .filter((item: any) => item.type === "tool_use")
-    .map((item: any) => ({
-      name: item.name || "unknown",
-      input: typeof item.input === "string" ? item.input : JSON.stringify(item.input, null, 2),
-    }));
-}
-
-function extractToolResults(content: unknown): ToolResultBlock[] {
-  if (!Array.isArray(content)) return [];
-
-  return content
-    .filter((item: any) => item.type === "tool_result")
-    .map((item: any) => {
-      let resultContent = "";
-      if (typeof item.content === "string") {
-        resultContent = item.content;
-      } else if (Array.isArray(item.content)) {
-        resultContent = item.content
-          .map((c: any) => (typeof c === "string" ? c : c.text || JSON.stringify(c)))
-          .join("\n");
-      }
-
-      // Clean up special wrappers
-      resultContent = stripSystemReminders(resultContent);
-      if (hasXmlTag(resultContent, "persisted-output")) {
-        resultContent = cleanPersistedOutput(resultContent);
-      }
-
-      return {
-        toolName: item.tool_use_id || "unknown",
-        content: resultContent,
-        isError: item.is_error,
-      };
-    });
 }
 
 function formatTime(date: Date): string {

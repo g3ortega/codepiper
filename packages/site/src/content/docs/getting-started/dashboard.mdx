@@ -1,121 +1,52 @@
 ---
 title: Web Dashboard
-description: A page-by-page guide to the CodePiper web dashboard, from session management to analytics.
+description: Find a running terminal, search a saved conversation and review changes without losing a draft.
 section: getting-started
 order: 4
 ---
 
-## Starting the Dashboard
+Start [the daemon and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon). Open `http://127.0.0.1:3000` on the daemon host. The walkthrough below uses the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
-Launch the daemon with the `--web` flag:
+## Return to a session
 
-```bash
-codepiper daemon --web
-```
+Open **Sessions** to search by display name, ID, working directory, provider or tag. To switch from another page, press Ctrl+K or ⌘+K with focus outside the terminal. If a launch reply disappeared, use [Find launch](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before starting another terminal.
 
-The dashboard is served at `http://127.0.0.1:3000` by default. To use a custom port:
+Open a session and check its status. **Recover** reconnects to a surviving tmux process. **Resume** starts a new Claude Code or Codex process from a known conversation. For a stopped OpenCode terminal, start another in the project and type `/sessions`.
 
-```bash
-codepiper daemon --web --port 8080
-```
+## Find a message or event
 
-The dashboard uses [WebSocket](/codepiper/docs/api/websocket/) at `/ws` on the same host and port for terminal output and events.
+Session-list search looks at metadata. To find a decision inside a Claude Code conversation, open the session and choose **Logs**. To inspect recorded payloads, choose **Events**.
 
-## First-Time Setup
+1. Enter a phrase such as `retry budget` and press Enter. Search ignores case and treats punctuation literally. Narrow the results by message role or event source.
+2. Choose **Show in context** to read nearby entries without filters. Press Escape or choose **Back to results** to return to the match.
+3. Choose **Search earlier** to keep looking. A page with no matches can still have earlier records.
 
-Sign in with the bootstrap password printed on first interactive web startup. Verify your authenticator code and securely store your recovery codes. [Quick Start](/codepiper/docs/getting-started/quick-start/#complete-onboarding) explains the process.
+Results appear newest first. Long entries show an excerpt near the match. To see tool calls and results in conversation order, open **Terminal → Conversation** or **Chat** on a phone. Use [history commands](/codepiper/docs/api/cli/#history) for a script. For private searches, the dashboard keeps queries out of the URL and browser storage.
 
-## Dashboard Pages
+### Keep a session
 
-### Sessions
+In **Sessions**, open the session’s **More actions** menu and choose **Keep history**. A **Kept** label confirms the session is excluded from automatic cleanup. To reverse it, choose **Stop keeping history…** and confirm with **Allow cleanup**. Older records can expire at the next check.
 
-The main workspace. From here you can:
+The CLI equivalents are `codepiper keep <session-id>` and `codepiper keep <session-id> --off`. Review [cleanup settings](/codepiper/docs/concepts/sessions/#cleanup) before restarting with old sessions.
 
-- **View sessions** with their status and see which ones need input or permission
-- **Create new sessions** with the provider, directory, billing mode, and env set options
-- **Click into a session** to open the detail view
-- **Edit tags** in the development checkout. Search by display name, ID, directory, provider or tag. Combine search with tag, provider and status filters. See [tags and search](/codepiper/docs/concepts/sessions/#tags-and-search).
+## Review changed files
 
-#### Session Detail View
+Open **Git** in a session. A file can have both staged and unstaged changes. Choose the entry whose version you want to review. The index is the new side of a staged change and the old side of an unstaged change.
 
-Each session has a tabbed interface:
+- The left and right arrows switch files. **Previous change** and **Next change** move within the current file.
+- Choose **Unified** for one column or **Split** for two. **Show spaces and tabs** makes indentation visible.
+- Select lines and press Ctrl+Enter or ⌘+Enter to write a note. If the editor fails to load, choose **Old file** or **New file**, select text and choose **Note selection**.
+- In **Notes**, choose **Preview prompt**. Check the included versions and line ranges before copying the feedback. Paste it into the terminal when you’re ready.
 
-- **Terminal**: Live terminal output (xterm.js), with sub-views for Tmux output, Conversation rendering, and interactive Attach mode
-- **Git**: Branch list, commit log, file diffs, stage/unstage controls
-- **Policies**: Policies applied to this session
-- **Logs**: Hook events and system events
-- **Events**: Raw event stream with filtering
+The review editor is read-only. Notes stay in memory in this signed-in tab. Reloading, closing the tab or signing out clears them. See [parallel sessions](/codepiper/docs/guides/parallel-sessions/) to compare independent checkouts.
 
-The available tabs depend on the provider. Claude Code exposes logs and events. Codex and OpenCode use terminal input preflight and have no Claude Code transcript view.
+## Other tasks
 
-### Analytics
-
-Charts combine session counts with available Claude Code usage data.
-
-- **Token usage chart**: Input, output, and cache read tokens over time
-- **Model distribution**: Breakdown by model (Sonnet, Opus, Haiku)
-- **Cache hit rate**: Percentage of tokens served from cache
-- **Cost estimation**: Estimated API cost based on token counts and model pricing
-- **Activity timeline** shows daily user and assistant message counts
-- **Tool usage** lists the most-used tools in available transcripts
-
-In the development checkout, select a time range and choose [Export CSV](/codepiper/docs/concepts/analytics/#export-csv) to download the current report. Codex and OpenCode count toward sessions without supplying transcript usage.
-
-### Policies
-
-Manage permission policies and review the audit log:
-
-- **Policy list**: Create, edit, enable/disable, and delete policies
-- **Policy sets**: Group policies for easy assignment to sessions
-- **Audit log**: Every permission decision with timestamp, session, tool, matched rule, and outcome
-
-See [Permission Policies](/codepiper/docs/concepts/policies/) for details on rule syntax and evaluation.
-
-### Workflows
-
-Create and run multi-session workflows:
-
-- **Workflow editor** (development checkout). Create a YAML or JSON definition, or [save an edited copy](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy). The original and its run history stay intact.
-- **Execution view** shows the selected run, refreshes active runs and lets you inspect step results
-- **Execution history**: Past runs with status and logs
-
-### Settings
-
-Configure the daemon and manage resources:
-
-- **Daemon settings**: Session preservation, default policy action (ask/deny), SSH agent forwarding, terminal feature flags
-- **Workspaces**: Named scopes for organizing sessions
-- **Environment sets**: Encrypted variable bundles (AES-256-GCM) for API keys and secrets
-- **Security**: Password change, MFA management, active session list with revoke controls
-
-## Mobile and PWA
-
-The dashboard is a responsive PWA (Progressive Web App). On mobile devices:
-
-- The layout adapts to smaller screens with a collapsible sidebar
-- You can **install it as an app** from the browser menu ("Add to Home Screen")
-- Push notifications alert you when sessions finish, crash, or need attention
-
-The PWA manifest configures standalone display mode with the CodePiper icon and dark theme.
-
-## Remote Access
-
-The dashboard binds to `127.0.0.1` by default. For access from other devices:
-
-### SSH Tunnel (simplest)
-
-```bash
-ssh -L 3000:localhost:3000 your-server
-```
-
-Then open `http://localhost:3000` on your local machine.
-
-### Reverse proxy
-
-For persistent remote access, review the [Remote Access guide](/codepiper/docs/guides/remote-access/overview/) before configuring a TLS proxy.
-
-## What's next
-
-- **[Multi-Device Setup](/codepiper/docs/guides/multi-device/)**: Access sessions from any device
-- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnels and reverse proxy configuration
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and encryption details
+| Goal | Where to go |
+| --- | --- |
+| Change a workflow without replacing its runs | [Edit as copy and preview the steps](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy) |
+| Compare costs and unpriced requests | [Analytics and CSV export](/codepiper/docs/concepts/analytics/) |
+| Check why a permission request was blocked | [Policies and audit log](/codepiper/docs/concepts/policies/) |
+| Send several screenshots with one prompt | [Compose on a phone](/codepiper/docs/guides/multi-device/#compose-on-a-phone) |
+| Connect from another device | [Remote access](/codepiper/docs/guides/remote-access/overview/) |
+| Install a home-screen shortcut | [Install the dashboard](/codepiper/docs/guides/pwa-install/) |

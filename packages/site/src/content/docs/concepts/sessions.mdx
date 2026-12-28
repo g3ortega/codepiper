@@ -1,169 +1,61 @@
 ---
 title: Sessions & Providers
-description: How CodePiper manages AI coding sessions through its provider abstraction and tmux runtime.
+description: Pick a provider and model, reconnect to a terminal and keep session history through cleanup.
 section: concepts
 order: 2
 ---
 
-## What is a Session?
-
-A session is a running instance of an AI coding agent. Each session:
-
-- Runs inside a **tmux session** named `codepiper-<uuid>`
-- Is backed by a specific **provider** (Claude Code, Codex CLI or OpenCode)
-- Has its own working directory, environment, and policy configuration
-- Persists independently of any client connection
-
-Sessions are the primary unit of work in CodePiper. You create them, interact with them, and manage their lifecycle, all through the daemon.
+A session has three parts that can outlive one another. The **terminal** runs in tmux on your host. The **session record** lives in CodePiper’s SQLite database. The **conversation** belongs to the provider. Closing a browser disconnects a client. It leaves the process, record and conversation in place.
 
 ## Providers
 
-The published npm release supports Claude Code and Codex CLI. The development checkout also includes OpenCode. Run `codepiper providers --format json` against your daemon to see its capabilities.
+The npm release supports Claude Code and Codex CLI. The [source checkout](/codepiper/docs/getting-started/installation/#from-source) adds OpenCode, launch settings and history controls. Run `codepiper providers --format json` to see which features your daemon advertises.
 
 ### Claude Code
 
-Use `claude-code` for native permission hooks, transcript tailing, usage reports and mid-session model switching. CodePiper creates a settings overlay for the session and receives authenticated events through `codepiper hook-forward`. The daemon uses Claude Code transcripts for token counts and workflow extraction.
+Choose `claude-code` for permission requests, transcripts and usage reports. The daemon receives native hooks and reads Claude Code’s local transcript. A workflow can wait for a hook or extract a result from a response.
+
+Subscription mode removes `ANTHROPIC_API_KEY` from the session environment. API mode passes it through. Automated Claude steps require API billing and a nonblank key. Keep secrets out of workflow definitions.
 
 ### Codex CLI
 
-Use `codex` for a tmux terminal with input preflight. CodePiper can launch, resume and fork Codex conversations when a provider session ID is available. Codex has no CodePiper hook stream or transcript token counts. A workflow can launch Codex, but cannot wait for hook events or extract transcript results.
+Choose `codex` for an interactive terminal or a workflow that can use a timeout. CodePiper can resume and fork a known Codex conversation. It has no Codex hook or transcript stream, so a workflow cannot wait for hook events or extract transcript results. Use Codex’s own account and billing settings.
 
 ### OpenCode
 
-In the development checkout, install an OpenCode CLI with `--standalone` support and start a fresh terminal from your project.
+Install an OpenCode CLI with `--standalone` support on the daemon host. From the development checkout, run the following with your project’s absolute path.
 
 ```bash
-codepiper start -p opencode -d "$PWD"
+bun run cli start -p opencode -d /path/to/project
 ```
 
-CodePiper starts `opencode --standalone` inside tmux. It checks terminal input before forwarding it. It does not receive hooks, tail transcripts, track token usage or switch models for this provider. Provider arguments, dangerous mode, provider resume or fork, and workflow steps are unavailable. A live tmux session can still be recovered. To choose a previous conversation after the terminal exits, open a new terminal and use OpenCode's own controls.
+In OpenCode, type `/models` to choose a model or `/sessions` to reopen a conversation. CodePiper starts an interactive terminal only. It accepts no extra provider arguments, launch model, effort, dangerous mode, workflow step or provider resume ID for OpenCode.
 
 ### Input preflight
 
-For Codex and OpenCode the daemon evaluates text and key sequences sent through CodePiper. Direct tmux input goes straight to the terminal. Input checks cannot approve or deny individual tools the provider runs internally. See [permission policies](/codepiper/docs/concepts/policies/#terminal-input-preflight).
+For Codex and OpenCode, CodePiper checks text and key sequences sent through its API. Direct tmux input goes straight to the terminal. The provider handles its own tool permissions. See [permission policies](/codepiper/docs/concepts/policies/#terminal-input-preflight).
 
-## Creating Sessions
+## Choose a model
 
-### Via CLI
-
-```bash
-# Basic session
-codepiper start -p claude-code -d ~/projects/my-app
-
-# With billing mode and env set
-codepiper start -p claude-code -d ~/projects/my-app \
-  --billing api \
-  --env-set my-api-keys
-
-# With worktree isolation
-codepiper start -p claude-code -d ~/projects/my-app \
-  --worktree --create-branch feature/refactor
-
-# With custom args passed to the provider
-codepiper start -p claude-code -d ~/projects/my-app \
-  -- --model opus
-```
-
-### Via Web Dashboard
-
-Navigate to **Sessions → Create Session** and fill in:
-
-- **Provider**: Claude Code, Codex or OpenCode (source only)
-- **Working directory**: absolute path on the daemon's machine
-- **Billing mode**: Subscription (default) or API
-- **Workspace**: optional workspace scope
-- **Environment sets**: optional encrypted env vars
-- **Worktree**: toggle for git worktree isolation
-
-To compare two to four independent attempts from one starting commit, see [Parallel sessions](/codepiper/docs/guides/parallel-sessions/).
-
-## Session Options
-
-| Option | CLI Flag | Description |
-|--------|----------|-------------|
-| Provider | `--provider, -p` | Required. `claude-code`, `codex` or `opencode` (source only) |
-| Directory | `--dir, -d` | Working directory (default: cwd) |
-| Billing | `--billing` | `subscription` (default) or `api` |
-| Dangerous | `--dangerous` | Bypass CodePiper policy checks on supported providers |
-| Worktree | `--worktree` | Create an isolated Git worktree on a new branch |
-| Keep | `--keep-worktree` | Preserve even a clean checkout on stop or kill (source only) |
-| Base | `--base` | Start a new branch at a specific revision (source only) |
-| Existing branch | `--branch` | Check out a local branch in a worktree (source only) |
-| Branch | `--create-branch` | New branch name for worktree |
-| Env set | `--env-set` | Encrypted environment set ID (repeatable) |
-| Workspace | `--workspace` | Workspace ID for scoping |
-| Validate | `--validate` | Check the directory before starting a session |
-| Args | `-- [args]` | Pass-through arguments for Claude Code or Codex |
-
-## Billing Modes
-
-For Claude Code, the billing mode controls whether the daemon passes through your Anthropic API key. Other providers use their own accounts and settings.
-
-### Subscription (default)
-
-- Scrubs `ANTHROPIC_API_KEY` from the session environment
-- Use the account configured in Claude Code
-- Suitable for **interactive use**
-
-### API
-
-- Preserves `ANTHROPIC_API_KEY` in the session environment
-- The provider bills directly to your API account (pay-per-token)
-- **Use API billing for automated Claude Code workflows**
-
-> The `CLAUDECODE` environment variable (which controls session nesting) is always scrubbed regardless of billing mode.
-
-## Interacting with Sessions
-
-### Terminal Input
+In the source checkout, open **Model and effort** when starting a session. Leave the settings blank for provider defaults. For Claude Code you can request an alias or a model ID. Codex offers suggestions from the installed CLI. The bundled list can differ from what your account can use. If the list is unavailable, enter a known ID or use the default.
 
 ```bash
-# Send text (with newline by default)
-codepiper send <session-id> "refactor the auth module"
-
-# Send without trailing newline
-codepiper send <session-id> --no-newline "partial text"
-
-# Send key sequences
-codepiper keys <session-id> ctrl+c
-codepiper keys <session-id> enter
-codepiper keys <session-id> "escape" "up" "up" "enter"
-
-# Send an image for context
-codepiper send <session-id> --image screenshot.png "what's wrong with this layout?"
+codepiper start -p claude-code -d "$PWD" --model sonnet --effort high
+codepiper providers --models codex
+codepiper start -p codex -d "$PWD" --effort medium
+codepiper model <session-id>
 ```
 
-### Observing Sessions
+The last command shows what you **requested** separately from the **last transcript model**. An alias can resolve to a different ID. Until an assistant reply reports a model, the observation is unknown. Codex and OpenCode have no transcript observation here. To switch, open `/model` in Claude Code or Codex and `/models` in OpenCode.
+
+To [compare two runs](/codepiper/docs/guides/parallel-sessions/), put each candidate’s settings after its provider. Both attempts start from the same Git commit in separate worktrees.
 
 ```bash
-# Attach to session (interactive, keyboard passthrough)
-codepiper attach <session-id>
-
-# Follow output (read-only)
-codepiper attach <session-id> --follow
-
-# Tail raw output
-codepiper tail <session-id> --follow
-
-# View event stream
-codepiper logs <session-id> --follow --source hook
+codepiper parallel start -p claude-code --model sonnet --effort low \
+  -p claude-code --model sonnet --effort high
 ```
 
-### Managing Sessions
-
-```bash
-# List all sessions
-codepiper sessions
-
-# Stop gracefully
-codepiper stop <session-id>
-
-# Force kill
-codepiper kill <session-id>
-
-# Resume a stopped session
-# (handled via web dashboard or API)
-```
+See the [CLI options](/codepiper/docs/api/cli/#start) for branches, worktrees, environment sets and billing.
 
 ## Tags and search
 
@@ -185,40 +77,23 @@ A fork has a different provider ID from its parent. If CodePiper cannot confirm 
 
 ## Cleanup
 
-The development daemon deletes eligible stopped or crashed sessions older than 24 hours at startup. Removing a session also removes its recorded events, usage, tags and transcript rows. Back up important history first. To preserve session history during an upgrade, set `CODEPIPER_RETENTION_HOURS=0` each time you start it.
+By default the development daemon checks for old sessions at startup. A stopped or crashed session becomes eligible 24 hours after its last update. Cleanup removes the record and its stored events, usage, tags and transcript rows. Sessions marked **kept** and sessions used by pending or running workflows are excluded.
+
+Before upgrading, stop the daemon and back up `~/.codepiper`. From the checkout, preview how many records are eligible, then start once with deletion disabled.
 
 ```bash
-CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web
+bun run cli retention
+CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
 ```
 
-The retention value is a whole number of hours. If omitted, it defaults to 24. Zero or an invalid value disables both startup and scheduled deletion. Both passes keep sessions used by pending or running workflows. Once a workflow ends, its old sessions become eligible again.
+In another shell, use `bun run cli keep <session-id>` to protect an individual session through future restarts. Check `bun run cli sessions --kept` or look for [Kept on the dashboard](/codepiper/docs/getting-started/dashboard/#keep-a-session). Only run `bun run cli keep <session-id> --off` when you want it to become eligible again. An old session may expire at the next check.
 
-Periodic cleanup is **off by default**. The following example keeps seven days of history, with an extra check every hour.
+The mark protects session history. Use `--keep-worktree` at launch to preserve a clean Git checkout on stop or kill. Neither setting keeps a terminal running through a reboot.
+
+For a seven-day cutoff with an hourly check, set both variables on the daemon process.
 
 ```bash
 CODEPIPER_RETENTION_HOURS=168 CODEPIPER_CLEANUP_INTERVAL_MINUTES=60 codepiper daemon --web
 ```
 
-Choose an interval from `1` to `1440` minutes. An invalid, zero or unset interval disables only the timer. Each scheduled pass removes at most 25 eligible records, skips managed sessions and defers cleanup while requests are in flight. Startup has no batch limit.
-
-## Model Switching (Claude Code)
-
-Claude Code sessions support switching models mid-session:
-
-```bash
-# Check current model
-codepiper model <session-id>
-
-# Switch to a different model
-codepiper model <session-id> opus
-codepiper model <session-id> sonnet
-codepiper model <session-id> haiku
-```
-
-Available model aliases: `sonnet`, `opus`, `haiku`, `opusplan`, plus full model IDs like `claude-sonnet-4-5`, `claude-opus-4-6`, `claude-haiku-4-5`.
-
-## What's Next
-
-- [Architecture Overview](/codepiper/docs/concepts/architecture/): How all the pieces fit together
-- [Permission Policies](/codepiper/docs/concepts/policies/): Control what your agents can do
-- [Security Model](/codepiper/docs/concepts/security/): Authentication and access control
+A zero or invalid retention value disables startup and scheduled deletion. The timer is off unless its interval is an integer from 1 to 1440 minutes. Each scheduled pass removes at most 25 eligible records, skips managed sessions and defers while requests are in flight. Startup has no batch limit.

@@ -5,6 +5,7 @@ import {
   isValidAnchor,
   lineCount,
   parseBase,
+  selectionAnchor,
   workingFiles,
 } from "./review";
 
@@ -150,5 +151,21 @@ describe("review notes", () => {
     expect(prompt).toContain("Preserve whitespace.\n   Check CRLF.");
     expect(prompt).not.toContain("internal-version");
     expect(buildPrompt([])).toBe("");
+  });
+});
+
+describe("plain review selections", () => {
+  test("maps textarea UTF-16 offsets to real lines and excludes the next line at column one", () => {
+    const text = "🟢\nmañana\nlast\n";
+    expect(selectionAnchor("old", text, 0, 3)).toEqual({ side: "old", start: 1, end: 1 });
+    expect(selectionAnchor("new", text, 3, 10)).toEqual({ side: "new", start: 2, end: 2 });
+    expect(selectionAnchor("new", text, 2, 11)).toEqual({ side: "new", start: 1, end: 3 });
+    expect(selectionAnchor("new", text, 10, 10)).toEqual({ side: "new", start: 3, end: 3 });
+    expect(selectionAnchor("old", text, text.length, text.length)).toEqual({
+      side: "old",
+      start: 3,
+      end: 3,
+    });
+    expect(selectionAnchor("old", "", 0, 0)).toEqual({ side: "file" });
   });
 });

@@ -190,6 +190,133 @@ describe("Analytics API Routes", () => {
     });
   });
 
+  test("unknown models keep their tokens but never inherit another model's rates", async () => {
+    db.insertTokenUsage({
+      sessionId: "s-codex",
+      model: "gpt-future",
+      promptTokens: 500,
+      completionTokens: 100,
+      cacheCreationInputTokens: 0,
+      cacheReadInputTokens: 0,
+      totalTokens: 600,
+      timestamp: new Date(now),
+    });
+    const request = makeRequest("/analytics/overview?range=7d");
+    const overview = await (await handleAnalyticsOverview(request, ctx)).json();
+    expect(overview).toMatchObject({
+      totalTokens: 4_850_600,
+      unpricedModels: 1,
+      unpricedTokens: 600,
+      costEstimate: null,
+      pricedSubtotal: 115.95,
+      unpricedRequests: 1,
+      pricedRequests: 2,
+    });
+    const models = await (
+      await handleTokensByModel(makeRequest("/analytics/tokens-by-model?range=7d"), ctx)
+    ).json();
+    expect(models[2]).toMatchObject({ model: "gpt-future", tokens: 600, costEstimate: null });
+    db.db.run("DELETE FROM token_usage WHERE model != 'gpt-future'");
+    expect(await (await handleAnalyticsOverview(request, ctx)).json()).toMatchObject({
+      costEstimate: null,
+      pricedSubtotal: null,
+      unpricedRequests: 1,
+      pricedRequests: 0,
+    });
+  });
+
+  test("parallel tool blocks and forked copies count once, with cache duration in the estimate", async () => {
+    db.db.run("DELETE FROM token_usage");
+    db.db.run("DELETE FROM events");
+    for (const [index, sessionId] of ["s-claude", "s-claude", "s-codex"].entries()) {
+      const eventId = db.insertEvent({
+        sessionId,
+        timestamp: new Date(now),
+        source: "transcript",
+        type: "assistant",
+        payload: { message: { id: "msg_fork" } },
+      });
+      db.insertTokenUsage({
+        sessionId,
+        eventId,
+        model: "claude-sonnet-4",
+        timestamp: new Date(now),
+        messageId: "msg_fork",
+        promptTokens: 0,
+        completionTokens: 0,
+        cacheWriteHourTokens: 500_000,
+        cacheCreationInputTokens: index === 0 ? 600_000 : 1_000_000,
+        totalTokens: index === 0 ? 600_000 : 1_000_000,
+      });
+    }
+    db.insertTokenUsage({
+      sessionId: "s-claude",
+      model: "<synthetic>",
+      timestamp: new Date(now),
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+    });
+    const req = makeRequest("/analytics/overview?range=7d");
+    const report = await (await handleAnalyticsOverview(req, ctx)).json();
+    expect(report).toMatchObject({
+      pricedRequests: 1,
+      unpricedRequests: 0,
+      totalMessages: 1,
+      totalTokens: 1_000_000,
+      cacheWriteHourTokens: 500_000,
+      cacheUnspecifiedTokens: 0,
+      costEstimate: 4.875,
+    });
+    expect(await (await handleTokensByModel(req, ctx)).json()).toHaveLength(1);
+    expect(await (await handleTokenUsage(req, ctx)).json()).toMatchObject([
+      { cacheCreation: 1_000_000 },
+    ]);
+    expect(await (await handleActivityTimeline(req, ctx)).json()).toMatchObject([
+      { total: 1, assistant_messages: 1 },
+    ]);
+    db.db.run("DELETE FROM sessions WHERE id='s-claude'");
+    expect(await (await handleAnalyticsOverview(req, ctx)).json()).toMatchObject({
+      totalTokens: 1_000_000,
+      totalMessages: 1,
+    });
+  });
+
+  test("prices each Haiku 5.5 request before merging tiers, with cache tokens in the threshold", async () => {
+    db.db.run("DELETE FROM token_usage");
+    for (const cached of [10_000, 10_000, 10_001]) {
+      db.insertTokenUsage({
+        sessionId: "s-claude",
+        model: "claude-haiku-5-5",
+        promptTokens: 80_000,
+        completionTokens: 10_000,
+        cacheCreationInputTokens: 10_000,
+        cacheReadInputTokens: cached,
+        totalTokens: 100_000 + cached,
+        timestamp: new Date(now),
+      });
+    }
+    const overview = await (
+      await handleAnalyticsOverview(makeRequest("/analytics/overview"), ctx)
+    ).json();
+    const models = await (
+      await handleTokensByModel(makeRequest("/analytics/tokens-by-model"), ctx)
+    ).json();
+    // Two requests at $0.01435 and one at $0.07175005.
+    expect(overview).toMatchObject({
+      costEstimate: 0.10045,
+      pricedRequests: 3,
+      unpricedRequests: 0,
+    });
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({
+      tokens: 330_001,
+      requests: 3,
+      cache_read: 30_001,
+      costEstimate: 0.10045,
+    });
+  });
+
   test("GET /analytics/activity-timeline groups transcript activity by date", async () => {
     const response = await handleActivityTimeline(
       makeRequest("/analytics/activity-timeline?range=7d"),

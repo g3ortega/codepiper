@@ -7,10 +7,9 @@ interface ConstellationProps {
 
 const DEVICES = [
   { id: "laptop", label: "Desktop", emoji: "\uD83D\uDCBB", angle: 270 },
-  { id: "phone", label: "Mobile", emoji: "\uD83D\uDCF1", angle: 342 },
-  { id: "tablet", label: "Tablet", emoji: "\uD83D\uDCBB", angle: 54 },
-  { id: "openclaw", label: "Chat concept", emoji: "\uD83D\uDCAC", angle: 126 },
-  { id: "tmux", label: "tmux", emoji: "\u2328\uFE0F", angle: 198 },
+  { id: "phone", label: "Mobile", emoji: "\uD83D\uDCF1", angle: 0 },
+  { id: "tablet", label: "Tablet", emoji: "\uD83D\uDCBB", angle: 90 },
+  { id: "tmux", label: "tmux", emoji: "\u2328\uFE0F", angle: 180 },
 ];
 
 const CENTER = { x: 300, y: 300 };
@@ -62,7 +61,7 @@ export default function ConstellationView({ active, progress }: ConstellationPro
         width="100%"
         style={{ maxWidth: 500, height: "auto" }}
         role="img"
-        aria-label="Constellation diagram showing CodePiper daemon connected to Desktop, Mobile, Tablet, a chat concept, and tmux devices"
+        aria-label="Constellation diagram showing CodePiper daemon connected to desktop, phone, tablet and tmux"
       >
         <defs>
           <linearGradient id="line-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -240,10 +239,10 @@ export default function ConstellationView({ active, progress }: ConstellationPro
         }}
       >
         <strong style={{ color: "#f3f4f6", fontWeight: 600 }}>
-          One daemon. Every surface. Zero context loss.
+          The terminal runs on your host.
         </strong>
         <br />
-        Your sessions live on the daemon. Access them from any device, any surface, at any time.
+        Closing a browser disconnects that client without stopping the session.
       </p>
     </div>
   );

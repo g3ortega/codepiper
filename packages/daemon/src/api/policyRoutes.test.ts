@@ -38,7 +38,6 @@ describe("Policy API Routes", () => {
     it("should list all policies", async () => {
       const policyDb = createPolicyDb(db);
 
-      // Create test policies
       policyDb.createPolicy({
         id: "policy-1",
         name: "Policy 1",
@@ -98,7 +97,6 @@ describe("Policy API Routes", () => {
     it("should filter policies by session id", async () => {
       const policyDb = createPolicyDb(db);
 
-      // Create session
       db.createSession({
         id: "test-session",
         provider: "claude-code",

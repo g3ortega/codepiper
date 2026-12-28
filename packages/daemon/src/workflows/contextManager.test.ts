@@ -1,7 +1,3 @@
-/**
- * Tests for ContextManager
- */
-
 import { describe, expect, test } from "bun:test";
 import { ContextManager } from "./contextManager.ts";
 

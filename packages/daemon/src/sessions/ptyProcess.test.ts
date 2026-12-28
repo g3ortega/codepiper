@@ -61,7 +61,6 @@ describe("PTYProcess", () => {
 
       pty.write("echo hello\n");
 
-      // Wait for output
       await new Promise((resolve) => setTimeout(resolve, 200));
 
       expect(output).toContain("hello");

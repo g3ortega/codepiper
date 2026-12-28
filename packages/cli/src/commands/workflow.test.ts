@@ -1,7 +1,3 @@
-/**
- * Tests for workflow CLI commands
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,7 +1,3 @@
-/**
- * Policy API route handlers
- */
-
 import type { PolicyRule } from "../db/policyDb";
 import { createPolicyDb } from "../db/policyDb";
 import type { RouteContext } from "./routes";
@@ -48,7 +44,6 @@ export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promi
   }
   const body = parsed.body as any;
 
-  // Validate required fields
   if (!body.id) {
     return jsonError(400, "Missing required field: id");
   }

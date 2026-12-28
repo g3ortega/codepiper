@@ -1,8 +1,7 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import ConstellationView from "./ConstellationView";
-import OpenClawChatFrame from "./OpenClawChatFrame";
 
-type DeviceId = "laptop" | "phone" | "tablet" | "chat" | "terminal" | "constellation";
+type DeviceId = "laptop" | "phone" | "tablet" | "terminal" | "constellation";
 
 interface FrameConfig {
   id: DeviceId;
@@ -16,49 +15,40 @@ const FRAMES: FrameConfig[] = [
   {
     id: "laptop",
     start: 0,
-    end: 0.18,
+    end: 0.2,
     annotation: "Start on your workstation",
     subtitle:
-      "Three parallel sessions: implement, review, test. Full dashboard with terminal, analytics, and policy controls.",
+      "Open a session in a project directory on the host. Check the provider and billing mode before submitting your task.",
   },
   {
     id: "phone",
-    start: 0.18,
-    end: 0.35,
-    annotation: "Approve from your phone",
-    subtitle:
-      "Push notification. Tap. Approve permission. The session continues without you needing to be at your desk.",
+    start: 0.2,
+    end: 0.4,
+    annotation: "Check notifications on a phone",
+    subtitle: "With push enabled, open a notification and check which session needs attention.",
   },
   {
     id: "tablet",
-    start: 0.35,
-    end: 0.52,
-    annotation: "Full terminal on your tablet",
+    start: 0.4,
+    end: 0.6,
+    annotation: "Return to the terminal",
     subtitle:
-      "Split view: terminal output alongside event stream. Touch-friendly input for sending prompts.",
-  },
-  {
-    id: "chat",
-    start: 0.52,
-    end: 0.68,
-    annotation: "Chat integration concept",
-    subtitle:
-      "This mockup illustrates an external bridge. CodePiper does not include an OpenClaw connector.",
+      "Sign in to the same daemon. Choose the session and read the current prompt before typing.",
   },
   {
     id: "terminal",
-    start: 0.68,
-    end: 0.84,
-    annotation: "SSH in. Attach directly.",
+    start: 0.6,
+    end: 0.8,
+    annotation: "Attach over SSH",
     subtitle:
-      "Same session, same context, zero web UI. tmux attach-session \u2014 that\u2019s all it takes.",
+      "Run tmux attach-session on the host. Press Ctrl+B, then D to detach and leave the process running.",
   },
   {
     id: "constellation",
-    start: 0.84,
-    end: 1.0,
-    annotation: "One daemon, multiple clients.",
-    subtitle: "Reconnect from a browser or terminal while the daemon host is running.",
+    start: 0.8,
+    end: 1,
+    annotation: "One host, several clients",
+    subtitle: "A reboot ends tmux. To resume afterward, use the provider’s saved conversation.",
   },
 ];
 
@@ -145,7 +135,7 @@ export default function PortabilityShowcase() {
   const { frame: activeFrame, localProgress } = getActiveFrame(scrollProgress);
 
   return (
-    <div ref={sectionRef} style={{ height: "500vh", position: "relative" }}>
+    <div ref={sectionRef} style={{ height: "350vh", position: "relative" }}>
       <div
         style={{
           position: "sticky",
@@ -210,9 +200,6 @@ export default function PortabilityShowcase() {
           </div>
           <div style={frameTransitionStyle("tablet", activeFrame.id, localProgress)}>
             <TabletFrame />
-          </div>
-          <div style={frameTransitionStyle("chat", activeFrame.id, localProgress)}>
-            <OpenClawChatFrame active={activeFrame.id === "chat"} />
           </div>
           <div style={frameTransitionStyle("terminal", activeFrame.id, localProgress)}>
             <TerminalFrame />
@@ -405,7 +392,7 @@ function LaptopFrame() {
             {[
               { name: "implement", status: "RUNNING", color: "#10b981", tokens: "412K" },
               { name: "review", status: "RUNNING", color: "#10b981", tokens: "287K" },
-              { name: "test", status: "WAITING", color: "#f59e0b", tokens: "156K" },
+              { name: "test", status: "NEEDS_INPUT", color: "#f59e0b", tokens: "156K" },
             ].map((s) => (
               <div
                 key={s.name}
@@ -789,7 +776,7 @@ function TabletFrame() {
           }}
         >
           <div>
-            <span style={{ color: "#10b981" }}>$</span> claude-code
+            <span style={{ color: "#10b981" }}>$</span> claude
           </div>
           <div style={{ color: "#9ca3af", marginTop: 8 }}>
             {">"} Implementing the new auth module...

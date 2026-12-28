@@ -140,6 +140,12 @@ describe("parallel worktree routes", () => {
       { ...good, cwd: "relative" },
       { ...good, providers: ["missing", "codex"] },
       { ...good, providers: ["codex"] },
+      { ...good, models: [null] },
+      { ...good, models: [null, {}] },
+      { ...good, models: [{ model: "-bad" }, null] },
+      { ...good, models: [{ model: "example", args: ["private"] }, null] },
+      { ...good, models: [null, { effort: "invalid" }] },
+      { ...good, providers: ["codex", "opencode"], models: [null, { model: "example" }] },
       { ...good, providers: Array(5).fill("codex") },
       { ...good, base: "--help" },
       { ...good, launchId: crypto.randomUUID() },
@@ -155,6 +161,34 @@ describe("parallel worktree routes", () => {
     expect(db.listSessions()).toHaveLength(0);
     expect(existsSync(`${repo}-worktrees`)).toBe(false);
     expect((await handleCompare(get(), ctx, "missing")).status).toBe(404);
+  }, 15000);
+
+  test("a known unsupported model pair rejects the entire run before reservations or worktrees", async () => {
+    writeFileSync(
+      join(root, "codex"),
+      `#!/bin/sh
+echo '{"models":[{"slug":"fixture","visibility":"list","supported_reasoning_levels":[{"effort":"low"}]}]}'
+`
+    );
+    const launchId = crypto.randomUUID();
+    const body = {
+      cwd: repo,
+      providers: ["codex", "codex"],
+      models: [
+        { model: "custom", effort: "high" },
+        { model: "fixture", effort: "high" },
+      ],
+    };
+    const response = await launch(body, launchId);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain("Terminal 2");
+    expect(db.parallelHistory.runIdForLaunch(launchId)).toBeUndefined();
+    expect(db.listSessions()).toHaveLength(0);
+    expect(existsSync(`${repo}-worktrees`)).toBe(false);
+    body.models[1] = { model: "fixture", effort: "low" };
+    const result = await launch(body, launchId);
+    expect(result.ok).toBe(true);
+    expect((await result.json()).group.models).toEqual(body.models);
   }, 15000);
 
   test("only canonical launch IDs are accepted and preflight failures consume none", async () => {
@@ -278,21 +312,28 @@ describe("parallel worktree routes", () => {
 
   test("a lost partial response preserves the original base, session and failed checkout", async () => {
     const original = git(repo, "rev-parse", "HEAD");
+    const models = [{ model: "example", effort: "high" }, { effort: "low" }];
+    const seen: unknown[] = [];
     const create = ctx.sessionManager.createSession;
     ctx.sessionManager.createSession = async (options) => {
-      if (options.parallel?.index === 0) return create(options);
+      if (!options.parallel) throw new Error("Missing candidate index");
+      seen[options.parallel.index] = { model: options.model, effort: options.effort };
+      if (options.parallel.index === 0) return create(options);
       const cwd = await leaveCheckout(options);
       writeFileSync(join(cwd, "main.ts"), "unregistered edit\n");
       throw new Error("sensitive error text");
     };
     const launchId = crypto.randomUUID();
-    const body = { cwd: repo, providers: ["codex", "codex"], label: "private label" };
-    await launch(body, launchId);
+    const body = { cwd: repo, providers: ["codex", "codex"], models, label: "private label" };
+    const started = await (await launch(body, launchId)).json();
+    expect(started.group.models).toEqual(models);
+    expect(seen).toEqual(models);
     await restart();
     const list = await (await handleList(get(), ctx)).json();
     expect(list.groups).toHaveLength(1);
     const [group] = list.groups;
     expect(group.launchId).toBe(launchId);
+    expect(group.models).toEqual(models);
     await expectConflict(await launch(body, launchId), group.id);
     expect(group.slots.map((slot: ParallelRunSlot) => slot.state)).toEqual(["started", "failed"]);
     expect(group.slots[1].checkout).toBeUndefined();

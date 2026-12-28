@@ -3,6 +3,7 @@ import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
+import { PromptBlockedError } from "../sessions/sessionManager";
 import type { RouteContext } from "./routes";
 import { handleSendKeys, handleSendText } from "./routes";
 
@@ -29,7 +30,6 @@ describe("input preflight policy for no-hook providers", () => {
     const sessionManager = {
       sendText: sendTextMock,
       sendKeys: mock(async () => {}),
-      flushWrites: mock(() => {}),
       getSession: mock(() => undefined),
     } as any;
 
@@ -41,6 +41,31 @@ describe("input preflight policy for no-hook providers", () => {
       auditLogger,
     };
   }
+
+  test("reports whether a prompt reached the terminal and requires a boolean newline", async () => {
+    const id = crypto.randomUUID();
+    db.createSession({ id, provider: "claude-code", cwd: "/tmp", status: "NEEDS_PERMISSION" });
+    const send = mock(async () => {
+      throw new PromptBlockedError(true);
+    });
+    const ctx = createContext(send);
+    const post = (newline: unknown) =>
+      handleSendText(
+        new Request(`http://localhost/sessions/${id}/send`, {
+          method: "POST",
+          body: JSON.stringify({ text: "new prompt", newline }),
+        }),
+        ctx,
+        id
+      );
+    expect((await post("false")).status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+    const res = await post(true);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "waiting_for_permission", textDelivered: true });
+    expect(send).toHaveBeenCalledWith(id, "new prompt", { submit: true });
+    expect(ctx.sessionManager.sendKeys).not.toHaveBeenCalled();
+  });
 
   test("allows codex input when no policy matches and default action is ask", async () => {
     const sessionId = crypto.randomUUID();
@@ -241,7 +266,6 @@ describe("input preflight policy for no-hook providers", () => {
     const sessionManager = {
       sendText: mock(async () => {}),
       sendKeys: sendKeysMock,
-      flushWrites: mock(() => {}),
       getSession: mock(() => undefined),
     } as any;
 

@@ -10,7 +10,7 @@ import * as path from "node:path";
 import type { EventBus, SessionStatus } from "../../../core";
 import type { Database, UpdateSessionParams } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";
-import { claudePrompt, turnAlreadyAlerted } from "../sessions/claudeWaiting";
+import { claudePrompt, idleDisposition } from "../sessions/claudeWaiting";
 import type { PolicyEngine } from "../sessions/policyEngine";
 import type { PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
@@ -219,13 +219,16 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
   const { sessionId, data } = payload;
 
   const prompt = claudePrompt(data);
+  const idle =
+    prompt === "idle_prompt" ? idleDisposition(ctx.db, sessionId, data.prompt_id) : undefined;
+  if (idle === "stale") return Response.json({ success: true });
   if (prompt) {
     const status = prompt === "permission_prompt" ? "NEEDS_PERMISSION" : "NEEDS_INPUT";
     updateRuntime(ctx, sessionId, { status });
   }
 
   const sourceEventId = recordAndEmit(ctx, sessionId, "Notification", data);
-  maybeCreatePromptNotification(ctx, sessionId, sourceEventId, data);
+  if (idle !== "alerted") maybeCreatePromptNotification(ctx, sessionId, sourceEventId, data);
   return Response.json({ success: true });
 }
 
@@ -316,7 +319,6 @@ function maybeCreatePromptNotification(
 ): void {
   const prompt = claudePrompt(data);
   if (!prompt) return;
-  if (prompt === "idle_prompt" && turnAlreadyAlerted(ctx.db, sessionId, data.prompt_id)) return;
 
   const session = ctx.db.getSession(sessionId);
   if (!session) {

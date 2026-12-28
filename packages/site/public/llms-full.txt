@@ -12,12 +12,13 @@ codepiper doctor
 codepiper daemon --web
 ```
 
-The development checkout described here is 0.3.0-dev.0. Use a checkout containing those changes for OpenCode, per-session tags and search, analytics CSV, the workflow editor, periodic cleanup and authenticated daemon metrics. Use Bun 1.5.0 and Node.js 24.22.1 for development. From the repository root, run the following commands.
+The development checkout described here is 0.3.0-dev.0. Use this checkout for OpenCode, launch model settings, parallel worktrees, history search, per-session retention, analytics CSV and workflow editing. Use Bun 1.5.0 and Node.js 24.22.1 for development. From the repository root, run the following commands.
 
 ```bash
 bun install --frozen-lockfile
 bun run build:web
-bun run daemon:web
+bun run cli retention
+CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
 ```
 
 From another terminal in that checkout, run `bun run cli providers --format json`. For the source version, substitute `bun run cli` for `codepiper` in the commands below. Check the capabilities reported by the running daemon before selecting a provider.
@@ -41,13 +42,26 @@ codepiper attach <session-id>
 codepiper stop <session-id>
 ```
 
-Claude Code uses native hooks and JSONL transcripts. It supports model switching, transcript-based usage and workflow extraction. Use subscription mode for interactive work with a subscription. Automated Claude Code workflows require API billing and ANTHROPIC_API_KEY in the daemon environment.
+Claude Code uses native hooks and JSONL transcripts. It reports transcript-based usage and supports workflow extraction. Use subscription mode for interactive work with a subscription. Automated Claude Code workflows require API billing and ANTHROPIC_API_KEY in the daemon environment.
 
 Codex uses tmux with input preflight. It has no CodePiper hook stream or transcript token counts. A workflow may launch Codex, but cannot wait for hook events or extract transcript data.
 
 OpenCode is interactive only in the development checkout. Run `codepiper start -p opencode -d "$PWD"` with an OpenCode CLI that supports `opencode --standalone`. CodePiper checks terminal input and does not receive OpenCode hooks, transcripts or token usage. It cannot switch models, pass extra launch arguments, enable dangerous mode, resume or fork provider conversations, or use OpenCode workflow steps.
 
 Closing the browser leaves a running terminal on the host. A surviving tmux process can be recovered. Rebooting the host ends that process. Provider conversation resume is a separate operation available for Claude Code and Codex with an appropriate provider session ID.
+
+## Model selection in the development checkout
+
+Leave model and effort unset for provider defaults. A launch request describes what CodePiper passed to the CLI. It can differ from the model a provider reports later.
+
+```bash
+codepiper start -p claude-code --model sonnet --effort high
+codepiper providers --models codex
+codepiper start -p codex --effort medium
+codepiper model <session-id>
+```
+
+The Codex list comes from the installed CLI, without checking account access. The model command reads launch settings and the last observed Claude Code transcript model. Missing observations are unknown. Use /model inside Claude Code or Codex. For OpenCode use /models and /sessions in the terminal.
 
 ## Policies and workspaces
 
@@ -61,6 +75,13 @@ Use the Sessions page to edit a session's tags. The daemon normalizes whitespace
 
 - GET /api/sessions?q=frontend&tag=review&provider=codex&status=RUNNING combines search and filters. Search matches a case-insensitive substring of the display name, session ID, working directory, provider or tags. The tag filter is an exact normalized match.
 - PUT /api/sessions/:id/tags takes a JSON object such as {"tags":["frontend","review"]}. It replaces the list. Use {"tags":[]} to clear it.
+
+## History and review in the development checkout
+
+- `codepiper sessions --search frontend --tag review` searches session metadata. `codepiper sessions --kept` lists records marked for retention.
+- `codepiper history <session-id> --search "retry budget" --role assistant` searches a recorded conversation. In a Claude Code session open Logs or Events, search and choose Show in context to inspect neighboring entries. Use Search earlier to continue through older pages.
+- POST /api/sessions/:id/history accepts {"view":"logs","q":"retry budget","role":"assistant"}. For events, use view "events" and optionally a source. Pass the response’s older cursor as before while it is non-null.
+- In Git, open a changed file. Use Next change and Previous change to move within it. Select lines and press Ctrl+Enter or Cmd+Enter. If the editor fails to load, select text in the old or new version and choose Note selection. Review notes stay in the signed-in tab and clear on reload or sign-out.
 
 ## Workflows
 
@@ -94,17 +115,21 @@ A session step needs a name, type, provider and working directory (cwd). Supply 
 
 Use parallel for independent steps, if to select a branch, foreach to process items and log to record a message. Supply workflow inputs with --var KEY=VALUE. Claude Code transcript extraction maps names to regex or jsonpath rules.
 
-In the development dashboard, Workflows lets you create YAML or JSON definitions. Select Edit as copy and then Save as new copy to save a new workflow ID. The original definition and its execution history stay intact. Start runs separately.
+In Workflows, use Edit as copy and choose a new ID. Preview steps checks the structure locally. Pause keeps a draft in the signed-in tab until reload, close or sign-out. Converting back without edits preserves YAML comments. Save as new copy stores the parsed definition without comments and leaves the original runs in place. Start runs separately.
 
 ## Analytics
 
-CodePiper reads available Claude Code transcripts for input, output, cache data, model and tool usage. Cost estimates depend on pricing and can differ from a bill. Session counts include providers without token data. Missing usage does not imply a free session.
+CodePiper reads available Claude Code transcripts for input, output, cache data, model and tool usage. With missing rates, costEstimate is null. Report the priced subtotal and number of unpriced requests separately. Unknown cost must not be counted as zero. Session counts include providers without token data. Missing usage does not imply a free session.
 
 For CSV in the development dashboard, select a time range under Analytics and choose Export CSV. The browser downloads analytics-<range>.csv. Each row records the range, section, UTC date, name, metric and value. Tokens used counts input and output. Total tokens including cache also counts cache reads and writes.
 
 ## Cleanup and metrics in the development checkout
 
-Startup cleanup removes stopped or crashed sessions last updated more than 24 hours ago unless a pending or running workflow uses them. Set CODEPIPER_RETENTION_HOURS to a whole number of hours to change the cutoff. Zero or an invalid value disables startup and scheduled history deletion. Periodic cleanup is off by default. To schedule batches of up to 25 sessions, set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440. Zero, invalid values and an unset interval disable only the timer.
+Back up ~/.codepiper with the daemon stopped before upgrading. `codepiper retention` reads the local database to preview cleanup. By default startup removes stopped or crashed records last updated more than 24 hours ago unless they are kept or used by an unfinished workflow.
+
+Use `codepiper keep <session-id>` to exclude a session from automatic cleanup. Use `--off` to remove that protection. The equivalent request is PUT /api/sessions/:id/keep with {"kept":true} or {"kept":false}. Worktree retention is separate.
+
+Set CODEPIPER_RETENTION_HOURS to a whole number of hours to change the cutoff. Zero or an invalid value disables startup and scheduled history deletion. Periodic cleanup is off by default. To schedule batches of up to 25 sessions, set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440. Zero, invalid values and an unset interval disable only the timer.
 
 An authenticated GET /api/metrics returns Prometheus text with process uptime, resident memory and stored session and workflow execution counts by status. HTTP requests require a valid session cookie or bearer session token. Unauthenticated requests return 401. On the daemon host, GET /metrics is also available on the Unix socket.
 

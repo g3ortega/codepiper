@@ -33,7 +33,6 @@ describe("Transcript Tailing E2E", () => {
   let sessionManager: SessionManager;
 
   beforeEach(async () => {
-    // Create temp directory
     testDir = mkdtempSync(join(tmpdir(), "transcript-e2e-"));
 
     // Initialize components
@@ -45,7 +44,6 @@ describe("Transcript Tailing E2E", () => {
   });
 
   afterEach(async () => {
-    // Cleanup
     await sessionManager.stopAll();
     db.close();
     rmSync(testDir, { recursive: true, force: true });
@@ -55,7 +53,6 @@ describe("Transcript Tailing E2E", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "session.jsonl");
 
-    // 1. Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -87,12 +84,10 @@ describe("Transcript Tailing E2E", () => {
       `${JSON.stringify({ type: "session_start", model: "claude-3-5-sonnet" })}\n`
     );
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // 3. Send user message
     appendFileSync(
       transcriptPath,
       `${JSON.stringify({ type: "user_message", content: "What is 2+2?" })}\n`
@@ -100,7 +95,6 @@ describe("Transcript Tailing E2E", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // 4. Assistant response
     appendFileSync(
       transcriptPath,
       `${JSON.stringify({ type: "assistant_message", content: "2+2 equals 4" })}\n`
@@ -108,7 +102,6 @@ describe("Transcript Tailing E2E", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // 5. Tool call
     appendFileSync(
       transcriptPath,
       `${JSON.stringify({ type: "tool_use", name: "read_file", path: "/tmp/test.txt" })}\n`
@@ -116,7 +109,6 @@ describe("Transcript Tailing E2E", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // 6. Verify all events stored
     const events = db.getEventsBySessionId(sessionId, { source: "transcript" });
 
     expect(events.length).toBe(4);
@@ -125,7 +117,6 @@ describe("Transcript Tailing E2E", () => {
     expect(events[2].type).toBe("assistant_message");
     expect(events[3].type).toBe("tool_use");
 
-    // 7. Stop session
     await sessionManager.stopSession(sessionId);
 
     // Verify tailer stopped
@@ -219,7 +210,6 @@ describe("Transcript Tailing E2E", () => {
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 1200)); // Wait for save
 
-    // Stop session
     await sessionManager.stopTranscriptTailer(sessionId);
 
     // Simulate daemon restart
@@ -243,7 +233,6 @@ describe("Transcript Tailing E2E", () => {
     await sessionManager2.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // Verify no duplicate events
     const events = db.getEventsBySessionId(sessionId, { source: "transcript" });
     const eventTypes = events.map((e) => e.type);
 
@@ -330,7 +319,6 @@ describe("Transcript Tailing E2E", () => {
       appendFileSync(transcriptPath, `${JSON.stringify({ type: "event", index: i })}\n`);
     }
 
-    // Wait for processing
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     // Verify all events captured

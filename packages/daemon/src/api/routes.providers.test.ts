@@ -42,6 +42,12 @@ describe("provider capability routes", () => {
     expect(Array.isArray(body.providers)).toBe(true);
     expect(response.headers.get("cache-control")).toBe("no-store");
     for (const row of body.providers) {
+      expect(row.capabilities.supportsModelSwitch).toBe(false);
+      if (row.id === "opencode") expect(row.launchHints.model).toBeUndefined();
+      else {
+        expect(row.launchHints.model.efforts).toContain("high");
+        expect(Boolean(row.launchHints.model.bundled)).toBe(row.id === "codex");
+      }
       const command = row.id === "claude-code" ? "claude" : row.id;
       expect(row.availability).toEqual({
         command,

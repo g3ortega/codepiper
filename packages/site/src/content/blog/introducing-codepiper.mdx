@@ -1,6 +1,6 @@
 ---
 title: "Introducing CodePiper"
-description: "An open-source daemon for orchestrating AI coding sessions across every device you own. Launch from your laptop, check from your phone, follow up from your iPad."
+description: "Why CodePiper runs a provider CLI inside tmux, and how to reconnect after closing a browser."
 author: "Gerardo Ortega"
 publishDate: 2026-02-23
 tags: ["announcement", "open-source"]
@@ -8,89 +8,35 @@ tags: ["announcement", "open-source"]
 
 > This announcement describes the original Claude Code and Codex integrations. The [current provider guide](/codepiper/docs/concepts/sessions/#providers) also covers the interactive OpenCode terminal in the development checkout.
 
-## The problem with AI coding sessions
+## Leave the terminal running
 
-You start a Claude Code session on your laptop to refactor an auth module. Twenty minutes in, you need to leave. The laptop can stay on, but you want to know whether the agent finished or stopped at a permission prompt. How do you check from your phone?
+If a test suite takes twenty minutes, you should be able to close the tab and come back to the same prompt. CodePiper starts a provider CLI inside tmux on a machine you control. The dashboard and command line connect to that process. Closing either client leaves the process running while the host stays awake.
 
-## What CodePiper does
+Start with one project. Install Bun, tmux and a provider CLI on the host. Sign in to the provider there, then start the published release.
 
-CodePiper is a daemon that owns your sessions. With the daemon running, start Claude Code in your project.
-
-```bash title="Start a session"
-codepiper start -p claude-code -d ~/projects/my-app
-```
-
-That session now lives inside the daemon. It runs in a tmux session, which means it persists independently of any client. You can:
-
-- **Close your terminal** — the session keeps running while the host stays awake
-- **Check from your phone** — [connect to the dashboard](/codepiper/docs/guides/multi-device/) to see live terminal output
-- **Send a follow-up from your iPad** — type instructions from any browser
-- **Attach from raw tmux** — `codepiper attach <id>` for a native terminal experience
-- **SSH into the host** — attach to a running session
-
-The daemon is the single source of truth. Every client is just a view.
-
-## Portable by design
-
-CodePiper starts a supported CLI inside tmux. It can send input and capture the terminal even when a dashboard client disconnects. The provider determines which events and usage data are available.
-
-| Provider | Integration Level | Features |
-|----------|------------------|----------|
-| Claude Code | Full | Hooks, transcripts, model switching, policy auto-handling |
-| Codex CLI | Standard | Session management, terminal access, input policy |
-
-See [Adding a Provider](/codepiper/docs/contributing/adding-provider/) for the registry and launch commands.
-
-## What you get
-
-### Permission policies
-
-A Claude Code hook can ask CodePiper to check a permission request. A matching rule can allow, deny or ask you to review it. With Codex, CodePiper checks input before forwarding it to the terminal. It cannot intercept individual tool calls inside Codex.
-
-[Permission policies](/codepiper/docs/concepts/policies/) explains how to scope rules to a session and review past decisions.
-
-### Multi-session workflows
-
-Write a series of steps in YAML or JSON. You can run independent checks in parallel or use a condition to choose what runs next. The [workflow guide](/codepiper/docs/guides/workflow-authoring/) starts with a checklist you can run without a provider account.
-
-### Token analytics
-
-When Claude Code transcripts are available, CodePiper can show token usage, model distribution, cache hit rates and estimated costs.
-
-### Web dashboard
-
-A React SPA that runs alongside the daemon. Sessions list, live terminal view, analytics charts, policy management, workflow execution. Install the dashboard on your phone to open it from the home screen.
-
-### Security by default
-
-- Password authentication with mandatory TOTP MFA
-- AES-256-GCM encryption for stored secrets
-- Unix socket transport for local CLI access
-- Full audit trail for policy decisions
-- API key scrubbing for subscription billing
-
-## Getting started
-
-```bash title="Install and launch"
-# Install
+```bash
 npm i -g codepiper@0.2.1
-
-# Verify prerequisites
 codepiper doctor
-
-# Start the daemon with web dashboard
 codepiper daemon --web
-
-# In a second terminal, create your first session
-codepiper start -p claude-code -d ~/projects/my-app
 ```
 
-On the first interactive web launch, the daemon prints a bootstrap password. Sign in, set up MFA and change that password in Settings.
+Open `http://127.0.0.1:3000`. Use the password printed by the daemon, finish authenticator setup and change the password. In another terminal, switch to your project and start Claude Code.
 
-Check the [quick start guide](/codepiper/docs/getting-started/quick-start/) for the full walkthrough, or browse the [documentation](/codepiper/docs/) for deep dives into every feature.
+```bash
+codepiper start -p claude-code -d "$PWD"
+codepiper sessions
+```
 
-## Contributing
+Open that session in the dashboard. Close the tab, then reconnect from a shell using the same ID.
 
-The project is built with Bun and TypeScript. Contributions are welcome — check the [development guide](/codepiper/docs/contributing/development/) to get started, or open an issue on [GitHub](https://github.com/g3ortega/codepiper).
+```bash
+codepiper attach <session-id>
+```
 
-Your AI coding sessions deserve better than a terminal tab. Give them a daemon.
+## What the daemon can see
+
+Claude Code sends permission requests through hooks. Its local transcripts let CodePiper show messages, token counts and usage estimates. Codex runs in the same kind of terminal, but CodePiper can check only the input it forwards. Tool permissions stay with Codex.
+
+A browser disconnect and a host reboot have different outcomes. A browser can reconnect to a live terminal. A reboot ends tmux. To continue afterward you need a conversation the provider can reopen.
+
+The [first-session guide](/codepiper/docs/getting-started/first-session/) walks through reconnection. For a project where multiple agents need to edit the same files, the development checkout adds [parallel sessions in separate worktrees](/codepiper/docs/guides/parallel-sessions/).

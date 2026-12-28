@@ -15,9 +15,18 @@ function isSessionRecord(value: unknown): value is Session {
 
 export function applySessionMessage(sessions: Session[], value: unknown): Session[] {
   if (!(value && typeof value === "object")) return sessions;
-  const { type, sessionId, session, tags } = value as Record<string, unknown>;
+  const { type, sessionId, session, tags, kept } = value as Record<string, unknown>;
   if (type === "session_deleted" && typeof sessionId === "string") {
     return sessions.filter((item) => item.id !== sessionId);
+  }
+  if (
+    type === "session_keep_updated" &&
+    typeof sessionId === "string" &&
+    typeof kept === "boolean"
+  ) {
+    return sessions.map((item) =>
+      item.id === sessionId && !!item.kept !== kept ? { ...item, kept } : item
+    );
   }
   if (type === "session_tags_updated" && typeof sessionId === "string") {
     if (!(Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))) return sessions;
@@ -27,9 +36,9 @@ export function applySessionMessage(sessions: Session[], value: unknown): Sessio
     if (type === "session_created" && !sessions.some((item) => item.id === session.id)) {
       return [...sessions, session];
     }
-    // Runtime snapshots do not own tags. Keep the most recent library edit on resume or rename.
+    // A resume snapshot may predate a separate tag or retention edit.
     return sessions.map((item) =>
-      item.id === session.id ? { ...session, tags: item.tags ?? [] } : item
+      item.id === session.id ? { ...session, tags: item.tags ?? [], kept: item.kept } : item
     );
   }
   return sessions;

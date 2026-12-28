@@ -75,3 +75,35 @@ test("the landing page separates npm installation and source-only capabilities",
   await expect(page).toHaveURL(/\/codepiper\/docs\/getting-started\/installation\/#from-source$/);
   await expect(page.getByRole("heading", { name: "From source" })).toBeInViewport();
 });
+
+test("development guides open on the relevant task on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [label, needle] of [
+    ["Choose a model", "--models codex"],
+    ["Find an earlier decision", "Show in context"],
+    ["Keep a session", "cli retention"],
+    ["Review a patch", "Note selection"],
+    ["Read a cost estimate", "Unknown"],
+  ]) {
+    await page.goto("./");
+    await page.getByRole("link", { name: new RegExp(`^${label}`) }).click();
+    const target = page.locator("main :target");
+    await expect(target).toBeInViewport();
+    await expect(page.locator("main")).toContainText(needle);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      360
+    );
+  }
+});
+
+test("the phone guide explains how to recover a message after an upload", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("docs/getting-started/dashboard/");
+  await page.getByRole("link", { name: "Compose on a phone" }).click();
+  await expect(page.locator("main :target")).toHaveText("Compose on a phone");
+  const guide = page.locator("main");
+  await expect(guide).toContainText("Retry");
+  await expect(guide).toContainText("check whether the message arrived");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

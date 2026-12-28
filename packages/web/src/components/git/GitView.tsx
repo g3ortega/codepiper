@@ -112,6 +112,13 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
     visible && loaded?.file === visible && loaded.refresh === refresh && !loaded.stale
       ? loaded
       : undefined;
+  const fileNotes = useMemo(
+    () =>
+      current
+        ? notes.filter((n) => n.file.key === current.file.key && n.version === current.diff.version)
+        : [],
+    [current, notes]
+  );
   const noteCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const { file } of notes) counts.set(file.key, (counts.get(file.key) ?? 0) + 1);
@@ -271,9 +278,6 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
   };
   const committed = source.kind === "commits";
   const done = current && reviewed?.get(current.file.key)?.version === current.diff.version;
-  const fileNotes = current
-    ? notes.filter((n) => n.file.key === current.file.key && n.version === current.diff.version)
-    : [];
   return (
     <section className="flex h-full min-h-[19rem] min-w-0 flex-col" aria-label="Git review">
       <div className="flex flex-wrap items-center gap-1 border-b bg-muted/20 p-2 md:gap-2 md:px-3">
@@ -498,20 +502,10 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                 {current ? (
                   <>
                     <div className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1">
-                      {current.diff.kind === "text" && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="min-h-11 px-2 sm:px-3 md:min-h-9"
-                          onClick={() => setInline(!inline)}
-                        >
-                          {inline ? "Split" : "Unified"}
-                        </Button>
-                      )}
                       <Button
                         size="sm"
                         variant="outline"
-                        className="ms-auto min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                        className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
                         disabled={!!draft}
                         onClick={() => addNote({ side: "file" })}
                       >
@@ -539,12 +533,14 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                         {done ? "Reviewed" : "Mark reviewed"}
                       </Button>
                     </div>
-                    <div className="min-h-24 flex-1">
+                    <div className="min-h-40 flex-1">
                       <DiffViewer
                         key={current.file.key + current.diff.version}
                         path={current.file.path}
                         diff={current.diff}
                         inline={inline}
+                        toggleLayout={() => setInline(!inline)}
+                        hasDraft={!!draft}
                         notes={fileNotes}
                         onNote={addNote}
                       />

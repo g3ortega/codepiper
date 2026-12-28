@@ -1,7 +1,5 @@
-/**
- * API client for communicating with the daemon
- */
-
+import type { HistoryPage, HistoryQuery } from "@codepiper/core/src/history";
+import type { BundledModel, SessionModelDetails } from "@codepiper/core/src/launchModel";
 import type {
   ParallelComparison,
   ParallelGroup,
@@ -127,6 +125,14 @@ export class ApiClient {
     return this.request("/providers", { signal });
   }
 
+  bundledModels(signal: AbortSignal): Promise<{ models: BundledModel[] }> {
+    return this.request("/providers/codex/models", { signal });
+  }
+
+  sessionModel(id: string, signal: AbortSignal): Promise<SessionModelDetails> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/model`, { signal });
+  }
+
   parallelGroups(signal: AbortSignal): Promise<{ groups: ParallelGroup[] }> {
     return this.request("/parallel", { signal });
   }
@@ -199,7 +205,20 @@ export class ApiClient {
       const value = query[key];
       if (value) params.set(key, value);
     }
+    if (query.kept) params.set("kept", "1");
     return this.request(params.size ? `/sessions?${params}` : "/sessions");
+  }
+
+  async setSessionKept(id: string, kept: boolean) {
+    const saved = await this.request<{ kept: boolean }>(
+      `/sessions/${encodeURIComponent(id)}/keep`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ kept }),
+      }
+    );
+    if (saved?.kept !== kept)
+      throw new Error("The daemon did not confirm the history setting. Refresh and try again.");
   }
 
   async updateSessionTags(id: string, tags: string[]): Promise<{ tags: string[] }> {
@@ -411,9 +430,21 @@ export class ApiClient {
     return this.request(`/sessions/${id}/output`);
   }
 
-  async getEvents(id: string, query?: EventsQuery): Promise<{ events: Event[]; hasMore: boolean }> {
+  getHistory(id: string, query: HistoryQuery, signal?: AbortSignal): Promise<HistoryPage> {
+    return this.request(`/sessions/${id}/history`, {
+      method: "POST",
+      body: JSON.stringify(query),
+      signal,
+    });
+  }
+
+  async getEvents(
+    id: string,
+    query?: EventsQuery,
+    signal?: AbortSignal
+  ): Promise<{ events: Event[]; hasMore: boolean }> {
     const params = new URLSearchParams();
-    if (query?.since) params.append("since", String(query.since));
+    if (query?.since !== undefined) params.append("since", String(query.since));
     if (query?.before) params.append("before", String(query.before));
     if (query?.limit) params.append("limit", String(query.limit));
     if (query?.source) params.append("source", query.source);
@@ -423,7 +454,7 @@ export class ApiClient {
     const queryString = params.toString();
     const url = `/sessions/${id}/events${queryString ? `?${queryString}` : ""}`;
 
-    return this.request(url);
+    return this.request(url, { signal });
   }
 
   // Policies

@@ -2,9 +2,6 @@
  * PolicyTypes - Core types for the policy engine
  */
 
-/**
- * Policy rule action types
- */
 export type PolicyAction = "allow" | "deny" | "ask";
 
 /**

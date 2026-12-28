@@ -92,7 +92,6 @@ describe("SessionManager WebSocket Integration", () => {
     const sessionId = "test-session-123";
     const ptyOutput = "Hello from PTY\n";
 
-    // Create a mock PTY process
     const mockPty = {
       pid: 12345,
       closed: false,
@@ -102,7 +101,6 @@ describe("SessionManager WebSocket Integration", () => {
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
     } as unknown as PTYProcess;
 
-    // Register a test session
     const session = {
       id: sessionId,
       provider: "claude-code" as const,

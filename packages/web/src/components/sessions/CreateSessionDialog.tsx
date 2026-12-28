@@ -1,3 +1,4 @@
+import { modelLabel } from "@codepiper/core/src/launchModel";
 import { forkSource } from "@codepiper/core/src/providerSession";
 import { ChevronDown, FolderOpen, GitBranch, Plus, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -22,6 +23,8 @@ import {
   DialogTrigger,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { ModelPicker, useModelPicker } from "./ModelPicker";
+import { modelChoices } from "./modelChoice";
 import {
   alertStyle,
   CheckFeedback,
@@ -165,6 +168,7 @@ function SessionForm({
   }, []);
 
   const providerList = useProviderCatalog();
+  const picker = useModelPicker(sessions);
   const workspaceList = useLaunchCheck(loadWorkspaces);
   const envList = useLaunchCheck(loadEnvironments);
   const { providers } = providerList;
@@ -198,9 +202,12 @@ function SessionForm({
     [cwd, branch, createBranch]
   );
   const branchCheck = useLaunchCheck(readBranch, 300);
-  const { request, argsError } = selected
+  const { request, argsError, modelError } = selected
     ? prepareLaunch(selected, cwd, { ...options, worktree })
-    : { request: undefined, argsError: undefined };
+    : {};
+  const choice = options.choice ?? {};
+  const modelIssue =
+    modelError ?? (selected && modelChoices(selected, choice, picker.models).error);
   const parent =
     resumeFrom && resumeFrom.provider === selected?.id ? forkSource(resumeFrom) : undefined;
   const sameAsParent = !!parent && options.resumeId.trim().toLowerCase() === parent.toLowerCase();
@@ -212,6 +219,7 @@ function SessionForm({
     directory.data?.valid &&
     (!worktree || branchCheck.data?.valid) &&
     !argsError &&
+    !modelIssue &&
     (!resuming || (request.providerResume?.providerSessionId && !sameAsParent)) &&
     (!request.dangerousMode || accepted)
   );
@@ -219,7 +227,10 @@ function SessionForm({
   function edit(change: Partial<LaunchOptions>) {
     setAccepted(false);
     setError(undefined);
-    if (selected && ("args" in change || "dangerous" in change || "mode" in change)) {
+    if (
+      selected &&
+      ("choice" in change || "args" in change || "dangerous" in change || "mode" in change)
+    ) {
       setExplicitProvider(selected.id);
     }
     setOptions((current) => ({ ...current, ...change }));
@@ -306,6 +317,19 @@ function SessionForm({
               providerList.retry();
             }}
           />
+          {selected &&
+            !providerList.pending &&
+            !providerList.failed &&
+            !providerBlocker(selected) && (
+              <ModelPicker
+                key={selected.id}
+                provider={selected}
+                choice={choice}
+                catalog={picker}
+                onChange={(value) => edit({ choice: value })}
+                error={modelIssue}
+              />
+            )}
           <section className="space-y-2">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <FolderOpen aria-hidden className="size-4" /> Working directory
@@ -634,6 +658,7 @@ function SessionForm({
                 {selected.label} ·{" "}
                 {resuming ? (options.mode === "fork" ? "Fork" : "Resume") : "New session"}
               </p>
+              {modelLabel(choice) && <p className="break-all">Requested · {modelLabel(choice)}</p>}
               <bdi className="block whitespace-pre-wrap break-all font-mono text-xs">{cwd}</bdi>
               {worktree && (
                 <p>

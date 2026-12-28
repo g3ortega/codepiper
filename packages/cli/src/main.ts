@@ -10,7 +10,9 @@ import { runAuthCommand } from "./commands/auth";
 import { runDaemonCommand } from "./commands/daemon";
 import { runDoctorCommand } from "./commands/doctor";
 import { runEnvSetCommand } from "./commands/env-set";
+import { runHistoryCommand } from "./commands/history";
 import { runHookForwardCommand } from "./commands/hook-forward";
+import { runKeepCommand } from "./commands/keep";
 import { runKeysCommand } from "./commands/keys";
 import { runKillCommand } from "./commands/kill";
 import { runLogsCommand } from "./commands/logs";
@@ -40,6 +42,8 @@ const COMMANDS = {
   kill: runKillCommand,
   resize: runResizeCommand,
   sessions: runSessionsCommand,
+  history: runHistoryCommand,
+  keep: runKeepCommand,
   attach: runAttachCommand,
   send: runSendCommand,
   keys: runKeysCommand,
@@ -96,12 +100,14 @@ Commands:
   kill          Force kill a session
   resize        Resize a session terminal
   sessions      List sessions or look up a launch
+  history       Search saved messages or events
+  keep          Keep a session through automatic cleanup
   attach        Attach to a session (interactive or follow mode)
   send          Send text to a session
   keys          Send key sequences to a session
   slash         Execute a slash command in a session
-  tail          Tail session output log
-  model         Get or switch model for a session (claude-code only)
+  tail          Read the latest local screen
+  model         Show requested and last observed model
   providers     List supported providers and capabilities
   policy        Manage permission policies (list, get, create, update, delete, toggle, default)
   policy-set    Manage policy sets (list, get, create, update, delete, add-policy, remove-policy)
@@ -173,7 +179,8 @@ Preview the next startup using this shell's environment. Reads only the local
 SQLite database. Does not contact the daemon, run migrations or delete history.
 
 By default, startup removes eligible stopped and crashed sessions older than
-24 hours. Set CODEPIPER_RETENTION_HOURS=0 on every launch to keep all sessions.
+24 hours. Protected sessions are skipped. Set CODEPIPER_RETENTION_HOURS=0 on
+every launch to keep all sessions.
 
 Options:
   --json       Print counts and effective settings without paths or session data
@@ -226,6 +233,8 @@ Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -b, --billing <mode>        Billing mode: subscription (default) or api
   --dangerous                 Bypass CodePiper policy checks for this session
+  --model <id>                Model ID or alias for Claude Code or Codex
+  --effort <level>            Reasoning effort for Claude Code or Codex
   --env-set <id>              Environment set to apply (repeatable)
   --worktree                  Start a new isolated branch at HEAD
   --create-branch <name>      Create a new branch in worktree
@@ -245,7 +254,7 @@ OpenCode starts an interactive terminal with its own server (--standalone).
 It does not accept --dangerous or extra provider arguments.
 
 Examples:
-  codepiper start --provider claude-code
+  codepiper start --provider claude-code --model sonnet --effort high
   codepiper start -p claude-code -d /path/to/repo
   codepiper start -p codex -d /path/to/repo
   codepiper start -p codex --launch-id <uuid-v4>
@@ -263,7 +272,7 @@ Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper stop abc123def`,
+  codepiper stop abc123de`,
 
     kill: `Usage: codepiper kill <session-id> [options]
 
@@ -273,7 +282,7 @@ Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper kill abc123def`,
+  codepiper kill abc123de`,
 
     resize: `Usage: codepiper resize <session-id> <cols> <rows> [options]
 
@@ -283,17 +292,46 @@ Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper resize abc123def 120 40`,
+  codepiper resize abc123de 120 40`,
+
+    keep: `Usage: codepiper keep <session-id> [--off] [-s, --socket <path>]
+
+Keep a session and its history through automatic cleanup. Applies to every
+client of this daemon. Worktree cleanup is separate. With --off an old session
+may expire on the next cleanup. List protected sessions with sessions --kept.`,
+
+    history: `Usage: codepiper history <session-id> [options]
+
+Read a page of saved messages, newest first. Follow the printed cursor with
+the same filters to keep searching, even if the current page has no matches.
+
+  --events                    Read raw event summaries instead of messages
+  --search <text>             Case-insensitive literal search
+  --role <role>               user, assistant or system (messages only)
+  --source <source>           hook, transcript, statusline or pty (events only)
+  --before <id>               Read an older page
+  --after <id>                Read a newer page, or use 0 to start at the beginning
+  --around <id>               Open nearby entries without filters
+  --limit <n>                 Number of matches per page, 1–50 (default 25)
+  --json                      Print entries and cursors as JSON
+  -s, --socket <path>         Daemon socket path
+
+  codepiper history 7b90a45c --role assistant --search "retry"
+  codepiper history 7b90a45c --events --around 482`,
 
     sessions: `Usage: codepiper sessions [options]
 
-List sessions or check one launch without starting a terminal.
+List sessions or check one launch without starting a terminal. Use the displayed
+eight-character ID for session commands. If IDs collide, use a full ID from --json.
 
 Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
+  --kept                      Only sessions protected from automatic cleanup
+  --search <text>             Match a name, ID, project, requested model or tag
+  --tag <name>                Match an exact tag
   --launch-id <uuid-v4>       Look up a lowercase UUID v4 from start
   --json                      Shorthand for --format json
 
@@ -316,8 +354,8 @@ Options:
   -f, --follow                Follow mode (read-only, no input)
 
 Examples:
-  codepiper attach abc123def
-  codepiper attach abc123def --follow`,
+  codepiper attach abc123de
+  codepiper attach abc123de --follow`,
 
     send: `Usage: codepiper send <session-id> [options] [--] [text]
 
@@ -332,12 +370,12 @@ Options:
   -i, --image <path-or-url>   Attach an image (local file or URL)
 
 Examples:
-  codepiper send abc123def "What is the capital of France?"
-  codepiper send abc123def "Analyze this" --image ./screenshot.png
-  codepiper send abc123def --image ./chart.png
-  codepiper send abc123def -i https://example.com/diagram.png "Explain this"
-  codepiper send abc123def "partial text" --no-newline
-  codepiper send abc123def --draft -- "- revisar café --help"
+  codepiper send abc123de "What is the capital of France?"
+  codepiper send abc123de "Analyze this" --image ./screenshot.png
+  codepiper send abc123de --image ./chart.png
+  codepiper send abc123de -i https://example.com/diagram.png "Explain this"
+  codepiper send abc123de "partial text" --no-newline
+  codepiper send abc123de --draft -- "- revisar café --help"
 
 Drafts reach the running terminal immediately. Inspect the line before pressing Enter.
 Draft mode rejects line breaks, control characters and images. Put options before --.`,
@@ -353,9 +391,9 @@ Supported keys:
   ctrl+c, ctrl+d, ctrl+r, enter, escape, tab, up, down, left, right
 
 Examples:
-  codepiper keys abc123def ctrl+c
-  codepiper keys abc123def enter
-  codepiper keys abc123def up up enter`,
+  codepiper keys abc123de ctrl+c
+  codepiper keys abc123de enter
+  codepiper keys abc123de up up enter`,
 
     slash: `Usage: codepiper slash <session-id> <command> [args...] [options]
 
@@ -365,29 +403,23 @@ Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper slash abc123def status
-  codepiper slash abc123def help
-  codepiper slash abc123def clear`,
+  codepiper slash abc123de status
+  codepiper slash abc123de help
+  codepiper slash abc123de clear`,
 
-    model: `Usage: codepiper model <session-id> [model] [options]
+    model: `Usage: codepiper model <session-id> [-s|--socket <path>]
 
-Get or switch model for a session (claude-code only).
-
-Options:
-  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
-
-Available models:
-  sonnet, opus, haiku, opusplan
-  claude-sonnet-4-5, claude-opus-4-6, claude-haiku-4-5
-
-Examples:
-  codepiper model abc123def                   # Get current model
-  codepiper model abc123def sonnet            # Switch to sonnet
-  codepiper model abc123def claude-opus-4-6   # Switch to opus`,
+Show the launch settings and last model reported by the transcript.
+The transcript may lag behind the terminal. To change models, open
+/model in Claude Code or Codex, or /models in OpenCode.`,
 
     providers: `Usage: codepiper providers [options]
 
 List provider capabilities reported by the daemon.
+Use --models codex to read the installed CLI's bundled list. Your account
+may have access to different models.
+
+  codepiper providers --models codex --format json
 
 Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
@@ -418,7 +450,7 @@ Options:
 
 Examples:
   codepiper policy list
-  codepiper policy list --session abc123def
+  codepiper policy list --session abc123de
   codepiper policy get 1
   codepiper policy create --name "Allow reads" --rules '[{"pattern":"Read","action":"allow"}]'
   codepiper policy toggle 1`,
@@ -457,7 +489,7 @@ Options:
 
 Examples:
   codepiper audit
-  codepiper audit --session abc123def
+  codepiper audit --session abc123de
   codepiper audit --limit 100`,
 
     analytics: `Usage: codepiper analytics [subcommand] [options]
@@ -524,16 +556,16 @@ Examples:
 
     tail: `Usage: codepiper tail <session-id> [options]
 
-Tail the session output log file.
+Read the latest saved screen from this host. For an event stream, use logs.
 
 Options:
-  -f, --follow                Follow mode (stream new output)
+  -f, --follow                Follow screen replacements, including shorter frames
   -n, --lines <count>         Number of lines to show (default: 50)
 
 Examples:
-  codepiper tail abc123def
-  codepiper tail abc123def --lines 100
-  codepiper tail abc123def --follow`,
+  codepiper tail abc123de
+  codepiper tail abc123de --lines 100
+  codepiper tail abc123de --follow`,
 
     logs: `Usage: codepiper logs <session-id> [options]
 
@@ -547,10 +579,10 @@ Options:
   --format <format>           Output format (pretty, json) (default: pretty)
 
 Examples:
-  codepiper logs abc123def
-  codepiper logs abc123def --tail 50
-  codepiper logs abc123def --follow
-  codepiper logs abc123def --format json`,
+  codepiper logs abc123de
+  codepiper logs abc123de --tail 50
+  codepiper logs abc123de --follow
+  codepiper logs abc123de --format json`,
 
     doctor: `Usage: codepiper doctor [options]
 
@@ -589,21 +621,11 @@ Examples:
 
     "hook-forward": `Usage: codepiper hook-forward
 
-INTERNAL COMMAND - Not for direct use
+Claude calls this command with one hook event on stdin. The daemon sets
+CODEPIPER_UNIX_SOCK, CODEPIPER_SESSION and CODEPIPER_SECRET.
 
-This command is called by Claude Code hooks to forward events to the daemon.
-It reads JSON from stdin, POSTs to the daemon's hooks endpoint, and handles
-PermissionRequest responses.
-
-Environment variables (set by daemon when spawning session):
-  CODEPIPER_UNIX_SOCK    Path to daemon socket
-  CODEPIPER_SESSION      Session ID for metadata
-  CODEPIPER_SECRET       Authentication token
-
-Exit codes:
-  0   Success
-  2   Block action (for PermissionRequest deny)
-  1   Error`,
+PermissionRequest returns a hook decision on stdout for allow or deny.
+Both exit successfully. Ask leaves stdout empty so Claude can prompt you.`,
   };
 
   console.log(help[command]);

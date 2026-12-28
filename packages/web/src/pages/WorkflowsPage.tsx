@@ -46,7 +46,10 @@ export function WorkflowsPage() {
           <h1 className="text-2xl font-bold tracking-tight md:text-3xl">Workflows</h1>
           <p className="mt-1 text-sm text-muted-foreground">Define steps and follow each run.</p>
         </div>
-        {Array.isArray(workflows) && <WorkflowEditor workflows={workflows} onSaved={onSaved} />}
+        <WorkflowEditor
+          workflows={Array.isArray(workflows) ? workflows : undefined}
+          onSaved={onSaved}
+        />
       </div>
 
       {workflows === "loading" ? (
@@ -70,7 +73,7 @@ export function WorkflowsPage() {
           <GitBranch aria-hidden="true" className="h-8 w-8 text-muted-foreground" />
           <h2 className="font-semibold">No workflows yet</h2>
           <p className="text-sm text-muted-foreground">
-            Choose New workflow to start with a sample log step.
+            New workflows start with a sample log step.
           </p>
         </div>
       ) : (

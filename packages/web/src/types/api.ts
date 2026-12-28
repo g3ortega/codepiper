@@ -3,6 +3,7 @@
  */
 
 import type { ProviderId } from "@codepiper/core";
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
 
 export type {
   KnownProviderId,
@@ -23,6 +24,7 @@ export interface Session {
   provider: ProviderId;
   cwd: string;
   tags?: string[];
+  kept?: boolean;
   status: "STARTING" | "RUNNING" | "NEEDS_PERMISSION" | "NEEDS_INPUT" | "STOPPED" | "CRASHED";
   createdAt: string;
   updatedAt: string;
@@ -107,7 +109,7 @@ export interface PushTestResult {
   reason?: "not_available" | "no_subscriptions";
 }
 
-export interface CreateSessionRequest {
+export interface CreateSessionRequest extends LaunchModel {
   provider: ProviderId;
   cwd: string;
   env?: Record<string, string>;
@@ -272,7 +274,6 @@ export interface DaemonTerminalFeaturesSettings {
   wsPtyPasteEnabled: boolean;
   latencyProbesEnabled: boolean;
   diagnosticsPanelEnabled: boolean;
-  codexAppServerSpikeEnabled: boolean;
   wsPtyPasteCanaryPercent: number;
   latencyProbesCanaryPercent: number;
   diagnosticsPanelCanaryPercent: number;

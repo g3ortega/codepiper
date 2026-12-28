@@ -1,3 +1,4 @@
+import type { LaunchModel } from "./launchModel";
 import { type KnownProviderId, type SessionStatus, SUPPORTED_PROVIDERS } from "./types";
 
 export {
@@ -8,6 +9,7 @@ export {
 export interface ParallelRequest {
   cwd: string;
   providers: KnownProviderId[];
+  models?: (LaunchModel | null)[];
   label?: string;
   base?: string;
 }
@@ -17,6 +19,7 @@ export interface ParallelRun {
   label: string;
   baseCommit: string;
   createdAt: string;
+  models?: (LaunchModel | null)[];
   providers: KnownProviderId[];
 }
 

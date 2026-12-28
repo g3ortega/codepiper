@@ -1,4 +1,5 @@
 import type { KnownProviderId } from "@codepiper/core";
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
 import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel";
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +12,8 @@ import { useProviderCatalog } from "@/lib/hooks/useProviderCatalog";
 import { getProviderPresentation } from "@/lib/providerPresentation";
 import { newReference } from "@/lib/sessionAttempt";
 import { cn } from "@/lib/utils";
+import { ModelPicker, useModelPicker } from "../sessions/ModelPicker";
+import { modelChoices, parallelModels } from "../sessions/modelChoice";
 import { LaunchRecovery, type RecoveryProps } from "./LaunchRecovery";
 import { runProviders } from "./runProviders";
 
@@ -45,6 +48,8 @@ export function LaunchForm({
   const [label, setLabel] = useState(from?.label ?? "");
   const [base, setBase] = useState(from?.baseCommit ?? "");
   const [selection, setSelection] = useState<KnownProviderId[] | undefined>(from?.providers);
+  const [choices, setChoices] = useState<(LaunchModel | null)[]>(from?.models ?? []);
+  const picker = useModelPicker(sessions);
   const [error, setError] = useState("");
   const [lost, setLost] = useState(false);
   const [pending, setPending] = useState(false);
@@ -53,6 +58,15 @@ export function LaunchForm({
   const catalog = useProviderCatalog();
   const roster = runProviders(catalog.providers);
   const providers = selection ?? roster.pair;
+  const tools = providers.map((id) => catalog.providers.find((item) => item.id === id));
+  const modelIssues = tools.map(
+    (tool, i) => tool && modelChoices(tool, choices[i] ?? {}, picker.models).error
+  );
+  function chooseModel(i: number, choice: LaunchModel | null) {
+    setSelection(providers);
+    setChoices(providers.map((_, j) => (i === j ? choice : (choices[j] ?? null))));
+    setError("");
+  }
   const blockers = [
     ...new Set(
       roster.choices
@@ -87,7 +101,8 @@ export function LaunchForm({
     !invalid &&
     !catalog.pending &&
     !catalog.failed &&
-    !blockers.length;
+    !blockers.length &&
+    !modelIssues.some(Boolean);
 
   useEffect(
     () => () => {
@@ -114,6 +129,7 @@ export function LaunchForm({
         {
           cwd,
           providers,
+          ...parallelModels(choices, providers.length),
           label: label.trim() || undefined,
           base: base.trim() || undefined,
         },
@@ -302,55 +318,75 @@ export function LaunchForm({
             providers.map((provider, i) => {
               const { icon: Icon, className } = getProviderPresentation(provider);
               const letter = positions[i];
+              const info = tools[i];
               return (
-                <div key={letter} className="relative flex items-center gap-2 pl-8 pt-3">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "absolute left-[13px] top-0 w-4 rounded-bl-lg border-b border-l border-primary/60 h-[32px]",
-                      i < providers.length - 1 &&
-                        "after:absolute after:left-[-1px] after:top-5 after:h-8 after:border-l after:border-primary/60"
-                    )}
-                  />
-                  <span className="font-mono text-xs text-muted-foreground">{letter}</span>
-                  <span
-                    className={cn(
-                      "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-                      className
-                    )}
-                  >
-                    <Icon size={16} aria-hidden />
-                  </span>
-                  <select
-                    className={selectStyle}
-                    aria-label={`Provider ${letter}`}
-                    value={provider}
-                    onChange={(event) =>
-                      setSelection(
-                        providers.map((value, j) =>
-                          j === i ? (event.target.value as KnownProviderId) : value
-                        )
-                      )
-                    }
-                  >
-                    {roster.choices.map(({ id, blocked }) => (
-                      <option key={id} value={id} disabled={!!blocked}>
-                        {getProviderPresentation(id).label}
-                        {blocked && " · unavailable"}
-                      </option>
-                    ))}
-                  </select>
-                  {providers.length > 2 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="shrink-0"
-                      aria-label={`Remove terminal ${letter}`}
-                      onClick={() => setSelection(providers.filter((_, j) => j !== i))}
+                <div key={letter} className="relative min-w-0 pl-8 pt-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "absolute left-[13px] top-0 w-4 rounded-bl-lg border-b border-l border-primary/60 h-[32px]",
+                        i < providers.length - 1 &&
+                          "after:absolute after:left-[-1px] after:top-5 after:h-8 after:border-l after:border-primary/60"
+                      )}
+                    />
+                    <span className="font-mono text-xs text-muted-foreground">{letter}</span>
+                    <span
+                      className={cn(
+                        "flex size-9 shrink-0 items-center justify-center rounded-lg border",
+                        className
+                      )}
                     >
-                      <Minus size={16} aria-hidden />
-                    </Button>
+                      <Icon size={16} aria-hidden />
+                    </span>
+                    <select
+                      className={selectStyle}
+                      aria-label={`Provider ${letter}`}
+                      value={provider}
+                      onChange={(event) => {
+                        chooseModel(i, null);
+                        setSelection(
+                          providers.map((value, j) =>
+                            j === i ? (event.target.value as KnownProviderId) : value
+                          )
+                        );
+                      }}
+                    >
+                      {roster.choices.map(({ id, blocked }) => (
+                        <option key={id} value={id} disabled={!!blocked}>
+                          {getProviderPresentation(id).label}
+                          {blocked && " · unavailable"}
+                        </option>
+                      ))}
+                    </select>
+                    {providers.length > 2 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
+                        aria-label={`Remove terminal ${letter}`}
+                        onClick={() => {
+                          setSelection(providers.filter((_, j) => j !== i));
+                          setChoices(choices.filter((_, j) => j !== i));
+                        }}
+                      >
+                        <Minus size={16} aria-hidden />
+                      </Button>
+                    )}
+                  </div>
+                  {info && (info.launchHints?.model || modelIssues[i]) && (
+                    <div className="mt-1.5">
+                      <ModelPicker
+                        key={provider}
+                        provider={info}
+                        choice={choices[i] ?? {}}
+                        slot={letter}
+                        catalog={picker}
+                        onChange={(choice) => chooseModel(i, choice)}
+                        error={modelIssues[i]}
+                      />
+                    </div>
                   )}
                 </div>
               );

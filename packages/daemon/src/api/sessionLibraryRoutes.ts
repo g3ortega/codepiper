@@ -10,6 +10,12 @@ import type { WebSocketManager } from "./ws";
 export function parseSessionListQuery(req: Request): SessionListQuery | Response {
   const params = new URL(req.url).searchParams;
   const query: SessionListQuery = {};
+  const kept = params.getAll("kept");
+  if (kept.length) {
+    if (kept.length !== 1 || kept[0] !== "1")
+      return Response.json({ error: "Use kept=1 once to select kept sessions." }, { status: 400 });
+    query.kept = true;
+  }
   for (const key of ["q", "tag", "provider", "status"] as const) {
     const values = params.getAll(key);
     if (values.length > 1) {
@@ -37,6 +43,29 @@ export function parseSessionListQuery(req: Request): SessionListQuery | Response
     }
   }
   return query;
+}
+
+export async function handleUpdateSessionKeep(
+  req: Request,
+  ctx: Pick<RouteContext, "db">,
+  sessionId: string,
+  ws: Pick<WebSocketManager, "broadcastSessionChange">
+) {
+  const body: unknown = await req.json().catch(() => null);
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("kept" in body) ||
+    typeof body.kept !== "boolean" ||
+    Object.keys(body).length !== 1
+  ) {
+    return Response.json({ error: "Supply kept as a boolean." }, { status: 400 });
+  }
+  const { kept } = body;
+  const changed = ctx.db.setSessionKept(sessionId, kept);
+  if (changed === undefined) return Response.json({ error: "Session not found." }, { status: 404 });
+  if (changed) ws.broadcastSessionChange({ type: "session_keep_updated", sessionId, kept });
+  return Response.json({ kept });
 }
 
 export async function handleUpdateSessionTags(

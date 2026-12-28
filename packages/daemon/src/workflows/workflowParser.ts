@@ -49,7 +49,6 @@ function validateAndNormalizeWorkflow(data: unknown): WorkflowDefinition | null 
 
   const obj = data as Record<string, unknown>;
 
-  // Required fields
   if (typeof obj.name !== "string" || !obj.name) {
     return null;
   }
@@ -58,13 +57,11 @@ function validateAndNormalizeWorkflow(data: unknown): WorkflowDefinition | null 
     return null;
   }
 
-  // Build workflow definition
   const workflow: WorkflowDefinition = {
     name: obj.name,
     steps: normalizeWorkflowSteps(obj.steps),
   };
 
-  // Optional fields
   if (typeof obj.description === "string") {
     workflow.description = obj.description;
   }

@@ -1164,7 +1164,6 @@ describe("Database", () => {
 
       const policies = db.listPolicies();
       expect(policies).toHaveLength(2);
-      // Should be ordered by priority DESC
       expect(policies[0].id).toBe("policy-2");
       expect(policies[1].id).toBe("policy-1");
     });
@@ -1539,7 +1538,7 @@ describe("Database", () => {
       expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(false);
       expect(settings.terminalFeatures.latencyProbesEnabled).toBe(false);
       expect(settings.terminalFeatures.diagnosticsPanelEnabled).toBe(true);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(true);
+      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(35);
       expect(settings.terminalFeatures.latencyProbesCanaryPercent).toBe(15);
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(5);
@@ -1559,23 +1558,63 @@ describe("Database", () => {
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(50);
     });
 
-    it("should handle migration (column added to existing table)", async () => {
-      // Simulate an existing database that was created before the column was added
-      // by verifying the ALTER TABLE migration in init() works
-      const db2 = new Database(":memory:");
-      await db2.init();
-      const settings = db2.getDaemonSettings();
-      expect(settings.defaultPolicyAction).toBe("ask");
-      expect(settings.forwardSshAuthSock).toBe(true);
-      expect(settings.codexHostAccessProfileEnabled).toBe(false);
-      expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(true);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
-      expect(settings.notificationsEnabled).toBe(false);
-      expect(settings.systemNotificationsEnabled).toBe(false);
-      expect(settings.notificationSoundsEnabled).toBe(true);
-      expect(settings.notificationEventDefaults).toEqual({});
-      expect(settings.notificationSoundMap).toEqual({});
-      db2.close();
+    it("upgrades an existing settings row once and preserves unrelated choices on a partial write", async () => {
+      const previous = new Database(":memory:");
+      try {
+        previous.db.exec(`CREATE TABLE daemon_settings(id INTEGER PRIMARY KEY,preserve_sessions INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);
+          INSERT INTO daemon_settings VALUES (1,1,42);
+          CREATE TABLE auth_config(id INTEGER PRIMARY KEY, password_hash TEXT NOT NULL);
+          INSERT INTO auth_config VALUES (1,'old');`);
+        await previous.init();
+        expect(previous.getDaemonSettings()).toMatchObject({
+          preserveSessions: true,
+          defaultPolicyAction: "ask",
+          forwardSshAuthSock: true,
+          terminalFeatures: { wsPtyPasteEnabled: true, codexAppServerSpikeEnabled: false },
+          notificationEventDefaults: {},
+          notificationSoundsEnabled: true,
+        });
+        expect(previous.query("SELECT password_hash, mfa_setup_pending FROM auth_config")).toEqual([
+          { password_hash: "old", mfa_setup_pending: 0 },
+        ]);
+        previous.updateDaemonSettings({
+          defaultPolicyAction: "deny",
+          terminalFeatures: { latencyProbesEnabled: false },
+        });
+        previous.updateDaemonSettings({
+          systemNotificationsEnabled: true,
+          notificationSoundMap: { "session.turn_completed": "bell" },
+        });
+        const expected = previous.getDaemonSettings();
+        expect(expected).toMatchObject({
+          preserveSessions: true,
+          defaultPolicyAction: "deny",
+          terminalFeatures: { latencyProbesEnabled: false },
+          systemNotificationsEnabled: true,
+        });
+        const schemaVersion = previous.query("PRAGMA schema_version");
+        await previous.init();
+        expect(previous.query("PRAGMA schema_version")).toEqual(schemaVersion);
+        expect(previous.getDaemonSettings()).toEqual(expected);
+      } finally {
+        previous.close();
+      }
+    });
+
+    it("rolls back the schema and earlier column additions when a migration fails", async () => {
+      const previous = new Database(":memory:");
+      try {
+        previous.db.exec(
+          "CREATE TABLE daemon_settings(id INTEGER PRIMARY KEY); CREATE VIEW auth_config AS SELECT 1 AS id;"
+        );
+        await expect(previous.init()).rejects.toThrow();
+        expect(previous.query("SELECT name FROM pragma_table_info('daemon_settings')")).toEqual([
+          { name: "id" },
+        ]);
+        expect(previous.query("SELECT name FROM sqlite_master WHERE name='sessions'")).toEqual([]);
+      } finally {
+        previous.close();
+      }
     });
 
     it("should update notification settings", () => {

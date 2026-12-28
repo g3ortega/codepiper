@@ -1,294 +1,51 @@
-# Workflow Execution Engine
+# Trace a workflow execution
 
-This directory contains the workflow execution engine for Phase 4 of the CodePiper project.
+Start with the [workflow definition](WORKFLOW_DSL.md) and its execution ID. The [HTTP routes](../api/workflowRoutes.ts) store each run and its steps in [SQLite](../db/workflowDb.ts). Read `GET /workflows/:id/executions/:execId` for the recorded state. See the [workflow API](../../../../docs/api/README.md#workflows) for create, run and cancel requests.
 
-## Components
+## Check a definition without running it
 
-### Core Types (`workflowTypes.ts`)
+The [parser](workflowParser.ts) accepts JSON through `parseWorkflow` and YAML through `parseWorkflowFromYaml`. A standalone definition needs a name and a steps array. The HTTP create route instead supplies the outer request’s name to the parser. A malformed definition returns `400`. [Validation](workflowValidator.ts) reports invalid steps with their paths and returns `422`.
 
-TypeScript type definitions for the workflow system.
+```ts
+import { parseWorkflow } from "./workflowParser";
+import { validateWorkflow } from "./workflowValidator";
 
-### Wait Condition Poller (`waitConditionPoller.ts`)
-
-Polls database events to check if wait conditions are satisfied.
-
-**Supported Conditions:**
-
-- `idle_prompt` - Session waiting for user input
-- `permission_prompt` - Session needs permission approval
-- `stop` - Agent turn completed
-- `event` - Custom event type
-- `timeout` - Maximum wait time
-
-### Result Extractor (`resultExtractor.ts`)
-
-Extracts structured data from transcript events.
-
-**Extraction Methods:**
-
-- **Regex** - Pattern matching with capture groups
-- **JSONPath** - Query JSON content using JSONPath syntax
-
-### Context Manager (`contextManager.ts`)
-
-Manages workflow variables and substitution.
-
-**Features:**
-
-- Store and retrieve variables
-- Nested path access (`user.name`, `data.items.0`)
-- Variable substitution (`${variable}`)
-
-### Workflow Runner (`workflowRunner.ts`)
-
-Main execution engine that orchestrates workflow steps.
-
-**Capabilities:**
-
-- Sequential step execution
-- Session management (spawn, prompt, wait)
-- Result extraction and context passing
-- Error handling (fail, continue)
-- Execution tracking and cancellation
-
-## Usage Example
-
-```typescript
-import { WorkflowRunner } from "./workflowRunner.ts";
-import { SessionManager } from "../sessions/sessionManager.ts";
-import { Database } from "../db/db.ts";
-import { EventBus } from "@codepiper/core";
-
-// Initialize dependencies
-const db = new Database("./codepiper.db");
-await db.init();
-
-const sessionManager = new SessionManager();
-const eventBus = new EventBus();
-
-// Create runner
-const runner = new WorkflowRunner({
-  sessionManager,
-  database: db,
-  eventBus,
-});
-
-// Define workflow
-const workflow = {
-  name: "sequential-code-review",
-  description: "Developer → Reviewer workflow",
-  steps: [
-    {
-      name: "developer",
-      type: "session",
-      provider: "claude-code",
-      cwd: "/path/to/repo",
-      prompt: "Implement the login feature",
-      wait: [
-        { type: "idle_prompt", timeout: 300000 }, // 5 min
-      ],
-      extract: {
-        files: {
-          type: "regex",
-          pattern: "Created file: (.+)",
-        },
-      },
-    },
-    {
-      name: "reviewer",
-      type: "session",
-      provider: "claude-code",
-      cwd: "/path/to/repo",
-      prompt: "Review the following files: ${steps.developer.files}",
-      wait: [{ type: "stop" }],
-      extract: {
-        feedback: {
-          type: "jsonpath",
-          path: "$.review.feedback",
-        },
-      },
-    },
-  ],
-};
-
-// Start execution
-const executionId = await runner.start(workflow);
-console.log(`Workflow started: ${executionId}`);
-
-// Monitor progress
-const checkStatus = setInterval(() => {
-  const execution = runner.getExecution(executionId);
-  console.log(`Status: ${execution.status}`);
-
-  if (execution.status !== "running") {
-    clearInterval(checkStatus);
-
-    if (execution.status === "completed") {
-      console.log("Workflow completed successfully!");
-      console.log("Context:", execution.context);
-    } else {
-      console.error("Workflow failed:", execution.error);
-    }
-  }
-}, 1000);
-
-// Or wait for completion
-await runner.waitForCompletion(executionId, 600000); // 10 min timeout
+const workflow = parseWorkflow(
+  JSON.stringify({
+    name: "check",
+    steps: [{ name: "note", type: "log", message: "Ready" }],
+  })
+);
+if (!workflow) throw new Error("Invalid workflow definition");
+console.log(validateWorkflow(workflow));
 ```
 
-## Workflow Definition Format
+A valid definition produces an empty error list. Check [provider capabilities](../providers/registry.ts) before adding waits or extraction. Automated Claude Code steps use API billing and require a key. Interactive-only providers cannot run workflow sessions.
 
-```typescript
-interface WorkflowDefinition {
-  name: string;
-  description?: string;
-  steps: WorkflowStep[];
-}
+## Follow a step
 
-interface SessionStep {
-  name: string;
-  type: "session";
-  provider: "claude-code";
-  cwd: string;
-  args?: string[];
-  env?: Record<string, string>;
-  prompt?: string;
-  wait?: WaitCondition[];
-  extract?: Record<string, ExtractConfig>;
-  onError?: "fail" | "continue" | "retry";
-  retry?: {
-    maxAttempts: number;
-    delay: number;
-  };
-}
+[WorkflowRunner](workflowRunner.ts) runs top-level steps in order. `start` returns the execution ID while work continues. Passing an ID tells the runner that the caller already created the execution record.
+
+- **session** starts a session, sends the optional prompt, then runs any waits and extractions. Without a wait, this can finish before the provider answers.
+- **if** evaluates a condition against the current context and runs the selected branch.
+- **parallel** starts the branches together. `waitFor: "all"` waits for all branches, `"any"` waits for the first successful branch and `"none"` returns after starting them. Returning early leaves the other branches running.
+- **foreach** runs iterations sequentially. Each sees `${item}` and `${index}`. The runner restores their previous values afterward.
+- **log** records the substituted message in the step result.
+
+[ContextManager](contextManager.ts) leaves unresolved placeholders intact. Read an extracted value with `${steps.review.summary}` when step `review` defines the extraction key `summary`.
+
+## Diagnose a stalled or failed run
+
+[WaitConditionPoller](waitConditionPoller.ts) checks the session’s recorded events every 100 ms by default. Any satisfied condition ends the wait. The shortest configured timeout applies to the whole list. A `timeout` condition sets a failure deadline. It never signals success. A wait with no deadline can continue until cancellation.
+
+Before [extracting fields](resultExtractor.ts), the runner asks the transcript tailer to read any final lines. The file watcher can still be waiting for a write notification when the Stop hook arrives. Each extraction uses the same assistant reply. Mark a field [required](WORKFLOW_DSL.md#extract-fields) if a later step depends on it. A malformed JSON value or an absent required field fails the step.
+
+Session failures stop the run unless `onError` requests `continue` or `retry`. `retry.maxAttempts` includes the first attempt. A retry can start another session, so inspect the recorded session IDs before repeating work.
+
+Cancellation marks the execution `cancelled` and active steps `skipped` in one transaction. It interrupts waits and retry delays, then requests stops for unfinished sessions. The runner waits up to one second for those requests. Check the sessions themselves before assuming they exited.
+
+Run these tests from the repository root.
+
+```sh
+bun test packages/daemon/src/workflows packages/daemon/src/api/workflowRoutes.test.ts
 ```
-
-## Wait Conditions
-
-```typescript
-// Wait for idle prompt
-{ type: "idle_prompt" }
-
-// Wait for stop with timeout
-{ type: "stop", timeout: 60000 }
-
-// Wait for custom event
-{ type: "event", eventType: "CustomEvent" }
-
-// Multiple conditions (OR logic)
-[
-  { type: "idle_prompt" },
-  { type: "stop", timeout: 300000 }
-]
-```
-
-## Result Extraction
-
-```typescript
-// Regex extraction
-{
-  filename: {
-    type: "regex",
-    pattern: "Created: (.+)"
-  }
-}
-
-// JSONPath extraction
-{
-  issues: {
-    type: "jsonpath",
-    path: "$.review.issues[*]"
-  }
-}
-```
-
-## Context and Variables
-
-Variables are stored in the workflow execution context and can be referenced in subsequent steps:
-
-```typescript
-// Step 1 extracts data
-{
-  name: "step1",
-  extract: {
-    result: { type: "regex", pattern: "Result: (.+)" }
-  }
-}
-
-// Step 2 uses extracted data
-{
-  name: "step2",
-  prompt: "Process the result: ${steps.step1.result}"
-}
-```
-
-## Error Handling
-
-```typescript
-// Fail workflow on step error (default)
-{
-  name: "critical-step",
-  onError: "fail"
-}
-
-// Continue to next step on error
-{
-  name: "optional-step",
-  onError: "continue"
-}
-
-// Retry on error (not yet implemented)
-{
-  name: "flaky-step",
-  onError: "retry",
-  retry: {
-    maxAttempts: 3,
-    delay: 1000
-  }
-}
-```
-
-## Testing
-
-All components have comprehensive test coverage:
-
-```bash
-# Run all workflow tests
-bun test packages/daemon/src/workflows/
-
-# Run specific component tests
-bun test packages/daemon/src/workflows/waitConditionPoller.test.ts
-bun test packages/daemon/src/workflows/resultExtractor.test.ts
-bun test packages/daemon/src/workflows/contextManager.test.ts
-bun test packages/daemon/src/workflows/workflowRunner.test.ts
-```
-
-## Architecture Notes
-
-### Execution Model
-
-- Workflows execute asynchronously in background
-- `start()` returns immediately with execution ID
-- Poll `getExecution()` for status or use `waitForCompletion()`
-- Executions stored in-memory (database persistence pending)
-
-### Step Execution
-
-- Steps execute sequentially (parallel not yet implemented)
-- Each step spawns a new session
-- Sessions remain active after step completion
-- Manual cleanup required (or implement auto-cleanup)
-
-### Event Integration
-
-- Wait conditions poll database events
-- Events inserted by hooks (SessionStart, Stop, Notification)
-- Transcript events parsed and stored by TranscriptTailer
-
-### Future Work
-
-- Parallel step execution
-- Conditional branching (if/then/else)
-- Loop steps (foreach)
-- WebSocket streaming of progress
-- Pause/resume support

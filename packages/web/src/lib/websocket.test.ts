@@ -214,6 +214,47 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(pendingRequestCount(manager)).toBe(0);
   });
 
+  test("an extended outage retries without replaying input or reopening a signed-out socket", () => {
+    const manager = new WebSocketManager("ws://localhost:3000/ws");
+    const state = manager as unknown as {
+      ws: MockWebSocket & { onopen: () => void; onclose: () => void };
+      reconnectTimeout: ReturnType<typeof setTimeout> | null;
+    };
+    try {
+      manager.subscribe("sessions", () => {});
+      manager.connect();
+      state.ws.onopen();
+      const unknown = mock(() => {});
+      const resend = mock(() => {});
+      expect(
+        manager.sendPtyInput("abc", "draft", { onUnknown: unknown, onDispatchError: resend })
+      ).toBe(true);
+      for (let i = 1; i <= 30; i++) {
+        state.ws.close();
+        state.ws.onclose();
+        expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(i);
+        expect(state.reconnectTimeout).not.toBeNull();
+        manager.retry();
+        const socket = state.ws;
+        manager.retry();
+        expect(state.ws).toBe(socket);
+        expect(state.reconnectTimeout).toBeNull();
+      }
+      state.ws.onopen();
+      expect(manager.getTelemetrySnapshot().reconnectSuccesses).toBe(1);
+      expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(0);
+      const sent = state.ws.sentMessages.map((m) => JSON.parse(String(m)).op);
+      expect(sent).toEqual(["hello", "subscribe"]);
+      expect(unknown).toHaveBeenCalledTimes(1);
+      expect(resend).not.toHaveBeenCalled();
+      manager.close();
+      manager.retry();
+      expect(state.ws).toBeNull();
+    } finally {
+      manager.close();
+    }
+  });
+
   test("signing out cancels pending reconnects and gives a fresh login its own retry budget", () => {
     const manager = new WebSocketManager("ws://localhost:3000/ws");
     const state = manager as unknown as {

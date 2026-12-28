@@ -128,6 +128,45 @@ describe("startup preview", () => {
     });
   });
 
+  test("kept sessions protect their launch records, slots and messages until explicitly released", () => {
+    reserveLaunches();
+    db.setSessionKept("finished", true);
+    db.setSessionKept("crash", true);
+    expect(previewRetention(db.db, cutoff)).toMatchObject({
+      sessions: 0,
+      events: 0,
+      transcriptEntries: 0,
+      singleLaunches: 1,
+      parallelSlots: 1,
+    });
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(db.cleanupOldSessions(SESSION_RETENTION_MS, { limit: 1 })).toBe(0);
+      expect(db.query("SELECT id FROM parallel_slots WHERE id = 'finished'")).toHaveLength(1);
+      expect(
+        db.query("SELECT session_id FROM session_launches WHERE session_id = 'crash'")
+      ).toHaveLength(1);
+      expect(db.query("SELECT * FROM events")).toHaveLength(6);
+      expect(db.query("SELECT * FROM transcript_content")).toHaveLength(6);
+      expect(db.setSessionKept("finished", false)).toBe(true);
+      expect(previewRetention(db.db, cutoff)).toMatchObject({
+        sessions: 1,
+        events: 1,
+        transcriptEntries: 1,
+        singleLaunches: 0,
+        parallelSlots: 1,
+      });
+      expect(db.cleanupOldSessions(SESSION_RETENTION_MS)).toBe(1);
+      expect(db.getSession("finished")).toBeUndefined();
+      expect(db.getSession("crash")).toBeDefined();
+      db.deleteSession("crash");
+      expect(db.listKeptSessionIds().size).toBe(0);
+      expect(db.query("PRAGMA foreign_key_check")).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("a disabled policy counts the existing sessions and never selects a row", () => {
     expect(previewRetention(db.db, null)).toEqual({
       totalSessions: 6,

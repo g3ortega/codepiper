@@ -1,6 +1,6 @@
 import type { Editor as MonacoEditor } from "@monaco-editor/react";
-import { CopyPlus, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CopyPlus, FilePenLine, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,43 +15,69 @@ import { Input } from "@/components/ui/input";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import type { Workflow } from "@/types/api";
+import { useWorkflowDraft, type WorkflowDraft } from "./WorkflowDraftProvider";
+import { StepTree } from "./WorkflowSequence";
 import {
+  convertDefinition,
   formatDefinition,
-  parseDefinition,
+  inspectDefinition,
+  type PlannedStep,
   starterDefinition,
-  type WorkflowFormat,
   workflowError,
   workflowPayload,
 } from "./workflowDefinition";
 
 interface WorkflowEditorProps {
   original?: Workflow;
-  workflows: Workflow[];
+  workflows?: Workflow[];
   onSaved: (workflow: Workflow) => void;
+}
+
+function initialDraft(original?: Workflow): WorkflowDraft {
+  const definition = original
+    ? {
+        ...original.definition,
+        name: original.name,
+        description: original.description ?? original.definition.description,
+      }
+    : starterDefinition;
+  return {
+    id: original ? `${original.id}-copy` : "",
+    originalId: original?.id,
+    format: "yaml",
+    text: formatDefinition(definition, "yaml"),
+  };
 }
 
 export function WorkflowEditor({ original, workflows, onSaved }: WorkflowEditorProps) {
   const [open, setOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const { draft, setDraft, saving } = useWorkflowDraft();
+  if (!(workflows || draft)) return null;
+  if (original && draft && !open) return null;
+  const source = draft?.originalId ?? original?.id;
+  const Icon = draft ? FilePenLine : original ? CopyPlus : Plus;
 
-  function changeOpen(next: boolean) {
-    if (saving || (!next && dirty && !window.confirm("Discard your unsaved workflow changes?")))
-      return;
-    setDirty(false);
-    setOpen(next);
+  function close() {
+    if (!saving) setOpen(false);
+  }
+
+  function discard() {
+    if (saving || (draft && !window.confirm("Discard your unsaved workflow changes?"))) return;
+    setDraft(null);
+    setOpen(false);
   }
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
       <DialogTrigger asChild>
-        <Button type="button" variant={original ? "outline" : "default"} className="min-h-11 gap-2">
-          {original ? (
-            <CopyPlus aria-hidden="true" className="h-4 w-4" />
-          ) : (
-            <Plus aria-hidden="true" className="h-4 w-4" />
-          )}
-          {original ? "Edit as copy" : "New workflow"}
+        <Button
+          type="button"
+          variant={original ? "outline" : "default"}
+          className="min-h-11 gap-2"
+          disabled={saving}
+        >
+          <Icon aria-hidden="true" className="h-4 w-4" />
+          {saving ? "Saving…" : draft ? "Resume draft" : original ? "Edit as copy" : "New workflow"}
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -59,54 +85,46 @@ export function WorkflowEditor({ original, workflows, onSaved }: WorkflowEditorP
         onPointerDownOutside={(event) => event.preventDefault()}
       >
         <DialogHeader>
-          <DialogTitle>{original ? "Edit a copy" : "New workflow"}</DialogTitle>
+          <DialogTitle>{source ? "Edit a copy" : "New workflow"}</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">
-            {original
-              ? `A new ID keeps ${original.id} and its runs unchanged.`
-              : "Save a YAML or JSON definition, then run it separately."}{" "}
-            The daemon stores this definition. Leave out secrets.
+            {source
+              ? `A new ID keeps ${source} and its runs unchanged.`
+              : "Saving stores the steps on the daemon. Run them separately."}{" "}
+            Leave out secrets.
           </DialogDescription>
         </DialogHeader>
-        <WorkflowDraft
-          original={original}
-          workflows={workflows}
-          saving={saving}
-          setSaving={setSaving}
-          onChanged={() => setDirty(true)}
-          onCancel={() => changeOpen(false)}
-          onSaved={(workflow) => {
-            setOpen(false);
-            onSaved(workflow);
-          }}
-        />
+        {open && (
+          <DraftForm
+            original={original}
+            workflows={workflows}
+            onPause={close}
+            onDiscard={discard}
+            onSaved={(workflow) => {
+              setDraft(null);
+              setOpen(false);
+              onSaved(workflow);
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function WorkflowDraft({
+function DraftForm({
   original,
   workflows,
-  saving,
-  setSaving,
-  onChanged,
-  onCancel,
+  onPause,
+  onDiscard,
   onSaved,
-}: WorkflowEditorProps & {
-  saving: boolean;
-  setSaving: (value: boolean) => void;
-  onChanged: () => void;
-  onCancel: () => void;
-}) {
+}: WorkflowEditorProps & { onPause: () => void; onDiscard: () => void }) {
   const { theme } = useTheme();
-  const [id, setId] = useState(original ? `${original.id}-copy` : "");
-  const [format, setFormat] = useState<WorkflowFormat>("yaml");
-  const [text, setText] = useState(() => {
-    if (!original) return formatDefinition(starterDefinition, "yaml");
-    const definition: Workflow["definition"] = { ...original.definition, name: original.name };
-    if (original.description !== undefined) definition.description = original.description;
-    return formatDefinition(definition, "yaml");
-  });
+  const { draft, setDraft, saving, setSaving } = useWorkflowDraft();
+  const [initial] = useState(() => draft ?? initialDraft(original));
+  const current = draft ?? initial;
+  const { id, text, format, original: previous } = current;
+  const [plan, setPlan] = useState<PlannedStep[]>();
+  const feedback = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [plain, setPlain] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const [Editor, setEditor] = useState<typeof MonacoEditor | null>(null);
@@ -131,24 +149,51 @@ function WorkflowDraft({
     };
   }, [plain, Editor, unavailable]);
 
-  function updateText(value: string) {
-    setText(value);
+  useEffect(() => {
+    if (error || plan) feedback.current?.scrollIntoView({ block: "nearest" });
+  }, [error, plan]);
+
+  function edit(value: WorkflowDraft) {
+    if (saving) return;
     setError("");
-    onChanged();
+    if (value.text !== text || value.format !== format) setPlan(undefined);
+    setDraft(value);
   }
 
-  function convert() {
-    const next = format === "yaml" ? "json" : "yaml";
+  function updateText(value: string) {
+    if (value !== text) edit({ ...current, text: value });
+  }
+
+  function changeSource(restore = false) {
+    if (
+      previous &&
+      text !== current.converted &&
+      !window.confirm(
+        restore
+          ? `Discard the ${format.toUpperCase()} edits and restore the original ${previous.format.toUpperCase()}?`
+          : `Convert these edits? This replaces the original ${previous.format.toUpperCase()}, including its comments.`
+      )
+    )
+      return;
     try {
-      updateText(formatDefinition(parseDefinition(text, format), next));
-      setFormat(next);
+      const source = restore && previous ? previous : convertDefinition(current);
+      edit({ ...source, id, originalId: current.originalId });
     } catch (error) {
       setError(workflowError(error, "Could not convert the definition."));
     }
   }
 
+  function preview() {
+    setError("");
+    try {
+      setPlan(inspectDefinition(text, format).plan);
+    } catch (error) {
+      setError(workflowError(error, "Could not read the steps."));
+    }
+  }
+
   async function save() {
-    if (saving) return;
+    if (saving || !workflows) return;
     setSaving(true);
     setError("");
     try {
@@ -173,11 +218,7 @@ function WorkflowDraft({
         <Input
           id="workflow-id"
           value={id}
-          onChange={(event) => {
-            setId(event.target.value);
-            setError("");
-            onChanged();
-          }}
+          onChange={(event) => edit({ ...current, id: event.target.value })}
           className="min-h-11 font-mono !text-base"
           disabled={saving}
           autoComplete="off"
@@ -209,13 +250,23 @@ function WorkflowDraft({
               variant="link"
               size="sm"
               className="min-h-11"
-              onClick={convert}
+              onClick={() => changeSource()}
               disabled={saving}
             >
               Convert to {format === "yaml" ? "JSON" : "YAML"}
             </Button>
           </div>
         </div>
+        {previous && text !== current.converted && (
+          <button
+            type="button"
+            className="min-h-11 text-sm text-primary underline"
+            disabled={saving}
+            onClick={() => changeSource(true)}
+          >
+            Restore original {previous.format.toUpperCase()}
+          </button>
+        )}
         {unavailable && (
           <p role="status" className="mb-2 text-sm">
             The code editor could not load. You can still edit the text.
@@ -258,23 +309,69 @@ function WorkflowDraft({
         </div>
       </div>
 
-      {error && (
-        <p role="alert" className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
-          {error}
-        </p>
-      )}
-      <DialogFooter className="!flex-row flex-wrap justify-end gap-2">
+      <div ref={feedback} className="min-w-0 space-y-2 text-sm">
+        {error && (
+          <p role="alert" className="whitespace-pre-wrap text-destructive [overflow-wrap:anywhere]">
+            {error}
+          </p>
+        )}
+        {plan && (
+          <section
+            aria-label="Draft steps"
+            className="max-h-48 space-y-2 overflow-auto rounded-md border p-3"
+          >
+            <p role="status" className="text-muted-foreground">
+              Local preview. The daemon checks the steps when you save.
+            </p>
+            <StepTree steps={plan} />
+          </section>
+        )}
+        {!workflows && (
+          <p role="status">
+            You can still edit and preview. To save, pause this draft and choose Try again on the
+            Workflows page.
+          </p>
+        )}
+        {draft && (
+          <p className="text-muted-foreground">
+            Closing pauses this draft in this tab. Reloading or signing out clears it. Saved
+            workflows omit comments.
+          </p>
+        )}
+      </div>
+      <DialogFooter className="!flex-row flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          className="me-auto min-h-11"
+          onClick={onDiscard}
+          disabled={saving}
+        >
+          {draft ? "Discard" : "Cancel"}
+        </Button>
+        {draft && (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={onPause}
+            disabled={saving}
+          >
+            Pause
+          </Button>
+        )}
         <Button
           type="button"
           variant="outline"
           className="min-h-11"
-          onClick={onCancel}
+          aria-expanded={!!plan}
+          onClick={() => (plan ? setPlan(undefined) : preview())}
           disabled={saving}
         >
-          Cancel
+          {plan ? "Hide steps" : "Preview steps"}
         </Button>
-        <Button type="button" className="min-h-11" onClick={save} disabled={saving}>
-          {saving ? "Saving…" : original ? "Save as new copy" : "Create workflow"}
+        <Button type="button" className="min-h-11" onClick={save} disabled={saving || !workflows}>
+          {saving ? "Saving…" : current.originalId ? "Save as new copy" : "Create workflow"}
         </Button>
       </DialogFooter>
     </>

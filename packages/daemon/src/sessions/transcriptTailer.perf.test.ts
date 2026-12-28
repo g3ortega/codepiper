@@ -1,7 +1,3 @@
-/**
- * Performance tests for TranscriptTailer
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -11,7 +7,6 @@ const TEST_DIR = path.join(import.meta.dir, "../../../../test/fixtures/perf-test
 
 describe("TranscriptTailer - Performance Tests", () => {
   beforeEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -19,7 +14,6 @@ describe("TranscriptTailer - Performance Tests", () => {
   });
 
   afterEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -51,7 +45,6 @@ describe("TranscriptTailer - Performance Tests", () => {
       const startTime = performance.now();
       await tailer.start();
 
-      // Wait for all lines to be processed
       while (lineCount < 1000 && performance.now() - startTime < 500) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -92,7 +85,6 @@ describe("TranscriptTailer - Performance Tests", () => {
       const startTime = performance.now();
       await tailer.start();
 
-      // Wait for all lines to be processed
       while (lineCount < 10000 && performance.now() - startTime < 2000) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -113,7 +105,6 @@ describe("TranscriptTailer - Performance Tests", () => {
     test("should maintain <50MB memory regardless of file size", async () => {
       const transcriptPath = path.join(TEST_DIR, "perf-large.jsonl");
 
-      // Generate a large file (100,000 lines)
       const lines: string[] = [];
       for (let i = 0; i < 100000; i++) {
         lines.push(JSON.stringify({ line: i, data: `test data ${i}` }));
@@ -144,7 +135,6 @@ describe("TranscriptTailer - Performance Tests", () => {
 
       await tailer.start();
 
-      // Wait for all lines to be processed
       while (lineCount < 100000 && performance.now() < 5000) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
@@ -199,7 +189,6 @@ describe("TranscriptTailer - Performance Tests", () => {
 
         await tailer.start();
 
-        // Wait for all lines
         while (lineCount < 1000) {
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
@@ -260,7 +249,6 @@ describe("TranscriptTailer - Performance Tests", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
 
-      // Wait for all lines to be processed
       await new Promise((resolve) => setTimeout(resolve, 500));
       await tailer.stop();
 
@@ -381,7 +369,6 @@ describe("TranscriptTailer - Performance Tests", () => {
       // burst writes and delay/skip intermediate callbacks.
       fs.appendFileSync(transcriptPath, " ");
 
-      // Wait for processing
       while (lineCount < 500 && performance.now() - startTime < 4000) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }

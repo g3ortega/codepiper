@@ -1,86 +1,42 @@
 ---
 title: Multi-Device Setup
-description: Access your CodePiper sessions from any device. Phone, tablet, laptop, or raw terminal.
+description: Reconnect to a live terminal from another machine and compose a message on a phone.
 section: guides
 order: 1
 ---
 
-## How It Works
+## Connect to the same host
 
-CodePiper's daemon owns your sessions. Every client (CLI, web browser, mobile PWA) connects to the same daemon and sees the same sessions. There's no syncing or replication; everyone talks to one source of truth.
-
-This means you can:
-
-- Start a session from your desktop CLI
-- Check progress from your phone's browser
-- Follow up from your tablet on the couch
-- Attach via SSH from a completely different machine
-
-## Local network access
-
-The daemon listens on the host's loopback interface. To reach it from another machine, forward the connection through SSH or configure a trusted [reverse proxy](/codepiper/docs/guides/remote-access/overview/).
-
-## SSH Tunnel (Recommended)
-
-For accessing a remote server securely:
+Start the daemon and sign in on its host first. The default address, `http://127.0.0.1:3000`, points to the device opening it. To use a second computer with SSH access, replace `your-server` with the daemon host and run this command on the second computer.
 
 ```bash
-ssh -L 3000:localhost:3000 your-server
+ssh -N -L 3000:127.0.0.1:3000 your-server
 ```
 
-Then open `http://localhost:3000` on your local machine. The tunnel encrypts everything and requires no additional configuration.
+Keep that shell open. Visit `http://127.0.0.1:3000` on the second computer and sign in. Choose the same session ID under **Sessions**. Closing the tunnel disconnects the browser. The terminal keeps running on the host.
 
-For persistent tunnels, add to your `~/.ssh/config`:
+For a phone or tablet, use the reachable dashboard address from your [remote access setup](/codepiper/docs/guides/remote-access/overview/). You can [add it to the home screen](/codepiper/docs/guides/pwa-install/).
 
-```
-Host codepiper
-  HostName your-server.example.com
-  LocalForward 3000 localhost:3000
-```
+## Compose on a phone
 
-Then just `ssh codepiper` to establish the tunnel.
+The [development checkout](/codepiper/docs/getting-started/installation/#from-source) lets you prepare one message with several images.
 
-## Mobile PWA
+1. Open a running session. Check the current terminal prompt before typing.
+2. Enter a message. Return adds a line on a touch keyboard. For a hardware keyboard, turn on **Enter sends** and use Shift+Enter for a new line.
+3. Choose **Attach images** or paste a screenshot. The composer accepts up to five PNG, JPEG, GIF or WebP images, each up to 10 MiB. Tap the × on a thumbnail to remove it.
+4. Tap **Send**. CodePiper uploads the images to the host and includes their paths in a single message.
 
-The web dashboard is a Progressive Web App. On your phone or tablet:
+If an upload fails, **Retry** reuses any paths already received. After a permission request, read the terminal before sending again. The text may have reached the prompt even if Enter was blocked. If the reply was lost, check whether the message arrived before choosing **Send again**. This [warning](/codepiper/docs/api/rest/#send-text) can persist alongside text in the same tab after a reload.
 
-1. Open the dashboard URL in your mobile browser
-2. Log in with your password + TOTP code
-3. Tap the browser menu and select **Add to Home Screen** (or **Install App**)
-4. The app launches in standalone mode with the CodePiper icon
+Keep the composer open while you work with images. Images stay in memory until you send, remove them or leave the composer. Unsent text can survive a reload in the same browser tab. Your draft does not move to another device.
 
-From the PWA you can:
+## Attach from a shell
 
-- View all sessions and their status
-- Open the terminal view for any running session
-- Send prompts via the input bar
-- Check analytics and token usage
-- Receive push notifications when sessions need attention
-
-## Push Notifications
-
-Configure per-session notifications to stay informed without keeping the dashboard open:
-
-- **Session complete**: Agent finished its task
-- **Session crashed**: Unexpected termination
-- **Permission request**: Agent needs manual approval (for `ask` policy rules)
-
-Notification preferences are set per session in the dashboard under **Settings > Notifications**.
-
-## CLI from Anywhere
-
-If you have SSH access to the machine running the daemon, you can use the CLI directly:
+After connecting to the host over SSH, list sessions and follow a terminal without typing into it.
 
 ```bash
-ssh your-server codepiper sessions
-ssh your-server codepiper send a1b2c3d4 "check the test results"
-ssh your-server codepiper attach a1b2c3d4 --follow
+codepiper sessions
+codepiper attach <session-id> --follow
 ```
 
-Or open an interactive SSH session and use the CLI as normal.
-
-## What's next
-
-- **[Remote Access](/codepiper/docs/guides/remote-access/overview/)**: SSH tunnels and reverse proxy configurations
-- **[Web Dashboard](/codepiper/docs/getting-started/dashboard/)**: Full dashboard walkthrough
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access control
+To interact, omit `--follow`. If a launch reply disappeared when you changed devices, [look up the launch reference](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before creating a second session.

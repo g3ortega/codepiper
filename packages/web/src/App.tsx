@@ -16,7 +16,8 @@ import {
   SessionLaunchProvider,
 } from "@/components/sessions/SessionLaunchProvider";
 import { Toaster } from "@/components/ui/sonner";
-import { AuthProvider } from "@/contexts/AuthContext";
+import { WorkflowDraftProvider } from "@/components/workflows/WorkflowDraftProvider";
+import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { NotificationProvider } from "@/contexts/NotificationContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 import { cn } from "@/lib/utils";
@@ -179,15 +180,65 @@ function useViewportKeyboardState(): { keyboardOpen: boolean } {
   return { keyboardOpen };
 }
 
-function AppShell() {
-  useEffect(() => {
-    websocketManager.connect();
+function LiveConnection() {
+  const { checkAuth } = useAuth();
+  const [connected, setConnected] = useState(() => websocketManager.isConnected());
+  const [showNotice, setShowNotice] = useState(false);
 
+  useEffect(() => {
+    const retry = () => {
+      if (document.visibilityState === "visible") websocketManager.retry();
+    };
+    const unsubscribe = websocketManager.onConnectionChange(setConnected);
+    websocketManager.connect();
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    window.addEventListener("pageshow", retry);
+    document.addEventListener("visibilitychange", retry);
     return () => {
+      window.removeEventListener("online", retry);
+      window.removeEventListener("focus", retry);
+      window.removeEventListener("pageshow", retry);
+      document.removeEventListener("visibilitychange", retry);
+      unsubscribe();
       websocketManager.close();
     };
   }, []);
 
+  useEffect(() => {
+    if (connected) {
+      setShowNotice(false);
+      return;
+    }
+    // A refused WebSocket handshake hides the HTTP status from the browser.
+    // Only a confirmed sign-out should discard the signed-in workspace.
+    const notice = setTimeout(() => {
+      setShowNotice(true);
+      void checkAuth();
+    }, 1500);
+    const recheck = setInterval(() => void checkAuth(), 30_000);
+    return () => {
+      clearTimeout(notice);
+      clearInterval(recheck);
+    };
+  }, [connected, checkAuth]);
+
+  if (connected || !showNotice) return null;
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 text-sm text-amber-900 dark:text-amber-200">
+      <p role="status">Live updates paused. Retrying…</p>
+      <button
+        type="button"
+        className="min-h-11 shrink-0 font-medium underline underline-offset-4"
+        onClick={() => websocketManager.retry()}
+      >
+        Retry now
+      </button>
+    </div>
+  );
+}
+
+function AppShell() {
   const location = useLocation();
   const isSessionDetail = /^\/sessions\/[^/]+/.test(location.pathname);
   const { keyboardOpen } = useViewportKeyboardState();
@@ -207,6 +258,7 @@ function AppShell() {
               <div className={isSessionDetail ? "hidden md:block" : ""}>
                 <Header />
               </div>
+              <LiveConnection />
               <DashboardUpdateNotice />
               <SessionStatusNotice />
               <main className={mainClassName}>
@@ -295,7 +347,9 @@ function App() {
       <AuthProvider>
         <Router>
           <AuthGate>
-            <AppShell />
+            <WorkflowDraftProvider>
+              <AppShell />
+            </WorkflowDraftProvider>
           </AuthGate>
           <Toaster
             offset={{ top: 64 }}

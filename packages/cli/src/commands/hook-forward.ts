@@ -43,9 +43,6 @@ interface ClaudePermissionOutput {
   };
 }
 
-/**
- * Read all data from stdin
- */
 async function readStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -68,9 +65,6 @@ async function readStdin(): Promise<string> {
   });
 }
 
-/**
- * Validate required environment variables
- */
 function validateEnvironment(): {
   socketPath: string;
   sessionId: string;
@@ -150,14 +144,12 @@ export async function forwardHook(
   // Validate/resolve environment from options + process env.
   const { socketPath, sessionId, secret } = resolveEnvironment(options);
 
-  // Read hook event from stdin or use provided input
   const eventInput = input ?? (await readStdin());
 
   if (!eventInput || eventInput.trim() === "") {
     throw new Error("No input received from stdin");
   }
 
-  // Parse JSON
   let hookEvent: HookEvent;
   try {
     hookEvent = JSON.parse(eventInput);
@@ -165,7 +157,6 @@ export async function forwardHook(
     throw new Error(`Invalid JSON input: ${error.message}`);
   }
 
-  // Build request payload in format expected by daemon
   // Daemon expects: { sessionId, event, data }
   // Claude Code sends either 'event' (legacy) or 'hook_event_name' (new format)
   const eventName = hookEvent.event || hookEvent.hook_event_name;
@@ -180,7 +171,6 @@ export async function forwardHook(
     data: hookEvent,
   };
 
-  // Send to daemon
   let response: Response;
   try {
     response = await fetch("http://localhost/hooks/claude", {
@@ -199,13 +189,11 @@ export async function forwardHook(
     throw error;
   }
 
-  // Handle response
   if (!response.ok) {
     const errorData = await readErrorJson(response);
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  // Parse response
   const responseData = await readJson<PermissionResponse>(response);
 
   // Handle PermissionRequest response
@@ -241,9 +229,6 @@ export async function forwardHook(
   return { exitCode: 0 };
 }
 
-/**
- * Run hook-forward command
- */
 export async function runHookForwardCommand(): Promise<void> {
   const result = await forwardHook();
 

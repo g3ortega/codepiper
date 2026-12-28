@@ -1,0 +1,257 @@
+import type { HistoryEntry, HistoryPage, HistoryQuery } from "@codepiper/core/src/history";
+import { expect, type Page, type Route, test } from "@playwright/test";
+
+const timestamp = "2026-02-19T14:00:00Z";
+const session = {
+  id: "saved",
+  provider: "claude-code",
+  status: "STOPPED",
+  cwd: "/tmp/example",
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+function entry(id: number, text: string): HistoryEntry {
+  return {
+    id,
+    timestamp,
+    source: "transcript",
+    type: "user",
+    text,
+    clippedStart: false,
+    clippedEnd: false,
+  };
+}
+
+function send(route: Route, entries: HistoryEntry[], options: Partial<HistoryPage> = {}) {
+  const json: HistoryPage = {
+    entries,
+    older: null,
+    newer: null,
+    scanned: entries.length,
+    head: entries[0]?.id ?? 0,
+    ...options,
+  };
+  return route.fulfill({ json });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.route("https://**", (route) => route.abort());
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const responses: Record<string, unknown> = {
+      "/api/auth/status": { authenticated: true, setupRequired: false, mfaEnabled: true },
+      "/api/settings/daemon": { settings: {} },
+      "/api/notifications/counts": { counts: { totalUnread: 0, bySession: {} } },
+      "/api/sessions": { sessions: [session] },
+      "/api/sessions/saved": { session },
+      "/api/providers": { providers: [] },
+      "/api/workspaces": { workspaces: [] },
+    };
+    if (path in responses) return route.fulfill({ json: responses[path] });
+    return route.fulfill({ status: 404, json: { error: "Unexpected API request" } });
+  });
+});
+
+async function history(page: Page, handle: (route: Route, query: HistoryQuery) => Promise<void>) {
+  const calls: HistoryQuery[] = [];
+  await page.route("**/api/sessions/saved/history**", (route) => {
+    const req = route.request();
+    expect(new URL(req.url()).search).toBe("");
+    expect(req.method()).toBe("POST");
+    const query: HistoryQuery = req.postDataJSON();
+    calls.push(query);
+    return handle(route, query);
+  });
+  return calls;
+}
+
+test("finds earlier messages, opens unfiltered context and restores the mobile search", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 670 });
+  const term = "Café [x].*";
+  const match = {
+    ...entry(2, `${term} ${"w".repeat(300)}`),
+    type: "assistant",
+    model: "example",
+    tokens: { prompt: 12, completion: 8 },
+  };
+  const calls = await history(page, (route, query) => {
+    if (query.around === 2)
+      return send(route, [entry(3, "Next reply"), match, entry(1, "Original question")], {
+        newer: 3,
+      });
+    if (query.after === 3) return send(route, [entry(4, "Last confirmation")]);
+    if (query.q || query.role) return send(route, [match], { older: 2 });
+    if (query.before === 20) return send(route, [entry(19, "Found under metadata")], { head: 276 });
+    return send(route, [], { scanned: 256, head: 276, older: 20 });
+  });
+  await page.goto("/sessions/saved/logs");
+  await expect(page.getByText("Found under metadata")).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search messages" });
+  await search.fill(term);
+  await page.getByLabel("Message role").selectOption("assistant");
+  await expect(page.locator("mark")).toHaveText(term);
+  expect(calls).toContainEqual({ view: "logs", q: term, role: "assistant" });
+  await expect(page.getByText(/12 input · 8 output tokens/)).toBeVisible();
+  const context = page.getByRole("button", { name: "Show in context" });
+  await context.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Original question")).toBeVisible();
+  expect(calls).toContainEqual({ view: "logs", around: 2 });
+  await dialog.getByRole("button", { name: "Load newer" }).click();
+  await expect(dialog.getByText("Last confirmation")).toBeVisible();
+  expect(calls).toContainEqual({ view: "logs", after: 3 });
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await dialog.getByRole("button", { name: "Back to results" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(context).toBeFocused();
+  await expect(search).toHaveValue(term);
+  await expect(page.getByLabel("Message role")).toHaveValue("assistant");
+  expect(await page.locator("article").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(
+    true
+  );
+  expect(
+    await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))
+  ).not.toContain(term);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(search).toHaveValue("");
+  await expect(page.getByText("Found under metadata")).toBeVisible();
+});
+
+test("continues sparse searches and recovers a failed page without losing results", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await history(page, (route, query) => {
+    if (!query.q) return send(route, [entry(80, "Default results")]);
+    if (!query.before) return send(route, [entry(55, "First match")], { older: 55 });
+    if (query.before === 55) return send(route, [], { scanned: 256, older: 24, head: 80 });
+    if (++attempts === 1) return route.fulfill({ status: 503, json: { error: "Offline" } });
+    return send(route, [entry(21, "Second match")], { head: 80 });
+  });
+  await page.goto("/sessions/saved/logs");
+  const input = page.getByRole("searchbox");
+  await input.fill("match");
+  await input.press("Enter");
+  const earlier = page.getByRole("button", { name: "Search earlier" });
+  await earlier.click();
+  await earlier.click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load messages");
+  await expect(page.locator("article")).toHaveCount(1);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator("article")).toHaveCount(2);
+  await expect(page.locator("article").last()).toContainText("Second match");
+  await expect(earlier).toHaveCount(0);
+});
+
+test("new events appear after an empty first read, even when a poll needs a retry", async ({
+  page,
+}) => {
+  let failed = false;
+  const event = {
+    ...entry(4, '{"path":"readme.txt"}'),
+    source: "hook" as const,
+    type: "PermissionRequest",
+  };
+  const calls = await history(page, (route, query) => {
+    if (query.source) return send(route, [event]);
+    if (query.after === undefined) return send(route, []);
+    if (!failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: { error: "Offline" } });
+    }
+    return send(route, [event]);
+  });
+  await page.goto("/sessions/saved/events");
+  await expect(page.getByText("No events yet.")).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator("article")).toHaveCount(1);
+  expect(calls.filter((q) => q.after === 0)).toHaveLength(2);
+  await page.locator("summary").press("Enter");
+  await expect(page.locator("article pre")).toHaveText(event.text);
+  await page.getByRole("searchbox").fill("readme.txt");
+  await page.getByLabel("Event source").selectOption("hook");
+  await expect(page.locator("article mark")).toHaveText("readme.txt");
+  expect(calls).toContainEqual({ view: "events", source: "hook", q: "readme.txt" });
+});
+
+test("conversation skips metadata and attaches output to the right tool after paging", async ({
+  page,
+}) => {
+  const transcript = (id: number, type: string, content: unknown) => ({
+    id,
+    source: "transcript",
+    timestamp,
+    type,
+    payload: { message: { content } },
+  });
+  await page.route("**/api/sessions/saved/events?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const before = params.get("before");
+    const events =
+      before === "3"
+        ? [
+            transcript(2, "user", [
+              { type: "tool_result", tool_use_id: "result", content: "Expected output" },
+            ]),
+            transcript(1, "assistant", [
+              { type: "tool_use", id: "result", name: "Read", input: { path: "fixture.ts" } },
+            ]),
+          ]
+        : Array.from({ length: 50 }, (_, i) => transcript(52 - i, "progress", null));
+    return route.fulfill({ json: { events, hasMore: !before } });
+  });
+  await page.goto("/sessions/saved/terminal");
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  const tool = page.getByRole("button", { name: "Read", exact: true });
+  await tool.click();
+  await expect(tool).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("Expected output")).toBeVisible();
+  await expect(page.getByText("No conversation data yet.")).toHaveCount(0);
+});
+
+test("a stale search cannot replace newer results", async ({ page }) => {
+  let delayed: Route | undefined;
+  await history(page, async (route, query) => {
+    if (query.q === "previous") {
+      delayed = route;
+      return;
+    }
+    return send(route, [entry(5, query.q || "Saved message")]);
+  });
+  await page.goto("/sessions/saved/logs");
+  const search = page.getByRole("searchbox");
+  await search.fill("previous");
+  await search.press("Enter");
+  await expect.poll(() => !!delayed).toBe(true);
+  await search.fill("current");
+  await search.press("Enter");
+  await expect(page.locator("article")).toContainText("current");
+  if (!delayed) throw new Error("Expected previous search");
+  await send(delayed, [entry(2, "previous result")]);
+  await expect(page.locator("article")).toHaveCount(1);
+  await expect(page.locator("article")).toContainText("current");
+});
+
+test("large sparse searches pause after four requests and can continue manually", async ({
+  page,
+}) => {
+  const calls = await history(page, (route, query) => {
+    if (!query.q) return send(route, [entry(1, "Visible")]);
+    if (query.before === 96) return send(route, [entry(95, "needle")]);
+    return send(route, [], { head: 100, scanned: 1, older: (query.before ?? 100) - 1 });
+  });
+  await page.goto("/sessions/saved/logs");
+  const search = page.getByRole("searchbox");
+  await search.fill("needle");
+  await search.press("Enter");
+  await expect.poll(() => calls.filter((q) => q.q === "needle").length).toBe(4);
+  await expect(page.getByText("No matches in this part of the session.")).toBeVisible();
+  await page.getByRole("button", { name: "Search earlier" }).click();
+  await expect(page.locator("article")).toContainText("needle");
+  expect(calls.filter((q) => q.q === "needle")).toHaveLength(5);
+});

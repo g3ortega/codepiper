@@ -9,10 +9,11 @@ const rows = [
   ["Interactive tmux terminal", "Yes", "Yes", "Yes"],
   ["Policy checks", "Native hooks", "Input preflight", "Input preflight"],
   ["Transcript and token usage", "Yes", "No", "No"],
-  ["Model switching", "Yes", "No", "No"],
+  ["Launch model and effort", "Yes", "Yes", "No"],
+  ["Terminal picker", "/model", "/model", "/models"],
   ["Dangerous mode", "Yes", "Yes", "No"],
   ["Provider resume and fork", "Yes", "Yes", "No"],
-  ["Workflow steps", "Yes", "Limited", "No"],
+  ["Workflow steps", "Yes", "Timeout waits", "No"],
 ];
 ---
 
@@ -20,11 +21,10 @@ const rows = [
   <div class="max-w-4xl mx-auto">
     <div class="text-center mb-12">
       <h2 class="text-h2 font-bold tracking-tight text-foreground">
-        Three providers. <span class="text-primary">One dashboard.</span>
+        Choose a <span class="text-primary">provider</span>
       </h2>
       <p class="mt-4 text-lg text-muted max-w-2xl mx-auto">
-        The source checkout adds OpenCode to Claude Code and Codex CLI.
-        Only Claude Code reports tool permission requests and transcript usage.
+        The npm release runs Claude Code and Codex CLI. This table describes the development checkout.
       </p>
     </div>
 

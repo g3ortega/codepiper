@@ -1,19 +1,25 @@
 import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import { modelLabel, requestedModel } from "../../../core/src/launchModel";
 import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
 import {
-  daemonFetch,
-  getSocketPath,
-  readErrorJson,
-  readJson,
-  responseErrorMessage,
-} from "../lib/api";
+  buildSessionDisplayNameMap,
+  filterSessions,
+  getSessionDisplayName,
+  MAX_SESSION_QUERY_LENGTH,
+  normalizeSessionTags,
+} from "../../../core/src/sessionLibrary";
+import { daemonFetch, daemonJson, getSocketPath, readJson } from "../lib/api";
 import { commandValue } from "../lib/args";
+import { formatStatus, table, terminalText, truncate } from "../lib/format";
 
 export interface SessionsOptions {
   socket: string;
   format: "table" | "json";
   provider?: ProviderId;
   status?: SessionStatus;
+  kept?: boolean;
+  q?: string;
+  tag?: string;
   launchId?: string;
 }
 
@@ -24,6 +30,9 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   let format: "table" | "json" | undefined;
   let launchId: string | undefined;
   let json = false;
+  let kept = false;
+  let q: string | undefined;
+  let tag: string | undefined;
   const lookup = args.some((arg) => arg === "--launch-id" || arg.startsWith("--launch-id="));
   let provider: ProviderId | undefined;
   let status: SessionStatus | undefined;
@@ -39,6 +48,21 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
       if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
       launchId = value;
+    } else if (arg === "--search" || arg === "--tag") {
+      if (lookup) throw new Error("Use --launch-id without filters.");
+      const value = commandValue(args, i, arg);
+      if (arg === "--tag") {
+        if (tag !== undefined) throw new Error("Supply --tag only once.");
+        tag = normalizeSessionTags([value])[0];
+      } else {
+        if (q !== undefined || value.length > MAX_SESSION_QUERY_LENGTH)
+          throw new Error(`Supply one search of up to ${MAX_SESSION_QUERY_LENGTH} characters.`);
+        q = value;
+      }
+      i++;
+    } else if (arg === "--kept") {
+      if (kept) throw new Error("Supply --kept only once.");
+      kept = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg === "--socket" || arg === "-s") {
@@ -62,6 +86,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       throw new Error("Unknown argument. Check sessions --help.");
     }
   }
+  if (lookup && kept) throw new Error("Use --launch-id without --kept.");
   if (lookup && (!launchId || provider !== undefined || status !== undefined))
     throw new Error("Use --launch-id without provider or status filters.");
   if (json && format === "table") throw new Error("Choose --json or --format table.");
@@ -70,6 +95,9 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
     format: json ? "json" : (format ?? "table"),
   };
   if (launchId) options.launchId = launchId;
+  if (kept) options.kept = true;
+  if (q) options.q = q;
+  if (tag) options.tag = tag;
   if (provider !== undefined) {
     options.provider = provider;
   }
@@ -80,136 +108,76 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   return options;
 }
 
-export async function listSessions(options: SessionsOptions): Promise<SessionHandle[]> {
-  const params = new URLSearchParams();
-  if (options.provider) {
-    params.append("provider", options.provider);
-  }
-  if (options.status) {
-    params.append("status", options.status);
-  }
-
-  const queryString = params.toString();
-  const url = `http://localhost/sessions${queryString ? `?${queryString}` : ""}`;
-
-  try {
-    const response = await fetch(url, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<{ sessions?: any[] }>(response);
-    const sessions = data.sessions || [];
-
-    return sessions.map((s: any) => ({
-      id: s.id,
-      provider: s.provider,
-      cwd: s.cwd,
-      status: s.status,
-      createdAt: new Date(s.createdAt),
-      updatedAt: new Date(s.updatedAt),
-      pid: s.pid,
-      transcriptPath: s.transcriptPath,
-      metadata: s.metadata,
-    }));
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-// ANSI color codes
-const colors = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  // Status colors
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  red: "\x1b[31m",
-  blue: "\x1b[34m",
-  cyan: "\x1b[36m",
-  gray: "\x1b[90m",
+type SessionRow = Omit<SessionHandle, "createdAt" | "updatedAt"> & {
+  createdAt: string;
+  updatedAt: string;
 };
 
-function getStatusColor(status: SessionStatus): string {
-  switch (status) {
-    case "RUNNING":
-      return colors.green;
-    case "STARTING":
-      return colors.yellow;
-    case "STOPPED":
-      return colors.gray;
-    case "CRASHED":
-      return colors.red;
-    case "NEEDS_PERMISSION":
-      return colors.blue;
-    case "NEEDS_INPUT":
-      return colors.cyan;
-    default:
-      return colors.reset;
-  }
+async function readLibrary(options: SessionsOptions) {
+  const params = new URLSearchParams();
+  if (options.provider) params.set("provider", options.provider);
+  if (options.status) params.set("status", options.status);
+  if (options.kept) params.set("kept", "1");
+  const path = params.size ? `/sessions?${params}` : "/sessions";
+  const { sessions } = await daemonJson<{ sessions: SessionRow[] }>(path, {
+    method: "GET",
+    socket: options.socket,
+  });
+  if (!Array.isArray(sessions)) throw new Error("The daemon did not return a session list.");
+  if (options.kept && sessions.some((s) => s.kept !== true))
+    throw new Error("The daemon does not support --kept. Update the daemon first.");
+  const rows = sessions.map((s) => ({
+    ...s,
+    createdAt: new Date(s.createdAt),
+    updatedAt: new Date(s.updatedAt),
+  }));
+  const names = buildSessionDisplayNameMap(rows);
+  return {
+    names,
+    sessions: filterSessions(
+      rows,
+      { ...(options.q && { q: options.q }), ...(options.tag && { tag: options.tag }) },
+      names
+    ),
+  };
 }
 
-function formatTable(sessions: SessionHandle[]): void {
-  if (sessions.length === 0) {
-    console.log(`${colors.dim}No sessions found.${colors.reset}`);
-    return;
-  }
+export async function listSessions(options: SessionsOptions): Promise<SessionHandle[]> {
+  return (await readLibrary(options)).sessions;
+}
 
-  // Calculate column widths
-  const idWidth = Math.max(8, ...sessions.map((s) => s.id.slice(0, 8).length));
-  const providerWidth = Math.max(12, ...sessions.map((s) => s.provider.length));
-  const statusWidth = Math.max(8, ...sessions.map((s) => s.status.length));
+function cell(value: string, max: number) {
+  return truncate(terminalText(value).replace(/\s+/g, " "), max);
+}
 
-  // Print header with bold
-  console.log(
-    `${colors.bold}${"ID".padEnd(idWidth)}  ${"PROVIDER".padEnd(providerWidth)}  ${"STATUS".padEnd(statusWidth)}  ${"DIRECTORY".padEnd(35)}  ${"CREATED"}${colors.reset}`
-  );
-  console.log(
-    colors.dim +
-      "─".repeat(idWidth + 2 + providerWidth + 2 + statusWidth + 2 + 35 + 2 + 25) +
-      colors.reset
-  );
-
-  // Print rows with colored status
-  for (const session of sessions) {
-    const shortId = session.id.slice(0, 8);
-    const cwd = session.cwd.length > 35 ? `...${session.cwd.slice(-32)}` : session.cwd;
-    const created = session.createdAt.toLocaleString();
-    const statusColor = getStatusColor(session.status);
-
-    console.log(
-      `${colors.cyan}${shortId.padEnd(idWidth)}${colors.reset}  ${session.provider.padEnd(providerWidth)}  ${statusColor}${session.status.padEnd(statusWidth)}${colors.reset}  ${colors.dim}${cwd.padEnd(35)}${colors.reset}  ${colors.dim}${created}${colors.reset}`
-    );
-  }
-
-  // Summary with counts by status
-  const statusCounts = sessions.reduce(
-    (acc, s) => {
-      acc[s.status] = (acc[s.status] || 0) + 1;
-      return acc;
-    },
-    {} as Record<string, number>
-  );
-
-  const statusSummary = Object.entries(statusCounts)
-    .map(([status, count]) => {
-      const color = getStatusColor(status as SessionStatus);
-      return `${color}${count} ${status.toLowerCase()}${colors.reset}`;
-    })
-    .join(", ");
-
-  console.log(
-    `\n${colors.bold}Total:${colors.reset} ${sessions.length} session(s) (${statusSummary})`
-  );
+export function sessionTable(
+  sessions: SessionHandle[],
+  names = buildSessionDisplayNameMap(sessions)
+) {
+  if (!sessions.length) return "No sessions found.";
+  const hasKept = sessions.some((s) => s.kept);
+  const showModels = sessions.some((s) => requestedModel(s));
+  const headings = [
+    "ID",
+    "NAME",
+    "PROVIDER",
+    "STATUS",
+    ...(hasKept ? ["KEPT"] : []),
+    ...(showModels ? ["REQUESTED"] : []),
+    "DIRECTORY",
+    "CREATED",
+  ];
+  const rows = sessions.map((s) => [
+    cell(s.id.slice(0, 8), 8),
+    cell(getSessionDisplayName(s, names), 26),
+    cell(s.provider, 20),
+    formatStatus(cell(s.status, 20)),
+    ...(hasKept ? [s.kept ? "yes" : ""] : []),
+    ...(showModels ? [cell(modelLabel(requestedModel(s)), 36)] : []),
+    cell(s.cwd, 35),
+    s.createdAt.toLocaleString(),
+  ]);
+  return table(headings, rows);
 }
 
 async function lookupLaunch(launchId: string, socket: string): Promise<SessionLaunch> {
@@ -265,11 +233,11 @@ export async function runSessionsCommand(args: string[]): Promise<void> {
     else formatLaunch(launch);
     return;
   }
-  const sessions = await listSessions(options);
+  const { sessions, names } = await readLibrary(options);
 
   if (options.format === "json") {
     console.log(JSON.stringify(sessions, null, 2));
   } else {
-    formatTable(sessions);
+    console.log(sessionTable(sessions, names));
   }
 }

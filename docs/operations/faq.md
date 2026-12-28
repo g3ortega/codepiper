@@ -1,124 +1,38 @@
-# FAQ
+# Frequently asked questions
 
-## Installation
+## Which install do I need?
 
-### Does `npm i -g codepiper` include Bun?
+The npm `0.2.1` package includes the dashboard and supports Claude Code and Codex. Bun runs the CLI and daemon and must be installed separately. Use the [development checkout](production-deployment.md#choose-the-installation) for OpenCode, parallel sessions, model selection, history controls and the editor.
 
-No. Bun is required on the host and is not bundled in the npm tarball.
+Run the daemon on Linux, macOS or Linux under WSL. The [package checks](../../.github/workflows/ci.yml) target Linux x64, Linux arm64 and Apple Silicon. Check the results for your release before relying on a particular target.
 
-### Should I install from npm or source?
+## Can I start work on a laptop and continue from my phone?
 
-- Use npm for normal usage and production deployments.
-- Use source checkout when contributing or modifying internals.
+Yes. Leave the machine hosting the daemon awake and reachable. Open the [same dashboard](production-deployment.md#serve-https-through-nginx) on the phone and sign in. Both devices control the same terminals. A command sent from one device changes the prompt seen by the other.
 
-### Is Windows supported?
+Review notes and paused workflow drafts stay in the signed-in tab. Reloading or signing out clears them. [Message drafts](../features/editing.md#compose-a-message-on-a-phone) can keep text in that tab after a reload. Selected images disappear when you leave the composer.
 
-Direct Windows support is not primary yet. Use WSL for Windows environments.
+## What survives a restart?
 
-## Platform and Architecture
+| What you want to keep | How to find or preserve it                                                                                                                                                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Running terminal      | Closing the browser leaves it running. Before a planned shutdown, check **Settings → Daemon → Session Preservation**. The default stops sessions. **Recover** can reconnect to a surviving tmux process.                                                   |
+| Provider conversation | **Resume** uses a known Claude Code or Codex conversation ID. In OpenCode, use `/sessions`. See [recovery](../features/session-launch.md#recover-or-resume).                                                                                               |
+| CodePiper history     | In the development build, use **Keep history** or `bun run cli keep SESSION_ID`. This excludes the record from automatic cleanup. Review [retention](../api/metrics-and-maintenance.md#keep-history-during-an-upgrade) before starting an upgraded daemon. |
+| Project edits         | Save the files in the checkout. [Locate retained worktrees](../features/parallel-sessions.md#recovery-and-cleanup) even after the session record expires. A history backup cannot restore uncommitted project changes.                                     |
 
-### What platforms are targeted?
+The default database is `~/.codepiper/codepiper.db`. `CODEPIPER_DB_PATH` selects a different file. Existing records stay in the original file. The service user's home still holds keys and runtime files. See [backup and restore](production-deployment.md#back-up-before-an-upgrade).
 
-Current release target matrix:
+## Why do the tabs and model choices differ by provider?
 
-| OS    | Architectures  |
-| ----- | -------------- |
-| Linux | `x64`, `arm64` |
-| macOS | `arm64`, `x64` |
+Claude Code supplies hooks and transcripts for permission decisions, message history and usage reports. Codex and OpenCode run interactively. CodePiper can check what it sends to them but cannot approve individual tool calls inside those CLIs. See the [provider matrix](../features/provider-capability-matrix.md).
 
-CI smoke currently covers Linux x64, Linux arm64, and macOS arm64; run the deployment checklist on other target architectures before release.
+The [model selector](../features/models.md) records a launch request. Codex suggestions come from the installed CLI. Claude's reported model comes from a transcript. Use `/models` inside OpenCode. When a price is missing, [cost estimates](../api/metrics-and-maintenance.md#estimate-token-costs) distinguish the priced subtotal from the unknown total.
 
-### Can I run this on Linux laptops, servers, and VPCs?
+## Which credentials do I use?
 
-Yes. Common production pattern:
+Sign in to the provider CLI on the host. For the dashboard, use the daemon's [first-run password and authenticator setup](production-deployment.md#first-sign-in). The local Unix socket grants control of the daemon to processes that can access it. Restrict access to the service account. [Login recovery](troubleshooting.md#sign-in-and-authenticator-codes) explains what to do if you lose the authenticator.
 
-1. Run `codepiper daemon --web` on Linux host.
-2. Keep daemon bound to localhost.
-3. Expose through TLS reverse proxy or SSH tunnel.
+## Why do alerts appear in the dashboard but not on my phone?
 
-## Providers and Features
-
-### Do Claude Code and Codex have the same capabilities?
-
-No. Claude Code has native hooks/transcript features that Codex does not currently provide.
-
-See:
-
-- `README.md` provider capability table
-- `docs/features/provider-capability-matrix.md`
-
-### Why are some tabs/sections hidden for Codex sessions?
-
-Capability-based UI. Features that depend on native hooks/transcripts are hidden when unsupported.
-
-## Sessions and Data
-
-### Where is state stored?
-
-Default: `~/.codepiper/codepiper.db` (SQLite) plus local runtime files under `~/.codepiper/`.
-
-### Can I keep sessions across daemon restarts?
-
-Yes. Session preservation and adoption/recovery flows are supported.
-
-### Can I use multiple devices?
-
-Yes. This is a core use case:
-
-- keep sessions running on one machine
-- monitor/respond from web dashboard on another device
-
-## Security
-
-### Is MFA required?
-
-Yes for onboarding in web flow: sign in with the daemon-generated bootstrap password, then complete MFA setup/verification.
-
-### Is local API access authenticated?
-
-Unix socket access is local-user trusted. Browser HTTP routes enforce auth when configured.
-
-### How do I reset MFA if locked out?
-
-Use CLI:
-
-```bash
-codepiper auth reset-mfa
-```
-
-### MFA setup stays on “Generating authenticator QR code...”. What should I do?
-
-CodePiper now falls back to a manual setup key when QR rendering fails or times out.  
-Default timeout is `8000ms` and is configurable with:
-
-```bash
-CODEPIPER_MFA_QR_TIMEOUT_MS=8000
-```
-
-If needed, retry setup from the UI or sign in again to refresh onboarding cookies.
-
-## Notifications
-
-### Why do in-app notifications work but push does not?
-
-Push needs all of:
-
-1. browser support,
-2. notification permission granted,
-3. daemon VAPID keys configured,
-4. secure context (HTTPS or localhost).
-
-Use **Push delivery health** in settings and `Test push` to diagnose.
-
-## Deployment
-
-### Is CodePiper meant for direct public internet exposure?
-
-Not directly. Recommended:
-
-1. keep daemon local (`127.0.0.1`),
-2. front with TLS reverse proxy,
-3. enforce auth + MFA,
-4. set `CODEPIPER_ALLOWED_ORIGINS` to exact trusted proxy hostname(s) — this gates WebSocket upgrades and browser-originated mutating API requests.
-
-See `docs/operations/production-deployment.md`.
+Web Push also needs a reachable secure origin, notification permission and a browser subscription registered with a configured daemon. Use [push diagnostics](troubleshooting.md#push-notifications) on the device that should receive the alert.

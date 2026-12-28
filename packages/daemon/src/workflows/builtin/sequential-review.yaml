@@ -1,42 +1,47 @@
-name: "Sequential Code Review"
-description: "Developer writes code, reviewer checks it, fixer applies changes"
-
-# This workflow demonstrates a sequential multi-agent workflow where:
-# 1. Developer agent implements a feature
-# 2. Reviewer agent reviews the code
-# 3. Fixer agent applies any necessary changes
-
+name: Sequential Code Review
+description: Implement a change, review the diff and address the first finding.
 steps:
   - name: developer
     type: session
     provider: claude-code
     cwd: ${CWD}
-    prompt: "Implement ${FEATURE}"
+    prompt: "Implement this change without committing it — ${FEATURE}"
     wait:
       - type: stop
-        timeout: 300000 # 5 minutes
-    extract:
-      files_created:
-        type: regex
-        pattern: "Created file: (.*)"
-
+        timeout: 300000
   - name: reviewer
     type: session
     provider: claude-code
     cwd: ${CWD}
-    prompt: "Review the code changes and provide feedback"
+    prompt: |
+      Review the current diff for the requested change without editing it.
+      Change — ${FEATURE}
+      Return one line starting with FINDING: and describe the first issue.
+      Return FINDING: none if the diff has no issues.
     wait:
       - type: stop
+        timeout: 180000
     extract:
-      review_feedback:
+      finding:
         type: regex
-        pattern: "FEEDBACK: (.*)"
-
-  - name: fixer
-    type: session
-    provider: claude-code
-    cwd: ${CWD}
-    prompt: "Apply the following review feedback: ${steps.reviewer.review_feedback}"
-    wait:
-      - type: stop
-        timeout: 300000
+        pattern: "FINDING: (.+)"
+        required: true
+  - name: check
+    type: if
+    condition: "none != ${steps.reviewer.finding}"
+    then:
+      - name: fixer
+        type: session
+        provider: claude-code
+        cwd: ${CWD}
+        prompt: |
+          Verify this finding against the current diff before changing any files.
+          Apply a focused fix if needed and run the relevant tests.
+          Finding — ${steps.reviewer.finding}
+        wait:
+          - type: stop
+            timeout: 300000
+    else:
+      - name: clean
+        type: log
+        message: The reviewer reported no findings.

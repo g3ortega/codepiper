@@ -1,11 +1,9 @@
-/**
- * WorkflowRunner - executes workflow definitions
- */
-
 import { setTimeout as delay } from "node:timers/promises";
 import type { EventBus } from "../../../core";
+import { launchModelFields } from "../../../core/src/launchModel";
 import type { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
+import { bundledEffortError } from "../providers/codexCatalog";
 import { getProviderDefinition } from "../providers/registry";
 import type { SessionManager } from "../sessions/sessionManager";
 import { ContextManager } from "./contextManager";
@@ -26,6 +24,7 @@ export interface WorkflowRunnerOptions {
   sessionManager: SessionManager;
   database: Database;
   eventBus: EventBus;
+  checkInput?: (sessionId: string, text: string) => Promise<void>;
 }
 
 interface WorkflowRun {
@@ -42,7 +41,7 @@ const STOP_GRACE_MS = 1000;
 export class WorkflowRunner {
   private sessionManager: SessionManager;
   private database: Database;
-  private eventBus: EventBus;
+  private readonly checkInput: WorkflowRunnerOptions["checkInput"];
   private executions: Map<string, WorkflowRun>;
   private poller: WaitConditionPoller;
   private extractor: ResultExtractor;
@@ -50,7 +49,7 @@ export class WorkflowRunner {
   constructor(options: WorkflowRunnerOptions) {
     this.sessionManager = options.sessionManager;
     this.database = options.database;
-    this.eventBus = options.eventBus;
+    this.checkInput = options.checkInput;
     this.executions = new Map();
     this.poller = new WaitConditionPoller(this.database);
     this.extractor = new ResultExtractor(this.database);
@@ -114,16 +113,10 @@ export class WorkflowRunner {
     return execId;
   }
 
-  /**
-   * Get execution by ID
-   */
   getExecution(executionId: string): WorkflowExecution | undefined {
     return this.executions.get(executionId)?.execution;
   }
 
-  /**
-   * List all executions
-   */
   listExecutions(): WorkflowExecution[] {
     return Array.from(this.executions.values(), (run) => run.execution);
   }
@@ -215,9 +208,6 @@ export class WorkflowRunner {
     }
   }
 
-  /**
-   * Execute workflow steps
-   */
   private async executeWorkflow(run: WorkflowRun, workflow: WorkflowDefinition): Promise<void> {
     const { execution, controller } = run;
     const workflowDb = createWorkflowDb(this.database);
@@ -322,7 +312,7 @@ export class WorkflowRunner {
       workflowDb.updateStep(stepId, {
         status: "completed",
         completedAt: stepResult.completedAt,
-        result: data ? JSON.stringify(data) : undefined,
+        result: data,
       });
       if (stepResult.sessionId) run.unfinishedSessions.delete(stepResult.sessionId);
     } catch (error) {
@@ -356,8 +346,14 @@ export class WorkflowRunner {
       throw new Error(`Provider ${step.provider} only supports interactive terminals.`);
     }
 
+    if (step.provider === "codex" && step.model && step.effort) {
+      const problem = await bundledEffortError(step.provider, step);
+      signal.throwIfAborted();
+      if (problem) throw new Error(problem);
+    }
     const session = await this.sessionManager.createSession({
       provider: step.provider,
+      ...launchModelFields(step),
       ...(step.provider === "claude-code"
         ? { billingMode: "api" as const, requireApiKey: true }
         : {}),
@@ -379,9 +375,13 @@ export class WorkflowRunner {
     });
 
     if (prompt) {
-      await this.sessionManager.sendText(session.id, prompt);
-      signal.throwIfAborted();
-      await this.sessionManager.sendKeys(session.id, ["enter"]);
+      const check = this.checkInput;
+      await this.sessionManager.sendText(session.id, prompt, {
+        submit: true,
+        signal,
+        initial: true,
+        beforeWrite: check ? () => check(session.id, prompt) : undefined,
+      });
       signal.throwIfAborted();
     }
 
@@ -391,11 +391,10 @@ export class WorkflowRunner {
     }
 
     if (!step.extract) return;
-    const extractedData: Record<string, unknown> = {};
-    for (const [key, config] of Object.entries(step.extract)) {
-      const value = await this.extractor.extract(session.id, config);
-      signal.throwIfAborted();
-      extractedData[key] = value;
+    this.sessionManager.drainTranscript?.(session.id);
+    const extractedData = await this.extractor.extractAll(session.id, step.extract);
+    signal.throwIfAborted();
+    for (const [key, value] of Object.entries(extractedData)) {
       this.setStepContextValue(contextManager, run.execution, step.name, key, value);
     }
     return extractedData;

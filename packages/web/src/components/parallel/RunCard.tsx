@@ -1,3 +1,5 @@
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
+import { modelLabel } from "@codepiper/core/src/launchModel";
 import type {
   ParallelCandidate,
   ParallelRetainedCandidate,
@@ -87,12 +89,14 @@ function Changes({ checkout }: { checkout: ParallelRetainedCandidate }) {
 
 export function RunCard({
   slot,
+  model,
   member,
   retained,
   base,
   revision,
 }: {
   slot: ParallelRunSlot;
+  model?: LaunchModel | null;
   member?: ParallelCandidate;
   retained?: ParallelRetainedCandidate;
   base: string;
@@ -131,6 +135,9 @@ export function RunCard({
         </span>
       </div>
       <div className="flex flex-1 flex-col gap-2 px-4 pb-3 pt-2">
+        {modelLabel(model) && (
+          <p className="text-xs break-all text-muted-foreground">Requested · {modelLabel(model)}</p>
+        )}
         {!member && (
           <p role={failed ? "alert" : "status"} className="text-sm">
             {reason(slot)}

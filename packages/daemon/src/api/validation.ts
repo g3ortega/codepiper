@@ -1,7 +1,3 @@
-/**
- * Input validation utilities
- */
-
 export class ValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -58,9 +54,6 @@ export function validateCwd(cwd: string): ValidationResult {
   return { valid: true };
 }
 
-/**
- * Validate text input
- */
 export function validateText(text: string): ValidationResult {
   // Check type
   if (typeof text !== "string") {
@@ -78,9 +71,6 @@ export function validateText(text: string): ValidationResult {
   return { valid: true };
 }
 
-/**
- * Validate keys array
- */
 export function validateKeys(keys: any): ValidationResult {
   if (!Array.isArray(keys)) {
     return { valid: false, error: "keys must be an array" };
@@ -101,28 +91,6 @@ export function validateKeys(keys: any): ValidationResult {
     if (typeof key !== "string") {
       return { valid: false, error: "all keys must be strings" };
     }
-  }
-
-  return { valid: true };
-}
-
-/**
- * Validate model name
- */
-export function validateModel(model: string): ValidationResult {
-  if (typeof model !== "string") {
-    return { valid: false, error: "model must be a string" };
-  }
-
-  if (model.length === 0) {
-    return { valid: false, error: "model cannot be empty" };
-  }
-
-  if (model.length > 100) {
-    return {
-      valid: false,
-      error: `model name too long (${model.length} chars, max 100)`,
-    };
   }
 
   return { valid: true };
@@ -191,34 +159,25 @@ export function validateEnv(env: any): ValidationResult {
   return { valid: true };
 }
 
-// Allowed image MIME types
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-// Max image size: 10MB
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
 
-export interface ImageValidationResult {
-  valid: boolean;
-  error?: string;
-  file?: File;
-  sanitizedName?: string;
-}
+export type ImageValidationResult =
+  | { valid: false; error: string; file?: never; sanitizedName?: never }
+  | { valid: true; file: File; sanitizedName: string; error?: never };
 
 interface ImageFormDataLike {
   get(name: string): unknown;
 }
 
-/**
- * Validate an image upload from multipart FormData
- */
 export function validateImageUpload(formData: ImageFormDataLike): ImageValidationResult {
   const file = formData.get("image");
 
-  if (!(file && file instanceof File)) {
+  if (!(file instanceof File)) {
     return { valid: false, error: "Missing required field: image" };
   }
 
-  // Check file size
   if (file.size > MAX_IMAGE_SIZE) {
     return {
       valid: false,
@@ -230,7 +189,6 @@ export function validateImageUpload(formData: ImageFormDataLike): ImageValidatio
     return { valid: false, error: "Image file is empty" };
   }
 
-  // Check MIME type
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
     return {
       valid: false,
@@ -238,15 +196,15 @@ export function validateImageUpload(formData: ImageFormDataLike): ImageValidatio
     };
   }
 
-  // Sanitize filename: strip path components, replace special chars
   const rawName = file.name || "image";
   const baseName = rawName.split(/[/\\]/).pop() || "image";
   const sanitized = baseName
-    .replace(/[^a-zA-Z0-9._-]/g, "_") // Replace special chars with underscore
-    .replace(/\.{2,}/g, ".") // Collapse multiple dots
-    .replace(/^\.+/, ""); // Strip leading dots
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^\.+/, "");
 
-  const sanitizedName = sanitized || "image";
+  // Leave space for the generated prefix, preserving the file extension.
+  const sanitizedName = sanitized.slice(-180) || "image";
 
   return { valid: true, file, sanitizedName };
 }

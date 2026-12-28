@@ -1,7 +1,3 @@
-/**
- * Tests for workflow database operations
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "./db";
 import { createWorkflowDb } from "./workflowDb";
@@ -149,7 +145,6 @@ describe("WorkflowDb", () => {
 
   describe("Workflow Execution CRUD", () => {
     beforeEach(() => {
-      // Create a workflow for execution tests
       workflowDb.createWorkflow({
         id: "wf-test",
         name: "Test Workflow",
@@ -313,7 +308,6 @@ describe("WorkflowDb", () => {
       const stepsBefore = workflowDb.getSteps("exec-del");
       expect(stepsBefore).toHaveLength(1);
 
-      // Delete execution (should cascade)
       const bunDb = (db as any).db;
       const stmt = bunDb.prepare("DELETE FROM workflow_executions WHERE id = ?");
       stmt.run("exec-del");
@@ -326,7 +320,6 @@ describe("WorkflowDb", () => {
 
   describe("Workflow Step CRUD", () => {
     beforeEach(() => {
-      // Create workflow and execution for step tests
       workflowDb.createWorkflow({
         id: "wf-test",
         name: "Test Workflow",
@@ -362,7 +355,6 @@ describe("WorkflowDb", () => {
     });
 
     test("createStep - creates step with session", () => {
-      // Create a session first
       db.createSession({
         id: "session-1",
         provider: "claude-code",
@@ -505,7 +497,6 @@ describe("WorkflowDb", () => {
     });
 
     test("deleteSession - sets session_id to null in steps", () => {
-      // Create workflow and execution
       workflowDb.createWorkflow({
         id: "wf-session",
         name: "Test",
@@ -518,7 +509,6 @@ describe("WorkflowDb", () => {
         status: "running",
       });
 
-      // Create session
       db.createSession({
         id: "session-test",
         provider: "claude-code",
@@ -534,7 +524,6 @@ describe("WorkflowDb", () => {
         status: "running",
       });
 
-      // Delete session
       db.deleteSession("session-test");
 
       // Step should still exist but session_id should be null

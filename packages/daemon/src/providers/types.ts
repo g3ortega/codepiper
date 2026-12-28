@@ -1,4 +1,5 @@
 import type { ProviderInfo } from "../../../core";
+import type { LaunchModel } from "../../../core/src/launchModel";
 
 export type {
   ProviderCapabilities,
@@ -27,16 +28,13 @@ export interface ProviderResumeTarget {
   mode?: ProviderResumeMode;
 }
 
-export interface ProviderBuildCommandArgs {
+export interface ProviderBuildCommandArgs extends LaunchModel {
   sessionId: string;
   settingsPath?: string;
   providerArgs: string[];
   dangerousMode: boolean;
   providerResume?: ProviderResumeTarget;
   codexHostAccessProfileEnabled?: boolean;
-  terminalFeatures?: {
-    codexAppServerSpikeEnabled?: boolean;
-  };
 }
 
 export interface ProviderDefinition extends ProviderInfo {

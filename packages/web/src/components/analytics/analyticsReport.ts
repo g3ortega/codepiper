@@ -1,10 +1,18 @@
+import type { CostEstimate } from "@codepiper/core/src/costEstimate";
 import type { ProviderInfo } from "@/types/api";
+
+type Metrics<K extends string> = {
+  [Field in K]: Field extends "costEstimate" ? number | null : number;
+};
 
 function hasMetrics(value: unknown, fields: string[]): boolean {
   return (
     value !== null &&
     typeof value === "object" &&
-    fields.every((key) => Number.isFinite((value as Record<string, unknown>)[key]))
+    fields.every((key) => {
+      const metric = (value as Record<string, unknown>)[key];
+      return Number.isFinite(metric) || (key === "costEstimate" && metric === null);
+    })
   );
 }
 
@@ -24,7 +32,26 @@ export async function loadAnalytics(
   async function totals<K extends string>(...fields: K[]) {
     const data = await read(endpoint("overview"));
     if (!hasMetrics(data, fields)) throw new Error("Invalid analytics overview.");
-    return data as Record<K, number>;
+    const result = data as Metrics<K> & CostEstimate;
+    if (result.pricedSubtotal != null && !Number.isFinite(result.pricedSubtotal))
+      throw new Error("Invalid priced subtotal.");
+    for (const count of [
+      result.pricedRequests,
+      result.unpricedRequests,
+      result.unpricedModels,
+      result.unpricedTokens,
+      result.cacheWriteHourTokens,
+      result.cacheUnspecifiedTokens,
+    ]) {
+      if (count !== undefined && (!Number.isSafeInteger(count) || count < 0))
+        throw new Error("Invalid request count.");
+    }
+    if (
+      result.pricingDate !== undefined &&
+      (typeof result.pricingDate !== "string" || !/^\d{4}-\d\d-\d\d$/.test(result.pricingDate))
+    )
+      throw new Error("Invalid rate date.");
+    return result;
   }
 
   async function series<D extends string, K extends string>(
@@ -41,7 +68,7 @@ export async function loadAnalytics(
     ) {
       throw new Error(`Invalid analytics series: ${name}`);
     }
-    return rows as (Record<D, string> & Record<K, number>)[];
+    return rows as (Record<D, string> & Metrics<K>)[];
   }
 
   const [
@@ -115,11 +142,11 @@ export function analyticsCsv(report: AnalyticsReport): string {
   const lines = ["Range,Section,Date (UTC),Name,Metric,Value"];
   function add(
     section: string,
-    metrics: Record<string, number>,
+    metrics: Record<string, number | string | null>,
     { date = "", name = "", range = report.range } = {}
   ) {
     for (const [metric, value] of Object.entries(metrics)) {
-      lines.push([range, section, date, name, metric, value].map(csvCell).join(","));
+      lines.push([range, section, date, name, metric, value ?? "Unknown"].map(csvCell).join(","));
     }
   }
 
@@ -135,6 +162,19 @@ export function analyticsCsv(report: AnalyticsReport): string {
     "Total tokens including cache": overview.totalTokens,
     "Cache hit rate (%)": overview.cacheHitRate,
     "Estimated API cost (USD)": overview.costEstimate,
+    ...(overview.cacheWriteHourTokens !== undefined && {
+      "One-hour cache writes (tokens)": overview.cacheWriteHourTokens,
+    }),
+    ...(overview.cacheUnspecifiedTokens !== undefined && {
+      "Cache writes with unknown duration (tokens)": overview.cacheUnspecifiedTokens,
+    }),
+    ...(overview.unpricedTokens !== undefined && { "Unpriced tokens": overview.unpricedTokens }),
+    ...(overview.pricingDate && { "Rate date": overview.pricingDate }),
+    ...(overview.unpricedRequests && {
+      "Unpriced requests": overview.unpricedRequests,
+      "Priced requests": overview.pricedRequests ?? null,
+      "Priced subtotal (USD)": overview.pricedSubtotal ?? null,
+    }),
   });
   add("Overview", { "Active sessions": overview.activeSessions }, { range: "now" });
 

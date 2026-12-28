@@ -1,7 +1,3 @@
-/**
- * Notification API route handlers
- */
-
 import type { ListSessionNotificationsOptions, UpsertPushSubscriptionParams } from "../db/db";
 import type { PushRuntimeStatus } from "../notifications/pushNotifier";
 import type { RouteContext } from "./routes";

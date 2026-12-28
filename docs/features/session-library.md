@@ -1,12 +1,25 @@
 # Session library
 
-Open **Sessions** to find live work and saved history. Search runs across the whole list before it is split into pages. Enter part of a display name, ID, working directory, provider or tag. A search for `review` finds both `review` and `preview`. Select **review** in the **Tag** filter for an exact match. Status, provider, tag and search filters work together.
+Open **Sessions** to find live work and saved history. Search runs across the whole list before it is split into pages. Waiting sessions appear first. Search a display name, ID, directory, provider, tag, project, parallel run label, requested model or effort. A search for `review` finds both `review` and `preview`. Select **review** in the **Tag** filter for an exact match. Status, provider, tag and search filters work together.
 
 - Choose **Tags** on a session, enter names separated by commas and choose **Save tags**. For example, `release, needs review` adds two tags.
 - To remove one tag, delete it from the field. To remove them all, choose **Clear tags** and then **Save tags**. **Cancel** or Escape discards a draft. If a save fails, the editor keeps the draft.
 - Choose a tag on a row to filter by it. Choose it again to remove that filter. **Clear filters** shows the full list.
 
 Tags belong to a session ID on the daemon. They survive renames, status changes, daemon restarts and resumes that reuse the same ID. A new session starts with no tags, even in the same directory. Tags do not extend retention. Deleting a session or cleaning up its history deletes its tags. Everyone who can read that daemon's session list can see them. Keep secrets out of tags.
+
+## Keep history
+
+Choose **Keep history** from a session’s menu. Use **Kept only** to find it again. A kept session survives automatic expiration until you choose **Stop keeping history…** and confirm. If the session is already past the cutoff, the next cleanup can remove it. This setting neither resets its age nor starts a terminal.
+
+```sh
+codepiper sessions --search sonnet
+codepiper keep ID
+codepiper sessions --kept --json
+codepiper keep ID --off
+```
+
+A dashboard pin is local to the browser. A tag labels a record. Keeping a worktree protects files. Only **Keep history** protects this session's saved history on the daemon. See the [cleanup preview](../api/metrics-and-maintenance.md#keep-history-during-an-upgrade).
 
 ## API
 
@@ -16,20 +29,25 @@ Use the usual [daemon API](../api/README.md) transport and authentication. The p
 
 `GET /sessions` keeps the existing `{ "sessions": [...] }` response and ordering. Each listed session has a `tags` array, empty when untagged. Runtime handles and other endpoints can omit it.
 
-| Optional parameter | Match                                                                                                                              |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `q`                | Literal substring of the full ID, display name, working directory, provider ID, space-separated provider name or an individual tag |
-| `tag`              | One complete normalized tag                                                                                                        |
-| `provider`         | One complete provider ID, such as `claude-code`                                                                                    |
-| `status`           | One complete status, such as `RUNNING`, `NEEDS_INPUT` or `STOPPED`                                                                 |
+| Filter     | Match                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `q`        | Literal substring of a display name, ID, directory, provider ID or name, tag, project path, parallel run label, requested model or effort. |
+| `tag`      | One complete normalized tag.                                                                                                               |
+| `provider` | One complete provider ID, such as `claude-code`.                                                                                           |
+| `status`   | One complete status, such as `RUNNING`, `NEEDS_INPUT` or `STOPPED`.                                                                        |
+| `kept`     | Use `1` once to select protected history. Omit to include both kinds.                                                                      |
 
-Matching is case-insensitive. Blank filters are ignored. Supply each filter at most once and use at most 256 UTF-16 code units for a value. The tag filter also follows the tag rules below. Repeated or oversized filters and invalid tags return `400`. A valid query without matches returns `200` with an empty list.
+Matching is case-insensitive. Blank text filters are ignored. Supply each filter at most once and use at most 256 UTF-16 code units for a value. The tag filter also follows the tag rules below. Repeated or oversized filters and invalid tags return `400`. A valid query without matches returns `200` with an empty list.
 
 ```http
 GET /sessions?q=checkout&tag=needs%20review&provider=codex&status=STOPPED
 ```
 
 The daemon applies filters after merging live and saved sessions. A live session's current state takes precedence over the stored snapshot. Default names such as `checkout [2]` are numbered across the full library. Search leaves terminal output, transcript content and other metadata out of the match.
+
+### Keep or release a record
+
+Send `{"kept":true}` or `{"kept":false}` to `PUT /sessions/:id/keep`. The response confirms `kept`. Setting the current value again is safe. Invalid bodies return `400`, missing sessions `404`. A changed value sends `session_keep_updated` with `sessionId` and `kept` on the `sessions` topic. A keep belongs to the session ID in `session_keeps`. Replacing its tags leaves this relationship alone.
 
 ### Replace tags
 

@@ -180,13 +180,11 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session with transcript path
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         transcriptPath: "/tmp/transcripts/test-session-123.jsonl",
         status: "RUNNING",
       });
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
         source: "hook",
@@ -194,7 +192,6 @@ describe("Hooks Ingestion", () => {
         payload: expect.any(Object),
       });
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalledWith("session:event", expect.any(Object));
     });
 
@@ -266,15 +263,12 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "NEEDS_PERMISSION",
       });
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalled();
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalled();
     });
 
@@ -366,7 +360,6 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "NEEDS_INPUT",
       });
@@ -415,7 +408,6 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
         source: "hook",
@@ -426,7 +418,6 @@ describe("Hooks Ingestion", () => {
       // Notifications are disabled by default.
       expect(mockDb.insertSessionNotificationWithStatus).not.toHaveBeenCalled();
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalled();
 
       // Could update session metadata to track last turn completion

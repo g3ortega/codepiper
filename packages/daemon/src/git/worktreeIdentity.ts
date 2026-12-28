@@ -1,5 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { SessionHandle } from "../../../core";
 import { GitUtils } from "./gitUtils";
 
@@ -85,7 +85,7 @@ export class WorktreeIdentityError extends Error {
 
 export async function verifySessionWorktree(
   session: Pick<SessionHandle, "id" | "cwd" | "metadata">
-): Promise<void> {
+) {
   const { metadata, cwd, id } = session;
   if (metadata?.worktree === undefined && metadata?.parallel === undefined) return;
   const saved = metadata?.worktree;
@@ -107,4 +107,77 @@ export async function verifySessionWorktree(
   if (!source) throw new WorktreeIdentityError();
   const result = await verifyWorktree(source, { id, cwd }, signal);
   if (result.state !== "verified") throw new WorktreeIdentityError(result.state === "missing");
+  return { branch: result.branch, common: source.common };
+}
+
+export class CheckoutRestoreError extends Error {}
+
+// Only a successful CodePiper cleanup leaves this receipt. A user-removed or
+// replaced checkout must never become an invitation to write files there.
+export async function prepareResumeCheckout(session: SessionHandle) {
+  const { cwd, metadata } = session;
+  const info = metadata?.worktree;
+  const receipt = metadata?.releasedWorktree;
+  if (!receipt || metadata?.parallel) {
+    await verifySessionWorktree(session);
+    return;
+  }
+  if (
+    !info ||
+    typeof info !== "object" ||
+    !("repoRoot" in info) ||
+    typeof info.repoRoot !== "string" ||
+    !("worktreePath" in info) ||
+    info.worktreePath !== cwd ||
+    !isManagedWorktreePath(info.repoRoot, cwd, session.id) ||
+    typeof receipt !== "object" ||
+    !("branch" in receipt) ||
+    typeof receipt.branch !== "string" ||
+    !("branch" in info) ||
+    info.branch !== receipt.branch ||
+    !("head" in receipt) ||
+    typeof receipt.head !== "string" ||
+    !("common" in receipt)
+  )
+    throw new WorktreeIdentityError();
+  const { branch, head, common } = receipt;
+  const source = await readWorktreeRegistry(info.repoRoot, AbortSignal.timeout(5000)).catch(
+    () => undefined
+  );
+  if (!source || source.common !== common) throw new WorktreeIdentityError();
+  const target = systemPath(cwd);
+  const state = await verifyWorktree(source, { id: session.id, cwd, requiredBranch: branch });
+  if (state.state === "missing") {
+    if (
+      source.entries.has(target) ||
+      (await realpath(dirname(target)).catch(() => null)) !== dirname(target)
+    )
+      throw new CheckoutRestoreError(
+        "The saved worktree location changed. Check git worktree list before resuming."
+      );
+    if ([...source.entries.values()].some((item) => item.branch === branch))
+      throw new CheckoutRestoreError(
+        `Branch ${branch} is checked out elsewhere. Check git worktree list before resuming.`
+      );
+    const current = await GitUtils.localBranchHead(source.repoRoot, branch);
+    if (!current || current !== head)
+      throw new CheckoutRestoreError(
+        `Branch ${branch} ${current ? "moved" : "is missing"}. Check the branch in the source repository before resuming.`
+      );
+    await GitUtils.createWorktree({
+      repoPath: source.repoRoot,
+      worktreePath: target,
+      branch,
+      createBranch: false,
+    });
+  } else if (state.state !== "verified") throw new WorktreeIdentityError();
+  const restored = await verifySessionWorktree(session);
+  if (
+    restored?.branch !== branch ||
+    restored.common !== common ||
+    (await GitUtils.getHead(target)) !== head
+  )
+    throw new CheckoutRestoreError(
+      "The checkout changed during restore. Inspect the worktree before resuming."
+    );
 }

@@ -4,14 +4,8 @@
 
 import type { Database } from "./db";
 
-/**
- * Policy action types
- */
 export type PolicyAction = "allow" | "deny" | "ask";
 
-/**
- * Policy rule definition
- */
 export interface PolicyRule {
   id: string;
   action: PolicyAction;
@@ -37,9 +31,6 @@ export interface Policy {
   updatedAt: Date;
 }
 
-/**
- * Policy decision record
- */
 export interface PolicyDecision {
   id: number;
   sessionId: string;
@@ -52,9 +43,6 @@ export interface PolicyDecision {
   timestamp: Date;
 }
 
-/**
- * Policy creation parameters
- */
 export interface CreatePolicyParams {
   id: string;
   name: string;
@@ -65,9 +53,6 @@ export interface CreatePolicyParams {
   rules: PolicyRule[];
 }
 
-/**
- * Policy update parameters
- */
 export interface UpdatePolicyParams {
   name?: string;
   description?: string;
@@ -76,17 +61,11 @@ export interface UpdatePolicyParams {
   rules?: PolicyRule[];
 }
 
-/**
- * Policy query options
- */
 export interface GetPoliciesOptions {
   enabled?: boolean;
   sessionId?: string | null;
 }
 
-/**
- * Policy decision insertion parameters
- */
 export interface InsertPolicyDecisionParams {
   sessionId: string;
   eventId?: number;
@@ -98,9 +77,6 @@ export interface InsertPolicyDecisionParams {
   timestamp?: Date;
 }
 
-/**
- * Policy decision query options
- */
 export interface GetPolicyDecisionsOptions {
   since?: Date;
   limit?: number;
@@ -108,9 +84,6 @@ export interface GetPolicyDecisionsOptions {
   toolName?: string;
 }
 
-/**
- * Policy database interface
- */
 export interface PolicyDb {
   // Policy operations
   createPolicy(params: CreatePolicyParams): void;
@@ -124,17 +97,11 @@ export interface PolicyDb {
   getPolicyDecisions(sessionId: string, options?: GetPolicyDecisionsOptions): PolicyDecision[];
 }
 
-/**
- * Create policy database operations
- */
 export function createPolicyDb(db: Database): PolicyDb {
   // Get access to underlying Bun database for raw queries
   const bunDb = (db as any).db;
 
   return {
-    /**
-     * Create a new policy
-     */
     createPolicy(params: CreatePolicyParams): void {
       const now = Date.now();
       const stmt = bunDb.prepare(`
@@ -157,9 +124,6 @@ export function createPolicyDb(db: Database): PolicyDb {
       );
     },
 
-    /**
-     * Get policy by ID
-     */
     getPolicy(id: string): Policy | undefined {
       const stmt = bunDb.prepare("SELECT * FROM policies WHERE id = ?");
       const row = stmt.get(id) as any;
@@ -169,9 +133,6 @@ export function createPolicyDb(db: Database): PolicyDb {
       return mapRowToPolicy(row);
     },
 
-    /**
-     * Update policy fields
-     */
     updatePolicy(id: string, params: UpdatePolicyParams): void {
       const updates: string[] = [];
       const values: unknown[] = [];
@@ -197,7 +158,6 @@ export function createPolicyDb(db: Database): PolicyDb {
         values.push(JSON.stringify(params.rules));
       }
 
-      // Always update updated_at
       updates.push("updated_at = ?");
       values.push(Date.now());
 
@@ -208,17 +168,11 @@ export function createPolicyDb(db: Database): PolicyDb {
       stmt.run(...values);
     },
 
-    /**
-     * Delete policy
-     */
     deletePolicy(id: string): void {
       const stmt = bunDb.prepare("DELETE FROM policies WHERE id = ?");
       stmt.run(id);
     },
 
-    /**
-     * Get policies with optional filters
-     */
     getPolicies(options: GetPoliciesOptions = {}): Policy[] {
       let sql = "SELECT * FROM policies WHERE 1=1";
       const values: unknown[] = [];
@@ -246,9 +200,6 @@ export function createPolicyDb(db: Database): PolicyDb {
       return rows.map((row) => mapRowToPolicy(row));
     },
 
-    /**
-     * Insert a policy decision
-     */
     insertPolicyDecision(params: InsertPolicyDecisionParams): number {
       const timestamp = params.timestamp ?? new Date();
       const stmt = bunDb.prepare(`
@@ -269,14 +220,10 @@ export function createPolicyDb(db: Database): PolicyDb {
         timestamp.getTime()
       );
 
-      // Get last inserted row id
       const result = bunDb.query("SELECT last_insert_rowid() as id").get() as { id: number };
       return result.id;
     },
 
-    /**
-     * Get policy decisions for a session with optional filters
-     */
     getPolicyDecisions(
       sessionId: string,
       options: GetPolicyDecisionsOptions = {}
@@ -314,9 +261,6 @@ export function createPolicyDb(db: Database): PolicyDb {
   };
 }
 
-/**
- * Map database row to Policy
- */
 function mapRowToPolicy(row: any): Policy {
   return {
     id: row.id,
@@ -331,9 +275,6 @@ function mapRowToPolicy(row: any): Policy {
   };
 }
 
-/**
- * Map database row to PolicyDecision
- */
 function mapRowToPolicyDecision(row: any): PolicyDecision {
   return {
     id: row.id,

@@ -1,29 +1,51 @@
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function count(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function transcriptTime(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  )
+    return;
+  const date = new Date(value);
+  if (Number.isFinite(date.getTime())) return date;
+}
+
 export function transcriptUsage(payload: unknown) {
-  if (!payload || typeof payload !== "object" || !("message" in payload)) return;
+  if (!(object(payload) && object(payload.message) && object(payload.message.usage))) return;
   const { message } = payload;
-  if (!message || typeof message !== "object" || !("usage" in message)) return;
-  const { usage } = message;
-  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return;
-
-  function tokens(name: string) {
-    const value = (usage as Record<string, unknown>)[name];
-    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  }
-
-  const promptTokens = tokens("input_tokens");
-  const completionTokens = tokens("output_tokens");
-  const cacheCreationInputTokens = tokens("cache_creation_input_tokens");
-  const cacheReadInputTokens = tokens("cache_read_input_tokens");
+  const usage = payload.message.usage;
+  const promptTokens = count(usage.input_tokens) ?? 0;
+  const completionTokens = count(usage.output_tokens) ?? 0;
+  const cacheReadInputTokens = count(usage.cache_read_input_tokens) ?? 0;
+  const split = object(usage.cache_creation) ? usage.cache_creation : {};
+  const hour = count(split.ephemeral_1h_input_tokens);
+  const minutes = count(split.ephemeral_5m_input_tokens);
+  const sum = (hour ?? 0) + (minutes ?? 0);
+  const cacheCreationInputTokens = count(usage.cache_creation_input_tokens) ?? sum;
   const totalTokens =
-    promptTokens + completionTokens + cacheCreationInputTokens + cacheReadInputTokens;
-  if (!Number.isSafeInteger(totalTokens)) return;
-
+    promptTokens + completionTokens + cacheReadInputTokens + cacheCreationInputTokens;
+  if (!(Number.isSafeInteger(totalTokens) && totalTokens)) return;
+  const messageId =
+    typeof message.id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(message.id)
+      ? message.id
+      : undefined;
+  const reportedAt = transcriptTime(payload.timestamp);
   return {
-    model: "model" in message && typeof message.model === "string" ? message.model : "unknown",
+    model: typeof message.model === "string" && message.model ? message.model : "unknown",
     promptTokens,
     completionTokens,
     cacheCreationInputTokens,
     cacheReadInputTokens,
     totalTokens,
+    ...(messageId && { messageId }),
+    ...(reportedAt && { reportedAt }),
+    ...(sum === cacheCreationInputTokens &&
+      (hour !== undefined || minutes !== undefined) && { cacheWriteHourTokens: hour ?? 0 }),
   };
 }

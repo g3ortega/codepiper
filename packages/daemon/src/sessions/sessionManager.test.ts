@@ -1,7 +1,3 @@
-/**
- * Tests for SessionManager
- */
-
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -54,7 +50,6 @@ describe("SessionManager", () => {
         process.env.PATH = originalPath;
       }
 
-      // Clean up temp directory
       try {
         fs.rmdirSync(tempDir, { recursive: true });
       } catch (_err) {
@@ -603,6 +598,92 @@ describe("SessionManager", () => {
       expect(other.cwd).toBe(owner.cwd);
     });
 
+    test("restores a released branch exactly once under simultaneous resumes after restart", async () => {
+      const owner = await createCheckout();
+      const command = (args: string[]) => {
+        const proc = Bun.spawnSync(["git", "-C", owner.cwd, ...args]);
+        if (!proc.success) throw new Error(proc.stderr.toString());
+      };
+      fs.writeFileSync(path.join(owner.cwd, "src", "file"), "saved");
+      command([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-am",
+        "save",
+      ]);
+      const expected = await GitUtils.getHead(owner.cwd);
+      await manager.stopSession(owner.id);
+      expect(fs.existsSync(owner.cwd)).toBe(false);
+      expect(db.getSession(owner.id)?.metadata?.releasedWorktree).toMatchObject({
+        branch: "review",
+        head: expected,
+      });
+      manager = new SessionManager(db, eventBus);
+      const create = spyOn(GitUtils, "createWorktree");
+      try {
+        const results = await Promise.allSettled([
+          manager.resumeSession(owner.id),
+          manager.resumeSession(owner.id),
+        ]);
+        expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+        expect(create).toHaveBeenCalledTimes(1);
+      } finally {
+        create.mockRestore();
+      }
+      expect(await GitUtils.getHead(owner.cwd)).toBe(expected);
+      expect(await GitUtils.getCurrentBranch(owner.cwd)).toBe("review");
+      expect(fs.readFileSync(path.join(owner.cwd, "src", "file"), "utf8")).toBe("saved");
+      expect(db.getSession(owner.id)?.metadata?.releasedWorktree).toBeUndefined();
+    });
+
+    for (const scenario of [
+      "occupied",
+      "deleted",
+      "other checkout",
+      "moved",
+      "symlink parent",
+    ] as const) {
+      test(`will not restore a released worktree if the target has changed: ${scenario}`, async () => {
+        const owner = await createCheckout();
+        const repo = path.join(fs.realpathSync(tempDir), "source");
+        const git = (...args: string[]) => {
+          const proc = Bun.spawnSync(["git", "-C", repo, ...args]);
+          if (!proc.success) throw new Error(proc.stderr.toString());
+        };
+        await manager.stopSession(owner.id);
+        expect(fs.existsSync(owner.cwd)).toBe(false);
+        if (scenario === "occupied") {
+          fs.mkdirSync(owner.cwd);
+          fs.writeFileSync(path.join(owner.cwd, "mine"), "untouched");
+        } else if (scenario === "deleted") git("branch", "-D", "review");
+        else if (scenario === "moved") {
+          git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "different"
+          );
+          git("branch", "-f", "review", "HEAD");
+        } else if (scenario === "symlink parent") {
+          const parent = path.dirname(owner.cwd);
+          fs.renameSync(parent, `${parent}-old`);
+          fs.symlinkSync(tempDir, parent);
+        } else git("worktree", "add", path.join(tempDir, "somewhere-else"), "review");
+        await expect(manager.resumeSession(owner.id)).rejects.toThrow(/worktree|Branch/);
+        expect(db.getSession(owner.id)?.status).toBe("STOPPED");
+        if (scenario === "occupied")
+          expect(fs.readFileSync(path.join(owner.cwd, "mine"), "utf8")).toBe("untouched");
+        else expect(fs.existsSync(owner.cwd)).toBe(false);
+      });
+    }
+
     test("keeps the same review identity across a delayed insert, stop and reopen", async () => {
       const repo = createRepository();
       const insert = db.createSession.bind(db);
@@ -661,6 +742,25 @@ describe("SessionManager", () => {
     });
 
     for (const provider of ["claude-code", "codex"] as const) {
+      test(`${provider} resumes the saved model and effort`, async () => {
+        const id = crypto.randomUUID();
+        const launch = {
+          model: "example",
+          effort: "high",
+          billingMode: "subscription",
+          args: [],
+          envSetIds: [],
+        };
+        db.createSession({
+          id,
+          provider,
+          cwd: tempDir,
+          status: "STOPPED",
+          metadata: { launch, providerSession: { id: crypto.randomUUID(), mode: "resume" } },
+        });
+        await manager.resumeSession(id);
+        expect(db.getSession(id)?.metadata?.launch).toEqual(launch);
+      });
       test(`${provider} forks never resume their parent or a guessed conversation`, async () => {
         const parent = crypto.randomUUID();
         const created = await manager.createSession({
@@ -945,7 +1045,6 @@ describe("SessionManager", () => {
 
       expect(session.status).toBe("STARTING");
 
-      // Update status to RUNNING
       manager.updateSessionStatus(session.id, "RUNNING");
 
       const updated = manager.getSession(session.id);

@@ -122,6 +122,19 @@ export function lineCount(text: string) {
   return count;
 }
 
+export function selectionAnchor(side: Side, text: string, start: number, end: number): Anchor {
+  if (!text) return { side: "file" };
+  const lastOffset = Math.min(text.length - 1, Math.max(start, end - 1));
+  let firstLine = 1;
+  let lastLine = 1;
+  for (let i = 0; i < lastOffset; i++) {
+    if (text[i] !== "\n") continue;
+    if (i < start) firstLine++;
+    lastLine++;
+  }
+  return { side, start: firstLine, end: lastLine };
+}
+
 export function isValidAnchor(anchor: Anchor, lines: Record<Side, number>) {
   return (
     anchor.side === "file" ||

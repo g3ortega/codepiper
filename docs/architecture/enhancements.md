@@ -1,81 +1,17 @@
-# Architecture Enhancements Backlog
+# Open engineering questions
 
-See the [development review](refresh.md) for the implemented recovery contracts and the next engineering decisions. This backlog covers future release checks.
+## How much tmux polling is useful?
 
-## 1. Provider Capability-Driven UX (In Progress)
+A browser may subscribe to one pane while many others sit idle. Measure capture calls and CPU for one visible pane and for a grid, with and without background activity. Include the time to get a fresh screen after switching tabs. Any lower polling rate must still detect a completed process and keep the local screen current.
 
-Goal:
+## Can a provider prove a fork’s identity?
 
-- Ensure session-level UI reflects provider capabilities from daemon metadata.
+An original conversation ID can reopen the wrong session after a fork. Require a provider signal tied to the launched process. Test simultaneous forks in the same directory, stale transcript files and an operator opening a different conversation. Keep [manual resume](../features/session-launch.md#recover-or-resume) available until the signals are reliable.
 
-Status:
+## Can the dashboard identify every unanswered tool request?
 
-- Session detail tabs are now capability-aware (`logs/events` hidden when provider lacks hook/transcript channels).
-- Shared web fallback capability catalog introduced to reduce drift.
+A Claude transcript can interleave results from several tools. Record the actual event sequence in an isolated fixture before treating a generic tool result as proof that the visible prompt is gone. Include interrupted turns, stale events and multiple outstanding tools. A delayed status must never submit a second answer.
 
-Next:
+## What belongs in a durable draft?
 
-- Expand capability gating to additional provider-specific actions if new providers add differentiated feature sets.
-
-## 2. Documentation Drift Reduction (In Progress)
-
-Goal:
-
-- Keep architecture docs factual and source-of-truth linked.
-
-Actions:
-
-- Keep deep behavior in `CLAUDE.md`.
-- Keep user-facing flows in `README.md`.
-- Keep API payload contracts in `docs/api/*`.
-- Keep this file focused on actionable enhancement backlog only.
-
-## 3. Coverage Hardening for Publish-Critical Routes (Planned)
-
-Current coverage is healthy overall, but these route groups are relatively under-covered and should be improved:
-
-- `packages/daemon/src/api/gitRoutes.ts`
-- `packages/daemon/src/api/terminalRoutes.ts`
-- `packages/daemon/src/api/validationRoutes.ts`
-
-Priority:
-
-- Add contract tests for edge/error semantics before broad external adoption.
-
-## 4. Packaging Smoke Validation (In Progress)
-
-Goal:
-
-- Add deterministic smoke checks that validate npm tarball runtime assumptions (Bun present, web dist included, CLI entrypoint resolves correctly).
-
-Status:
-
-- Added `pack:smoke` / `pack:smoke:fast` scripts (`scripts/pack-runtime-smoke.mjs`) that:
-  - build and pack the npm tarball,
-  - install it in an isolated global prefix,
-  - verify packaged web assets exist,
-  - compare the installed CLI version with the package, import the daemon API and execute installed help flows.
-- Wired into `release:smoke` via `pack:smoke:fast`.
-- CI and the release packaging job run `pack:smoke:full` against the installed CLI, daemon and dashboard. The release retains the tested archive with `--out-dir`.
-
-## 5. Provider Onboarding Documentation (In Progress)
-
-Goal:
-
-- Make adding a new TUI straightforward and predictable.
-
-Deliverables:
-
-- Provider capability contract doc.
-- Step-by-step checklist for daemon/web/CLI integration and required tests.
-- Explicit mapping of capability flags to visible UI affordances.
-
-## 6. Theme Extension Verification (Planned)
-
-Goal:
-
-- Keep adding themes easy while preserving readability/accessibility.
-
-Actions:
-
-- Add lightweight visual QA checklist for contrast, terminal palette parity, and component surface opacity across themes.
+The current [editor](../features/editing.md) keeps reviews and workflow drafts in the signed-in tab. Saving them across devices would put source excerpts and prompts in another store. Decide who can read them, how they expire and what to do when the file changes before introducing that store.

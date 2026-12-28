@@ -1,7 +1,3 @@
-/**
- * Integration tests for daemon API server with real PTY sessions
- */
-
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -38,12 +34,10 @@ describe("Integration: API Server + SessionManager + PTY", () => {
       originalPath = process.env.PATH;
       process.env.PATH = originalPath ? `${binDir}:${originalPath}` : binDir;
 
-      // Initialize database and event bus
       db = new Database(":memory:");
       await db.init();
       eventBus = new EventBus();
 
-      // Create session manager
       sessionManager = new SessionManager(db, eventBus);
 
       server = await createServer(socketPath, sessionManager, db, eventBus);
@@ -68,7 +62,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
         await server.stop();
       }
 
-      // Clean up temp directory
       try {
         if (fs.existsSync(socketPath)) {
           fs.unlinkSync(socketPath);
@@ -82,7 +75,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
   );
 
   test("should create session, send text, and stop it", async () => {
-    // Create a bash session
     const createResponse = await fetch("http://localhost/sessions", {
       method: "POST",
       unix: socketPath,
@@ -111,7 +103,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
 
     expect(sendResponse.status).toBe(200);
 
-    // Get session status
     const getResponse = await fetch(`http://localhost/sessions/${session.id}`, {
       unix: socketPath,
     });
@@ -120,7 +111,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
     const { session: updatedSession } = await getResponse.json();
     expect(updatedSession.id).toBe(session.id);
 
-    // Stop session
     const stopResponse = await fetch(`http://localhost/sessions/${session.id}/stop`, {
       method: "POST",
       unix: socketPath,
@@ -203,7 +193,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
   });
 
   test("should send keys to session", async () => {
-    // Create session
     const createResponse = await fetch("http://localhost/sessions", {
       method: "POST",
       unix: socketPath,
@@ -266,7 +255,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
   });
 
   test("should support WebSocket manager event broadcasting", async () => {
-    // Create a session
     const createResponse = await fetch("http://localhost/sessions", {
       method: "POST",
       unix: socketPath,
@@ -303,7 +291,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
     // Broadcast session change
     server.wsManager.broadcastSessionChange(session);
 
-    // Should have received message
     expect(mockWs.sentMessages.length).toBeGreaterThan(0);
     const message = JSON.parse(mockWs.sentMessages[0]);
     expect(message.topic).toBe("sessions");
@@ -313,7 +300,6 @@ describe("Integration: API Server + SessionManager + PTY", () => {
   });
 
   test("should broadcast events to multiple WebSocket clients", async () => {
-    // Create session first
     const createResponse = await fetch("http://localhost/sessions", {
       method: "POST",
       unix: socketPath,

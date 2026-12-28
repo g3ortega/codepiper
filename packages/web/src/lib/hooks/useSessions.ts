@@ -34,7 +34,7 @@ export function useSessions() {
 
   // Apply incoming changes immediately and replay them over any older HTTP snapshot.
   const update = useCallback(
-    (apply: (sessions: Session[]) => Session[], tagsOnly = false) => {
+    (apply: (sessions: Session[]) => Session[], libraryOnly = false) => {
       const revision = beginRead();
       const change: Change = (previous) => {
         const sessions = apply(previous.sessions);
@@ -42,7 +42,7 @@ export function useSessions() {
         return {
           ...previous,
           sessions,
-          statuses: tagsOnly ? previous.statuses : statusesFor(sessions, revision, previous),
+          statuses: libraryOnly ? previous.statuses : statusesFor(sessions, revision, previous),
         };
       };
       pending.current?.push(change);
@@ -106,9 +106,23 @@ export function useSessions() {
     [update]
   );
 
+  const setSessionKept = useCallback(
+    async (sessionId: string, kept: boolean) => {
+      await api.setSessionKept(sessionId, kept);
+      update(
+        (rows) => applySessionMessage(rows, { type: "session_keep_updated", sessionId, kept }),
+        true
+      );
+    },
+    [update]
+  );
+
   useEffect(() => {
     const unsubscribe = websocketManager.subscribe("sessions", (message) => {
-      update((prev) => applySessionMessage(prev, message), message.type === "session_tags_updated");
+      update(
+        (prev) => applySessionMessage(prev, message),
+        message.type === "session_tags_updated" || message.type === "session_keep_updated"
+      );
     });
     const disconnect = websocketManager.onConnectionChange((connected) => {
       if (connected) void refresh();
@@ -132,5 +146,6 @@ export function useSessions() {
     upsertCreatedSession,
     updateSessionStatus,
     updateSessionTags,
+    setSessionKept,
   };
 }

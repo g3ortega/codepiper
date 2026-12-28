@@ -1,7 +1,3 @@
-/**
- * Tests for env set API routes
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "../db/db";
 import { handleCreateEnvSet, handleUpdateEnvSet } from "./envSetRoutes";

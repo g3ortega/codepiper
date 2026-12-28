@@ -1,6 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
 import { getOption, getPositional, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
+import { resolveSessionId } from "../lib/sessionId";
 
 interface Policy {
   id: string;
@@ -18,7 +19,7 @@ async function listPolicies(args: string[]): Promise<void> {
   const socket = getSocket(args);
   const sessionId = getOption(args, "session");
 
-  const params = sessionId ? `?sessionId=${sessionId}` : "";
+  const params = sessionId ? `?sessionId=${await resolveSessionId(sessionId, socket)}` : "";
   const data = await daemonJson<{ policies: Policy[] }>(`/policies${params}`, { socket });
 
   if (data.policies.length === 0) {
@@ -86,7 +87,7 @@ async function createPolicy(args: string[]): Promise<void> {
     rules,
     enabled: true,
     priority: priority ? Number.parseInt(priority, 10) : 0,
-    sessionId: sessionId ?? null,
+    sessionId: sessionId ? await resolveSessionId(sessionId, socket) : null,
   };
 
   const data = await daemonPost<{ policy: Policy }>("/policies", body, { socket });
@@ -149,7 +150,6 @@ async function togglePolicy(args: string[]): Promise<void> {
   const id = getPositional(args, 0);
   if (!id) throw new Error("policy ID is required");
 
-  // Get current state
   const data = await daemonJson<{ policy: Policy }>(`/policies/${id}`, { socket });
   const newEnabled = !data.policy.enabled;
 

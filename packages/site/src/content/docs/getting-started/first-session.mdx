@@ -1,50 +1,26 @@
 ---
 title: Your First Session
-description: A complete walkthrough of creating, interacting with, and managing your first AI coding session.
+description: Start one terminal in a project, close the browser and reconnect to the same process.
 section: getting-started
 order: 3
 ---
 
-## Before You Start
+## Before you start
 
-Make sure the daemon is running with the web dashboard enabled:
+[Start the dashboard and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon). Choose a project directory on the daemon host. This walkthrough uses Claude Code. You can use Codex instead or try interactive OpenCode in the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
-```bash
-codepiper daemon --web
-```
+## Create a session
 
-You should see:
+In **Sessions**, select **New Session**, choose your provider and enter the project’s absolute path. Check billing and working directory in the summary. Choose **Create Session**. The provider may still ask you to sign in or trust the directory.
 
-```
-✓ Daemon started on /tmp/codepiper.sock
-✓ Web dashboard at http://127.0.0.1:3000
-```
-
-If this is your first time, complete the [onboarding flow](/codepiper/docs/getting-started/quick-start/#complete-onboarding) first.
-
-## Creating a Session
-
-### From the CLI
-
-The simplest way to create a session:
+To do the same from the CLI, open a shell in the project and choose one command.
 
 ```bash
-codepiper start -p claude-code -d ~/projects/my-app
+codepiper start -p claude-code -d "$PWD"
+codepiper start -p codex -d "$PWD"
 ```
 
-You'll get a session ID back:
-
-```
-✓ Session a1b2c3d4 started (claude-code)
-```
-
-### From the Web Dashboard
-
-1. Open `http://127.0.0.1:3000`.
-2. Choose a tool on the empty dashboard or select **New Session** in **Sessions**.
-3. Choose Claude Code, Codex or OpenCode. The development dashboard checks for the command and tmux on the daemon machine. The tool can still ask you to sign in.
-4. Enter the absolute directory of your project on that machine. Check the summary, including your Claude Code billing mode if applicable.
-5. Select **Create Session** to open the terminal.
+Save the session ID from the response. Use that ID in place of `<session-id>` below. The [provider guide](/codepiper/docs/concepts/sessions/#choose-a-model) covers model and effort requests.
 
 ### If the reply disappears
 
@@ -54,170 +30,30 @@ After a reload in the same tab, a pending reference can still be checked unless 
 
 To change tabs or devices, select **Copy reference** or copy the UUID by hand. Sign in to the same daemon. In **Sessions → Find launch**, paste the reference and select **Check reference**. Choose **Open session** for the matching single session or **Review run** for a parallel comparison. Closing the lookup clears the pasted value. It never starts another terminal.
 
-### Session Options
+## Leave and reconnect
 
-You can customize sessions with additional flags:
+Open **Terminal**. Check the prompt and project directory. Enter `Which file defines the test command? Read only.` and wait for a reply. A real prompt can incur a provider charge.
 
-```bash
-# Use API billing (pay-per-token, needed for automated workflows)
-codepiper start -p claude-code -d ~/project --billing api
-
-# Create a git worktree for isolated work
-codepiper start -p claude-code -d ~/project --worktree --create-branch feature/refactor
-
-# Attach encrypted environment variables
-codepiper start -p claude-code -d ~/project --env-set my-api-keys
-
-# Pass arguments directly to the provider
-codepiper start -p claude-code -d ~/project -- --model opus
-```
-
-See [Sessions & Providers](/codepiper/docs/concepts/sessions/) for the full options reference.
-
-## Interacting with Your Session
-
-Once a session is running, you have several ways to interact with it.
-
-### Web Terminal
-
-Click on the session in the dashboard to open the session detail view. The **Terminal** tab shows a live terminal feed powered by xterm.js. You can:
-
-- Type directly into the terminal
-- Paste or drag-and-drop images for visual context
-- Watch the agent's output in real time
-- Switch between the **Tmux**, **Conversation**, and **Attach** sub-views
-
-The terminal polls tmux output and syncs cursor position, so what you see matches the actual session state.
-
-### CLI Attach
-
-Jump into the session's terminal from any shell:
-
-```bash
-codepiper attach a1b2c3d4
-```
-
-This gives you a live, interactive connection. Keyboard input is forwarded directly to the tmux session. Press `Ctrl+C` to exit CLI attach. For a direct tmux attachment, use `Ctrl+B` then `D`.
-
-For read-only monitoring:
-
-```bash
-codepiper attach a1b2c3d4 --follow
-```
-
-### Send Text
-
-Send a prompt without attaching:
-
-```bash
-codepiper send a1b2c3d4 "refactor the auth module to use Argon2"
-```
-
-By default, a newline is appended (like pressing Enter). To send partial text:
-
-```bash
-codepiper send a1b2c3d4 --no-newline "partial input"
-```
-
-### Send Key Sequences
-
-For interactive control:
-
-```bash
-codepiper keys a1b2c3d4 ctrl+c       # Cancel current operation
-codepiper keys a1b2c3d4 enter         # Press Enter
-codepiper keys a1b2c3d4 escape up up enter  # Navigate a menu
-```
-
-### Send Images
-
-Provide visual context alongside a prompt:
-
-```bash
-codepiper send a1b2c3d4 --image screenshot.png "what's wrong with this layout?"
-```
-
-## Observing Your Session
-
-### Tail Output
-
-Stream raw terminal output:
-
-```bash
-codepiper tail a1b2c3d4 --follow
-```
-
-### View Events
-
-Watch Claude Code hook events:
-
-```bash
-codepiper logs a1b2c3d4 --follow --source hook
-```
-
-### Check Status
-
-List all sessions and their states:
+Close the browser tab while leaving the host awake. Reopen **Sessions**. Choose the same session ID and check for the previous reply. To follow the output without typing into the terminal, use the CLI.
 
 ```bash
 codepiper sessions
+codepiper attach <session-id> --follow
 ```
 
-## Managing Sessions
+Press Ctrl+C to leave the viewer. If the daemon restarted, see [recovery and resume](/codepiper/docs/concepts/sessions/#session-persistence) before launching a replacement.
 
-### Stop
+## Find the answer later
 
-Gracefully stop a session:
+On the development dashboard, open **Logs** in a Claude Code session and search for `test command`. [Show in context](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) displays nearby messages. For a session you want to preserve through automatic cleanup, run `codepiper keep <session-id>` with the development CLI.
+
+## Stop the session
+
+When you have finished, end the process explicitly.
 
 ```bash
-codepiper stop a1b2c3d4
+codepiper stop <session-id>
+codepiper sessions
 ```
 
-Stopping ends the running session. To leave it running, close the browser or detach instead.
-
-### Kill
-
-Force-kill a stuck session:
-
-```bash
-codepiper kill a1b2c3d4
-```
-
-This terminates the tmux session immediately.
-
-### Resume
-
-Resume uses the provider conversation ID to start a new Claude Code or Codex process. To re-adopt a live tmux session, use recovery. For a stopped OpenCode terminal, start a new one and use the provider’s own conversation picker.
-
-### Model Switching (Claude Code)
-
-Check or change the model mid-session:
-
-```bash
-codepiper model a1b2c3d4              # Show current model
-codepiper model a1b2c3d4 opus         # Switch to Opus
-codepiper model a1b2c3d4 sonnet       # Switch to Sonnet
-codepiper model a1b2c3d4 haiku        # Switch to Haiku
-```
-
-## Session Persistence
-
-Client disconnects leave tmux running on an awake host. Shutdown and recovery depend on the [session preservation setting](/codepiper/docs/concepts/sessions/#session-persistence).
-
-## Git Integration
-
-Each session has a built-in git tab in the web dashboard showing:
-
-- **Status**: Modified, staged, and untracked files
-- **Branches**: All local branches
-- **Log**: Commit history
-- **Diff**: File-level diffs with syntax highlighting
-- **Stage/Unstage**: Add or remove files from the index
-
-All git operations run in the session's working directory (or worktree, if you used `--worktree`).
-
-## What's next
-
-- **[Web Dashboard](/codepiper/docs/getting-started/dashboard/)**: Full dashboard walkthrough
-- **[Permission Policies](/codepiper/docs/concepts/policies/)**: Control what your agents can do
-- **[Architecture](/codepiper/docs/concepts/architecture/)**: How the pieces fit together
+Check that the session now shows `STOPPED`. If you want to keep working later in the same terminal, detach or close the browser instead.

@@ -35,6 +35,8 @@ Bun accepts a frame when `send()` returns `-1`. The daemon queues subsequent fra
 
 Reconnect and subscribe with `sinceSeq` set to the last applied sequence. Replay returns available newer full JSON snapshots. Each session retains up to 64 frames and 2 MiB of UTF-8 screen content, keeping at least the latest snapshot even when it exceeds that budget. Use `GET /sessions/:id/output` to refresh after a restart, a replay miss or an unusable patch. The dashboard already refreshes when it reconnects. The tmux process remains independent of the WebSocket.
 
+The dashboard retries a lost connection indefinitely, with a delay capped at 30 seconds. Returning to the tab or going online triggers an immediate attempt. Use **Retry now** to try sooner. A confirmed sign-out closes the socket and stops retries. An unreachable server leaves the workspace intact. Reconnecting refreshes the session list and restores subscriptions. Unconfirmed input stays unconfirmed until you inspect the pane.
+
 ## Verification
 
 Run the following from the checkout with Bun 1.5 and tmux available.

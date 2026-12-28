@@ -17,8 +17,7 @@ const softwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   name: "CodePiper",
-  description:
-    "Orchestrate multiple AI coding sessions from a single daemon. Monitor from your phone. Respond from your iPad. Attach from raw tmux.",
+  description,
   applicationCategory: "DeveloperApplication",
   operatingSystem: "macOS, Linux",
   url: "https://g3ortega.github.io/codepiper/",
@@ -35,7 +34,7 @@ const faqPage = {
       name: "What is CodePiper?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "CodePiper is an open-source remote orchestrator for managing multiple live interactive AI coding-agent sessions. Use the dashboard, CLI or tmux to work with Claude Code and Codex CLI. The development checkout also supports interactive OpenCode terminals.",
+        text: "CodePiper runs coding sessions in tmux on your host. Its daemon lets you manage those sessions from the terminal or a browser.",
       },
     },
     {
@@ -43,7 +42,7 @@ const faqPage = {
       name: "How does CodePiper multi-device access work?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "Sessions run inside tmux on your machine and persist independently of any client. Start a session on your laptop, check progress from your phone's browser, respond from an iPad, or attach from raw tmux on a server. The daemon host must stay awake and connected.",
+        text: "Connect to the daemon from another device over a private connection. A browser disconnect leaves tmux running while the host stays awake. A host reboot ends the process.",
       },
     },
     {
@@ -51,7 +50,7 @@ const faqPage = {
       name: "What AI coding tools does CodePiper support?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: `CodePiper ${publishedVersion} supports Claude Code and Codex CLI. The ${checkoutVersion} source checkout adds interactive OpenCode terminals. Only Claude Code provides native hooks, transcript usage and model switching.`,
+        text: `CodePiper ${publishedVersion} supports Claude Code and Codex CLI. The ${checkoutVersion} source checkout adds interactive OpenCode terminals. Only Claude Code provides native hooks and transcript usage. Choose a model in the provider’s terminal.`,
       },
     },
     {

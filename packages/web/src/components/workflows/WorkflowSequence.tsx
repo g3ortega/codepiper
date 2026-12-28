@@ -17,7 +17,7 @@ import { type PlannedStep, workflowPlan } from "./workflowDefinition";
 
 type RunDetail = Awaited<ReturnType<typeof api.getWorkflowExecution>>;
 
-function StepTree({ steps }: { steps: PlannedStep[] }) {
+export function StepTree({ steps }: { steps: PlannedStep[] }) {
   return (
     <ol className="space-y-3">
       {steps.map(({ name, kind, branches }, index) => (

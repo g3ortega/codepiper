@@ -62,16 +62,19 @@ codepiper doctor
 
 Use a checkout containing the development changes. Inspect the version in its root `package.json` before building. The default branch and the npm release can differ from the checkout described here.
 
-From the repository root, install the locked dependencies and build the dashboard.
+If you have existing sessions, stop the daemon and back up `~/.codepiper`. From the repository root, build the dashboard and [preview automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup) before the first start.
 
 ```bash
 bun install --frozen-lockfile
 bun run build:web
 bun run cli doctor
-bun run daemon:web
+bun run cli retention
+CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
 ```
 
-Open another terminal in the same checkout to list the daemon's providers.
+The preview opens the database read-only. Setting the cutoff to zero keeps all history for this launch. Without the override, stopped and crashed sessions older than 24 hours may be removed at startup.
+
+Open another terminal in the same checkout to list the daemon’s providers.
 
 ```bash
 bun run cli providers --format json

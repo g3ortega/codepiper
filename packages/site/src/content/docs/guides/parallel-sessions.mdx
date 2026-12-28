@@ -18,6 +18,8 @@ bun run cli parallel start -d /path/to/project -p codex -p opencode --label "Rec
 bun run cli parallel list
 ```
 
+To compare two model settings, put the [model or effort options](/codepiper/docs/concepts/sessions/#choose-a-model) immediately after each `-p`. A choice applies to that candidate only. OpenCode uses its own `/models` picker after launch.
+
 Open each terminal to review trust prompts and enter its task. Check provider billing before starting multiple sessions. Each terminal gets a new branch and a separate Git worktree. The worktrees share repository settings and host access, so only use projects you trust.
 
 ## Switch between terminals
@@ -56,7 +58,7 @@ For CLI automation, pass the same fresh lowercase UUID v4 to `parallel start --l
 
 ## Keep your work
 
-Stop each session when done. Parallel worktrees stay on disk. The comparison uses retained launch and session history. Startup cleanup can expire completed sessions after 24 hours, so export any report you want to keep.
+Stop each session when done. Parallel worktrees stay on disk. The comparison uses retained launch and session history. By default, startup cleanup can expire stopped sessions after 24 hours. Use `codepiper keep <session-id>` on each [session you want to retain](/codepiper/docs/concepts/sessions/#cleanup). Export reports separately.
 
 To locate checkouts after expiry, open **Parallel sessions**, select **Find checkouts**, enter the original repository and choose **Inspect worktrees**. The result shows matching Git registrations and, when available, counts of tracked, untracked and ignored changes. Counts can represent entire directories. A verified path can still be in use. **Copy path** lets you inspect that checkout directly.
 

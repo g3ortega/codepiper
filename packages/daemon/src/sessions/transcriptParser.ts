@@ -30,7 +30,6 @@ export function parseTranscriptLine(line: string): NormalizedEvent | null {
     return null;
   }
 
-  // Parse JSON safely
   let parsed: any;
   try {
     parsed = JSON.parse(trimmed);
@@ -110,12 +109,6 @@ export function extractContent(event: any): string | null {
   return null;
 }
 
-/**
- * Detect the type of event based on its structure
- *
- * @param event - Parsed event object
- * @returns Detected event type
- */
 export function detectEventType(event: any): NormalizedEvent["type"] {
   // Check explicit type field first
   if (event.type === "tool_use") {

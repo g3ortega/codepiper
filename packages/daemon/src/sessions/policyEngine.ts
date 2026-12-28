@@ -41,9 +41,6 @@ export class PolicyEngine {
         : `No matching policy rule found (default ${action})`;
   }
 
-  /**
-   * Get the current default action
-   */
   getDefaultAction(): DefaultPolicyAction {
     return this.defaultAction;
   }

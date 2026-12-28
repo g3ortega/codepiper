@@ -1,7 +1,3 @@
-/**
- * Database module exports
- */
-
 export type {
   CreateSessionParams,
   EventRecord,

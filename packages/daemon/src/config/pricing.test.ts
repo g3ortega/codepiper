@@ -43,83 +43,56 @@ describe("MODEL_PRICING", () => {
 });
 
 describe("getPricingForModel", () => {
-  test("matches claude-opus-4-6 model ID", () => {
-    const pricing = getPricingForModel("claude-opus-4-6");
-    expect(pricing).toBe(MODEL_PRICING["opus-4.6"]);
+  test.each([
+    ["claude-opus-4-6", "opus-4.6"],
+    ["opus-4.6", "opus-4.6"],
+    ["claude-opus-4-5-20250929", "opus-4.5"],
+    ["claude-opus-4-1", "opus-4.1"],
+    ["claude-opus-4", "opus-4"],
+    ["claude-sonnet-4-5-20250929", "sonnet-4.5"],
+    ["sonnet-4.5", "sonnet-4.5"],
+    ["claude-sonnet-4", "sonnet-4"],
+    ["claude-haiku-4-5-20251001", "haiku-4.5"],
+    ["claude-3-5-haiku-20241022", "haiku-3.5"],
+    ["haiku-3.5", "haiku-3.5"],
+    ["claude-haiku-3", "haiku-3"],
+    ["claude-3-haiku-20240307", "haiku-3"],
+  ])("recognizes %s", (model, key) => {
+    expect(getPricingForModel(model)).toBe(MODEL_PRICING[key]);
   });
 
-  test("matches opus-4.6 dot notation", () => {
-    expect(getPricingForModel("opus-4.6")).toBe(MODEL_PRICING["opus-4.6"]);
+  test.each([
+    "",
+    "unknown-model-xyz",
+    "gpt-6",
+    "opus",
+    "sonnet",
+    "haiku",
+    "claude-opus-4-9",
+    "claude-opus-4-60",
+    "custom-claude-opus-4-5",
+    "claude-fable-5-2-preview",
+    "CLAUDE-OPUS-4-6",
+    "constructor",
+  ])("leaves %s unpriced", (model) => {
+    expect(getPricingForModel(model)).toBeUndefined();
   });
 
-  test("matches claude-opus-4-5-20250929 with date suffix", () => {
-    const pricing = getPricingForModel("claude-opus-4-5-20250929");
-    expect(pricing).toBe(MODEL_PRICING["opus-4.5"]);
-  });
-
-  test("matches claude-opus-4-1 model ID", () => {
-    expect(getPricingForModel("claude-opus-4-1")).toBe(MODEL_PRICING["opus-4.1"]);
-  });
-
-  test("matches generic opus to opus-4", () => {
-    expect(getPricingForModel("claude-opus-4")).toBe(MODEL_PRICING["opus-4"]);
-    expect(getPricingForModel("opus")).toBe(MODEL_PRICING["opus-4"]);
-  });
-
-  test("matches claude-sonnet-4-5-20250929 with date suffix", () => {
-    const pricing = getPricingForModel("claude-sonnet-4-5-20250929");
-    expect(pricing).toBe(MODEL_PRICING["sonnet-4.5"]);
-  });
-
-  test("matches sonnet-4.5 dot notation", () => {
-    expect(getPricingForModel("sonnet-4.5")).toBe(MODEL_PRICING["sonnet-4.5"]);
-  });
-
-  test("matches generic sonnet to sonnet-4", () => {
-    expect(getPricingForModel("claude-sonnet-4")).toBe(MODEL_PRICING["sonnet-4"]);
-    expect(getPricingForModel("sonnet")).toBe(MODEL_PRICING["sonnet-4"]);
-  });
-
-  test("matches claude-haiku-4-5-20251001 with date suffix", () => {
-    const pricing = getPricingForModel("claude-haiku-4-5-20251001");
-    expect(pricing).toBe(MODEL_PRICING["haiku-4.5"]);
-  });
-
-  test("matches haiku-3.5 model", () => {
-    expect(getPricingForModel("claude-haiku-3-5")).toBe(MODEL_PRICING["haiku-3.5"]);
-    expect(getPricingForModel("haiku-3.5")).toBe(MODEL_PRICING["haiku-3.5"]);
-  });
-
-  test("matches generic haiku to haiku-3", () => {
-    expect(getPricingForModel("claude-haiku-3")).toBe(MODEL_PRICING["haiku-3"]);
-    expect(getPricingForModel("haiku")).toBe(MODEL_PRICING["haiku-3"]);
-  });
-
-  test("returns default pricing (sonnet-4.5) for unknown models", () => {
-    const pricing = getPricingForModel("unknown-model-xyz");
-    expect(pricing).toBe(MODEL_PRICING["sonnet-4.5"]);
-  });
-
-  test("returns default pricing for empty string", () => {
-    expect(getPricingForModel("")).toBe(MODEL_PRICING["sonnet-4.5"]);
-  });
-
-  test("matching is case-sensitive (model IDs are lowercase)", () => {
-    // Model IDs from Claude Code are always lowercase
-    const pricing = getPricingForModel("CLAUDE-OPUS-4-6");
-    // Won't match any specific pattern, falls through to default
-    expect(pricing).toBe(MODEL_PRICING["sonnet-4.5"]);
-  });
-
-  test("opus-4-6 takes priority over generic opus", () => {
-    // Ensures ordering is correct - specific matches before generic
-    expect(getPricingForModel("opus-4-6")).toBe(MODEL_PRICING["opus-4.6"]);
-    expect(getPricingForModel("opus-4-6")).not.toBe(MODEL_PRICING["opus-4"]);
-  });
-
-  test("sonnet-4-5 takes priority over generic sonnet", () => {
-    expect(getPricingForModel("sonnet-4-5")).toBe(MODEL_PRICING["sonnet-4.5"]);
-    expect(getPricingForModel("sonnet-4-5")).not.toBe(MODEL_PRICING["sonnet-4"]);
+  test.each([
+    ["claude-fable-5-2", 8, 40, 0.2],
+    ["claude-mythos-5-1", 10, 50, 0.25],
+    ["claude-opus-5-6", 4, 20, 0.2],
+    ["claude-opus-4-8", 5, 25, 0.5],
+    ["claude-sonnet-5", 2, 10, 0.2],
+    ["claude-sonnet-5-6", 2, 10, 0.1],
+    ["claude-sonnet-4-6", 3, 15, 0.3],
+  ] as const)("uses the published rates for %s", (model, input, output, cacheRead) => {
+    expect(getPricingForModel(model)).toEqual({
+      input,
+      output,
+      cacheRead,
+      cacheWrite: input * 1.25,
+    });
   });
 });
 
@@ -128,22 +101,22 @@ describe("calculateCost", () => {
 
   test("calculates cost for input tokens only", () => {
     const cost = calculateCost(1_000_000, 0, 0, 0, sonnetPricing);
-    expect(cost).toBe(3); // $3/MTok input
+    expect(cost).toBe(3);
   });
 
   test("calculates cost for output tokens only", () => {
     const cost = calculateCost(0, 1_000_000, 0, 0, sonnetPricing);
-    expect(cost).toBe(15); // $15/MTok output
+    expect(cost).toBe(15);
   });
 
   test("calculates cost for cache write only", () => {
     const cost = calculateCost(0, 0, 1_000_000, 0, sonnetPricing);
-    expect(cost).toBe(3.75); // $3.75/MTok cache write
+    expect(cost).toBe(3.75);
   });
 
   test("calculates cost for cache read only", () => {
     const cost = calculateCost(0, 0, 0, 1_000_000, sonnetPricing);
-    expect(cost).toBe(0.3); // $0.30/MTok cache read
+    expect(cost).toBe(0.3);
   });
 
   test("calculates combined cost correctly", () => {
@@ -161,21 +134,20 @@ describe("calculateCost", () => {
   });
 
   test("handles typical Claude Code session token counts", () => {
-    // Typical session: ~50K input, ~5K output, ~40K cache write, ~30K cache read
     const cost = calculateCost(50_000, 5_000, 40_000, 30_000, sonnetPricing);
     expect(cost).toBeGreaterThan(0);
-    expect(cost).toBeLessThan(1); // Should be well under $1 for this small usage
+    expect(cost).toBeLessThan(1);
   });
 
   test("uses opus pricing correctly", () => {
     const opusPricing = MODEL_PRICING["opus-4.6"];
     const cost = calculateCost(1_000_000, 1_000_000, 0, 0, opusPricing);
-    expect(cost).toBe(30); // $5 input + $25 output
+    expect(cost).toBe(30);
   });
 
   test("uses haiku pricing correctly", () => {
     const haikuPricing = MODEL_PRICING["haiku-4.5"];
     const cost = calculateCost(1_000_000, 1_000_000, 0, 0, haikuPricing);
-    expect(cost).toBe(6); // $1 input + $5 output
+    expect(cost).toBe(6);
   });
 });

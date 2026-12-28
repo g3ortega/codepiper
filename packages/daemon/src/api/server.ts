@@ -30,14 +30,16 @@ import { enforceRequestBodyLimit } from "./bodyLimit";
 import { dashboardAsset } from "./dashboardAssets";
 import * as envSetRoutes from "./envSetRoutes";
 import * as gitRoutes from "./gitRoutes";
+import { handleHistory } from "./historyRoutes";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
+import * as modelRoutes from "./modelRoutes";
 import * as notificationRoutes from "./notificationRoutes";
 import * as parallelRoutes from "./parallelRoutes";
 import * as policyRoutes from "./policyRoutes";
 import * as policySetRoutes from "./policySetRoutes";
 import * as routes from "./routes";
 import { handleGetSessionLaunch } from "./sessionLaunchRoutes";
-import { handleUpdateSessionTags } from "./sessionLibraryRoutes";
+import { handleUpdateSessionKeep, handleUpdateSessionTags } from "./sessionLibraryRoutes";
 import * as settingsRoutes from "./settingsRoutes";
 import * as terminalRoutes from "./terminalRoutes";
 import * as validationRoutes from "./validationRoutes";
@@ -344,7 +346,6 @@ export async function createServer(
     pushNotifier,
   };
 
-  // Define routes
   const routeHandlers: Route[] = [
     // Health, metrics and version
     {
@@ -366,6 +367,12 @@ export async function createServer(
       method: "GET",
       pattern: /^\/providers$/,
       handler: async (req, ctx) => routes.handleListProviders(req, ctx),
+    },
+
+    {
+      method: "GET",
+      pattern: /^\/providers\/codex\/models$/,
+      handler: modelRoutes.handleBundledModels,
     },
 
     // Parallel Git worktrees
@@ -408,6 +415,12 @@ export async function createServer(
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/name$/,
       handler: async (req, ctx, sessionId) => routes.handleUpdateSessionName(req, ctx, sessionId),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/keep$/,
+      handler: async (req, ctx, sessionId) =>
+        handleUpdateSessionKeep(req, ctx, sessionId, wsManager),
     },
     {
       method: "PUT",
@@ -454,12 +467,12 @@ export async function createServer(
     {
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: async (req, ctx, sessionId) => routes.handleSwitchModel(req, ctx, sessionId),
+      handler: modelRoutes.handleSwitchModel,
     },
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetModel(req, ctx, sessionId),
+      handler: modelRoutes.handleGetModel,
     },
 
     // Session-specific policies
@@ -493,6 +506,12 @@ export async function createServer(
       method: "POST",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/upload-image$/,
       handler: async (req, ctx, sessionId) => routes.handleUploadImage(req, ctx, sessionId),
+    },
+
+    {
+      method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/history$/,
+      handler: handleHistory,
     },
 
     // Session events (all sources, or filtered by ?source=hook|transcript)

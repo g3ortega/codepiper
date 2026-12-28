@@ -20,11 +20,7 @@ import type {
   PushSubscriptionRecord,
 } from "@/types/api";
 
-type FeatureEnabledKey =
-  | "wsPtyPasteEnabled"
-  | "latencyProbesEnabled"
-  | "diagnosticsPanelEnabled"
-  | "codexAppServerSpikeEnabled";
+type FeatureEnabledKey = "wsPtyPasteEnabled" | "latencyProbesEnabled" | "diagnosticsPanelEnabled";
 
 interface TerminalFeatureRow {
   enabledKey: FeatureEnabledKey;
@@ -94,12 +90,6 @@ const TERMINAL_FEATURE_ROWS: TerminalFeatureRow[] = [
     label: "Hidden diagnostics panel",
     description: "Allows Ctrl/Cmd+Shift+D diagnostics overlay in terminal view.",
   },
-  {
-    enabledKey: "codexAppServerSpikeEnabled",
-    label: "Codex app-server spike (scaffold)",
-    description:
-      "Experimental provider wiring path for future Codex app-server transport; currently no-op runtime scaffold.",
-  },
 ];
 
 function getDefaultTerminalFeatures(): DaemonTerminalFeaturesSettings {
@@ -107,7 +97,6 @@ function getDefaultTerminalFeatures(): DaemonTerminalFeaturesSettings {
     wsPtyPasteEnabled: true,
     latencyProbesEnabled: true,
     diagnosticsPanelEnabled: false,
-    codexAppServerSpikeEnabled: false,
     wsPtyPasteCanaryPercent: 100,
     latencyProbesCanaryPercent: 100,
     diagnosticsPanelCanaryPercent: 0,

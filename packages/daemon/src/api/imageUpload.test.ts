@@ -1,10 +1,5 @@
-/**
- * Tests for image upload validation and endpoint
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleUploadImage } from "./routes";
@@ -140,42 +135,39 @@ describe("handleUploadImage", () => {
     }
   });
 
-  test("creates image dir and uploaded file with owner-only permissions", async () => {
-    const sessionId = "session-perm-test";
-    await fs.promises.mkdir(tempDir, { recursive: true, mode: 0o755 });
-    await chmod(tempDir, 0o755);
-
-    const fd = new FormData();
-    fd.append("image", new File([new Uint8Array(32)], "test.png", { type: "image/png" }));
-
-    const req = new Request("http://localhost/sessions/session-perm-test/upload-image", {
-      method: "POST",
-      body: fd,
-    });
-
+  async function upload(content: string, name = "test.png") {
+    const body = new FormData();
+    body.set("image", new File([content], name, { type: "image/png" }));
+    const req = new Request("http://localhost/sessions/abc/upload-image", { method: "POST", body });
     const response = await handleUploadImage(
       req,
       {
         sessionManager: {
-          getSession: () => ({ id: sessionId }),
+          getSession: () => ({ id: "abc" }),
           getImageDir: () => imageDir,
         },
-        db: {
-          getSession: () => null,
-        },
-      } as any,
-      sessionId
+      } as unknown as Parameters<typeof handleUploadImage>[1],
+      "abc"
     );
-
     expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body.path).toBeDefined();
-    expect(fs.existsSync(body.path)).toBe(true);
+    return (await response.json()) as { path: string; filename: string };
+  }
 
-    const dirMode = (await stat(imageDir)).mode & 0o777;
-    const fileMode = (await stat(body.path)).mode & 0o777;
+  test("stores two screenshots with the same name independently", async () => {
+    const name = `${"x".repeat(240)}.png`;
+    const [first, second] = await Promise.all([upload("first", name), upload("second", name)]);
+    expect(first.filename).toBe(name);
+    expect(second.path).not.toBe(first.path);
+    expect(second.path.endsWith(".png")).toBe(true);
+    expect(await readFile(first.path, "utf8")).toBe("first");
+    expect(await readFile(second.path, "utf8")).toBe("second");
+  });
 
-    expect(dirMode & 0o077).toBe(0);
-    expect(fileMode & 0o077).toBe(0);
+  test("restricts access on new files and existing image directories", async () => {
+    await mkdir(imageDir);
+    await chmod(imageDir, 0o755);
+    const { path } = await upload("private");
+    expect((await stat(imageDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(path)).mode & 0o077).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { availability, chooseProvider, providerBlocker } from "../../lib/providerAvailability";
 import { getProviderInfo } from "../../lib/providerCapabilities";
+import { modelChoices, parallelModels } from "./modelChoice";
 import {
   creationFailure,
   defaultOptions,
@@ -125,4 +126,23 @@ describe("session launch settings", () => {
     );
     expect(creationFailure({ status: 401 })).toContain("Sign in");
   });
+});
+
+test("older daemons cannot silently drop model requests or use an unsupported effort", () => {
+  const saved = { model: "example", effort: "high" };
+  expect(modelChoices(codex, saved, []).error).toContain("daemon");
+  const hints = {
+    ...codex,
+    launchHints: { model: { efforts: ["high", "medium"], bundled: true }, dangerousModeFlags: [] },
+  };
+  expect(modelChoices(hints, saved, [{ id: "example", efforts: ["medium"] }]).error).toContain(
+    "effort"
+  );
+  expect(modelChoices(hints, saved, []).error).toBeUndefined();
+  expect(parallelModels([null, {}], 3)).toEqual({});
+  expect(parallelModels([null, saved], 3)).toEqual({ models: [null, saved, null] });
+  expect(
+    prepareLaunch(hints, "/tmp", { ...defaultOptions, choice: saved, args: "--model=another" })
+      .modelError
+  ).toContain("overrides");
 });

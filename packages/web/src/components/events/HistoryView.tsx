@@ -1,0 +1,382 @@
+import {
+  HISTORY_ROLES,
+  HISTORY_SOURCES,
+  type HistoryEntry,
+  type HistoryQuery,
+  historyNeedle,
+  MAX_HISTORY_QUERY_LENGTH,
+} from "@codepiper/core/src/history";
+import { ChevronDown, ChevronUp, RefreshCw, Search } from "lucide-react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { useHistoryPages, useSkipEmptyPages } from "@/hooks/useInfiniteEvents";
+import { api } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import type { Cursor } from "./historyWindow";
+
+interface HistoryProps {
+  sessionId: string;
+  view: HistoryQuery["view"];
+}
+
+export function HistoryView({ sessionId, view }: HistoryProps) {
+  const logs = view === "logs";
+  const name = logs ? "messages" : "events";
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState<HistoryQuery>({ view });
+  const [selected, setSelected] = useState<HistoryEntry>();
+  const input = useRef<HTMLInputElement>(null);
+  const previous = useRef<HTMLButtonElement>(null);
+  const searching = !!(query.q || query.role || query.source);
+  const apply = (filter?: string) => {
+    const q = draft.trim() || undefined;
+    const role = HISTORY_ROLES.find((value) => value === filter);
+    const source = HISTORY_SOURCES.find((value) => value === filter);
+    setQuery({ view, q, role, source });
+  };
+
+  return (
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-col">
+      <form
+        className="flex flex-wrap gap-2 border-b bg-background p-3 sm:px-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          apply(query.role ?? query.source);
+        }}
+      >
+        <div className="relative min-w-0 grow basis-64">
+          <Search aria-hidden className="absolute left-3 top-3.5 size-4 text-muted-foreground" />
+          <Input
+            ref={input}
+            type="search"
+            autoComplete="off"
+            value={draft}
+            maxLength={MAX_HISTORY_QUERY_LENGTH}
+            aria-label={`Search ${name}`}
+            placeholder={logs ? "Search this conversation" : "Find an event or payload"}
+            className="h-11 pl-9 text-base sm:text-sm"
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </div>
+        <select
+          className="h-11 min-w-0 grow rounded-md border bg-background px-3 text-sm sm:grow-0"
+          aria-label={logs ? "Message role" : "Event source"}
+          value={query.role ?? query.source ?? ""}
+          onChange={(event) => apply(event.target.value)}
+        >
+          <option value="">{logs ? "All roles" : "All sources"}</option>
+          {(logs ? HISTORY_ROLES : HISTORY_SOURCES).map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
+        <Button type="submit" className="h-11">
+          Search
+        </Button>
+      </form>
+      <HistoryList
+        key={JSON.stringify(query)}
+        sessionId={sessionId}
+        query={query}
+        asleep={!!selected}
+        onClear={
+          searching
+            ? () => {
+                setDraft("");
+                setQuery({ view });
+                input.current?.focus();
+              }
+            : undefined
+        }
+        onContext={(entry, trigger) => {
+          previous.current = trigger;
+          setSelected(entry);
+        }}
+      />
+      <Dialog
+        open={!!selected}
+        onOpenChange={(open) => {
+          if (!open) setSelected(undefined);
+        }}
+      >
+        {selected && (
+          <DialogContent
+            className="h-[90dvh] !max-w-3xl grid-cols-1 grid-rows-[auto_minmax(0,1fr)] !gap-1 !p-0"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              previous.current?.focus();
+            }}
+          >
+            <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 px-4 pt-3">
+              <div className="text-left">
+                <DialogTitle>
+                  {logs ? "Message" : "Event"} #{selected.id}
+                </DialogTitle>
+                <DialogDescription>Nearby entries without filters, newest first.</DialogDescription>
+              </div>
+              <DialogClose asChild>
+                <Button variant="outline" className="h-11">
+                  Back to results
+                </Button>
+              </DialogClose>
+            </DialogHeader>
+            <HistoryList sessionId={sessionId} query={{ view }} anchor={selected} />
+          </DialogContent>
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+interface ListProps {
+  sessionId: string;
+  query: HistoryQuery;
+  asleep?: boolean;
+  anchor?: HistoryEntry;
+  onClear?: () => void;
+  onContext?: (entry: HistoryEntry, trigger: HTMLButtonElement) => void;
+}
+
+function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: ListProps) {
+  const { view, q, role, source } = query;
+  const [following, setFollowing] = useState(true);
+  const element = useRef<HTMLDivElement>(null);
+  const target = useRef<HTMLElement>(null);
+  const positioned = useRef(false);
+  const live = !(asleep || anchor || onClear) && following;
+  const read = useCallback(
+    (cursor: Cursor, signal: AbortSignal) => {
+      const around =
+        cursor.before === undefined && cursor.after === undefined ? anchor?.id : undefined;
+      return api.getHistory(sessionId, { view, q, role, source, around, ...cursor }, signal);
+    },
+    [view, q, role, source, anchor, sessionId]
+  );
+  const history = useHistoryPages(read, live);
+  const { page, request, failed, load } = history;
+  const entries = page?.entries ?? [];
+  const context = anchor?.id;
+  const name = view === "logs" ? "messages" : "events";
+  const remaining = !!(page?.older || page?.newer);
+  const match = useMemo(() => (q ? historyNeedle(q) : undefined), [q]);
+
+  useSkipEmptyPages(history, !(asleep || entries.length));
+
+  useLayoutEffect(() => {
+    if (!page || positioned.current || !target.current) return;
+    target.current.scrollIntoView({ block: "center" });
+    positioned.current = true;
+  }, [page]);
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {!anchor && (
+        <div className="flex min-h-11 items-center gap-3 px-3 text-xs text-muted-foreground sm:px-4">
+          {onClear ? (
+            <>
+              <span className="min-w-0 flex-1 truncate">
+                {entries.length} shown{q && ` for “${q}”`}
+              </span>
+              <Button type="button" variant="link" className="h-11 px-1" onClick={onClear}>
+                Clear filters
+              </Button>
+            </>
+          ) : (
+            <span className="flex flex-1 items-center gap-1.5">
+              <span
+                className={cn(
+                  "size-2 rounded-full",
+                  live && !failed && !page?.newer ? "bg-emerald-500" : "bg-muted-foreground"
+                )}
+              />
+              {failed
+                ? "Updates paused"
+                : live && !page?.newer
+                  ? "Live"
+                  : "Reading earlier entries"}
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-11 gap-1.5 px-1 text-xs"
+            disabled={!!request}
+            onClick={() => {
+              if (element.current) element.current.scrollTop = 0;
+              load("first");
+            }}
+          >
+            <RefreshCw aria-hidden className="size-3.5" />
+            {following && !page?.newer ? "Refresh" : "Latest"}
+          </Button>
+        </div>
+      )}
+      {failed && (
+        <div
+          role="alert"
+          className="mx-3 flex items-center justify-between gap-2 rounded-md bg-muted px-3 text-sm"
+        >
+          Couldn’t load {name}. Check the daemon connection.
+          <Button type="button" variant="link" className="h-11" onClick={() => load(failed)}>
+            Retry
+          </Button>
+        </div>
+      )}
+      <div
+        ref={element}
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-5 sm:px-4"
+        onScroll={(event) => setFollowing(event.currentTarget.scrollTop < 10)}
+      >
+        {page?.newer != null && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full gap-2"
+            disabled={!!request}
+            onClick={() => load("newer")}
+          >
+            <ChevronUp aria-hidden className="size-4" />
+            Load newer
+          </Button>
+        )}
+        {!(entries.length || failed) && (
+          <div role="status" className="py-6 text-center text-sm text-muted-foreground">
+            {request
+              ? "Loading history…"
+              : remaining
+                ? `No ${onClear ? "matches" : name} in this part of the session.`
+                : onClear
+                  ? `No matching ${name}.`
+                  : `No ${name} yet.`}
+          </div>
+        )}
+        {entries.map((entry) => (
+          <article
+            key={entry.id}
+            ref={entry.id === context ? target : undefined}
+            className={cn(
+              "min-w-0 rounded-lg border px-3 text-sm [overflow-wrap:anywhere]",
+              entry.id === context ? "border-primary bg-primary/5" : "bg-card"
+            )}
+          >
+            <HistoryCard
+              entry={entry}
+              logs={view === "logs"}
+              match={match}
+              focus={entry.id === context}
+            />
+            {onContext && !!onClear && (
+              <Button
+                type="button"
+                variant="link"
+                className="h-11 px-0 text-xs"
+                onClick={(event) => onContext(entry, event.currentTarget)}
+              >
+                Show in context
+              </Button>
+            )}
+          </article>
+        ))}
+        {page?.older != null && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full gap-2"
+            disabled={!!request}
+            onClick={() => load("older")}
+          >
+            <ChevronDown aria-hidden className="size-4" />
+            {onClear ? "Search earlier" : "Load older"}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Highlight({ text, match }: { text: string; match?: RegExp }) {
+  const found = match?.exec(text);
+  if (!found) return text;
+  return (
+    <>
+      {text.slice(0, found.index)}
+      <mark className="rounded-sm bg-amber-200 text-slate-950">{found[0]}</mark>
+      {text.slice(found.index + found[0].length)}
+    </>
+  );
+}
+
+const HistoryCard = memo(function HistoryCard({
+  entry,
+  logs,
+  match,
+  focus,
+}: {
+  entry: HistoryEntry;
+  logs: boolean;
+  match?: RegExp;
+  focus: boolean;
+}) {
+  const header = (
+    <span className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1 text-xs text-muted-foreground">
+      {!logs && <span>{entry.source}</span>}
+      <strong
+        className={cn(
+          "text-foreground",
+          logs && entry.type === "assistant" && "text-violet-700 dark:text-violet-300",
+          logs && entry.type === "user" && "text-cyan-700 dark:text-cyan-300"
+        )}
+      >
+        <Highlight text={entry.type} match={match} />
+      </strong>
+      {entry.model && <code>{entry.model}</code>}
+      <time className="ml-auto" dateTime={entry.timestamp} title={entry.timestamp}>
+        {new Date(entry.timestamp).toLocaleString(undefined, {
+          dateStyle: "short",
+          timeStyle: "medium",
+        })}
+      </time>
+      <span className="font-mono">#{entry.id}</span>
+    </span>
+  );
+  const body = (
+    <>
+      <pre className="whitespace-pre-wrap pb-2 font-mono text-xs leading-relaxed [overflow-wrap:anywhere] sm:text-sm">
+        {entry.clippedStart && "…"}
+        <Highlight text={entry.text} match={match} />
+        {entry.clippedEnd && "…"}
+      </pre>
+      {entry.tokens && (
+        <div className="pb-2 text-xs text-muted-foreground">
+          {entry.tokens.prompt} input · {entry.tokens.completion} output tokens
+        </div>
+      )}
+    </>
+  );
+  if (logs)
+    return (
+      <>
+        {header}
+        {body}
+      </>
+    );
+  return (
+    <details className="group" open={focus || !!match}>
+      <summary className="flex min-h-11 cursor-pointer items-center gap-2 [&>span]:flex-1">
+        <ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open:rotate-0" />
+        {header}
+      </summary>
+      {body}
+    </details>
+  );
+});

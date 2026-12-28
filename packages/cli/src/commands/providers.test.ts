@@ -100,7 +100,7 @@ describe("providers command", () => {
                 capabilities: {
                   nativeHooks: true,
                   supportsDangerousMode: true,
-                  supportsModelSwitch: true,
+                  supportsModelSwitch: false,
                   supportsTranscriptTailing: true,
                   supportsTmuxAdoption: true,
                   policyChannel: "native-hooks",

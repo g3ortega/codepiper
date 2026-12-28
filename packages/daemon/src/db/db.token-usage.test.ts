@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type {
   InsertModelSwitchParams,
   InsertTokenUsageParams,
@@ -13,13 +13,34 @@ describe("Database - Token Usage", () => {
     db = new Database(":memory:");
     await db.init();
 
-    // Create a test session
     db.createSession({
       id: "test-session-1",
       provider: "claude-code",
       cwd: "/tmp/test",
       status: "RUNNING",
     });
+  });
+
+  afterEach(() => db.close());
+
+  test("each message contributes its most complete usage once, even with multiple tool blocks", () => {
+    const row = {
+      sessionId: "test-session-1",
+      model: "sonnet",
+      promptTokens: 10,
+      messageId: "msg_tool_pair",
+    };
+    for (const output of [2, 6, 6])
+      db.insertTokenUsage({
+        ...row,
+        completionTokens: output,
+        totalTokens: 10 + output,
+        actualCostUsd: 0.1,
+      });
+    expect(db.getTokenUsageBySessionId(row.sessionId)).toHaveLength(3);
+    const totals = db.getTotalTokensBySessionId(row.sessionId);
+    expect(totals.totalTokens).toBe(16);
+    expect(totals.totalCost).toBeCloseTo(0.1);
   });
 
   describe("Token Usage Operations", () => {

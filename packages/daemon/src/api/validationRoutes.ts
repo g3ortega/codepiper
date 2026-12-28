@@ -1,7 +1,3 @@
-/**
- * Session validation API route handlers
- */
-
 import * as fs from "node:fs";
 import { GitUtils } from "../git/gitUtils";
 import type { RouteContext } from "./routes";

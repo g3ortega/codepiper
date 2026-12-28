@@ -1,7 +1,3 @@
-/**
- * Tests for TranscriptManager
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -35,7 +31,6 @@ describe("TranscriptManager", () => {
   let offsetStore: MockOffsetStore;
 
   beforeEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -45,7 +40,6 @@ describe("TranscriptManager", () => {
   });
 
   afterEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -174,7 +168,6 @@ describe("TranscriptManager", () => {
 
       await manager.startTailing("session1", transcriptPath);
 
-      // Should throw
       await expect(manager.startTailing("session1", transcriptPath)).rejects.toThrow(
         /Already tailing/
       );
@@ -372,7 +365,6 @@ describe("TranscriptManager", () => {
       await manager.startTailing("session1", transcriptPath);
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // Delete file to trigger error
       fs.unlinkSync(transcriptPath);
       await new Promise((resolve) => setTimeout(resolve, 200));
 
@@ -409,7 +401,6 @@ describe("TranscriptManager", () => {
 
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // Should have received initial lines from both sessions
       expect(
         lines.find((l) => l.sessionId === "session1" && l.line === '{"line":1}')
       ).toBeDefined();
@@ -417,7 +408,6 @@ describe("TranscriptManager", () => {
         lines.find((l) => l.sessionId === "session2" && l.line === '{"line":2}')
       ).toBeDefined();
 
-      // Delete file1 to trigger error
       fs.unlinkSync(file1);
       await new Promise((resolve) => setTimeout(resolve, 200));
 

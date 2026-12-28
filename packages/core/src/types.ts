@@ -29,6 +29,7 @@ export interface ProviderResumeCommandHints {
 }
 
 export interface ProviderLaunchHints {
+  model?: { efforts: string[]; bundled?: boolean };
   dangerousModeFlags: string[];
   resumeCommands?: ProviderResumeCommandHints;
 }
@@ -55,6 +56,7 @@ export interface SessionHandle {
   cwd: string;
   /** Library tags are included in list snapshots, independent of runtime metadata. */
   tags?: string[];
+  kept?: boolean;
   status: SessionStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -71,6 +73,7 @@ export interface StartSessionOptions {
   env: Record<string, string>;
   args?: string[];
   model?: string;
+  effort?: string;
   billingMode?: BillingMode;
   dangerousMode?: boolean;
 }
@@ -84,10 +87,6 @@ export interface Provider {
   stopSession(sessionId: string): Promise<void>;
 
   onEvent(cb: (evt: ProviderEvent) => void): void;
-
-  // Optional: Model selection (supported by claude-code)
-  switchModel?(sessionId: string, model: string): Promise<void>;
-  getCurrentModel?(sessionId: string): string | undefined;
 }
 
 export interface ProviderEvent {

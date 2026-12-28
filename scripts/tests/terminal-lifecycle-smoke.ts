@@ -23,6 +23,7 @@ import {
   stopFixtureTmux,
   waitForFixtureExit,
 } from "./fixture-tmux";
+import { verifyModels } from "./model-fixture";
 import { verifyParallel } from "./parallel-fixture";
 import { verifyStartupRetention } from "./retention-fixture";
 
@@ -34,7 +35,9 @@ const packageRoot = process.env.CODEPIPER_FIXTURE_PACKAGE ?? resolve(import.meta
 const entrypoint = resolve(packageRoot, "packages/daemon/src/main.ts");
 const launchId = crypto.randomUUID();
 const providers = ["claude-code", "codex", "opencode"] as const;
+const load = process.argv.includes("--load");
 const parallel = process.argv.includes("--parallel");
+const models = process.argv.includes("--models");
 const retentionOnly = process.argv.includes("--retention");
 const offlineOpenCode = process.argv.includes("--opencode-offline");
 const env = {
@@ -88,12 +91,21 @@ function installFixtures() {
       join(bin, name),
       `#!/bin/sh
 set -eu
+${
+  models && provider === "codex"
+    ? `if [ "$*" = "debug models --bundled" ]; then
+  echo '{"models":[{"slug":"fixture/codex-v1","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]}]}'
+  exit 0
+fi`
+    : ""
+}
 [ -t 0 ] && [ -t 1 ] || exit 1
 case "${provider}" in
   opencode) [ "$#" = 1 ] && [ "$1" = --standalone ] || exit 2 ;;
   claude-code) [ "$1" = --session-id ] && [ "$3" = --settings ] && [ -r "$4" ] || exit 2 ;;
-  codex) [ "$#" = 0 ] || exit 2 ;;
+  codex) ${models ? ":" : '[ "$#" = 0 ] || exit 2'} ;;
 esac
+${models ? `printf '%s\\n' "$@" > "$HOME/${name}.argv"` : ""}
 printf 'ready ${provider} %s\\n' "$$"
 count=0
 while IFS= read -r line; do
@@ -218,7 +230,10 @@ async function together<T>(jobs: Promise<T>[]) {
   });
 }
 
-async function fixtureCommand(command: "start" | "sessions" | "send", ...args: string[]) {
+async function fixtureCommand(
+  command: "start" | "sessions" | "send" | "model" | "keep" | "providers",
+  ...args: string[]
+) {
   interrupted.signal.throwIfAborted();
   const cli = resolve(packageRoot, "bin/codepiper");
   const child = Bun.spawn(
@@ -316,6 +331,21 @@ async function verifyLiteralInput(session: SessionHandle) {
   assert.deepEqual(replies, [expected]);
 }
 
+async function answerPrompt(session: SessionHandle, round: 2 | 3) {
+  const reply = await fetch(`http://localhost/sessions/${session.id}/send`, {
+    unix: socket,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "must stay unsent", newline: true }),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(reply.status, 409);
+  const body = (await reply.json()) as { textDelivered?: boolean };
+  assert.equal(body.textDelivered, false);
+  await api(`/sessions/${session.id}/keys`, "POST", { keys: ["y", "enter"] });
+  await expectOutput(session, `ack ${session.pid} ${round} y`);
+}
+
 async function exchange(session: SessionHandle, round: 1 | 2 | 3) {
   if (offlineOpenCode) {
     // Enter is never sent. The same unsent draft must survive daemon recovery.
@@ -402,7 +432,13 @@ async function verifyInventoryOutage(
   ]);
   assert(!(resumed.tmuxUnavailable || live.tmuxUnavailable));
   assert.equal(live.session.pid, first.pid);
-  await together(sessions.map((session) => exchange(session, 3)));
+  await together(
+    sessions.map((session) =>
+      waiting.get(session.id) === "NEEDS_PERMISSION"
+        ? answerPrompt(session, 3)
+        : exchange(session, 3)
+    )
+  );
   await assertSessions(sessions, "RUNNING", waiting);
   assert.deepEqual(livePanes(sessions), panes);
   console.log(
@@ -410,9 +446,66 @@ async function verifyInventoryOutage(
   );
 }
 
+async function loadSessions() {
+  installFixtures();
+  await startDaemon();
+  for (const input of [
+    { provider: "codex", cwd: "relative" },
+    { provider: "unknown", cwd: root },
+    { provider: "opencode", cwd: root, args: ["--unsupported"] },
+  ]) {
+    const response = await fetch("http://localhost/sessions", {
+      unix: socket,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(typeof ((await response.json()) as { error?: unknown }).error, "string");
+  }
+  assert.deepEqual((await api<{ sessions: SessionHandle[] }>("/sessions")).sessions, []);
+  const sessions = await together(
+    Array.from({ length: 12 }, (_, index) =>
+      createSession(providers[index % 3] ?? "claude-code", index + 1)
+    )
+  );
+  const before = livePanes(sessions);
+  await together(
+    sessions.map(async (session) => {
+      const path = `/sessions/${session.id}`;
+      await together(
+        Array.from({ length: 8 }, (_, i) =>
+          api(`${path}/send`, "POST", { text: `message-${i}`, newline: true })
+        )
+      );
+      await waitFor("eight complete answers in the right pane", async () => {
+        const { output } = await api<{ output: string }>(`${path}/output`);
+        const replies = Array.from(output.matchAll(/ack (\d+) (\d+) message-(\d+)/g));
+        if (replies.length !== 8) return false;
+        assert.deepEqual(
+          replies.map((m) => Number(m[1])),
+          Array(8).fill(session.pid)
+        );
+        assert.deepEqual(
+          replies.map((m) => Number(m[2])),
+          [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert.deepEqual(replies.map((m) => Number(m[3])).sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        return true;
+      });
+    })
+  );
+  assert.deepEqual(livePanes(sessions), before);
+  await together(sessions.map(({ id }) => api(`/sessions/${id}/stop`, "POST")));
+  await assertSessions(sessions, "STOPPED");
+  await stopDaemon();
+  await waitForFixtureExit(root);
+}
+
 async function smoke() {
   installFixtures();
-  const checkSeparateDatabase = !(parallel || offlineOpenCode);
+  const checkSeparateDatabase = !(parallel || models || offlineOpenCode);
   const other = "codepiper-other-database";
   if (checkSeparateDatabase) {
     const created = fixtureTmux(root, "new-session", "-d", "-s", other, "sleep 90");
@@ -437,6 +530,21 @@ async function smoke() {
     }
   );
   assert.equal(settings.preserveSessions, true);
+  if (models) {
+    await verifyModels({
+      root,
+      socket,
+      api,
+      fixtureCommand,
+      livePanes,
+      expectOutput,
+      stopDaemon,
+      startDaemon,
+    });
+    await stopDaemon();
+    await waitForFixtureExit(root);
+    return 2;
+  }
   if (parallel) {
     await verifyParallel({
       packageRoot,
@@ -473,7 +581,13 @@ async function smoke() {
   await startDaemon();
   assert.deepEqual(livePanes(sessions), panes);
   // Listing or getting sessions can adopt them on demand. Send first to check startup recovery.
-  await together(sessions.map((session) => exchange(session, 2)));
+  await together(
+    sessions.map((session) =>
+      waiting.get(session.id) === "NEEDS_PERMISSION"
+        ? answerPrompt(session, 2)
+        : exchange(session, 2)
+    )
+  );
   assert.deepEqual(livePanes(sessions), panes);
   await assertSessions(sessions, "RUNNING", waiting);
   if (!offlineOpenCode) {
@@ -598,7 +712,9 @@ process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
 let count = 0;
 try {
-  if (retentionOnly) {
+  if (load) {
+    await loadSessions();
+  } else if (retentionOnly) {
     installFixtureTmux(root);
     await verifyStartupRetention(env.CODEPIPER_DB_PATH, async (hours) => {
       if (hours === undefined) {
@@ -622,9 +738,17 @@ try {
     process.off("SIGTERM", cancel);
   }
 }
-if (retentionOnly) {
+if (load) {
+  console.log(
+    "[load] pass: 3 rejected launches, 12 isolated panes, 96 concurrent submissions, all answers distinct, no panes left"
+  );
+} else if (retentionOnly) {
   console.log(
     "[retention] pass: 3 daemon starts, disabled and custom retention, active workflow history preserved, all previews matched, both busy ports kept history, interrupted cleanup rolled back"
+  );
+} else if (models) {
+  console.log(
+    "[models] pass: bundled catalog, Claude and Codex argv, kept history and settings after restart, rejected switch, unsent draft preserved, 0 panes left"
   );
 } else if (parallel) {
   console.log(

@@ -2,17 +2,21 @@
 
 > Run coding-agent terminals on a host you control. Use the CLI or the web dashboard to follow a session, send input and reconnect while the host stays awake.
 
-The published npm package is CodePiper 0.2.1. Install it with `npm i -g codepiper@0.2.1` for Claude Code or Codex CLI. The source checkout documented here is 0.3.0-dev.0. Its OpenCode terminal, per-session tags and search, CSV export, workflow editor, periodic cleanup and daemon metrics are development features.
+The published npm package is CodePiper 0.2.1. Install it with `npm i -g codepiper@0.2.1` for Claude Code or Codex CLI. The source checkout documented here is 0.3.0-dev.0. Use the development checkout for OpenCode, launch model settings, parallel worktrees, history search, per-session retention, CSV export and workflow editing.
 
 ## Start here
 
 - [Quick start](https://g3ortega.github.io/codepiper/docs/getting-started/quick-start/) covers the dashboard and first sign-in.
 - [Installation](https://g3ortega.github.io/codepiper/docs/getting-started/installation/) distinguishes npm and source dependencies.
 - [Dashboard](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/) covers session controls, workspaces, analytics and workflows.
-- [Sessions and providers](https://g3ortega.github.io/codepiper/docs/concepts/sessions/) explains provider capabilities, tags, search, recovery and cleanup.
+- [Sessions and providers](https://g3ortega.github.io/codepiper/docs/concepts/sessions/) explains provider capabilities, model and effort settings, recovery and cleanup.
 
 ## Use CodePiper
 
+- [History search](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) finds a past decision.
+- [Keep a session](https://g3ortega.github.io/codepiper/docs/concepts/sessions/#cleanup) describes automatic cleanup and the read-only preview.
+- [Parallel sessions](https://g3ortega.github.io/codepiper/docs/guides/parallel-sessions/) compares attempts in separate worktrees.
+- [Git review](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/#review-changed-files) covers hunk navigation and line notes.
 - [Workflows](https://g3ortega.github.io/codepiper/docs/concepts/workflows/) explains session steps, waits, conditions and loops.
 - [Workflow authoring](https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/) includes a provider-free example and how to save a copy.
 - [Analytics](https://g3ortega.github.io/codepiper/docs/concepts/analytics/) explains transcript data and CSV export.

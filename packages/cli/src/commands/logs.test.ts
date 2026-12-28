@@ -1,14 +1,30 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { fetchLogs, parseLogsOptions, runLogsCommand } from "./logs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fetchLogs, followLogs, parseLogsOptions, runLogsCommand } from "./logs";
 
-const originalFetch = globalThis.fetch;
-const originalConsoleLog = console.log;
+const sessionId = "abc123de-ffff-4000-8000-000000000001";
+function event(
+  id: number,
+  type = "user",
+  payload: unknown = { message: { content: `message ${id}` } },
+  source = "transcript"
+) {
+  return { id, sessionId, timestamp: "2026-05-17T10:00:00Z", source, type, payload };
+}
+
+function output(onLine?: (value: string) => void) {
+  const lines: string[] = [];
+  const capture = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    const value = args.join(" ");
+    lines.push(value);
+    onLine?.(value);
+  });
+  return { lines, [Symbol.dispose]: () => capture.mockRestore() };
+}
 
 describe("logs command", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    console.log = originalConsoleLog;
-  });
   describe("parseLogsOptions", () => {
     test("parses session ID", () => {
       const args = ["session-123"];
@@ -80,262 +96,265 @@ describe("logs command", () => {
     });
   });
 
-  describe("fetchLogs", () => {
-    test("fetches events from daemon", async () => {
-      const mockEvents = [
-        {
-          id: 1,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "hook",
-          type: "SessionStart",
-          payload: {},
-        },
-        {
-          id: 2,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "UserMessage",
-          payload: { content: "Hello" },
-        },
-      ];
-
-      const mockFetch = mock(async (url: string, options: any) => {
-        // Updated endpoint: /sessions/:id/events (not /transcript/events)
-        expect(url).toContain("http://localhost/sessions/session-123/events");
-        expect(options.unix).toBe("/tmp/codepiper.sock");
-        expect(options.method).toBe("GET");
-
-        return new Response(JSON.stringify({ events: mockEvents }), {
-          status: 200,
-        });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await fetchLogs({
-        sessionId: "session-123",
-        socket: "/tmp/codepiper.sock",
-        tail: 100,
-        format: "pretty",
-      });
-
-      expect(mockFetch).toHaveBeenCalled();
-      expect(result).toHaveLength(2);
-      expect(result[0].id).toBe(1);
-    });
-
-    test("includes query parameters", async () => {
-      const mockFetch = mock(async (url: string) => {
-        expect(url).toContain("since=event-456");
-        expect(url).toContain("limit=50");
-
-        return new Response(JSON.stringify({ events: [] }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      await fetchLogs({
-        sessionId: "session-123",
-        socket: "/tmp/codepiper.sock",
-        tail: 50,
-        since: "event-456",
-        format: "pretty",
-      });
-
-      expect(mockFetch).toHaveBeenCalled();
-    });
-
-    test("handles empty event list", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ events: [] }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await fetchLogs({
-        sessionId: "session-123",
-        socket: "/tmp/codepiper.sock",
-        tail: 100,
-        format: "pretty",
-      });
-
-      expect(result).toHaveLength(0);
-    });
-
-    test("handles session not found error", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(
-          JSON.stringify({
-            error: "Session not found",
-          }),
-          { status: 404 }
-        );
-      });
-
-      global.fetch = mockFetch as any;
-
-      await expect(
-        fetchLogs({
-          sessionId: "invalid",
-          socket: "/tmp/codepiper.sock",
-          tail: 100,
-          format: "pretty",
-        })
-      ).rejects.toThrow("Session not found");
-    });
-
-    test("handles daemon connection error", async () => {
-      const mockFetch = mock(async () => {
-        throw new Error("ENOENT: no such file or directory");
-      });
-
-      global.fetch = mockFetch as any;
-
-      await expect(
-        fetchLogs({
-          sessionId: "session-123",
-          socket: "/tmp/codepiper.sock",
-          tail: 100,
-          format: "pretty",
-        })
-      ).rejects.toThrow("Failed to connect to daemon");
-    });
+  test("requires a safe non-negative integer count", () => {
+    for (const count of ["-1", "30seconds", "1.5", "9007199254740992"]) {
+      expect(() => parseLogsOptions([sessionId, "-n", count])).toThrow("--tail");
+    }
+    expect(parseLogsOptions([sessionId, "-n", "0"]).tail).toBe(0);
   });
 
-  describe("runLogsCommand", () => {
-    test("prints pretty output with assistant, user, hook, and compact payload details", async () => {
-      const captured: string[] = [];
-      console.log = mock((...args: unknown[]) => {
-        captured.push(args.join(" "));
-      }) as any;
+  describe("event reader", () => {
+    let directory: string;
+    let socket: string;
+    let server: Bun.Server<undefined>;
+    let rows: ReturnType<typeof event>[];
+    let requests: URL[];
+    let onRead: (params: URLSearchParams) => void;
 
-      const events = [
-        {
-          id: 1,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "assistant",
-          payload: {
-            message: {
-              content: [{ type: "text", text: "A".repeat(220) }],
-            },
-          },
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), "logs-"));
+      socket = join(directory, "daemon.sock");
+      requests = [];
+      rows = [];
+      onRead = () => {};
+      server = Bun.serve({
+        unix: socket,
+        fetch(req) {
+          const url = new URL(req.url);
+          requests.push(url);
+          if (req.method !== "GET") return new Response(null, { status: 405 });
+          if (url.pathname === "/sessions") return Response.json({ sessions: [{ id: sessionId }] });
+          if (url.pathname !== `/sessions/${sessionId}/events`)
+            return Response.json({ error: "Session not found" }, { status: 404 });
+          const q = url.searchParams;
+          onRead(q);
+          const result = rows.filter(
+            (row) =>
+              row.id > Number(q.get("since") ?? 0) &&
+              (!q.has("source") || row.source === q.get("source")) &&
+              (!q.has("type") || row.type === q.get("type"))
+          );
+          if (q.get("order") === "desc") result.reverse();
+          const limit = Number(q.get("limit") ?? result.length);
+          return Response.json({ events: result.slice(0, limit), hasMore: result.length > limit });
         },
-        {
-          id: 2,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "user",
-          payload: { message: { content: "hello" } },
-        },
-        {
-          id: 3,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "hook",
-          type: "Notification",
-          payload: { hook_event_name: "permission_prompt" },
-        },
-        {
-          id: 4,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "statusline",
-          type: "status",
-          payload: { ok: true },
-        },
-      ];
-
-      globalThis.fetch = mock(
-        async () => new Response(JSON.stringify({ events }), { status: 200 })
-      ) as any;
-
-      await runLogsCommand(["session-123"]);
-      const output = captured.join("\n");
-      expect(output).toContain("📝");
-      expect(output).toContain("...");
-      expect(output).toContain("👤 hello");
-      expect(output).toContain("🪝 Event: permission_prompt");
-      expect(output).toContain('{"ok":true}');
-      expect(output).toContain("Total: 4 event(s)");
+      });
     });
 
-    test("prints text conversation format for --format text and strips non-text blocks", async () => {
-      const captured: string[] = [];
-      console.log = mock((...args: unknown[]) => {
-        captured.push(args.join(" "));
-      }) as any;
+    afterEach(async () => {
+      await server?.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    });
 
-      const events = [
-        {
-          id: 1,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "user",
-          payload: { message: { content: "Where are we?" } },
-        },
-        {
-          id: 2,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "assistant",
-          payload: {
+    test("returns the newest 100 of 150 events in chronological order", async () => {
+      rows = Array.from({ length: 150 }, (_, i) => event(i + 1));
+      using log = output();
+      await runLogsCommand([
+        sessionId.slice(0, 8),
+        "--socket",
+        socket,
+        "--tail",
+        "100",
+        "--format",
+        "json",
+      ]);
+      const result = JSON.parse(log.lines.join("\n")) as { id: number }[];
+      expect(result.map((row) => row.id)).toEqual(rows.slice(-100).map((row) => row.id));
+      expect(requests.map((req) => req.pathname)).toEqual([
+        "/sessions",
+        `/sessions/${sessionId}/events`,
+      ]);
+      expect(requests[1]?.searchParams.get("order")).toBe("desc");
+    });
+
+    test("preserves since, source and type and handles empty ranges", async () => {
+      rows = [event(1), event(2, "assistant"), event(3), event(4, "user", {}, "hook")];
+      const options = parseLogsOptions([
+        sessionId,
+        "-s",
+        socket,
+        "--since",
+        "1",
+        "--type",
+        "user",
+        "--source",
+        "transcript",
+        "-n",
+        "50",
+      ]);
+      expect(await fetchLogs(options)).toEqual([rows[2]]);
+      expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
+        since: "1",
+        order: "desc",
+        source: "transcript",
+        type: "user",
+        limit: "50",
+      });
+      expect(await fetchLogs({ ...options, since: "4" })).toEqual([]);
+    });
+
+    test("reports a missing session and a disconnected socket", async () => {
+      const options = parseLogsOptions(["missing", "--socket", socket]);
+      await expect(fetchLogs(options)).rejects.toThrow("Session not found");
+      await expect(
+        fetchLogs({ ...options, socket: join(directory, "missing.sock") })
+      ).rejects.toThrow("Failed to connect to daemon");
+    });
+
+    test("pretty output shows message previews, hook names and event details", async () => {
+      rows = [
+        event(1, "assistant", { message: { content: [{ type: "text", text: "A".repeat(220) }] } }),
+        event(2, "user", { message: { content: "hello" } }),
+        event(3, "Notification", { hook_event_name: "permission_prompt" }, "hook"),
+        event(4, "status", { ok: true }, "statusline"),
+      ];
+      using log = output();
+      await runLogsCommand([sessionId, "-s", socket]);
+      const text = log.lines.join("\n");
+      expect(text).toContain("📝");
+      expect(text).toContain("...");
+      expect(text).toContain("👤 hello");
+      expect(text).toContain("🪝 Event: permission_prompt");
+      expect(text).toContain('{"ok":true}');
+      expect(text).toContain("Total: 4 event(s)");
+    });
+
+    for (const flags of [["--format", "text"], ["--messages"]]) {
+      test(`${flags.join(" ")} renders transcript blocks without object coercion or hidden thinking`, async () => {
+        rows = [
+          event(1, "user", {
             message: {
               content: [
-                { type: "thinking", text: "ignored" },
+                { type: "tool_result", content: [{ type: "text", text: "tool output" }] },
+                { type: "text", text: "Where are we?" },
+              ],
+            },
+          }),
+          event(2, "assistant", {
+            message: {
+              content: [
+                null,
+                { type: "thinking", text: "hidden" },
                 { type: "text", text: "Done." },
               ],
             },
-          },
-        },
-      ];
+          }),
+          event(3, "assistant", { content: { type: "text", text: "Nested answer" } }),
+          event(4, "Notification", { type: "unrelated" }, "hook"),
+        ];
+        using log = output();
+        await runLogsCommand([sessionId, "-s", socket, ...flags]);
+        const text = log.lines.join("\n");
+        expect(text).toContain("User:");
+        expect(text).toContain("Assistant:");
+        expect(text).toContain("tool output");
+        expect(text).toContain("Where are we?");
+        expect(text).toContain("Done.");
+        expect(text).toContain("Nested answer");
+        expect(text).not.toContain("hidden");
+        expect(text).not.toContain("[object Object]");
+        expect(text).toContain("Total: 3 message(s)");
+        expect(text).not.toContain("event(s)");
+      });
+    }
 
-      globalThis.fetch = mock(
-        async () => new Response(JSON.stringify({ events }), { status: 200 })
-      ) as any;
-
-      await runLogsCommand(["session-123", "--format", "text"]);
-      const output = captured.join("\n");
-      expect(output).toContain("User:");
-      expect(output).toContain("Assistant:");
-      expect(output).toContain("Done.");
-      expect(output).not.toContain("ignored");
-      expect(output).toContain("Total: 2 message(s)");
+    test("follow starts with the requested tail and drains bursts without gaps or duplicates", async () => {
+      rows = Array.from({ length: 150 }, (_, i) => event(i + 1));
+      const controller = new AbortController();
+      const ids: number[] = [];
+      using _log = output((line) => {
+        const row = JSON.parse(line) as { id: number };
+        ids.push(row.id);
+        if (row.id === 551) controller.abort();
+      });
+      onRead = (q) => {
+        if (q.get("since") === "150" && rows.length === 150) {
+          rows.push(...Array.from({ length: 401 }, (_, i) => event(151 + i)));
+          rows.splice(151, 0, event(151));
+        }
+      };
+      const options = parseLogsOptions([
+        sessionId,
+        "-s",
+        socket,
+        "--follow",
+        "-n",
+        "2",
+        "--format",
+        "json",
+        "--source",
+        "transcript",
+        "--type",
+        "user",
+      ]);
+      await followLogs(options, AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]));
+      expect(ids).toEqual(Array.from({ length: 403 }, (_, i) => 149 + i));
+      expect(requests.map(({ searchParams: q }) => [q.get("order"), q.get("since")])).toEqual([
+        ["desc", null],
+        ["asc", "150"],
+        ["asc", "349"],
+        ["asc", "549"],
+      ]);
+      expect(
+        requests.every(
+          ({ searchParams: q }) => q.get("source") === "transcript" && q.get("type") === "user"
+        )
+      ).toBe(true);
     });
 
-    test("uses conversation formatter for --messages in pretty mode", async () => {
-      const captured: string[] = [];
-      console.log = mock((...args: unknown[]) => {
-        captured.push(args.join(" "));
-      }) as any;
+    for (const start of [0, 12]) {
+      test(`following a zero tail starts after ${start} and honors --messages`, async () => {
+        rows = Array.from({ length: start }, (_, i) => event(i + 1));
+        onRead = (q) => {
+          if (q.get("order") === "asc" && rows.length === start) {
+            rows.push(event(start + 1, "Notification", { event: "skip" }, "hook"));
+            rows.push(event(start + 2, "assistant", { message: { content: "New answer" } }));
+          }
+        };
+        const controller = new AbortController();
+        using log = output((value) => {
+          if (value.includes("New answer")) controller.abort();
+        });
+        const options = parseLogsOptions([
+          sessionId,
+          "-s",
+          socket,
+          "-f",
+          "--tail",
+          "0",
+          "--messages",
+        ]);
+        expect(await fetchLogs(options)).toEqual([]);
+        await followLogs(options, AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]));
+        expect(log.lines).toHaveLength(1);
+        expect(log.lines[0]).toContain("Assistant:");
+        expect(log.lines[0]).toContain("New answer");
+        expect(requests.map(({ searchParams: q }) => q.get("since"))).toEqual([
+          null,
+          String(start),
+        ]);
+      });
+    }
 
-      const events = [
-        {
-          id: 1,
-          sessionId: "session-123",
-          timestamp: new Date().toISOString(),
-          source: "transcript",
-          type: "assistant",
-          payload: { message: { content: "Ready" } },
-        },
+    test("pretty output handles nested tool results and strips terminal controls", async () => {
+      rows = [
+        event(1, "user", {
+          message: {
+            content: [
+              { type: "tool_result", content: { answer: 42 } },
+              { type: "text", text: "\u001b[2JReady\u202e" },
+            ],
+          },
+        }),
       ];
-
-      globalThis.fetch = mock(
-        async () => new Response(JSON.stringify({ events }), { status: 200 })
-      ) as any;
-
-      await runLogsCommand(["session-123", "--messages"]);
-      const output = captured.join("\n");
-      expect(output).toContain("Assistant:");
-      expect(output).toContain("Ready");
-      expect(output).toContain("Total: 1 message(s)");
-      expect(output).not.toContain("event(s)");
+      using log = output();
+      await runLogsCommand([sessionId, "-s", socket]);
+      const text = log.lines.join("\n");
+      expect(text).toContain('{"answer":42}');
+      expect(text).toContain("Ready");
+      expect(text).not.toContain("[object Object]");
+      expect(text).not.toContain("\u001b");
+      expect(text).not.toContain("\u202e");
     });
   });
 });

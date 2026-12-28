@@ -4,6 +4,7 @@
  * Validates workflow structure, dependencies, and configurations
  */
 
+import { launchModelError } from "../../../core/src/launchModel";
 import {
   getProviderDefinition,
   isProviderId,
@@ -25,7 +26,7 @@ const VALID_PROVIDERS = listProviderDefinitions()
   .filter((provider) => !provider.capabilities.interactiveOnly)
   .map((provider) => provider.id);
 const VALID_WAIT_TYPES = ["idle_prompt", "permission_prompt", "stop", "event", "timeout"];
-const VALID_EXTRACT_TYPES = ["regex", "jsonpath", "xpath"];
+const VALID_EXTRACT_TYPES = ["regex", "jsonpath"];
 const VALID_ERROR_STRATEGIES = ["continue", "fail", "retry"];
 const WAIT_TYPES_REQUIRING_HOOKS = new Set<WaitCondition["type"]>([
   "idle_prompt",
@@ -59,7 +60,6 @@ export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidati
     return errors;
   }
 
-  // Check for duplicate step names
   const stepNames = new Set<string>();
   const duplicates = new Set<string>();
 
@@ -90,9 +90,6 @@ export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidati
   return errors;
 }
 
-/**
- * Validate a single step
- */
 function validateStep(step: WorkflowStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
@@ -129,9 +126,6 @@ function validateStep(step: WorkflowStep, path: string): WorkflowValidationError
   return errors;
 }
 
-/**
- * Validate session step
- */
 function validateSessionStep(step: SessionStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
   const providerCapabilities =
@@ -139,7 +133,6 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
       ? getProviderDefinition(step.provider).capabilities
       : undefined;
 
-  // Required fields
   if (!step.provider) {
     errors.push({
       message: "Session step requires 'provider' field",
@@ -160,7 +153,28 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
     });
   }
 
-  if (!step.cwd) {
+  if (
+    step.args !== undefined &&
+    (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string"))
+  ) {
+    errors.push({
+      message: "Use an array of strings for session arguments.",
+      path: `${path}.args`,
+      stepName: step.name,
+    });
+  } else if (providerCapabilities && !providerCapabilities.interactiveOnly) {
+    const problem = launchModelError(step.provider, step, step.args);
+    if (problem) errors.push({ message: problem, path, stepName: step.name });
+  }
+  if (step.prompt !== undefined && typeof step.prompt !== "string") {
+    errors.push({
+      message: "Use text for the session prompt.",
+      path: `${path}.prompt`,
+      stepName: step.name,
+    });
+  }
+
+  if (typeof step.cwd !== "string" || !step.cwd.trim()) {
     errors.push({
       message: "Session step requires 'cwd' field",
       path: `${path}.cwd`,
@@ -223,7 +237,7 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
   }
 
   if (step.retry) {
-    if (!step.retry.maxAttempts || step.retry.maxAttempts < 1) {
+    if (!Number.isSafeInteger(step.retry.maxAttempts) || step.retry.maxAttempts < 1) {
       errors.push({
         message: "Retry maxAttempts must be at least 1",
         path: `${path}.retry.maxAttempts`,
@@ -231,9 +245,13 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
       });
     }
 
-    if (step.retry.delay === undefined || step.retry.delay < 0) {
+    if (
+      !Number.isSafeInteger(step.retry.delay) ||
+      step.retry.delay < 0 ||
+      step.retry.delay > 2147483647
+    ) {
       errors.push({
-        message: "Retry delay must be >= 0",
+        message: "Retry delay must be >= 0 and at most 2147483647 milliseconds",
         path: `${path}.retry.delay`,
         stepName: step.name,
       });
@@ -243,9 +261,6 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
   return errors;
 }
 
-/**
- * Validate wait condition
- */
 function validateWaitCondition(
   condition: WaitCondition,
   path: string,
@@ -271,7 +286,17 @@ function validateWaitCondition(
   }
 
   // Validate timeout
-  if (condition.timeout !== undefined && condition.timeout < 0) {
+  if (condition.type === "timeout" && condition.timeout === undefined) {
+    errors.push({
+      message: "Set a duration in milliseconds for a timeout.",
+      path: `${path}.timeout`,
+      stepName,
+    });
+  }
+  if (
+    condition.timeout !== undefined &&
+    (!Number.isSafeInteger(condition.timeout) || condition.timeout < 0)
+  ) {
     errors.push({
       message: "Wait condition timeout must be >= 0",
       path: `${path}.timeout`,
@@ -282,9 +307,6 @@ function validateWaitCondition(
   return errors;
 }
 
-/**
- * Validate extract configuration
- */
 function validateExtractConfig(
   config: ExtractConfig,
   path: string,
@@ -292,6 +314,15 @@ function validateExtractConfig(
 ): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
+  if (!config || typeof config !== "object")
+    return [{ message: "Expected an extraction rule.", path, stepName }];
+  if (config.required !== undefined && typeof config.required !== "boolean") {
+    errors.push({
+      message: "Choose true or false for required.",
+      path: `${path}.required`,
+      stepName,
+    });
+  }
   if (!VALID_EXTRACT_TYPES.includes(config.type)) {
     errors.push({
       message: `Invalid extract type: ${config.type}. Must be one of: ${VALID_EXTRACT_TYPES.join(", ")}`,
@@ -301,7 +332,7 @@ function validateExtractConfig(
   }
 
   // Regex requires pattern
-  if (config.type === "regex" && !config.pattern) {
+  if (config.type === "regex" && (typeof config.pattern !== "string" || !config.pattern)) {
     errors.push({
       message: "Extract type 'regex' requires 'pattern' field",
       path: `${path}.pattern`,
@@ -310,7 +341,14 @@ function validateExtractConfig(
   }
 
   // JSONPath and XPath require path
-  if ((config.type === "jsonpath" || config.type === "xpath") && !config.path) {
+  else if (config.type === "regex" && config.pattern) {
+    try {
+      new RegExp(config.pattern);
+    } catch {
+      errors.push({ message: "Invalid regular expression.", path: `${path}.pattern`, stepName });
+    }
+  }
+  if (config.type === "jsonpath" && (typeof config.path !== "string" || !config.path.trim())) {
     errors.push({
       message: `Extract type '${config.type}' requires 'path' field`,
       path: `${path}.path`,
@@ -321,9 +359,6 @@ function validateExtractConfig(
   return errors;
 }
 
-/**
- * Validate conditional step
- */
 function validateConditionalStep(step: ConditionalStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
@@ -370,9 +405,6 @@ function validateConditionalStep(step: ConditionalStep, path: string): WorkflowV
   return errors;
 }
 
-/**
- * Validate parallel step
- */
 function validateParallelStep(step: ParallelStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
@@ -408,9 +440,6 @@ function validateParallelStep(step: ParallelStep, path: string): WorkflowValidat
   return errors;
 }
 
-/**
- * Validate loop step
- */
 function validateLoopStep(step: LoopStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
@@ -437,9 +466,6 @@ function validateLoopStep(step: LoopStep, path: string): WorkflowValidationError
   return errors;
 }
 
-/**
- * Validate log step
- */
 function validateLogStep(
   step: { name: string; type: "log"; message: string },
   path: string

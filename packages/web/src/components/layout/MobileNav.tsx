@@ -149,7 +149,6 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
           : "translate-y-0 opacity-100"
       )}
     >
-      {/* Active session switcher strip */}
       {recentActive.length > 0 && (
         <div className="flex items-center gap-[8px] border-b bg-emerald-500/[0.03] px-[8px] py-[4px]">
           <SessionSwitcherButton mobile />

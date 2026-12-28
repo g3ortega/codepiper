@@ -22,7 +22,7 @@ import { ThemeMenuButton } from "../components/layout/ThemePicker";
 import { LogsView } from "../components/logs/LogsView";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
-import { ProviderBadge } from "../components/sessions/ProviderBadge";
+import { SessionModel } from "../components/sessions/SessionModel";
 import { TerminalView } from "../components/terminal/TerminalView";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -428,7 +428,6 @@ function SessionDetail() {
           : "flex flex-col h-full"
       }
     >
-      {/* Session header */}
       <div className="border-b border-border px-4 md:px-6 py-2 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
         <div className={cn("flex items-start justify-between gap-2", reviewing && "flex-wrap")}>
           <div className="min-w-0">
@@ -508,7 +507,7 @@ function SessionDetail() {
               <Badge variant="outline" className="font-mono text-[10px] shrink-0">
                 {truncate(session.id, 8)}
               </Badge>
-              <ProviderBadge provider={session.provider} />
+              <SessionModel key={session.id} session={session} />
               <Badge variant={getStatusVariant(session.status)} className="shrink-0">
                 {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
                 {session.status}

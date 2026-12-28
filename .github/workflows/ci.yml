@@ -67,6 +67,9 @@ jobs:
       - name: Recover six local terminals through a daemon restart
         run: bun run test:terminal-smoke
 
+      - name: Verify model requests and protect drafts through a restart
+        run: bun run test:models-smoke
+
       - name: Compare four isolated terminals across two restarts
         run: bun run test:parallel-smoke
 

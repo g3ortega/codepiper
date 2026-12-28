@@ -1,0 +1,352 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const time = "2026-01-02T03:04:05Z";
+const session = {
+  id: "fixture",
+  provider: "codex",
+  status: "RUNNING",
+  cwd: "/tmp/project",
+  createdAt: time,
+  updatedAt: time,
+};
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64"
+);
+const image = (name: string) => ({ name, mimeType: "image/png", buffer: png });
+
+test.use({ hasTouch: true, viewport: { width: 360, height: 640 } });
+
+interface ResponseFailure {
+  status: number;
+  error: string;
+  textDelivered?: boolean;
+}
+
+async function fixture(page: Page) {
+  const requests: { text: string; newline: boolean }[] = [];
+  const uploads: string[] = [];
+  const failures: ResponseFailure[] = [];
+  let failUpload = 0;
+  const raw: string[] = [];
+  await page.routeWebSocket("**/ws", (socket) => {
+    socket.onMessage((message) => {
+      const frame = JSON.parse(String(message));
+      if (/^pty_(input|paste|key)$/.test(frame.op)) raw.push(frame.key ?? frame.data ?? frame.op);
+    });
+  });
+  await page.route("https://**", (route) => route.abort());
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (pathname.endsWith("/upload-image")) {
+      const name =
+        request
+          .postDataBuffer()
+          ?.toString("latin1")
+          .match(/filename="([^"]+)"/)?.[1] ?? "missing";
+      uploads.push(name);
+      if (uploads.length === failUpload)
+        return route.fulfill({ status: 503, json: { error: "Upload failed" } });
+      return route.fulfill({ json: { path: `/tmp/upload/${uploads.length}.png`, filename: name } });
+    }
+    if (pathname.endsWith("/send")) {
+      requests.push(request.postDataJSON());
+      const failure = failures.shift();
+      if (failure)
+        return failure.status
+          ? route.fulfill({ status: failure.status, json: failure })
+          : route.abort();
+      return route.fulfill({ json: { success: true } });
+    }
+    const responses: Record<string, unknown> = {
+      "/api/auth/status": { authenticated: true, setupRequired: false, mfaEnabled: true },
+      "/api/settings/daemon": { settings: {} },
+      "/api/notifications/counts": { counts: { totalUnread: 0, bySession: {} } },
+      "/api/notifications/read": { ok: true },
+      "/api/sessions": { sessions: [session] },
+      "/api/sessions/fixture": { session },
+      "/api/sessions/fixture/git/status": { status: [], branch: "main" },
+      "/api/sessions/fixture/policy-sets": { policySets: [] },
+      "/api/sessions/fixture/effective-policies": { policies: [] },
+      "/api/sessions/fixture/output": { output: "Ready" },
+      "/api/providers": { providers: [] },
+    };
+    if (pathname in responses) return route.fulfill({ json: responses[pathname] });
+    return route.fulfill({ status: 404, json: { error: "Unavailable in fixture" } });
+  });
+  await page.goto("/sessions/fixture");
+  const bar = page.getByRole("region", { name: "Message composer" });
+  const message = bar.getByRole("textbox", { name: "Message" });
+  await expect(message).toBeVisible();
+  const button = (name: string) => bar.getByRole("button", { name, exact: true });
+  const picker = bar.locator('input[type="file"]');
+  return {
+    bar,
+    message,
+    button,
+    picker,
+    requests,
+    uploads,
+    failures,
+    raw,
+    failAt: (i: number) => {
+      failUpload = i;
+    },
+  };
+}
+
+test("Return adds a line and Escape can be undone before an explicit send", async ({ page }) => {
+  const { message, button, bar, requests } = await fixture(page);
+  await expect(message).toHaveAttribute("enterkeyhint", "enter");
+  await message.pressSequentially("Review this");
+  await message.press("Enter");
+  await message.pressSequentially("before editing");
+  const text = "Review this\nbefore editing";
+  await expect(message).toHaveValue(text);
+  await message.press("Escape");
+  await expect(message).toHaveValue("");
+  await message.press("ArrowUp");
+  await expect(message).toHaveValue(text);
+  await message.press("Escape");
+  await button("Undo clear").click();
+  await expect(message).toHaveValue(text);
+  expect(requests).toEqual([]);
+  await button("Send").tap();
+  await expect(message).toHaveValue("");
+  expect(requests).toEqual([{ text, newline: true }]);
+  expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+test("Enter is optional on a hardware keyboard and never submits an IME candidate", async ({
+  page,
+}) => {
+  const { bar, message, requests } = await fixture(page);
+  await bar.getByRole("checkbox", { name: "Enter sends" }).check();
+  await page.reload();
+  await expect(message).toHaveAttribute("enterkeyhint", "send");
+  await message.pressSequentially("toukyou");
+  await message.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await message.dispatchEvent("compositionstart");
+  await message.press("Enter");
+  await message.dispatchEvent("compositionend");
+  await expect(message).not.toHaveValue("");
+  expect(requests).toEqual([]);
+  await message.selectText();
+  await message.pressSequentially("first");
+  await message.press("Shift+Enter");
+  await message.pressSequentially("second");
+  await expect(message).toHaveValue("first\nsecond");
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests).toEqual([{ text: "first\nsecond", newline: true }]);
+});
+
+test("picking and pasting images stages them, then retries just the failed upload", async ({
+  page,
+}) => {
+  const { bar, message, picker, button, uploads, requests, failAt } = await fixture(page);
+  await message.pressSequentially("Half a prompt");
+  await picker.setInputFiles([image("remove.png"), image("keep.png")]);
+  await button("Remove remove.png").tap();
+  await message.evaluate((el, base64) => {
+    const transfer = new DataTransfer();
+    const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    for (const name of ["second.png", "third.png"])
+      transfer.items.add(new File([binary], name, { type: "image/png" }));
+    const paste = new ClipboardEvent("paste", {
+      bubbles: true,
+      clipboardData: transfer,
+      cancelable: true,
+    });
+    if (!paste.clipboardData?.files.length)
+      Object.defineProperty(paste, "clipboardData", { value: transfer });
+    el.dispatchEvent(paste);
+  }, png.toString("base64"));
+  await expect(bar.getByRole("img")).toHaveCount(3);
+  await expect(message).toHaveValue("Half a prompt");
+  await message.selectText();
+  await message.pressSequentially("Review all three");
+  expect(uploads).toEqual([]);
+  expect(requests).toEqual([]);
+  failAt(2);
+  await button("Send").tap();
+  await expect(bar.getByRole("alert")).toContainText("No message was sent");
+  expect(uploads).toEqual(["keep.png", "second.png"]);
+  expect(requests).toEqual([]);
+  await expect(bar.getByRole("img")).toHaveCount(3);
+  await button("Retry").tap();
+  await expect(message).toHaveValue("");
+  expect(uploads).toEqual(["keep.png", "second.png", "second.png", "third.png"]);
+  expect(requests).toEqual([
+    {
+      text: "Review all three\n\n/tmp/upload/1.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
+      newline: true,
+    },
+  ]);
+  await expect(bar.getByRole("img")).toHaveCount(0);
+});
+
+test("a refused send keeps text and uploaded images until the user retries", async ({ page }) => {
+  const { bar, message, picker, button, requests, uploads, failures } = await fixture(page);
+  failures.push({ status: 409, error: "Answer the terminal first.", textDelivered: false });
+  await message.pressSequentially("Check this");
+  await picker.setInputFiles(image("one.png"));
+  await button("Send").tap();
+  await expect(bar.getByRole("alert")).toContainText("Answer the terminal first.");
+  await expect(message).toHaveValue("Check this");
+  await expect(button("Remove one.png")).toBeVisible();
+  await message.press("Control+Enter");
+  expect(requests).toHaveLength(1);
+  await button("Retry").tap();
+  await expect(message).toHaveValue("");
+  expect(uploads).toEqual(["one.png"]);
+  expect(requests).toEqual(
+    Array(2).fill({ text: "Check this\n\n/tmp/upload/1.png", newline: true })
+  );
+});
+
+test("an acknowledged paste or lost response requires checking the terminal", async ({ page }) => {
+  const { bar, message, button, requests, failures } = await fixture(page);
+  failures.push(
+    { status: 409, error: "The text reached the terminal.", textDelivered: true },
+    { status: 0, error: "Lost response" }
+  );
+  await message.pressSequentially("Only once");
+  await button("Send").tap();
+  await expect(bar.getByRole("alert")).toContainText("The text reached the terminal");
+  await message.press("Control+Enter");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await button("Send again").tap();
+  await expect(message).toHaveValue("Only once");
+  expect(requests).toHaveLength(1);
+  await button("Clear draft").tap();
+  await message.pressSequentially("Another prompt");
+  await button("Send").tap();
+  await expect(bar.getByRole("alert")).toContainText("may have arrived");
+  await expect(message).toHaveValue("Another prompt");
+  await page.reload();
+  await expect(message).toHaveValue("Another prompt");
+  await expect(button("Send again")).toBeVisible();
+  await message.press("Control+Enter");
+  expect(requests).toHaveLength(2);
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Send again").tap();
+  await expect(message).toHaveValue("");
+  await page.reload();
+  await expect(button("Send")).toBeDisabled();
+  expect(requests).toHaveLength(3);
+});
+
+test("attachment limits leave a usable image-only draft on a small phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const { bar, picker, button, requests, uploads } = await fixture(page);
+  await picker.setInputFiles(Array.from({ length: 6 }, (_, i) => image(`${i}.png`)));
+  await expect(bar.getByRole("alert")).toContainText("up to 5 images");
+  await expect(button("Attach images")).toBeDisabled();
+  await expect(bar.getByRole("img")).toHaveCount(5);
+  expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await button("Remove 0.png").tap();
+  await expect(button("Attach images")).toBeEnabled();
+  await picker.setInputFiles({
+    name: "unknown.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from("<svg/>"),
+  });
+  await expect(bar.getByRole("alert")).toContainText("Invalid image type");
+  await expect(bar.getByRole("img")).toHaveCount(4);
+  expect(uploads).toEqual([]);
+  await button("Send").tap();
+  await expect(bar.getByRole("img")).toHaveCount(0);
+  expect(requests).toEqual([
+    {
+      text: "/tmp/upload/1.png\n/tmp/upload/2.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
+      newline: true,
+    },
+  ]);
+});
+
+test("a second submit cannot change the draft while an upload is pending", async ({ page }) => {
+  const { message, picker, button, requests, uploads } = await fixture(page);
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/upload-image", async (route) => {
+    await stalled;
+    await route.fallback();
+  });
+  await message.pressSequentially("One message");
+  await picker.setInputFiles(image("one.png"));
+  await button("Send").tap();
+  try {
+    await expect(message).not.toBeEditable();
+    await expect(button("Remove one.png")).toBeDisabled();
+    await expect(button("Attach images")).toBeDisabled();
+    await message.press("Control+Enter");
+    await expect(message).toHaveValue("One message");
+    expect(requests).toEqual([]);
+  } finally {
+    resume();
+  }
+  await expect(message).toHaveValue("");
+  expect(uploads).toEqual(["one.png"]);
+  expect(requests).toEqual([{ text: "One message\n\n/tmp/upload/1.png", newline: true }]);
+});
+
+test("focused controls keep Tab, Escape and button presses out of the terminal", async ({
+  page,
+}) => {
+  const { message, button, raw, requests } = await fixture(page);
+  await message.pressSequentially("Read the screenshot");
+  await message.press("Tab");
+  const attach = button("Attach images");
+  await expect(message).not.toBeFocused();
+  await attach.focus();
+  await attach.press("Escape");
+  await expect(message).toHaveValue("Read the screenshot");
+  const opened = page.waitForEvent("filechooser");
+  await attach.press("Enter");
+  const chooser = await opened;
+  await chooser.setFiles([image("first.png"), image("second.png")]);
+  await button("Remove first.png").press("Space");
+  await expect(button("Remove first.png")).toHaveCount(0);
+  await button("Remove second.png").press("Tab");
+  await expect(message).toBeFocused();
+  await button("Send").press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests).toEqual([{ text: "Read the screenshot\n\n/tmp/upload/1.png", newline: true }]);
+  expect(raw).toEqual([]);
+});
+
+test("a pending microphone request blocks submission and a refusal keeps the message", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperties(window, {
+      SpeechRecognition: { value: undefined },
+      webkitSpeechRecognition: { value: undefined },
+      MediaRecorder: { value: class {} },
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: {
+        getUserMedia: () =>
+          new Promise((_, reject) =>
+            window.addEventListener("deny-mic", () => reject(new Error("Microphone blocked.")), {
+              once: true,
+            })
+          ),
+      },
+    });
+  });
+  const { message, button, bar, requests } = await fixture(page);
+  await message.pressSequentially("Keep this");
+  await button("Start voice input").tap();
+  await expect(button("Send")).toBeDisabled();
+  await message.press("Control+Enter");
+  await page.evaluate(() => window.dispatchEvent(new Event("deny-mic")));
+  await expect(bar.getByRole("alert")).toHaveText("Microphone blocked.");
+  await expect(message).toHaveValue("Keep this");
+  await expect(button("Send")).toBeEnabled();
+  expect(requests).toEqual([]);
+});

@@ -1,7 +1,3 @@
-/**
- * Tests for WorkflowRunner
- */
-
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import type { SessionHandle } from "@codepiper/core";
@@ -131,6 +127,37 @@ describe("WorkflowRunner", () => {
       expect(sessionManager.sentTexts).toHaveLength(0);
     });
 
+    test("passes explicit model and effort to each workflow session", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "session-choices",
+        steps: [
+          {
+            name: "audit",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            model: "sonnet",
+            effort: "high",
+          },
+          {
+            name: "verify",
+            type: "session",
+            provider: "codex",
+            cwd: "/tmp",
+            model: "team/private",
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 1500);
+      expect(sessionManager.launches).toMatchObject([
+        { provider: "claude-code", model: "sonnet", effort: "high", requireApiKey: true },
+        { provider: "codex", model: "team/private" },
+      ]);
+      expect(runner.getExecution(id)?.status).toBe("completed");
+    });
+
     test("should execute simple sequential workflow", async () => {
       const workflow: WorkflowDefinition = {
         name: "test-workflow",
@@ -146,23 +173,19 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
       expect(executionId).toBeDefined();
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      // Simulate completion
       const sessions = db.listSessions();
       expect(sessions.length).toBeGreaterThan(0);
       expect(sessionManager.launches[0]).toMatchObject({ billingMode: "api", requireApiKey: true });
 
       const sessionId = sessions[0].id;
 
-      // Insert stop event (wait longer for session creation)
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -189,7 +212,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -213,7 +235,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -240,12 +261,10 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
@@ -281,7 +300,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -294,6 +312,35 @@ describe("WorkflowRunner", () => {
   });
 
   describe("result extraction", () => {
+    test("stops before the next session when a required result is absent", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "missing-field",
+        steps: [
+          {
+            name: "check",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            extract: { summary: { type: "regex", pattern: "RESULT: (.+)", required: true } },
+          },
+          {
+            name: "fix",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            prompt: "Fix this: ${steps.check.summary}",
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 1500);
+      expect(runner.getExecution(id)?.status).toBe("failed");
+      expect(runner.getExecution(id)?.error).toContain("summary");
+      expect(sessionManager.launches).toHaveLength(1);
+      expect(sessionManager.sentTexts).toHaveLength(0);
+    });
+
     test("should extract results using regex", async () => {
       const workflow: WorkflowDefinition = {
         name: "test-workflow",
@@ -314,12 +361,10 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
@@ -333,7 +378,6 @@ describe("WorkflowRunner", () => {
         payload: { content: "Created: test.ts" },
       });
 
-      // Insert stop event (wait longer for session creation)
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -368,7 +412,6 @@ describe("WorkflowRunner", () => {
       };
 
       const variables = { filename: "test.ts" };
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow, undefined, variables);
@@ -398,12 +441,10 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
@@ -809,7 +850,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -841,7 +881,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -965,7 +1004,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       await runner.start(workflow);
@@ -981,7 +1019,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1102,10 +1139,12 @@ describe("WorkflowRunner", () => {
     test("discards extraction results that arrive after cancellation", async () => {
       const extracting = Promise.withResolvers<void>();
       const release = Promise.withResolvers<string>();
-      const extract = spyOn(ResultExtractor.prototype, "extract").mockImplementation(async () => {
-        extracting.resolve();
-        return release.promise;
-      });
+      const extract = spyOn(ResultExtractor.prototype, "extractAll").mockImplementation(
+        async () => {
+          extracting.resolve();
+          return { value: await release.promise };
+        }
+      );
       try {
         const id = await start([
           { ...session, wait: undefined, extract: { value: { type: "regex", pattern: "." } } },
@@ -1271,7 +1310,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1295,7 +1333,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1327,7 +1364,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1357,7 +1393,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);

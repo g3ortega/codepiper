@@ -1,5 +1,6 @@
 import type { ProviderInfo } from "../../../core";
-import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import type { BundledModel } from "../../../core/src/launchModel";
+import { daemonJson, getSocketPath } from "../lib/api";
 import { commandValue } from "../lib/args";
 import { colors, table } from "../lib/format";
 
@@ -8,6 +9,7 @@ type OutputFormat = "table" | "json";
 export interface ProvidersOptions {
   socket: string;
   format: OutputFormat;
+  models?: "codex";
 }
 
 const VALID_FORMATS: OutputFormat[] = ["table", "json"];
@@ -15,6 +17,7 @@ const VALID_FORMATS: OutputFormat[] = ["table", "json"];
 export function parseProvidersOptions(args: string[]): ProvidersOptions {
   let socket = getSocketPath();
   let format: OutputFormat = "table";
+  let models: "codex" | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -28,7 +31,12 @@ export function parseProvidersOptions(args: string[]): ProvidersOptions {
       continue;
     }
 
-    if (arg === "--format" || arg === "-f") {
+    if (arg === "--models") {
+      if (models || commandValue(args, i, arg) !== "codex")
+        throw new Error("Use --models codex to list bundled Codex models.");
+      models = "codex";
+      i++;
+    } else if (arg === "--format" || arg === "-f") {
       const formatValue = commandValue(args, i, arg);
       i++;
       if (!VALID_FORMATS.includes(formatValue as OutputFormat)) {
@@ -42,29 +50,15 @@ export function parseProvidersOptions(args: string[]): ProvidersOptions {
     }
   }
 
-  return { socket, format };
+  return { socket, format, ...(models && { models }) };
 }
 
 export async function listProviders(options: ProvidersOptions): Promise<ProviderInfo[]> {
-  try {
-    const response = await fetch("http://localhost/providers", {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<{ providers?: ProviderInfo[] }>(response);
-    return data.providers ?? [];
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
+  const data = await daemonJson<{ providers?: ProviderInfo[] }>("/providers", {
+    socket: options.socket,
+    method: "GET",
+  });
+  return data.providers ?? [];
 }
 
 function printProviderTable(providers: ProviderInfo[]): void {
@@ -87,14 +81,14 @@ function printProviderTable(providers: ProviderInfo[]): void {
     provider.capabilities.nativeHooks ? "yes" : "no",
     provider.capabilities.policyChannel,
     provider.capabilities.metricsChannel,
-    provider.capabilities.supportsModelSwitch ? "yes" : "no",
+    provider.launchHints?.model ? "yes" : "no",
     provider.capabilities.supportsDangerousMode ? "yes" : "no",
   ]);
 
   console.log(`${colors.bold}Supported Providers${colors.reset}\n`);
   console.log(
     table(
-      ["ID", "DAEMON PATH", "RUNTIME", "HOOKS", "POLICY", "METRICS", "MODEL", "DANGEROUS"],
+      ["ID", "DAEMON PATH", "RUNTIME", "HOOKS", "POLICY", "METRICS", "START MODEL", "DANGEROUS"],
       rows
     )
   );
@@ -110,6 +104,20 @@ function printProviderTable(providers: ProviderInfo[]): void {
 
 export async function runProvidersCommand(args: string[]): Promise<void> {
   const options = parseProvidersOptions(args);
+  if (options.models) {
+    const { models } = await daemonJson<{ models: BundledModel[] }>("/providers/codex/models", {
+      socket: options.socket,
+    });
+    console.log(
+      options.format === "json"
+        ? JSON.stringify(models, null, 2)
+        : table(
+            ["BUNDLED MODEL", "EFFORT", "DEFAULT"],
+            models.map((model) => [model.id, model.efforts.join(", "), model.defaultEffort ?? "—"])
+          )
+    );
+    return;
+  }
   const providers = await listProviders(options);
 
   if (options.format === "json") {

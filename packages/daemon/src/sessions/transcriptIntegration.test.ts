@@ -1,7 +1,3 @@
-/**
- * Integration tests for transcript tailing with SessionManager
- */
-
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,22 +28,17 @@ describe("Transcript Tailing Integration", () => {
   let sessionManager: SessionManager;
 
   beforeEach(async () => {
-    // Create temp directory for test transcripts
     testDir = mkdtempSync(join(tmpdir(), "transcript-test-"));
 
-    // Initialize database
     db = new Database(":memory:");
     await db.init();
 
-    // Initialize event bus
     eventBus = new EventBus();
 
-    // Initialize session manager
     sessionManager = new SessionManager(db, eventBus);
   });
 
   afterEach(async () => {
-    // Cleanup
     await sessionManager.stopAll();
     db.close();
     rmSync(testDir, { recursive: true, force: true });
@@ -57,7 +48,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session in database
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -92,7 +82,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -121,13 +110,11 @@ describe("Transcript Tailing Integration", () => {
 
     writeFileSync(transcriptPath, `${events.map((e) => JSON.stringify(e)).join("\n")}\n`);
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
     // Wait for events to be processed
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // Verify events were stored
     const storedEvents = db.getEventsBySessionId(sessionId, {
       source: "transcript",
     });
@@ -141,7 +128,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -173,10 +159,8 @@ describe("Transcript Tailing Integration", () => {
     // Create transcript
     writeFileSync(transcriptPath, `${JSON.stringify({ type: "test_event" })}\n`);
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
-    // Wait for processing
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     // Verify event was emitted
@@ -188,7 +172,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -211,11 +194,9 @@ describe("Transcript Tailing Integration", () => {
 
     writeFileSync(transcriptPath, "");
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
     expect(sessionManager.hasActiveTailer(sessionId)).toBe(true);
 
-    // Stop tailer
     await sessionManager.stopTranscriptTailer(sessionId);
 
     // Verify tailer stopped
@@ -260,10 +241,8 @@ describe("Transcript Tailing Integration", () => {
       expect(sessionManager.hasActiveTailer(session.id)).toBe(true);
     }
 
-    // Wait for processing
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // Verify events for each session
     for (const session of sessions) {
       const events = db.getEventsBySessionId(session.id, { source: "transcript" });
       expect(events.length).toBeGreaterThan(0);
@@ -279,7 +258,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -304,7 +282,6 @@ describe("Transcript Tailing Integration", () => {
     const initialEvents = [{ type: "event1" }, { type: "event2" }];
     writeFileSync(transcriptPath, `${initialEvents.map((e) => JSON.stringify(e)).join("\n")}\n`);
 
-    // Start tailer
     await sessionManager.setTranscriptPath(sessionId, transcriptPath, db, eventBus);
 
     // Wait long enough for periodic save to trigger (1000ms interval + buffer)
@@ -335,7 +312,6 @@ describe("Transcript Tailing Integration", () => {
     const events = db.getEventsBySessionId(sessionId, { source: "transcript" });
     const eventTypes = events.map((e) => e.type);
 
-    // Should have all 3 events
     expect(eventTypes).toContain("event1");
     expect(eventTypes).toContain("event2");
     expect(eventTypes).toContain("event3");
@@ -348,7 +324,6 @@ describe("Transcript Tailing Integration", () => {
     const sessionId = crypto.randomUUID();
     const transcriptPath = join(testDir, "delayed-transcript.jsonl");
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",

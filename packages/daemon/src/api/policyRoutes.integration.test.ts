@@ -85,7 +85,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle GET /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "get-test",
@@ -106,7 +105,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle PUT /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "update-test",
@@ -131,7 +129,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle DELETE /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "delete-test",

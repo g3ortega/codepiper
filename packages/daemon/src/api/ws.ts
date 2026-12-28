@@ -373,9 +373,6 @@ export class WebSocketManager {
     );
   }
 
-  /**
-   * Handle new WebSocket connection
-   */
   handleConnection(ws: ServerWebSocket<unknown>): void {
     if (this.isShutdown) {
       ws.close();
@@ -405,9 +402,6 @@ export class WebSocketManager {
     this.telemetry.totalConnectionsAccepted += 1;
   }
 
-  /**
-   * Handle incoming WebSocket message
-   */
   handleMessage(ws: ServerWebSocket<unknown>, message: WSMessage): void {
     if (this.isShutdown) {
       return;
@@ -467,9 +461,6 @@ export class WebSocketManager {
     }
   }
 
-  /**
-   * Handle client disconnect
-   */
   handleDisconnect(ws: ServerWebSocket<unknown>): void {
     this.removeClient(ws, "client_disconnect");
   }
@@ -485,9 +476,6 @@ export class WebSocketManager {
     this.flushPendingOutbound(client);
   }
 
-  /**
-   * Broadcast PTY data to subscribers
-   */
   broadcastPtyData(sessionId: string, output: string, cursor?: TerminalCursor): void {
     if (this.isShutdown) {
       return;
@@ -507,9 +495,6 @@ export class WebSocketManager {
     this.broadcastPtyFrame(topic, frames.full, frames.patch);
   }
 
-  /**
-   * Clear PTY sequence tracking for a completed session.
-   */
   clearPtySequence(sessionId: string): void {
     this.ptySequenceBySession.delete(sessionId);
     this.ptyReplayBufferBySession.delete(sessionId);
@@ -547,9 +532,6 @@ export class WebSocketManager {
     this.broadcastToTopic(topic, wsMessage);
   }
 
-  /**
-   * Broadcast an event to session event subscribers
-   */
   broadcastSessionEvent(sessionId: string, event: Record<string, unknown>): void {
     if (this.isShutdown) return;
 
@@ -558,24 +540,15 @@ export class WebSocketManager {
     this.broadcastToTopic(topic, message);
   }
 
-  /**
-   * Get connection count (for testing)
-   */
   getConnectionCount(): number {
     return this.clients.size;
   }
 
-  /**
-   * Get subscriptions for a client (for testing)
-   */
   getSubscriptions(ws: ServerWebSocket<unknown>): string[] {
     const client = this.clients.get(ws);
     return client ? Array.from(client.subscriptions) : [];
   }
 
-  /**
-   * Get a transport telemetry snapshot for diagnostics and tests.
-   */
   getTelemetrySnapshot(now: number = Date.now()): WsTransportTelemetrySnapshot {
     return {
       startedAt: this.telemetryStartedAt,
@@ -830,9 +803,6 @@ export class WebSocketManager {
     this.queueInput(client, "pty_paste", sessionId, requestId, fullPaste);
   }
 
-  /**
-   * Handle subscribe operation
-   */
   private handleSubscribe(ws: ServerWebSocket<unknown>, topic: string, sinceSeq?: number): void {
     if (!topic) {
       throw new Error("Invalid message: missing 'topic' field");
@@ -868,9 +838,6 @@ export class WebSocketManager {
     }
   }
 
-  /**
-   * Handle unsubscribe operation
-   */
   private handleUnsubscribe(ws: ServerWebSocket<unknown>, topic: string): void {
     if (!topic) {
       throw new Error("Invalid message: missing 'topic' field");
@@ -888,9 +855,6 @@ export class WebSocketManager {
     this.telemetry.unsubscribeOps += 1;
   }
 
-  /**
-   * Validate topic format
-   */
   private validateTopic(topic: string): void {
     const isValid = Object.values(this.topicPatterns).some((pattern) => pattern.test(topic));
 
@@ -958,9 +922,6 @@ export class WebSocketManager {
     }
   }
 
-  /**
-   * Handle provider event from event bus
-   */
   private handleProviderEvent(event: ProviderEvent): void {
     if (this.isShutdown) {
       return;

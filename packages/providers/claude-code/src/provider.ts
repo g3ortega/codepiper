@@ -1,11 +1,8 @@
-/**
- * Claude Code provider implementation
- *
- * Spawns and manages Claude Code sessions via PTY, configuring hooks
- * for event forwarding to the CodePiper daemon.
- */
-
 import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   Provider,
   ProviderEvent,
@@ -13,19 +10,21 @@ import type {
   SessionHandle,
   StartSessionOptions,
 } from "../../../core";
+import {
+  launchModelArgs,
+  launchModelError,
+  launchModelFields,
+} from "../../../core/src/launchModel";
 import { PTYProcess } from "../../../daemon/src/sessions/ptyProcess";
 import { generateOverlaySettings } from "./overlaySettings";
 
 interface ActiveSession {
   handle: SessionHandle;
   pty: PTYProcess;
-  settingsPath: string;
-  currentModel?: string;
+  outputDir: string;
+  stopping?: boolean;
 }
 
-/**
- * Key name to escape sequence mapping
- */
 const KEY_SEQUENCES: Record<string, string> = {
   // Basic keys
   enter: "\r",
@@ -37,34 +36,6 @@ const KEY_SEQUENCES: Record<string, string> = {
   space: " ",
   backspace: "\x7f",
   delete: "\x1b[3~",
-
-  // Control keys
-  "ctrl+a": "\x01",
-  "ctrl+b": "\x02",
-  "ctrl+c": "\x03",
-  "ctrl+d": "\x04",
-  "ctrl+e": "\x05",
-  "ctrl+f": "\x06",
-  "ctrl+g": "\x07",
-  "ctrl+h": "\x08",
-  "ctrl+i": "\x09",
-  "ctrl+j": "\x0a",
-  "ctrl+k": "\x0b",
-  "ctrl+l": "\x0c",
-  "ctrl+m": "\x0d",
-  "ctrl+n": "\x0e",
-  "ctrl+o": "\x0f",
-  "ctrl+p": "\x10",
-  "ctrl+q": "\x11",
-  "ctrl+r": "\x12",
-  "ctrl+s": "\x13",
-  "ctrl+t": "\x14",
-  "ctrl+u": "\x15",
-  "ctrl+v": "\x16",
-  "ctrl+w": "\x17",
-  "ctrl+x": "\x18",
-  "ctrl+y": "\x19",
-  "ctrl+z": "\x1a",
 
   // Arrow keys
   up: "\x1b[A",
@@ -94,13 +65,19 @@ const KEY_SEQUENCES: Record<string, string> = {
   insert: "\x1b[2~",
 };
 
+// ASCII control codes 1 through 26 correspond to Ctrl+A through Ctrl+Z.
+for (const [index, key] of [..."abcdefghijklmnopqrstuvwxyz"].entries()) {
+  KEY_SEQUENCES[`ctrl+${key}`] = String.fromCharCode(index + 1);
+}
+
 export class ClaudeCodeProvider implements Provider {
   public readonly id: ProviderId = "claude-code";
 
-  private sessions: Map<string, ActiveSession> = new Map();
-  private eventCallbacks: Array<(evt: ProviderEvent) => void> = [];
-  private socketPath: string;
-  private enableStatusline: boolean;
+  private readonly sessions = new Map<string, ActiveSession>();
+  private readonly starting = new Set<string>();
+  private readonly eventCallbacks: Array<(evt: ProviderEvent) => void> = [];
+  private readonly socketPath: string;
+  private readonly enableStatusline: boolean;
 
   constructor(options?: {
     socketPath?: string;
@@ -111,36 +88,49 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   async startSession(opts: StartSessionOptions): Promise<SessionHandle> {
-    const { id: sessionId, cwd, env, args = [], model, billingMode } = opts;
+    const issue = launchModelError(this.id, opts, opts.args);
+    if (issue) throw new Error(issue);
+    if (this.sessions.has(opts.id) || this.starting.has(opts.id))
+      throw new Error(`Session already started: ${opts.id}`);
+    this.starting.add(opts.id);
+    try {
+      const outputDir = await mkdtemp(join(tmpdir(), "codepiper-provider-"));
+      try {
+        return await this.spawnSession(opts, outputDir);
+      } catch (error) {
+        await rm(outputDir, { recursive: true, force: true });
+        throw error;
+      }
+    } finally {
+      this.starting.delete(opts.id);
+    }
+  }
 
-    // Conditionally scrub ANTHROPIC_API_KEY based on billing mode
+  private async spawnSession(opts: StartSessionOptions, outputDir: string) {
+    const { id: sessionId, cwd, env, args = [], billingMode } = opts;
+    // A key in subscription mode can select API billing.
     const cleanEnv = { ...env };
     if ((billingMode ?? "subscription") === "subscription") {
       delete cleanEnv.ANTHROPIC_API_KEY;
     }
 
-    // Generate per-session secret for hook authentication
-    const secret = randomBytes(32).toString("hex");
-
-    // Generate overlay settings file
     const settingsPath = await generateOverlaySettings({
       sessionId,
+      outputDir,
       socketPath: this.socketPath,
-      secret,
+      secret: randomBytes(32).toString("hex"),
       enableStatusline: this.enableStatusline,
     });
 
-    // Build command arguments
-    const command = ["claude", "--session-id", sessionId, "--settings", settingsPath];
-
-    // Add model flag if specified
-    if (model) {
-      command.push("--model", model);
-    }
-
-    command.push(...args);
-
-    // Create session handle
+    const command = [
+      "claude",
+      "--session-id",
+      sessionId,
+      "--settings",
+      settingsPath,
+      ...launchModelArgs("claude-code", opts),
+      ...args,
+    ];
     const handle: SessionHandle = {
       id: sessionId,
       provider: this.id,
@@ -150,11 +140,10 @@ export class ClaudeCodeProvider implements Provider {
       updatedAt: new Date(),
       metadata: {
         settingsPath,
-        secret,
+        ...((opts.model || opts.effort) && { launch: launchModelFields(opts) }),
       },
     };
 
-    // Spawn PTY process
     const pty = new PTYProcess({
       command,
       cwd,
@@ -170,135 +159,74 @@ export class ClaudeCodeProvider implements Provider {
         });
       },
       onExit: (exitCode, signal) => {
+        const session = this.sessions.get(sessionId);
+        if (session?.handle === handle)
+          this.finish(session, session.stopping || exitCode === 0 ? "STOPPED" : "CRASHED");
         this.emitEvent({
           sessionId,
           type: "pty_exit",
           timestamp: new Date(),
           payload: { exitCode, signal },
         });
-
-        // Update handle and clean up
-        const session = this.sessions.get(sessionId);
-        if (session) {
-          session.handle.status = exitCode === 0 ? "STOPPED" : "CRASHED";
-          session.handle.updatedAt = new Date();
-          this.sessions.delete(sessionId);
-        }
       },
     });
 
-    // Update handle with PID
     handle.pid = pty.pid;
-
-    // Store session
-    const activeSession: ActiveSession = {
-      handle,
-      pty,
-      settingsPath,
-    };
-    if (model !== undefined) {
-      activeSession.currentModel = model;
-    }
-    this.sessions.set(sessionId, activeSession);
-
+    this.sessions.set(sessionId, { handle, pty, outputDir });
     return handle;
   }
 
   async sendText(sessionId: string, text: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${sessionId}`);
-    }
+    const session = this.active(sessionId);
 
     session.pty.write(text);
     session.handle.updatedAt = new Date();
   }
 
   async sendKeys(sessionId: string, keys: string[]): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${sessionId}`);
-    }
+    const session = this.active(sessionId);
 
     for (const key of keys) {
-      const sequence = KEY_SEQUENCES[key.toLowerCase()];
-      if (sequence) {
-        session.pty.write(sequence);
-      } else {
-        // If not a special key, write it directly
-        session.pty.write(key);
-      }
+      const name = key.toLowerCase();
+      session.pty.write(Object.hasOwn(KEY_SEQUENCES, name) ? (KEY_SEQUENCES[name] ?? key) : key);
     }
 
     session.handle.updatedAt = new Date();
   }
 
   async stopSession(sessionId: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${sessionId}`);
-    }
+    const session = this.active(sessionId);
 
+    session.stopping = true;
     await session.pty.kill();
-    session.handle.status = "STOPPED";
-    session.handle.updatedAt = new Date();
-
-    this.sessions.delete(sessionId);
+    if (this.sessions.get(sessionId) === session) this.finish(session, "STOPPED");
   }
 
-  /**
-   * Switch the model for an active session
-   *
-   * Uses the /model slash command to change the model in Claude Code
-   *
-   * @param sessionId - Session ID
-   * @param model - Model name (e.g., "sonnet", "opus", "haiku", "opusplan")
-   */
-  async switchModel(sessionId: string, model: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${sessionId}`);
+  private active(id: string) {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error(`Session not found: ${id}`);
+    return session;
+  }
+
+  private finish(session: ActiveSession, status: "STOPPED" | "CRASHED") {
+    session.handle.status = status;
+    session.handle.updatedAt = new Date();
+    this.sessions.delete(session.handle.id);
+    try {
+      rmSync(session.outputDir, { recursive: true, force: true });
+    } catch {
+      console.warn(`Could not remove temporary settings for session ${session.handle.id}.`);
     }
-
-    // Send /model slash command
-    const command = `/model ${model}\r`;
-    session.pty.write(command);
-
-    // Update current model
-    session.currentModel = model;
-    session.handle.updatedAt = new Date();
-
-    // Emit model switch event
-    this.emitEvent({
-      sessionId,
-      type: "model_switch",
-      timestamp: new Date(),
-      payload: { model },
-    });
-  }
-
-  /**
-   * Get the current model for a session
-   */
-  getCurrentModel(sessionId: string): string | undefined {
-    const session = this.sessions.get(sessionId);
-    return session?.currentModel;
   }
 
   onEvent(cb: (evt: ProviderEvent) => void): void {
     this.eventCallbacks.push(cb);
   }
 
-  /**
-   * Get list of active session IDs (useful for testing)
-   */
   getSessions(): string[] {
     return Array.from(this.sessions.keys());
   }
 
-  /**
-   * Emit event to all registered callbacks
-   */
   private emitEvent(evt: ProviderEvent): void {
     for (const cb of this.eventCallbacks) {
       try {

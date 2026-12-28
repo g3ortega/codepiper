@@ -1,3 +1,8 @@
+import {
+  type LaunchModel,
+  launchModelError,
+  launchModelFields,
+} from "@codepiper/core/src/launchModel";
 import type { CreateSessionRequest, ProviderInfo } from "../../types/api";
 
 export function directoryIssue(path: string) {
@@ -72,6 +77,7 @@ export function parseArgsInput(input: string): { args: string[]; error?: string 
 }
 
 export interface LaunchOptions {
+  choice?: LaunchModel;
   mode: "new" | "resume" | "fork";
   resumeId: string;
   args: string;
@@ -81,6 +87,7 @@ export interface LaunchOptions {
 }
 
 export const defaultOptions: LaunchOptions = {
+  choice: {},
   mode: "new",
   resumeId: "",
   args: "",
@@ -96,6 +103,7 @@ export function prepareLaunch(provider: ProviderInfo, cwd: string, options: Laun
   const resume = !terminalOnly && options.mode !== "new";
   const request: CreateSessionRequest = {
     provider: provider.id,
+    ...launchModelFields(options.choice ?? {}),
     cwd,
     dangerousMode:
       !!provider.capabilities.supportsDangerousMode && !terminalOnly && options.dangerous,
@@ -115,7 +123,8 @@ export function prepareLaunch(provider: ProviderInfo, cwd: string, options: Laun
   const argsError = manualBypass
     ? "Remove the bypass flag and use the Dangerous Mode checkbox to confirm it"
     : parsed.error;
-  return { request, argsError };
+  const modelError = launchModelError(provider.id, options.choice ?? {}, parsed.args);
+  return { request, argsError, modelError };
 }
 
 export function launchOutcomeUnknown(error: unknown) {

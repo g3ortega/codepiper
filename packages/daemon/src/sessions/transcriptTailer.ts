@@ -85,9 +85,13 @@ export class TranscriptTailer {
     return this.options.transcriptPath;
   }
 
+  // A Stop hook can arrive before the watch notification for the last reply.
+  drain(): void {
+    this.readNewLines(true);
+  }
+
   async stop(drain = true): Promise<void> {
-    // A terminal append can precede its watch notification. Do one last synchronous read.
-    if (drain && this.isRunning) this.readNewLines(true);
+    if (drain) this.drain();
     this.isRunning = false;
     this.closeWatcher();
     if (this.pollTimer) clearTimeout(this.pollTimer);

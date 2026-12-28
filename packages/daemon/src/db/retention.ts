@@ -21,10 +21,12 @@ const workflowSessions = `SELECT step.session_id FROM workflow_steps AS step
   WHERE execution.status IN ('pending', 'running') AND step.session_id IS NOT NULL`;
 
 // Startup, periodic cleanup and the offline preview must select the same rows.
-export const expiredSessionIds = `SELECT id FROM sessions
+const expiredCandidates = `SELECT id FROM sessions
   WHERE ${oldSessions}
     AND id NOT IN (SELECT value FROM json_each($managed))
     AND id NOT IN (${workflowSessions})`;
+export const expiredSessionIds = `${expiredCandidates}
+    AND id NOT IN (SELECT session_id FROM session_keeps)`;
 
 export const abandonedLaunchIds = `SELECT l.launch_id FROM session_launches l
   WHERE l.updated_at < $cutoff
@@ -67,7 +69,7 @@ export function previewRetention(db: Database, cutoff: number | null): Counts {
     // Session deletion triggers also clear linked reservations, whatever their age.
     const result = db
       .query<Counts, { $cutoff: number | null; $managed: string }>(
-        `WITH removed AS (${expiredSessionIds})
+        `WITH removed AS (${tables.has("session_keeps") ? expiredSessionIds : expiredCandidates})
         SELECT (SELECT count(*) FROM sessions) AS totalSessions,
           (SELECT count(*) FROM sessions WHERE ${oldSessions} AND id IN (${workflowSessions})) AS protectedByWorkflow,
           (SELECT count(*) FROM removed) AS sessions,

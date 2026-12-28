@@ -1,3 +1,4 @@
+import { displayCost } from "@codepiper/core/src/costEstimate";
 import { Activity, DollarSign, Download, MessageSquare, Server, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -139,7 +140,6 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
 
   return (
     <>
-      {/* Stats Grid */}
       <div className="mb-6 grid gap-3 min-[340px]:grid-cols-2 md:gap-4 md:grid-cols-3 lg:grid-cols-5">
         <StatsCard
           title="Total Sessions"
@@ -166,25 +166,42 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
         <StatsCard
           title="Cache Hit Rate"
           value={`${overview.cacheHitRate}%`}
-          subtitle={
-            overview.cacheHitRate >= 50 ? "Excellent" : overview.cacheHitRate >= 20 ? "Good" : "Low"
-          }
+          subtitle="Share of input read from cache"
           icon={<Zap className="h-4 w-4 text-amber-400" />}
         />
         <StatsCard
-          title="Est. API Cost"
-          value={`$${overview.costEstimate.toFixed(2)}`}
-          subtitle="Equivalent if billed per-token"
+          title={
+            overview.costEstimate === null && overview.pricedSubtotal != null
+              ? "Priced subtotal"
+              : "Estimated API cost"
+          }
+          value={displayCost(overview.costEstimate ?? overview.pricedSubtotal ?? null)}
+          subtitle={
+            overview.unpricedTokens
+              ? `${formatNumber(overview.unpricedTokens)} tokens without a price`
+              : overview.unpricedRequests
+                ? `${overview.unpricedRequests} unpriced ${overview.unpricedRequests === 1 ? "request" : "requests"}`
+                : "Standard token rates"
+          }
           icon={<DollarSign className="h-4 w-4 text-emerald-400" />}
         />
       </div>
 
-      {/* Cost disclaimer */}
-      {overview.costEstimate > 0 && (
-        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3">
-          <p className="text-sm text-muted-foreground">
-            The API cost estimate uses token counts from session transcripts. Actual charges depend
-            on your provider, plan, and context length.
+      {overview.totalTokens > 0 && (
+        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+          {overview.costEstimate === null && (
+            <p className="mb-1 text-foreground">
+              See Tokens by Model for requests without prices. They count toward usage and are
+              excluded from the subtotal.
+            </p>
+          )}
+          <p>
+            Estimates use standard Claude API rates
+            {overview.pricingDate ? ` from ${overview.pricingDate}` : ""}.
+            {overview.cacheUnspecifiedTokens
+              ? ` We assumed five minutes for ${formatNumber(overview.cacheUnspecifiedTokens)} cache write tokens with no duration.`
+              : ""}{" "}
+            Your plan and routing can change what you pay.
           </p>
         </div>
       )}
@@ -198,7 +215,6 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
         </div>
       )}
 
-      {/* Charts Grid */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="lg:col-span-2">
           <ActivityTimelineChart data={activityTimeline} />

@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type KnownProviderId, SUPPORTED_PROVIDERS } from "../../../core";
+import { type LaunchModel, launchModelError, modelLabel } from "../../../core/src/launchModel";
 import {
   isParallelLaunchId,
   isRecordedParallelFailure,
@@ -19,6 +20,7 @@ import {
   readJson,
   responseErrorMessage,
 } from "../lib/api";
+import { checkLaunchModels } from "./model";
 
 export const parallelHelp = `Usage: codepiper parallel <command> [options]
 
@@ -29,6 +31,8 @@ export const parallelHelp = `Usage: codepiper parallel <command> [options]
   report <run-id> --out <new.zip>
 
 Choose 2–4 providers, including repeats (${SUPPORTED_PROVIDERS.join(", ")}).
+Put --model <id> or --effort <level> after the -p it applies to. For example,
+  codepiper parallel start -p claude-code --model sonnet -p codex --effort high
 Only committed files are checked out. Worktrees stay on disk after stop.
 Attach to each terminal to confirm trust and enter a task.
 Show includes failed starts, retained checkouts and tracked changes since launch.
@@ -47,6 +51,8 @@ export function parseParallel(args: string[]) {
     strict: true,
     options: {
       provider: { type: "string", short: "p", multiple: true },
+      model: { type: "string", multiple: true },
+      effort: { type: "string", multiple: true },
       dir: { type: "string", short: "d" },
       base: { type: "string" },
       label: { type: "string" },
@@ -64,7 +70,7 @@ export function parseParallel(args: string[]) {
   const [action = "list", id] = positionals;
   const options: Record<string, string[]> = {
     list: ["launch-id"],
-    start: ["provider", "dir", "base", "label", "launch-id"],
+    start: ["provider", "model", "effort", "dir", "base", "label", "launch-id"],
     show: [],
     diff: ["left", "right", "path"],
     report: ["out"],
@@ -96,7 +102,24 @@ export function parseParallel(args: string[]) {
   if (action === "report" && !values.out) throw new Error("Supply --out <new.zip>.");
   if (action === "diff" && !(values.path && values.right))
     throw new Error("Supply --path <file> and --right <number>.");
-  return { action, id, providers, values };
+  const choices: (LaunchModel | null)[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    if (token.name === "provider") choices.push(null);
+    if (token.name !== "model" && token.name !== "effort") continue;
+    const i = choices.length - 1;
+    const provider = providers[i];
+    if (!provider) throw new Error(`Place --${token.name} after its provider (-p).`);
+    const choice = choices[i] ?? {};
+    if (choice[token.name] !== undefined)
+      throw new Error(`Supply --${token.name} only once per provider.`);
+    choice[token.name] = token.value ?? "";
+    choices[i] = choice;
+    const issue = launchModelError(provider, choice);
+    if (issue) throw new Error(issue);
+  }
+  const models = choices.some(Boolean) ? choices : undefined;
+  return { action, id, providers, values, models };
 }
 
 function heading(group: ParallelGroup) {
@@ -117,6 +140,8 @@ function summary(group: ParallelComparison) {
     const state = member ? `${member.status}  ${member.id}` : (slot?.state ?? "unknown");
     const checkout = slot?.checkout ? `  checkout ${slot.checkout}` : "";
     console.log(`\n${index + 1}. ${provider}  ${state}${checkout}`);
+    const choice = modelLabel(group.models?.[index]);
+    if (choice) console.log(`   Requested: ${choice}`);
     if (slot?.cwd || item) console.log(`   ${JSON.stringify(slot?.cwd ?? item?.cwd)}`);
     if (!item) {
       if (slot?.branch) console.log(`   ${slot.branch}`);
@@ -159,7 +184,7 @@ async function readLaunch(response: Response): Promise<ParallelLaunch> {
 }
 
 export async function runParallelCommand(args: string[]) {
-  const { action, id, values, providers } = parseParallel(args);
+  const { action, id, values, providers, models } = parseParallel(args);
   const connection = { socket: values.socket ?? getSocketPath() };
   const launchId = values["launch-id"];
   if (action === "list") {
@@ -175,6 +200,7 @@ export async function runParallelCommand(args: string[]) {
     return;
   }
   if (action === "start") {
+    if (models) await checkLaunchModels(connection.socket, providers, models);
     const response = await daemonFetch("/parallel", {
       ...connection,
       method: "POST",
@@ -186,6 +212,7 @@ export async function runParallelCommand(args: string[]) {
       body: JSON.stringify({
         cwd: resolve(values.dir ?? "."),
         providers,
+        models,
         label: values.label,
         base: values.base,
       }),

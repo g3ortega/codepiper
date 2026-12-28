@@ -60,31 +60,24 @@ export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null)
     return [];
   }
 
-  const unique = new Map<string, File>();
-  const pushUnique = (file: File) => {
-    const key = `${file.name}:${file.type}:${file.size}:${file.lastModified}`;
-    if (!unique.has(key)) {
-      unique.set(key, file);
-    }
-  };
-
-  for (const file of Array.from(transfer.files ?? [])) {
-    if (file.type.startsWith("image/")) {
-      pushUnique(file);
-    }
-  }
-
+  const files = Array.from(transfer.files ?? []).filter((file) => file.type.startsWith("image/"));
+  // A clipboard can expose the same images twice, once through each list.
+  const unmatched = [...files];
   for (const item of Array.from(transfer.items ?? [])) {
-    if (!item.type.startsWith("image/")) {
-      continue;
-    }
+    if (!item.type.startsWith("image/")) continue;
     const file = item.getAsFile();
-    if (file) {
-      pushUnique(file);
-    }
+    if (!file) continue;
+    const i = unmatched.findIndex(
+      (other) =>
+        file.name === other.name &&
+        file.type === other.type &&
+        file.size === other.size &&
+        file.lastModified === other.lastModified
+    );
+    if (i === -1) files.push(file);
+    else unmatched.splice(i, 1);
   }
-
-  return Array.from(unique.values());
+  return files;
 }
 
 export function supportsClipboardImageRead(): boolean {

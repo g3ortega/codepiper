@@ -1,41 +1,17 @@
 ---
 title: Permission Policies
-description: Control what AI agents can and cannot do with CodePiper's rule-based policy engine.
+description: Match Claude Code permission requests and inspect the terminal input checks available for other providers.
 section: concepts
 order: 3
 ---
 
-## Overview
+## How a request is evaluated
 
-Permission policies let you define **trust boundaries** for your AI coding sessions. When Claude Code requests permission to use a tool (like writing a file or running a command), CodePiper's policy engine evaluates the request and can automatically approve, deny, or escalate it.
+CodePiper sees [permission requests](https://code.claude.com/docs/en/hooks#permissionrequest) when Claude would ask you about a tool. A tool that Claude permits on its own, including in [auto mode](https://code.claude.com/docs/en/permission-modes), can run without reaching these rules. Check the active mode in the terminal before relying on a policy.
 
-Every decision is logged in an audit trail.
+The daemon checks enabled policies in descending priority order. The first matching rule wins. The forwarder answers `allow` and `deny` through Claude’s hook. With `ask`, Claude displays the question in the terminal. Check the [audit log](#audit-log) for recorded decisions.
 
-## How It Works
-
-```
-Claude Code hooks ──▶ PermissionRequest event
-                             │
-                      ┌──────▼──────┐
-                      │ PolicyEngine │
-                      │  evaluate()  │
-                      └──────┬──────┘
-                             │
-              ┌──────────────┼──────────────┐
-              │              │              │
-         ┌────▼───┐    ┌────▼───┐    ┌────▼───┐
-         │ ALLOW  │    │  DENY  │    │  ASK   │
-         │ "1"⏎   │    │ "2"⏎   │    │ (wait) │
-         └────────┘    └────────┘    └────────┘
-```
-
-1. Claude Code sends a **PermissionRequest** event via hooks
-2. The **PolicyEngine** finds all enabled policies matching the session
-3. Rules are evaluated in **priority order** (highest first)
-4. The **first matching rule** determines the action
-5. The decision is stored in the audit log
-6. For `allow`/`deny`: the daemon sends keystrokes to tmux automatically
-7. For `ask`: the request is surfaced to you via the web dashboard or notifications
+Codex and OpenCode have [terminal input checks](#terminal-input-preflight).
 
 ## Policy Structure
 
@@ -43,7 +19,7 @@ A policy contains one or more **rules**. Each rule specifies conditions and an a
 
 ```json
 {
-  "name": "Allow file reads, deny shell commands",
+  "name": "Allow file reads and review shell commands",
   "enabled": true,
   "priority": 100,
   "rules": [
@@ -56,7 +32,7 @@ A policy contains one or more **rules**. Each rule specifies conditions and an a
       "action": "deny",
       "tool": "Bash",
       "args": { "command": "rm *" },
-      "reason": "Prevent destructive shell commands"
+      "reason": "Deny commands beginning with rm and a space"
     },
     {
       "action": "ask",
@@ -103,7 +79,7 @@ codepiper policy create \
 
 # Create a session-scoped policy
 codepiper policy create \
-  --name "Sandbox for session X" \
+  --name "Review session commands" \
   --session <session-id> \
   --rules '[{"action":"deny","tool":"Bash","args":{"command":"rm *"}}]'
 ```
@@ -111,8 +87,6 @@ codepiper policy create \
 ### Via Web Dashboard
 
 Navigate to **Policies → Create Policy** to build rules with the visual editor.
-
-{/* TODO: Add screenshot of policy creation UI */}
 
 ### Via API
 
@@ -203,38 +177,14 @@ codepiper audit --limit 20
 
 Or in the web dashboard under **Policies → Audit Log**.
 
-## Common Patterns
+## Review shell requests
 
-### Allow everything except destructive commands
-
-```json
-[
-  { "action": "deny", "tool": "Bash", "args": { "command": "rm -rf*" } },
-  { "action": "deny", "tool": "Bash", "args": { "command": "git push --force*" } },
-  { "action": "allow", "tool": "*" }
-]
-```
-
-### Read-only mode
+This rule asks you to review Bash requests sent through the Claude Code hook. Other tools continue through the remaining rules and default action.
 
 ```json
 [
-  { "action": "allow", "tool": ["Read", "Glob", "Grep", "LS"] },
-  { "action": "deny", "tool": "*", "reason": "Read-only session" }
+  { "action": "ask", "tool": "Bash", "reason": "Review the command before running it" }
 ]
 ```
 
-### Review all shell commands, allow everything else
-
-```json
-[
-  { "action": "ask", "tool": "Bash" },
-  { "action": "allow", "tool": "*" }
-]
-```
-
-## What's Next
-
-- [Security Model](/codepiper/docs/concepts/security/): Authentication and encryption
-- [Architecture Overview](/codepiper/docs/concepts/architecture/): System topology
-- [Sessions & Providers](/codepiper/docs/concepts/sessions/): Provider capabilities
+A command pattern compares the submitted text. It does not interpret a shell script or restrict filesystem access. Use the provider’s own permission settings as well.

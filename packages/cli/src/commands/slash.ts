@@ -1,5 +1,6 @@
 import { readErrorJson, responseErrorMessage } from "../lib/api";
 import { socketPositionals } from "../lib/args";
+import { resolveSessionId } from "../lib/sessionId";
 
 export interface SlashOptions {
   sessionId: string;
@@ -62,6 +63,7 @@ export async function sendSlashCommand(options: SlashOptions): Promise<void> {
 
 export async function runSlashCommand(args: string[]): Promise<void> {
   const options = parseSlashOptions(args);
+  options.sessionId = await resolveSessionId(options.sessionId, options.socket);
 
   await sendSlashCommand(options);
 

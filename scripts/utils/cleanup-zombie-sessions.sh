@@ -1,21 +1,9 @@
-#!/bin/bash
-# Cleanup script for zombie codepiper tmux sessions
-
-echo "🧹 Cleaning up zombie codepiper tmux sessions..."
-
-# Get list of codepiper sessions
-sessions=$(tmux list-sessions 2>/dev/null | grep "^codepiper-" | cut -d: -f1)
-
-if [ -z "$sessions" ]; then
-  echo "✅ No zombie sessions found"
-  exit 0
-fi
-
-count=0
-while IFS= read -r session; do
-  echo "   Killing: $session"
-  tmux kill-session -t "$session" 2>/dev/null
-  ((count++))
-done <<< "$sessions"
-
-echo "✅ Cleaned up $count zombie sessions"
+#!/bin/sh
+# Retained for existing invocations. A name prefix cannot establish ownership or liveness.
+set -eu
+echo 'CodePiper panes on this tmux server. No sessions will be stopped.' >&2
+panes=$(tmux list-panes -a -F '#{session_name} #{pane_id} #{pane_dead}') || exit 1
+printf '%s\n' "$panes" | awk '
+  $1 ~ /^codepiper-/ { print $1, $2, ($3 == "1" ? "exited" : "live") }
+'
+echo 'Check codepiper sessions on the matching daemon before stopping a specific session.' >&2

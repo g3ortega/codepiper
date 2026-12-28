@@ -1,3 +1,4 @@
+import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
 import { MAX_SESSION_QUERY_LENGTH, sessionProject } from "@codepiper/core/src/sessionLibrary";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, GitBranch, GitFork, Pin, Search, X } from "lucide-react";
@@ -74,6 +75,7 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
   const label = `${name} (${session.id.slice(0, 8)})`;
   const pinned = pins.has(session.id);
   const provider = getProviderPresentation(session.provider);
+  const requested = modelLabel(requestedModel(session));
   const { root, run } = sessionProject(session);
   return (
     <li>
@@ -111,6 +113,11 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
               <provider.icon className="size-[14px] shrink-0" aria-hidden="true" />
               <bdi className="truncate">{provider.label}</bdi>
             </span>
+            {requested && (
+              <bdi className="truncate" title={`Requested · ${requested}`}>
+                {requested}
+              </bdi>
+            )}
             <span className="font-mono">{session.id.slice(0, 8)}</span>
             <bdi className="truncate">{root || session.cwd}</bdi>
           </span>
@@ -291,9 +298,9 @@ function SwitcherPanel() {
               </div>
             </div>
             <Dialog.Description className="sr-only">
-              Search by name, ID, project, parallel run, provider or tag. Use Up and Down between
-              results, Left and Right between actions, Enter to open the terminal, or Shift and
-              Enter for Git.
+              Search by name, ID, project, parallel run, provider, model or tag. Use Up and Down
+              between results, Left and Right between actions, Enter to open the terminal, or Shift
+              and Enter for Git.
             </Dialog.Description>
             <div className="flex min-h-[46px] items-center gap-[8px] rounded-lg border bg-background px-[12px] focus-within:ring-2 focus-within:ring-ring">
               <Search className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -306,7 +313,7 @@ function SwitcherPanel() {
                 autoCapitalize="off"
                 spellCheck={false}
                 aria-label="Search live sessions"
-                placeholder="Name, project, provider, tag"
+                placeholder="Name, project, provider, model, tag"
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);

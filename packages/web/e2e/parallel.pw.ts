@@ -631,3 +631,46 @@ test("checkout inspection ignores an obsolete response when the source changes",
   await expect(inspector).not.toContainText(`${state.run.repoRoot}/expired`);
   expect(state.launches).toEqual([]);
 });
+
+test("model requests follow their terminal when another slot is removed", async ({ page }) => {
+  const state = await setup(page);
+  const providers = ["codex", "opencode", "claude-code"].map((id) => ({
+    ...getProviderInfo(id),
+    availability: { command: id, onPath: true, tmuxOnPath: true },
+    ...(id !== "opencode" && {
+      launchHints: {
+        dangerousModeFlags: [],
+        model: { efforts: ["medium", "high"], bundled: id === "codex" },
+      },
+    }),
+  }));
+  await page.route("**/api/providers", (route) => route.fulfill({ json: { providers } }));
+  let catalogs = 0;
+  await page.route("**/api/providers/codex/models", (route) => {
+    catalogs++;
+    return route.fulfill({ json: { models: [{ id: "codex-example", efforts: ["high"] }] } });
+  });
+  await page.goto("/parallel?run=new");
+  await page.getByLabel("Repository directory").fill("/projects/store");
+  await page.getByRole("button", { name: "Add terminal" }).click();
+  for (const [letter, provider] of [
+    ["A", "codex"],
+    ["B", "claude-code"],
+    ["C", "codex"],
+  ]) {
+    await page.getByLabel(`Provider ${letter}`).selectOption(provider);
+    await page.getByLabel(new RegExp(`Model and effort ${letter}`)).click();
+  }
+  await page.getByLabel("Reasoning effort A").selectOption("medium");
+  await page.getByLabel("Model B", { exact: true }).selectOption("opus");
+  await page.getByLabel("Model C", { exact: true }).selectOption("codex-example");
+  await page.getByLabel("Reasoning effort C").selectOption("high");
+  await page.getByRole("button", { name: "Remove terminal B" }).click();
+  await page.getByRole("button", { name: "Start 2 terminals" }).click();
+  await expect.poll(() => state.launches.length).toBe(1);
+  expect(catalogs).toBe(1);
+  expect(state.launches[0]).toMatchObject({
+    providers: ["codex", "codex"],
+    models: [{ effort: "medium" }, { model: "codex-example", effort: "high" }],
+  });
+});

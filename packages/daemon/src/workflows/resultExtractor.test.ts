@@ -1,7 +1,3 @@
-/**
- * Tests for ResultExtractor
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "../db/db.ts";
 import { ResultExtractor } from "./resultExtractor.ts";
@@ -18,7 +14,6 @@ describe("ResultExtractor", () => {
     extractor = new ResultExtractor(db);
     sessionId = "test-session-123";
 
-    // Create test session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -29,6 +24,79 @@ describe("ResultExtractor", () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  test("extracts all fields from the final assistant text and skips other transcript records", async () => {
+    const add = (type: string, payload: object) =>
+      db.insertEvent({ source: "transcript", sessionId, type, payload });
+    add("assistant", { message: { content: "working on it" } });
+    add("assistant", {
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "private" },
+          { type: "text", text: '{"status":"done","files":["one","two"]}' },
+        ],
+      },
+    });
+    add("assistant", {
+      message: { content: [{ type: "tool_use", name: "Bash", input: { status: "wrong" } }] },
+    });
+    add("user", {
+      message: { role: "user", content: [{ type: "tool_result", content: "wrong" }] },
+    });
+    add("api-request-blob", { message: { role: "assistant", content: "wrong" } });
+    add("assistant", { isSidechain: true, message: { content: "wrong" } });
+    add("assistant", { isMeta: true, message: { content: "wrong" } });
+    add("assistant", { message: { role: "user", content: "wrong" } });
+    const fields: Record<string, ExtractConfig> = {
+      status: { type: "jsonpath", path: "$.status" },
+      files: { type: "jsonpath", path: "$.files[*]" },
+      format: { type: "regex", pattern: "done" },
+    };
+    expect(await extractor.extractAll(sessionId, fields)).toEqual({
+      status: "done",
+      files: ["one", "two"],
+      format: "done",
+    });
+    add("assistant", {
+      message: {
+        content: [
+          { type: "text", text: "Revised" },
+          { type: "text", text: "Result: accepted" },
+        ],
+      },
+    });
+    expect(
+      await extractor.extractAll(sessionId, {
+        last: { type: "regex", pattern: "Result: (.*)" },
+        stale: { type: "regex", pattern: "done" },
+      })
+    ).toEqual({ last: "accepted", stale: null });
+    await expect(extractor.extractAll(sessionId, fields)).rejects.toThrow("JSON value");
+  });
+
+  test("a required result accepts zero and false but blocks empty and missing fields", async () => {
+    db.insertEvent({
+      sessionId,
+      source: "transcript",
+      type: "assistant",
+      payload: { message: { content: '{"count":0,"ok":false,"empty":" "}' } },
+    });
+    const field = (key: string): ExtractConfig => ({
+      type: "jsonpath",
+      path: `$.${key}`,
+      required: true,
+    });
+    expect(
+      await extractor.extractAll(sessionId, { count: field("count"), ok: field("ok") })
+    ).toEqual({ count: 0, ok: false });
+    await expect(extractor.extractAll(sessionId, { missing: field("missing") })).rejects.toThrow(
+      "missing"
+    );
+    await expect(extractor.extractAll(sessionId, { empty: field("empty") })).rejects.toThrow(
+      "empty"
+    );
   });
 
   describe("regex extraction", () => {

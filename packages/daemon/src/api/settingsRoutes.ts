@@ -1,7 +1,3 @@
-/**
- * Daemon settings API route handlers
- */
-
 import type { RouteContext } from "./routes";
 
 const MAX_NOTIFICATION_EVENT_DEFAULT_ENTRIES = 128;
@@ -278,7 +274,7 @@ export async function handleUpdateDaemonSettings(
       if (terminalFeatures[key] !== undefined && typeof terminalFeatures[key] !== "boolean") {
         return Response.json({ error: `${key} must be a boolean` }, { status: 400 });
       }
-      if (terminalFeatures[key] !== undefined) {
+      if (key !== "codexAppServerSpikeEnabled" && terminalFeatures[key] !== undefined) {
         terminalFeaturesPatch[key] = terminalFeatures[key];
       }
     }

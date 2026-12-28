@@ -4,19 +4,10 @@
 
 import type { Database } from "./db";
 
-/**
- * Workflow execution status
- */
 export type WorkflowExecutionStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
-/**
- * Workflow step status
- */
 export type WorkflowStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
 
-/**
- * Workflow record
- */
 export interface Workflow {
   id: string;
   name: string;
@@ -26,9 +17,6 @@ export interface Workflow {
   updatedAt: Date;
 }
 
-/**
- * Workflow execution record
- */
 export interface WorkflowExecution {
   id: string;
   workflowId: string;
@@ -39,9 +27,6 @@ export interface WorkflowExecution {
   context?: any;
 }
 
-/**
- * Workflow step record
- */
 export interface WorkflowStep {
   id: number;
   executionId: string;
@@ -54,9 +39,6 @@ export interface WorkflowStep {
   errorMessage?: string;
 }
 
-/**
- * Workflow creation parameters
- */
 export interface CreateWorkflowParams {
   id: string;
   name: string;
@@ -64,18 +46,12 @@ export interface CreateWorkflowParams {
   definition: any;
 }
 
-/**
- * Workflow update parameters
- */
 export interface UpdateWorkflowParams {
   name?: string;
   description?: string;
   definition?: any;
 }
 
-/**
- * Workflow execution creation parameters
- */
 export interface CreateExecutionParams {
   id: string;
   workflowId: string;
@@ -83,9 +59,6 @@ export interface CreateExecutionParams {
   context?: any;
 }
 
-/**
- * Workflow execution update parameters
- */
 export interface UpdateExecutionParams {
   status?: WorkflowExecutionStatus;
   completedAt?: Date;
@@ -93,17 +66,11 @@ export interface UpdateExecutionParams {
   context?: any;
 }
 
-/**
- * Workflow execution query options
- */
 export interface ListExecutionsOptions {
   status?: WorkflowExecutionStatus;
   limit?: number;
 }
 
-/**
- * Workflow step creation parameters
- */
 export interface CreateStepParams {
   executionId: string;
   stepName: string;
@@ -111,9 +78,6 @@ export interface CreateStepParams {
   status: WorkflowStepStatus;
 }
 
-/**
- * Workflow step update parameters
- */
 export interface UpdateStepParams {
   sessionId?: string;
   status?: WorkflowStepStatus;
@@ -123,16 +87,10 @@ export interface UpdateStepParams {
   errorMessage?: string;
 }
 
-/**
- * Workflow step query options
- */
 export interface GetStepsOptions {
   status?: WorkflowStepStatus;
 }
 
-/**
- * Workflow database interface
- */
 export interface WorkflowDb {
   // Workflow operations
   createWorkflow(params: CreateWorkflowParams): void;
@@ -153,17 +111,11 @@ export interface WorkflowDb {
   getSteps(executionId: string, options?: GetStepsOptions): WorkflowStep[];
 }
 
-/**
- * Create workflow database operations
- */
 export function createWorkflowDb(db: Database): WorkflowDb {
   // Get access to underlying Bun database for raw queries
   const bunDb = (db as any).db;
 
   return {
-    /**
-     * Create a new workflow
-     */
     createWorkflow(params: CreateWorkflowParams): void {
       const now = Date.now();
       const stmt = bunDb.prepare(`
@@ -182,9 +134,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       );
     },
 
-    /**
-     * Get workflow by ID
-     */
     getWorkflow(id: string): Workflow | undefined {
       const stmt = bunDb.prepare("SELECT * FROM workflows WHERE id = ?");
       const row = stmt.get(id) as any;
@@ -194,9 +143,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return mapRowToWorkflow(row);
     },
 
-    /**
-     * Update workflow fields
-     */
     updateWorkflow(id: string, params: UpdateWorkflowParams): void {
       const updates: string[] = [];
       const values: unknown[] = [];
@@ -214,7 +160,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
         values.push(JSON.stringify(params.definition));
       }
 
-      // Always update updated_at
       updates.push("updated_at = ?");
       values.push(Date.now());
 
@@ -225,17 +170,11 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       stmt.run(...values);
     },
 
-    /**
-     * Delete workflow
-     */
     deleteWorkflow(id: string): void {
       const stmt = bunDb.prepare("DELETE FROM workflows WHERE id = ?");
       stmt.run(id);
     },
 
-    /**
-     * List all workflows
-     */
     listWorkflows(): Workflow[] {
       const stmt = bunDb.prepare("SELECT * FROM workflows ORDER BY created_at DESC");
       const rows = stmt.all() as any[];
@@ -243,9 +182,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return rows.map((row) => mapRowToWorkflow(row));
     },
 
-    /**
-     * Create a new execution
-     */
     createExecution(params: CreateExecutionParams): void {
       const now = Date.now();
       const stmt = bunDb.prepare(`
@@ -263,9 +199,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       );
     },
 
-    /**
-     * Get execution by ID
-     */
     getExecution(id: string): WorkflowExecution | undefined {
       const stmt = bunDb.prepare("SELECT * FROM workflow_executions WHERE id = ?");
       const row = stmt.get(id) as any;
@@ -275,9 +208,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return mapRowToExecution(row);
     },
 
-    /**
-     * Update execution fields
-     */
     updateExecution(id: string, params: UpdateExecutionParams): void {
       const updates: string[] = [];
       const values: unknown[] = [];
@@ -310,9 +240,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       stmt.run(...values);
     },
 
-    /**
-     * List executions for a workflow
-     */
     listExecutions(workflowId: string, options: ListExecutionsOptions = {}): WorkflowExecution[] {
       let sql = "SELECT * FROM workflow_executions WHERE workflow_id = ?";
       const values: unknown[] = [workflowId];
@@ -335,9 +262,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return rows.map((row) => mapRowToExecution(row));
     },
 
-    /**
-     * Create a new step
-     */
     createStep(params: CreateStepParams): number {
       const stmt = bunDb.prepare(`
         INSERT INTO workflow_steps (
@@ -347,14 +271,10 @@ export function createWorkflowDb(db: Database): WorkflowDb {
 
       stmt.run(params.executionId, params.stepName, params.sessionId ?? null, params.status);
 
-      // Get last inserted row id
       const result = bunDb.query("SELECT last_insert_rowid() as id").get() as { id: number };
       return result.id;
     },
 
-    /**
-     * Update step fields
-     */
     updateStep(id: number, params: UpdateStepParams): void {
       const updates: string[] = [];
       const values: unknown[] = [];
@@ -395,9 +315,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       stmt.run(...values);
     },
 
-    /**
-     * Get steps for an execution
-     */
     getSteps(executionId: string, options: GetStepsOptions = {}): WorkflowStep[] {
       let sql = "SELECT * FROM workflow_steps WHERE execution_id = ?";
       const values: unknown[] = [executionId];
@@ -417,9 +334,6 @@ export function createWorkflowDb(db: Database): WorkflowDb {
   };
 }
 
-/**
- * Map database row to Workflow
- */
 function mapRowToWorkflow(row: any): Workflow {
   return {
     id: row.id,
@@ -431,9 +345,6 @@ function mapRowToWorkflow(row: any): Workflow {
   };
 }
 
-/**
- * Map database row to WorkflowExecution
- */
 function mapRowToExecution(row: any): WorkflowExecution {
   return {
     id: row.id,
@@ -446,9 +357,6 @@ function mapRowToExecution(row: any): WorkflowExecution {
   };
 }
 
-/**
- * Map database row to WorkflowStep
- */
 function mapRowToStep(row: any): WorkflowStep {
   return {
     id: row.id,

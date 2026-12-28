@@ -3,18 +3,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
+import { ensureColumns } from "./migrations";
 import { ParallelHistory } from "./parallelHistory";
 import { expiredSessionIds } from "./retention";
 import { SessionLaunches } from "./sessionLaunches";
+import { prepareUsageRequests } from "./usageRequests";
 
-/**
- * Event source types
- */
 export type EventSource = "pty" | "hook" | "transcript" | "statusline";
 
-/**
- * Database event record
- */
 export interface EventRecord {
   id: number;
   sessionId: string;
@@ -101,9 +97,6 @@ export interface UpsertPushSubscriptionParams {
   expirationTime?: number | null;
 }
 
-/**
- * Session creation parameters
- */
 export interface CreateSessionParams {
   id: string;
   provider: ProviderId;
@@ -117,9 +110,6 @@ export interface CreateSessionParams {
   metadata?: Record<string, unknown>;
 }
 
-/**
- * Session update parameters
- */
 export interface UpdateSessionParams {
   status?: SessionStatus;
   pid?: number;
@@ -129,18 +119,12 @@ export interface UpdateSessionParams {
   metadata?: Record<string, unknown>;
 }
 
-/**
- * Session list filter options
- */
 export interface ListSessionsOptions {
   parallel?: string | true;
   status?: SessionStatus;
   provider?: ProviderId;
 }
 
-/**
- * Event insertion parameters
- */
 export interface InsertEventParams {
   sessionId: string;
   source: EventSource;
@@ -149,9 +133,6 @@ export interface InsertEventParams {
   timestamp?: Date;
 }
 
-/**
- * Event query options
- */
 export interface GetEventsOptions {
   since?: number;
   before?: number;
@@ -161,17 +142,11 @@ export interface GetEventsOptions {
   order?: "asc" | "desc";
 }
 
-/**
- * Transcript offset record
- */
 export interface TranscriptOffset {
   byteOffset: number;
   lastLineHash: string | null;
 }
 
-/**
- * Policy record
- */
 export interface PolicyRecord {
   id: string;
   name: string;
@@ -184,9 +159,6 @@ export interface PolicyRecord {
   updatedAt: Date;
 }
 
-/**
- * Policy rule
- */
 export interface PolicyRule {
   id: string;
   action: "allow" | "deny" | "ask";
@@ -197,9 +169,6 @@ export interface PolicyRule {
   reason?: string;
 }
 
-/**
- * Policy creation parameters
- */
 export interface CreatePolicyParams {
   id: string;
   name: string;
@@ -210,9 +179,6 @@ export interface CreatePolicyParams {
   rules: PolicyRule[];
 }
 
-/**
- * Policy update parameters
- */
 export interface UpdatePolicyParams {
   name?: string;
   description?: string;
@@ -221,9 +187,6 @@ export interface UpdatePolicyParams {
   rules?: PolicyRule[];
 }
 
-/**
- * Policy list filter options
- */
 export interface ListPoliciesOptions {
   sessionId?: string;
   enabled?: boolean;
@@ -244,9 +207,6 @@ export interface PolicyDecisionRecord {
   timestamp: Date;
 }
 
-/**
- * Policy decision insertion parameters
- */
 export interface InsertPolicyDecisionParams {
   sessionId: string;
   eventId?: number;
@@ -258,18 +218,12 @@ export interface InsertPolicyDecisionParams {
   timestamp?: Date;
 }
 
-/**
- * Policy decision query options
- */
 export interface GetPolicyDecisionsOptions {
   since?: number;
   limit?: number;
   decision?: "allow" | "deny" | "ask";
 }
 
-/**
- * Policy set record
- */
 export interface PolicySetRecord {
   id: string;
   name: string;
@@ -293,9 +247,6 @@ export interface PolicySetSummary {
   updatedAt: Date;
 }
 
-/**
- * Policy set creation parameters
- */
 export interface CreatePolicySetParams {
   id: string;
   name: string;
@@ -304,18 +255,12 @@ export interface CreatePolicySetParams {
   policyIds?: string[];
 }
 
-/**
- * Policy set update parameters
- */
 export interface UpdatePolicySetParams {
   name?: string;
   description?: string;
   isDefault?: boolean;
 }
 
-/**
- * Token usage record
- */
 export interface TokenUsageRecord {
   id: number;
   sessionId: string;
@@ -332,10 +277,10 @@ export interface TokenUsageRecord {
   costDifferenceUsd?: number;
 }
 
-/**
- * Token usage insertion parameters
- */
 export interface InsertTokenUsageParams {
+  messageId?: string;
+  reportedAt?: Date;
+  cacheWriteHourTokens?: number;
   sessionId: string;
   eventId?: number;
   timestamp?: Date;
@@ -350,9 +295,6 @@ export interface InsertTokenUsageParams {
   costDifferenceUsd?: number;
 }
 
-/**
- * Token usage query options
- */
 export interface GetTokenUsageOptions {
   since?: Date;
   until?: Date;
@@ -360,9 +302,6 @@ export interface GetTokenUsageOptions {
   model?: string;
 }
 
-/**
- * Model switch record
- */
 export interface ModelSwitchRecord {
   id: number;
   sessionId: string;
@@ -372,9 +311,6 @@ export interface ModelSwitchRecord {
   reason?: string;
 }
 
-/**
- * Model switch insertion parameters
- */
 export interface InsertModelSwitchParams {
   sessionId: string;
   timestamp?: Date;
@@ -383,9 +319,6 @@ export interface InsertModelSwitchParams {
   reason?: string;
 }
 
-/**
- * Transcript content record
- */
 export interface TranscriptContentRecord {
   id: number;
   sessionId: string;
@@ -395,9 +328,6 @@ export interface TranscriptContentRecord {
   timestamp: Date;
 }
 
-/**
- * Transcript content insertion parameters
- */
 export interface InsertTranscriptContentParams {
   sessionId: string;
   eventId?: number;
@@ -406,9 +336,6 @@ export interface InsertTranscriptContentParams {
   timestamp?: Date;
 }
 
-/**
- * Transcript content query options
- */
 export interface GetTranscriptContentOptions {
   since?: Date;
   until?: Date;
@@ -416,9 +343,6 @@ export interface GetTranscriptContentOptions {
   role?: "user" | "assistant" | "system";
 }
 
-/**
- * Workspace record
- */
 export interface WorkspaceRecord {
   id: string;
   name: string;
@@ -427,18 +351,12 @@ export interface WorkspaceRecord {
   updatedAt: Date;
 }
 
-/**
- * Workspace creation parameters
- */
 export interface CreateWorkspaceParams {
   id: string;
   name: string;
   path: string;
 }
 
-/**
- * Workspace update parameters
- */
 export interface UpdateWorkspaceParams {
   name?: string;
   path?: string;
@@ -457,9 +375,6 @@ export interface EnvSetRecord {
   updatedAt: Date;
 }
 
-/**
- * Env set creation parameters
- */
 export interface CreateEnvSetParams {
   id: string;
   name: string;
@@ -467,18 +382,12 @@ export interface CreateEnvSetParams {
   vars: Record<string, string>;
 }
 
-/**
- * Env set update parameters
- */
 export interface UpdateEnvSetParams {
   name?: string;
   description?: string;
   vars?: Record<string, string>;
 }
 
-/**
- * Auth config record
- */
 export interface AuthConfigRecord {
   passwordHash: string;
   totpSecretEncrypted: string | null;
@@ -491,9 +400,6 @@ export interface AuthConfigRecord {
   updatedAt: Date;
 }
 
-/**
- * Auth session record
- */
 export interface AuthSessionRecord {
   tokenHash: string;
   createdAt: number;
@@ -503,9 +409,6 @@ export interface AuthSessionRecord {
   userAgent: string | null;
 }
 
-/**
- * Daemon settings record
- */
 export interface DaemonTerminalFeatureSettings {
   wsPtyPasteEnabled: boolean;
   latencyProbesEnabled: boolean;
@@ -548,6 +451,9 @@ export interface IDatabase {
   updateSession(id: string, params: UpdateSessionParams): void;
   deleteSession(id: string): void;
   listSessions(options?: ListSessionsOptions): SessionHandle[];
+  listKeptSessionIds(): Set<string>;
+  isSessionKept(id: string): boolean;
+  setSessionKept(id: string, kept: boolean): boolean | undefined;
   listSessionTags(): Map<string, string[]>;
   replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined;
   cleanupOldSessions(olderThanMs: number, options?: SessionCleanupOptions): number;
@@ -723,79 +629,23 @@ export class Database implements IDatabase {
     }
   }
 
-  /**
-   * Initialize database schema
-   */
   async init(): Promise<void> {
     const schema = readFileSync(this.schemaPath, "utf-8");
-    this.db.exec(schema);
+    this.db
+      .transaction(() => {
+        this.db.exec(schema);
+        ensureColumns(this.db, "daemon_settings");
+        ensureColumns(this.db, "auth_config");
+        prepareUsageRequests(this.db);
 
-    // Older versions queued a second copy of every event here, outside retention.
-    this.db.exec(`DROP TABLE IF EXISTS event_bus_pending;
-      DROP TABLE IF EXISTS event_bus_messages;
-      DROP TABLE IF EXISTS event_bus_consumers`);
-
-    // Migrate: add default_policy_action column to daemon_settings (for existing databases)
-    try {
-      this.db.exec(
-        "ALTER TABLE daemon_settings ADD COLUMN default_policy_action TEXT NOT NULL DEFAULT 'ask'"
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("duplicate column name")) {
-        throw new Error(`Failed to migrate daemon_settings table: ${msg}`);
-      }
-    }
-
-    const daemonSettingsMigrations = [
-      "ALTER TABLE daemon_settings ADD COLUMN forward_ssh_auth_sock INTEGER NOT NULL DEFAULT 1",
-      "ALTER TABLE daemon_settings ADD COLUMN codex_host_access_profile_enabled INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_ws_pty_paste_enabled INTEGER NOT NULL DEFAULT 1",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_latency_probes_enabled INTEGER NOT NULL DEFAULT 1",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_diagnostics_panel_enabled INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_codex_app_server_spike_enabled INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_ws_pty_paste_canary_percent INTEGER NOT NULL DEFAULT 100",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_latency_probes_canary_percent INTEGER NOT NULL DEFAULT 100",
-      "ALTER TABLE daemon_settings ADD COLUMN terminal_diagnostics_panel_canary_percent INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN system_notifications_enabled INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE daemon_settings ADD COLUMN notification_sounds_enabled INTEGER NOT NULL DEFAULT 1",
-      "ALTER TABLE daemon_settings ADD COLUMN notification_event_defaults_json TEXT NOT NULL DEFAULT '{}'",
-      "ALTER TABLE daemon_settings ADD COLUMN notification_sound_map_json TEXT NOT NULL DEFAULT '{}'",
-    ] as const;
-
-    for (const migration of daemonSettingsMigrations) {
-      try {
-        this.db.exec(migration);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.includes("duplicate column name")) {
-          throw new Error(`Failed to migrate daemon_settings table: ${msg}`);
-        }
-      }
-    }
-
-    const authConfigMigrations = [
-      "ALTER TABLE auth_config ADD COLUMN mfa_setup_pending INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE auth_config ADD COLUMN onboarding_token_hash TEXT",
-      "ALTER TABLE auth_config ADD COLUMN onboarding_token_expires_at INTEGER",
-    ] as const;
-
-    for (const migration of authConfigMigrations) {
-      try {
-        this.db.exec(migration);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.includes("duplicate column name")) {
-          throw new Error(`Failed to migrate auth_config table: ${msg}`);
-        }
-      }
-    }
+        // The old delivery queue retained an extra copy of each event beyond history expiry.
+        this.db.exec(`DROP TABLE IF EXISTS event_bus_pending;
+        DROP TABLE IF EXISTS event_bus_messages;
+        DROP TABLE IF EXISTS event_bus_consumers`);
+      })
+      .immediate();
   }
 
-  /**
-   * Close database connection
-   */
   close(): void {
     this.db.close();
   }
@@ -807,9 +657,6 @@ export class Database implements IDatabase {
     return this.db.query(sql).all();
   }
 
-  /**
-   * Create a new session
-   */
   createSession(params: CreateSessionParams): void {
     const createdAt = params.createdAt?.getTime() ?? Date.now();
     const stmt = this.db.prepare(`
@@ -834,9 +681,6 @@ export class Database implements IDatabase {
     );
   }
 
-  /**
-   * Get session by ID
-   */
   getSession(id: string): SessionHandle | undefined {
     const stmt = this.db.prepare(`
       SELECT * FROM sessions WHERE id = ?
@@ -848,9 +692,6 @@ export class Database implements IDatabase {
     return this.mapRowToSessionHandle(row);
   }
 
-  /**
-   * Update session fields
-   */
   updateSession(id: string, params: UpdateSessionParams): void {
     const updates: string[] = [];
     const values: SQLQueryBindings[] = [];
@@ -880,7 +721,6 @@ export class Database implements IDatabase {
       values.push(JSON.stringify(params.metadata));
     }
 
-    // Always update updated_at
     updates.push("updated_at = ?");
     values.push(Date.now());
 
@@ -895,9 +735,6 @@ export class Database implements IDatabase {
     stmt.run(...values);
   }
 
-  /**
-   * Delete session
-   */
   deleteSession(id: string): void {
     const stmt = this.db.prepare("DELETE FROM sessions WHERE id = ?");
     stmt.run(id);
@@ -925,9 +762,6 @@ export class Database implements IDatabase {
     })();
   }
 
-  /**
-   * List sessions with optional filters
-   */
   listSessions(options: ListSessionsOptions = {}): SessionHandle[] {
     let sql = "SELECT * FROM sessions WHERE 1=1";
     const values: SQLQueryBindings[] = [];
@@ -957,6 +791,28 @@ export class Database implements IDatabase {
     const rows = stmt.all(...values) as any[];
 
     return rows.map((row) => this.mapRowToSessionHandle(row));
+  }
+
+  listKeptSessionIds(): Set<string> {
+    const rows = this.db
+      .query<{ session_id: string }, []>("SELECT session_id FROM session_keeps")
+      .all();
+    return new Set(rows.map((row) => row.session_id));
+  }
+
+  isSessionKept(id: string): boolean {
+    return !!this.db.query("SELECT 1 FROM session_keeps WHERE session_id=?").get(id);
+  }
+
+  /** Return whether the relationship changed, or undefined for a missing session. */
+  setSessionKept(id: string, kept: boolean): boolean | undefined {
+    return this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(id)) return;
+      const sql = kept
+        ? "INSERT INTO session_keeps(session_id) VALUES (?) ON CONFLICT(session_id) DO NOTHING"
+        : "DELETE FROM session_keeps WHERE session_id = ?";
+      return this.db.query(sql).run(id).changes > 0;
+    })();
   }
 
   listSessionTags(): Map<string, string[]> {
@@ -989,9 +845,6 @@ export class Database implements IDatabase {
     })();
   }
 
-  /**
-   * Insert a new event
-   */
   insertEvent(params: InsertEventParams): number {
     const timestamp = params.timestamp ?? new Date();
     const stmt = this.db.prepare(`
@@ -1007,14 +860,10 @@ export class Database implements IDatabase {
       JSON.stringify(params.payload)
     );
 
-    // Get last inserted row id
     const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
     return result.id;
   }
 
-  /**
-   * Get events for a session with optional filters
-   */
   getEventsBySessionId(sessionId: string, options: GetEventsOptions = {}): EventRecord[] {
     let sql = "SELECT * FROM events WHERE session_id = ?";
     const values: SQLQueryBindings[] = [sessionId];
@@ -1109,9 +958,6 @@ export class Database implements IDatabase {
     return { id: result.id, inserted: true };
   }
 
-  /**
-   * List session notifications with optional filters
-   */
   listSessionNotifications(
     options: ListSessionNotificationsOptions = {}
   ): SessionNotificationRecord[] {
@@ -1186,9 +1032,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Mark one notification as read (idempotent)
-   */
   markSessionNotificationRead(
     notificationId: number,
     readSource: string = "click",
@@ -1260,9 +1103,6 @@ export class Database implements IDatabase {
     return row.id as number;
   }
 
-  /**
-   * Get per-session notification preference override
-   */
   getSessionNotificationPrefs(sessionId: string): SessionNotificationPrefsRecord {
     const row = this.db
       .prepare(
@@ -1379,9 +1219,6 @@ export class Database implements IDatabase {
     return result.changes > 0;
   }
 
-  /**
-   * Get transcript offset for a session and path
-   */
   getTranscriptOffset(sessionId: string, path: string): TranscriptOffset {
     const stmt = this.db.prepare(`
       SELECT byte_offset, last_line_hash
@@ -1401,9 +1238,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Update transcript offset for a session and path
-   */
   updateTranscriptOffset(sessionId: string, path: string, offset: TranscriptOffset): void {
     const stmt = this.db.prepare(`
       INSERT INTO transcript_offsets (session_id, path, byte_offset, last_line_hash)
@@ -1416,9 +1250,6 @@ export class Database implements IDatabase {
     stmt.run(sessionId, path, offset.byteOffset, offset.lastLineHash);
   }
 
-  /**
-   * Map database row to SessionHandle
-   */
   private mapRowToSessionHandle(row: any): SessionHandle {
     return {
       id: row.id,
@@ -1435,23 +1266,24 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Map database row to EventRecord
-   */
   private mapRowToEventRecord(row: any): EventRecord {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(row.payload_json);
+    } catch {
+      // Keep the event ID usable as a cursor when an older payload is unreadable.
+      payload = {};
+    }
     return {
       id: row.id,
       sessionId: row.session_id,
       timestamp: new Date(row.ts),
       source: row.source as EventSource,
       type: row.type,
-      payload: JSON.parse(row.payload_json),
+      payload,
     };
   }
 
-  /**
-   * Map database row to SessionNotificationRecord
-   */
   private mapRowToSessionNotificationRecord(row: any): SessionNotificationRecord {
     return {
       id: row.id,
@@ -1484,9 +1316,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Create a new policy
-   */
   createPolicy(params: CreatePolicyParams): void {
     const now = Date.now();
     const stmt = this.db.prepare(`
@@ -1508,9 +1337,6 @@ export class Database implements IDatabase {
     );
   }
 
-  /**
-   * Get policy by ID
-   */
   getPolicy(id: string): PolicyRecord | undefined {
     const stmt = this.db.prepare("SELECT * FROM policies WHERE id = ?");
     const row = stmt.get(id) as any;
@@ -1518,9 +1344,6 @@ export class Database implements IDatabase {
     return this.mapRowToPolicyRecord(row);
   }
 
-  /**
-   * Update policy fields
-   */
   updatePolicy(id: string, params: UpdatePolicyParams): void {
     const updates: string[] = [];
     const values: SQLQueryBindings[] = [];
@@ -1546,7 +1369,6 @@ export class Database implements IDatabase {
       values.push(JSON.stringify(params.rules));
     }
 
-    // Always update updated_at
     updates.push("updated_at = ?");
     values.push(Date.now());
 
@@ -1561,17 +1383,11 @@ export class Database implements IDatabase {
     stmt.run(...values);
   }
 
-  /**
-   * Delete policy
-   */
   deletePolicy(id: string): void {
     const stmt = this.db.prepare("DELETE FROM policies WHERE id = ?");
     stmt.run(id);
   }
 
-  /**
-   * List policies with optional filters
-   */
   listPolicies(options: ListPoliciesOptions = {}): PolicyRecord[] {
     let sql = "SELECT * FROM policies WHERE 1=1";
     const values: SQLQueryBindings[] = [];
@@ -1619,14 +1435,10 @@ export class Database implements IDatabase {
       timestamp.getTime()
     );
 
-    // Get last inserted row id
     const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
     return result.id;
   }
 
-  /**
-   * Get policy decisions for a session
-   */
   getPolicyDecisionsBySessionId(
     sessionId: string,
     options: GetPolicyDecisionsOptions = {}
@@ -1656,9 +1468,6 @@ export class Database implements IDatabase {
     return rows.map((row) => this.mapRowToPolicyDecisionRecord(row));
   }
 
-  /**
-   * Map database row to PolicyRecord
-   */
   private mapRowToPolicyRecord(row: any): PolicyRecord {
     return {
       id: row.id,
@@ -1673,9 +1482,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Map database row to PolicyDecisionRecord
-   */
   private mapRowToPolicyDecisionRecord(row: any): PolicyDecisionRecord {
     return {
       id: row.id,
@@ -1854,10 +1660,8 @@ export class Database implements IDatabase {
   }
 
   getEffectivePolicies(sessionId: string): PolicyRecord[] {
-    // 1. Direct per-session policies
     const directPolicies = this.listPolicies({ sessionId, enabled: true });
 
-    // 2. Policies from applied policy sets
     const setPolicyRows = this.db
       .prepare(
         `SELECT DISTINCT p.* FROM policies p
@@ -1868,7 +1672,6 @@ export class Database implements IDatabase {
       .all(sessionId) as any[];
     const setPolicies = setPolicyRows.map((row) => this.mapRowToPolicyRecord(row));
 
-    // 3. Global policies (session_id IS NULL)
     const globalPolicies = this.listPolicies({ sessionId: null as any, enabled: true });
 
     // Deduplicate: direct > set > global (order determines precedence for same ID)
@@ -1903,21 +1706,19 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Insert token usage record
-   */
   insertTokenUsage(params: InsertTokenUsageParams): number {
     const timestamp = params.timestamp ?? new Date();
-    const stmt = this.db.prepare(`
+    const stmt = this.db.query(`
       INSERT INTO token_usage (
         session_id, event_id, timestamp, model,
         prompt_tokens, completion_tokens,
         cache_creation_input_tokens, cache_read_input_tokens,
-        total_tokens, estimated_cost_usd, actual_cost_usd, cost_difference_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        total_tokens, estimated_cost_usd, actual_cost_usd, cost_difference_usd,
+        message_id, reported_at, cache_write_hour_tokens
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    stmt.run(
+    const result = stmt.run(
       params.sessionId,
       params.eventId ?? null,
       timestamp.getTime(),
@@ -1929,16 +1730,15 @@ export class Database implements IDatabase {
       params.totalTokens,
       params.estimatedCostUsd ?? null,
       params.actualCostUsd ?? null,
-      params.costDifferenceUsd ?? null
+      params.costDifferenceUsd ?? null,
+      params.messageId ?? null,
+      params.reportedAt?.getTime() ?? null,
+      params.cacheWriteHourTokens ?? null
     );
 
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return result.id;
+    return Number(result.lastInsertRowid);
   }
 
-  /**
-   * Get token usage records for a session
-   */
   getTokenUsageBySessionId(
     sessionId: string,
     options: GetTokenUsageOptions = {}
@@ -1972,27 +1772,20 @@ export class Database implements IDatabase {
     return rows.map((row) => this.mapRowToTokenUsageRecord(row));
   }
 
-  /**
-   * Get total tokens and cost by session
-   */
   getTotalTokensBySessionId(sessionId: string): {
     totalTokens: number;
     totalCost: number;
     byModel: Record<string, { tokens: number; cost: number }>;
   } {
-    const stmt = this.db.prepare(`
-      SELECT
-        model,
-        SUM(total_tokens) as total_tokens,
-        SUM(COALESCE(actual_cost_usd, estimated_cost_usd, 0)) as total_cost
-      FROM token_usage
-      WHERE session_id = ?
-      GROUP BY model
-    `);
-
-    const rows = stmt.all(sessionId) as any[];
-
-    const byModel: Record<string, { tokens: number; cost: number }> = {};
+    const rows = this.db
+      .query<{ model: string; total_tokens: number; total_cost: number }, [string]>(`
+      SELECT u.model, SUM(u.total_tokens) AS total_tokens,
+        SUM(COALESCE(raw.actual_cost_usd, raw.estimated_cost_usd, 0)) AS total_cost
+      FROM usage_requests u JOIN token_usage raw ON raw.id=u.id
+      WHERE u.session_id = ? GROUP BY u.model
+    `)
+      .all(sessionId);
+    const byModel: Record<string, { tokens: number; cost: number }> = Object.create(null);
     let totalTokens = 0;
     let totalCost = 0;
 
@@ -2008,9 +1801,6 @@ export class Database implements IDatabase {
     return { totalTokens, totalCost, byModel };
   }
 
-  /**
-   * Insert model switch record
-   */
   insertModelSwitch(params: InsertModelSwitchParams): number {
     const timestamp = params.timestamp ?? new Date();
     const stmt = this.db.prepare(`
@@ -2031,9 +1821,6 @@ export class Database implements IDatabase {
     return result.id;
   }
 
-  /**
-   * Get model switches for a session
-   */
   getModelSwitchesBySessionId(sessionId: string): ModelSwitchRecord[] {
     const stmt = this.db.prepare(`
       SELECT * FROM model_switches
@@ -2045,9 +1832,6 @@ export class Database implements IDatabase {
     return rows.map((row) => this.mapRowToModelSwitchRecord(row));
   }
 
-  /**
-   * Insert transcript content record
-   */
   insertTranscriptContent(params: InsertTranscriptContentParams): number {
     const timestamp = params.timestamp ?? new Date();
     const stmt = this.db.prepare(`
@@ -2068,9 +1852,6 @@ export class Database implements IDatabase {
     return result.id;
   }
 
-  /**
-   * Get transcript content for a session
-   */
   getTranscriptContentBySessionId(
     sessionId: string,
     options: GetTranscriptContentOptions = {}
@@ -2104,9 +1885,6 @@ export class Database implements IDatabase {
     return rows.map((row) => this.mapRowToTranscriptContentRecord(row));
   }
 
-  /**
-   * Map database row to TokenUsageRecord
-   */
   private mapRowToTokenUsageRecord(row: any): TokenUsageRecord {
     return {
       id: row.id,
@@ -2125,9 +1903,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Map database row to ModelSwitchRecord
-   */
   private mapRowToModelSwitchRecord(row: any): ModelSwitchRecord {
     return {
       id: row.id,
@@ -2139,9 +1914,6 @@ export class Database implements IDatabase {
     };
   }
 
-  /**
-   * Map database row to TranscriptContentRecord
-   */
   private mapRowToTranscriptContentRecord(row: any): TranscriptContentRecord {
     return {
       id: row.id,
@@ -2490,7 +2262,8 @@ export class Database implements IDatabase {
         wsPtyPasteEnabled: row.terminal_ws_pty_paste_enabled !== 0,
         latencyProbesEnabled: row.terminal_latency_probes_enabled !== 0,
         diagnosticsPanelEnabled: row.terminal_diagnostics_panel_enabled !== 0,
-        codexAppServerSpikeEnabled: row.terminal_codex_app_server_spike_enabled !== 0,
+        // Older dashboards expect this retired field to be present.
+        codexAppServerSpikeEnabled: false,
         wsPtyPasteCanaryPercent: this.normalizeCanaryPercent(
           row.terminal_ws_pty_paste_canary_percent,
           100
@@ -2525,192 +2298,47 @@ export class Database implements IDatabase {
     notificationEventDefaults?: Record<string, boolean>;
     notificationSoundMap?: Record<string, string>;
   }): void {
-    const now = Date.now();
-    const existing = this.db.prepare("SELECT id FROM daemon_settings WHERE id = 1").get();
-    const normalizedTerminalFeatures = params.terminalFeatures
-      ? {
-          wsPtyPasteEnabled:
-            params.terminalFeatures.wsPtyPasteEnabled !== undefined
-              ? params.terminalFeatures.wsPtyPasteEnabled
-              : undefined,
-          latencyProbesEnabled:
-            params.terminalFeatures.latencyProbesEnabled !== undefined
-              ? params.terminalFeatures.latencyProbesEnabled
-              : undefined,
-          diagnosticsPanelEnabled:
-            params.terminalFeatures.diagnosticsPanelEnabled !== undefined
-              ? params.terminalFeatures.diagnosticsPanelEnabled
-              : undefined,
-          codexAppServerSpikeEnabled:
-            params.terminalFeatures.codexAppServerSpikeEnabled !== undefined
-              ? params.terminalFeatures.codexAppServerSpikeEnabled
-              : undefined,
-          wsPtyPasteCanaryPercent:
-            params.terminalFeatures.wsPtyPasteCanaryPercent !== undefined
-              ? this.normalizeCanaryPercent(params.terminalFeatures.wsPtyPasteCanaryPercent, 100)
-              : undefined,
-          latencyProbesCanaryPercent:
-            params.terminalFeatures.latencyProbesCanaryPercent !== undefined
-              ? this.normalizeCanaryPercent(params.terminalFeatures.latencyProbesCanaryPercent, 100)
-              : undefined,
-          diagnosticsPanelCanaryPercent:
-            params.terminalFeatures.diagnosticsPanelCanaryPercent !== undefined
-              ? this.normalizeCanaryPercent(
-                  params.terminalFeatures.diagnosticsPanelCanaryPercent,
-                  0
-                )
-              : undefined,
-        }
-      : undefined;
-
-    if (!existing) {
-      const terminalFeatures = {
-        wsPtyPasteEnabled: normalizedTerminalFeatures?.wsPtyPasteEnabled ?? true,
-        latencyProbesEnabled: normalizedTerminalFeatures?.latencyProbesEnabled ?? true,
-        diagnosticsPanelEnabled: normalizedTerminalFeatures?.diagnosticsPanelEnabled ?? false,
-        codexAppServerSpikeEnabled: normalizedTerminalFeatures?.codexAppServerSpikeEnabled ?? false,
-        wsPtyPasteCanaryPercent: normalizedTerminalFeatures?.wsPtyPasteCanaryPercent ?? 100,
-        latencyProbesCanaryPercent: normalizedTerminalFeatures?.latencyProbesCanaryPercent ?? 100,
-        diagnosticsPanelCanaryPercent:
-          normalizedTerminalFeatures?.diagnosticsPanelCanaryPercent ?? 0,
-      };
-      this.db
-        .prepare(
-          `INSERT INTO daemon_settings (
-            id,
-            preserve_sessions,
-            default_policy_action,
-            forward_ssh_auth_sock,
-            codex_host_access_profile_enabled,
-            terminal_ws_pty_paste_enabled,
-            terminal_latency_probes_enabled,
-            terminal_diagnostics_panel_enabled,
-            terminal_codex_app_server_spike_enabled,
-            terminal_ws_pty_paste_canary_percent,
-            terminal_latency_probes_canary_percent,
-            terminal_diagnostics_panel_canary_percent,
-            notifications_enabled,
-            system_notifications_enabled,
-            notification_sounds_enabled,
-            notification_event_defaults_json,
-            notification_sound_map_json,
-            updated_at
-          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          params.preserveSessions ? 1 : 0,
-          params.defaultPolicyAction ?? "ask",
-          params.forwardSshAuthSock === undefined ? 1 : params.forwardSshAuthSock ? 1 : 0,
-          params.codexHostAccessProfileEnabled ? 1 : 0,
-          terminalFeatures.wsPtyPasteEnabled ? 1 : 0,
-          terminalFeatures.latencyProbesEnabled ? 1 : 0,
-          terminalFeatures.diagnosticsPanelEnabled ? 1 : 0,
-          terminalFeatures.codexAppServerSpikeEnabled ? 1 : 0,
-          terminalFeatures.wsPtyPasteCanaryPercent,
-          terminalFeatures.latencyProbesCanaryPercent,
-          terminalFeatures.diagnosticsPanelCanaryPercent,
-          params.notificationsEnabled ? 1 : 0,
-          params.systemNotificationsEnabled ? 1 : 0,
-          params.notificationSoundsEnabled === undefined
-            ? 1
-            : params.notificationSoundsEnabled
-              ? 1
-              : 0,
-          this.toJsonRecord(params.notificationEventDefaults, "boolean"),
-          this.toJsonRecord(params.notificationSoundMap, "string"),
-          now
-        );
-    } else {
-      const updates: string[] = [];
-      const values: SQLQueryBindings[] = [];
-
-      if (params.preserveSessions !== undefined) {
-        updates.push("preserve_sessions = ?");
-        values.push(params.preserveSessions ? 1 : 0);
-      }
-
-      if (params.defaultPolicyAction !== undefined) {
-        updates.push("default_policy_action = ?");
-        values.push(params.defaultPolicyAction);
-      }
-
-      if (params.forwardSshAuthSock !== undefined) {
-        updates.push("forward_ssh_auth_sock = ?");
-        values.push(params.forwardSshAuthSock ? 1 : 0);
-      }
-
-      if (params.codexHostAccessProfileEnabled !== undefined) {
-        updates.push("codex_host_access_profile_enabled = ?");
-        values.push(params.codexHostAccessProfileEnabled ? 1 : 0);
-      }
-
-      if (normalizedTerminalFeatures?.wsPtyPasteEnabled !== undefined) {
-        updates.push("terminal_ws_pty_paste_enabled = ?");
-        values.push(normalizedTerminalFeatures.wsPtyPasteEnabled ? 1 : 0);
-      }
-
-      if (normalizedTerminalFeatures?.latencyProbesEnabled !== undefined) {
-        updates.push("terminal_latency_probes_enabled = ?");
-        values.push(normalizedTerminalFeatures.latencyProbesEnabled ? 1 : 0);
-      }
-
-      if (normalizedTerminalFeatures?.diagnosticsPanelEnabled !== undefined) {
-        updates.push("terminal_diagnostics_panel_enabled = ?");
-        values.push(normalizedTerminalFeatures.diagnosticsPanelEnabled ? 1 : 0);
-      }
-
-      if (normalizedTerminalFeatures?.codexAppServerSpikeEnabled !== undefined) {
-        updates.push("terminal_codex_app_server_spike_enabled = ?");
-        values.push(normalizedTerminalFeatures.codexAppServerSpikeEnabled ? 1 : 0);
-      }
-
-      if (normalizedTerminalFeatures?.wsPtyPasteCanaryPercent !== undefined) {
-        updates.push("terminal_ws_pty_paste_canary_percent = ?");
-        values.push(normalizedTerminalFeatures.wsPtyPasteCanaryPercent);
-      }
-
-      if (normalizedTerminalFeatures?.latencyProbesCanaryPercent !== undefined) {
-        updates.push("terminal_latency_probes_canary_percent = ?");
-        values.push(normalizedTerminalFeatures.latencyProbesCanaryPercent);
-      }
-
-      if (normalizedTerminalFeatures?.diagnosticsPanelCanaryPercent !== undefined) {
-        updates.push("terminal_diagnostics_panel_canary_percent = ?");
-        values.push(normalizedTerminalFeatures.diagnosticsPanelCanaryPercent);
-      }
-
-      if (params.notificationsEnabled !== undefined) {
-        updates.push("notifications_enabled = ?");
-        values.push(params.notificationsEnabled ? 1 : 0);
-      }
-
-      if (params.systemNotificationsEnabled !== undefined) {
-        updates.push("system_notifications_enabled = ?");
-        values.push(params.systemNotificationsEnabled ? 1 : 0);
-      }
-
-      if (params.notificationSoundsEnabled !== undefined) {
-        updates.push("notification_sounds_enabled = ?");
-        values.push(params.notificationSoundsEnabled ? 1 : 0);
-      }
-
-      if (params.notificationEventDefaults !== undefined) {
-        updates.push("notification_event_defaults_json = ?");
-        values.push(this.toJsonRecord(params.notificationEventDefaults, "boolean"));
-      }
-
-      if (params.notificationSoundMap !== undefined) {
-        updates.push("notification_sound_map_json = ?");
-        values.push(this.toJsonRecord(params.notificationSoundMap, "string"));
-      }
-
-      updates.push("updated_at = ?");
-      values.push(now);
-
-      this.db
-        .prepare(`UPDATE daemon_settings SET ${updates.join(", ")} WHERE id = 1`)
-        .run(...values);
-    }
+    const flag = (value?: boolean) => (value === undefined ? undefined : Number(value));
+    const percent = (value: number | undefined, fallback: number) =>
+      value === undefined ? undefined : this.normalizeCanaryPercent(value, fallback);
+    const features = params.terminalFeatures;
+    // SQLite supplies defaults for a first write. On conflict update only the supplied fields.
+    const patch: Record<string, number | string | undefined> = {
+      preserve_sessions: flag(params.preserveSessions),
+      default_policy_action: params.defaultPolicyAction,
+      forward_ssh_auth_sock: flag(params.forwardSshAuthSock),
+      codex_host_access_profile_enabled: flag(params.codexHostAccessProfileEnabled),
+      terminal_ws_pty_paste_enabled: flag(features?.wsPtyPasteEnabled),
+      terminal_latency_probes_enabled: flag(features?.latencyProbesEnabled),
+      terminal_diagnostics_panel_enabled: flag(features?.diagnosticsPanelEnabled),
+      terminal_ws_pty_paste_canary_percent: percent(features?.wsPtyPasteCanaryPercent, 100),
+      terminal_latency_probes_canary_percent: percent(features?.latencyProbesCanaryPercent, 100),
+      terminal_diagnostics_panel_canary_percent: percent(
+        features?.diagnosticsPanelCanaryPercent,
+        0
+      ),
+      notifications_enabled: flag(params.notificationsEnabled),
+      system_notifications_enabled: flag(params.systemNotificationsEnabled),
+      notification_sounds_enabled: flag(params.notificationSoundsEnabled),
+      notification_event_defaults_json:
+        params.notificationEventDefaults === undefined
+          ? undefined
+          : this.toJsonRecord(params.notificationEventDefaults, "boolean"),
+      notification_sound_map_json:
+        params.notificationSoundMap === undefined
+          ? undefined
+          : this.toJsonRecord(params.notificationSoundMap, "string"),
+      updated_at: Date.now(),
+    };
+    const fields = Object.entries(patch).filter(
+      (entry): entry is [string, number | string] => entry[1] !== undefined
+    );
+    const keys = fields.map(([key]) => key);
+    this.db
+      .prepare(`INSERT INTO daemon_settings (id, ${keys.join(",")})
+      VALUES (1, ${keys.map(() => "?").join(",")})
+      ON CONFLICT(id) DO UPDATE SET ${keys.map((key) => `${key}=excluded.${key}`).join(",")}`)
+      .run(...fields.map(([, value]) => value));
   }
 
   private normalizeCanaryPercent(value: unknown, fallback: number): number {

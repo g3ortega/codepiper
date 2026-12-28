@@ -1,48 +1,29 @@
-/**
- * Workflow CLI commands
- */
-
 import { readFileSync } from "node:fs";
 import { load as parseYAML } from "js-yaml";
 import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { commandValue, socketPositionals } from "../lib/args";
 
-/**
- * Workflow create command options
- */
 export interface WorkflowCreateOptions {
   file: string;
   id?: string;
   socket: string;
 }
 
-/**
- * Workflow list command options
- */
 export interface WorkflowListOptions {
   socket: string;
 }
 
-/**
- * Workflow show command options
- */
 export interface WorkflowShowOptions {
   workflowId: string;
   socket: string;
 }
 
-/**
- * Workflow run command options
- */
 export interface WorkflowRunOptions {
   workflowId: string;
   variables: Record<string, string>;
   socket: string;
 }
 
-/**
- * Workflow status command options
- */
 export interface WorkflowStatusOptions {
   executionId: string;
   socket: string;
@@ -56,9 +37,6 @@ export interface WorkflowCancelOptions {
   socket: string;
 }
 
-/**
- * Workflow logs command options
- */
 export interface WorkflowLogsOptions {
   executionId: string;
   follow: boolean;
@@ -135,9 +113,6 @@ interface WorkflowValidationError {
   path?: string;
 }
 
-/**
- * Parse workflow create command options
- */
 export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOptions {
   let file: string | undefined;
   let id: string | undefined;
@@ -193,9 +168,6 @@ export function parseWorkflowShowOptions(args: string[]): WorkflowShowOptions {
   return { socket, workflowId };
 }
 
-/**
- * Parse workflow run command options
- */
 export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
   let workflowId: string | undefined;
   let socket = getSocketPath();
@@ -251,9 +223,6 @@ export function parseWorkflowCancelOptions(args: string[]): WorkflowCancelOption
   return parseWorkflowStatusOptions(args);
 }
 
-/**
- * Parse workflow logs command options
- */
 export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
   let executionId: string | undefined;
   let socket = getSocketPath();
@@ -286,9 +255,6 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
   return { executionId, follow, socket };
 }
 
-/**
- * Create workflow from file
- */
 export async function createWorkflow(options: WorkflowCreateOptions): Promise<void> {
   // Read and parse file
   const content = readFileSync(options.file, "utf-8");
@@ -309,7 +275,6 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
   const name = definition.name ?? "Unnamed Workflow";
   const description = definition.description;
 
-  // Create workflow via API
   try {
     const response = await fetch("http://localhost/workflows", {
       unix: options.socket,
@@ -358,9 +323,6 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
   }
 }
 
-/**
- * List all workflows
- */
 export async function listWorkflows(options: WorkflowListOptions): Promise<void> {
   try {
     const response = await fetch("http://localhost/workflows", {
@@ -400,9 +362,6 @@ export async function listWorkflows(options: WorkflowListOptions): Promise<void>
   }
 }
 
-/**
- * Show workflow definition
- */
 export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
   try {
     const response = await fetch(`http://localhost/workflows/${options.workflowId}`, {
@@ -434,9 +393,6 @@ export async function showWorkflow(options: WorkflowShowOptions): Promise<void> 
   }
 }
 
-/**
- * Run workflow
- */
 export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
   try {
     const response = await fetch(`http://localhost/workflows/${options.workflowId}/execute`, {
@@ -468,9 +424,6 @@ export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
   }
 }
 
-/**
- * Get workflow execution status
- */
 export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
   try {
     const response = await fetch(`http://localhost/workflows/executions/${options.executionId}`, {
@@ -545,9 +498,6 @@ export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<vo
   }
 }
 
-/**
- * Show workflow execution logs
- */
 export async function showWorkflowLogs(options: WorkflowLogsOptions): Promise<void> {
   try {
     const data = await fetchWorkflowExecution(options.executionId, options.socket);

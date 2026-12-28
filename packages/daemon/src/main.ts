@@ -195,7 +195,6 @@ async function main() {
     );
   }
 
-  // Initialize database
   const db = new Database(dbPath);
   await db.init();
 
@@ -222,7 +221,6 @@ async function main() {
 
   const eventBus = new EventBus();
 
-  // Create session manager
   const sessionManager = new SessionManager(db, eventBus, socketPath);
   clearWaitingOnReply({ db, eventBus, sessionManager });
 

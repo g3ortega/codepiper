@@ -1,16 +1,18 @@
 import { daemonFetch } from "../lib/api";
 import { socketPositionals } from "../lib/args";
 import { colors, success } from "../lib/format";
+import { resolveSessionId } from "../lib/sessionId";
 
 export async function runKillCommand(args: string[]): Promise<void> {
   const { socket, positionals } = socketPositionals(args);
-  const [sessionId] = positionals;
-  if (!sessionId) {
+  const [ref] = positionals;
+  if (!ref) {
     throw new Error("session-id is required");
   }
 
   if (positionals.length !== 1) throw new Error("Expected one session-id.");
 
+  const sessionId = await resolveSessionId(ref, socket);
   await daemonFetch(`/sessions/${sessionId}/kill`, {
     method: "POST",
     socket,

@@ -1,6 +1,6 @@
 /**
  * Checks CodePiper against the installed Claude CLI, without an account or a model.
- * A local server stands in for the model API and always asks to create one file.
+ * A local model server exercises tool decisions and returns a structured workflow result.
  * Add --idle to wait another minute for the idle notification.
  *
  * bun --no-install --no-env-file scripts/tests/claude-offline.ts
@@ -27,6 +27,9 @@ const socket = join(root, "daemon.sock");
 const work = join(root, "work");
 const made = join(work, "made.txt");
 const reason = "Example rule applied";
+const workflowPrompt = "Return the local workflow receipt";
+const receipt = { verdict: "accepted", files: 2 };
+const workflowRequests: string[] = [];
 mkdirSync(work);
 
 type Block = { type: string };
@@ -38,7 +41,11 @@ const model = Bun.serve({
     const body = await request.json();
     const last = body.messages.at(-1).content;
     const answered = Array.isArray(last) && last.some((b: Block) => b.type === "tool_result");
-    const useTool = !answered && body.tools?.some((tool: { name: string }) => tool.name === "Bash");
+    const isWorkflow = JSON.stringify(last).includes(workflowPrompt);
+    if (isWorkflow) workflowRequests.push(body.model);
+    const useTool =
+      !(isWorkflow || answered) &&
+      body.tools?.some((tool: { name: string }) => tool.name === "Bash");
     const [block, delta] = useTool
       ? [
           { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: "Bash", input: {} },
@@ -46,7 +53,7 @@ const model = Bun.serve({
         ]
       : [
           { type: "text", text: "" },
-          { type: "text_delta", text: "Done." },
+          { type: "text_delta", text: isWorkflow ? JSON.stringify(receipt) : "Done." },
         ];
     const message = {
       id: `msg_${crypto.randomUUID()}`,
@@ -113,6 +120,7 @@ const daemon = Bun.spawn(
       TERM: "xterm-256color",
       SHELL: "/bin/sh",
       DO_NOT_TRACK: "1",
+      ANTHROPIC_API_KEY: key,
       CODEPIPER_DB_PATH: join(root, "sessions.db"),
       CODEPIPER_SOCKET: socket,
       CODEPIPER_HTTP_PORT: "0",
@@ -161,40 +169,100 @@ async function ask() {
 const turnEnds = () =>
   waitFor("turn ends", async () => (await alerts()).includes("session.turn_completed"));
 
+async function verifyWorkflow() {
+  const step = {
+    name: "review",
+    type: "session",
+    provider: "claude-code",
+    model: "sonnet",
+    effort: "high",
+    cwd: work,
+    prompt: workflowPrompt,
+    wait: [{ type: "stop", timeout: 20000 }],
+    extract: {
+      verdict: { type: "jsonpath", path: "$.verdict", required: true },
+      files: { type: "jsonpath", path: "$.files", required: true },
+    },
+  };
+  await api("/workflows", "POST", {
+    id: "review",
+    name: "Local review",
+    definition: {
+      steps: [
+        step,
+        {
+          name: "receipt",
+          type: "log",
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow substitutes both fields
+          message: "${steps.review.verdict} ${steps.review.files} files",
+        },
+      ],
+    },
+  });
+  const { executionId } = await api("/workflows/review/execute", "POST", {});
+  const detail = () => api(`/workflows/executions/${executionId}`);
+  await waitFor(
+    "workflow ended",
+    async () => {
+      const { execution, steps } = await detail();
+      if (steps[0]?.sessionId) id = steps[0].sessionId;
+      return ["failed", "completed"].includes(execution.status);
+    },
+    30
+  );
+  const { execution, steps } = await detail();
+  assert.equal(execution.status, "completed", execution.error ?? steps[0]?.errorMessage);
+  assert.deepEqual(steps[0]?.result, receipt);
+  assert.deepEqual(steps[1]?.result, { message: "accepted 2 files" });
+  const { session } = await api(`/sessions/${id}`);
+  assert.equal(session.metadata.launch.model, "sonnet");
+  assert.equal(session.metadata.launch.effort, "high");
+  assert.equal(workflowRequests.length, 1, "expected exactly one workflow model request");
+  assert.match(workflowRequests[0] ?? "", /sonnet/);
+  await api(`/sessions/${id}/stop`, "POST");
+  id = "";
+  console.log(
+    "Claude returned two fields from one workflow prompt and the next step received both."
+  );
+}
+
 try {
   await waitFor("daemon answers", () => api("/health"));
   await api("/settings/daemon", "PUT", { notificationsEnabled: true });
-  for (const action of ["deny", "allow"]) {
-    const rule = { id: action, action, tool: "Bash", args: { command: "touch *" }, reason };
-    const policy = { id: action, name: action, enabled: true, priority: 1, sessionId: null };
-    await api("/policies", "POST", { ...policy, rules: [rule] });
-    await ask();
-    if (action === "deny")
-      await waitFor("Claude shows the reason", () => screen().includes(reason));
-    await turnEnds();
-    assert.equal(existsSync(made), action === "allow", `The ${action} rule was not applied`);
-    assert.deepEqual(await alerts(), ["session.turn_completed"]);
-    await api(`/policies/${action}`, "DELETE");
-    await api(`/sessions/${id}/stop`, "POST");
-    rmSync(made, { force: true });
-  }
+  await verifyWorkflow();
+  if (!process.argv.includes("--workflow-only")) {
+    for (const action of ["deny", "allow"]) {
+      const rule = { id: action, action, tool: "Bash", args: { command: "touch *" }, reason };
+      const policy = { id: action, name: action, enabled: true, priority: 1, sessionId: null };
+      await api("/policies", "POST", { ...policy, rules: [rule] });
+      await ask();
+      if (action === "deny")
+        await waitFor("Claude shows the reason", () => screen().includes(reason));
+      await turnEnds();
+      assert.equal(existsSync(made), action === "allow", `The ${action} rule was not applied`);
+      assert.deepEqual(await alerts(), ["session.turn_completed"]);
+      await api(`/policies/${action}`, "DELETE");
+      await api(`/sessions/${id}/stop`, "POST");
+      rmSync(made, { force: true });
+    }
 
-  await ask();
-  await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
-  assert.equal(existsSync(made), false);
-  await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
-  await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
-  await turnEnds();
-  assert.equal(existsSync(made), true);
-  if (process.argv.includes("--idle")) {
-    await waitFor("session needs input", async () => (await status()) === "NEEDS_INPUT", 90);
-    assert.deepEqual((await alerts()).sort(), [
-      "session.permission_required",
-      "session.turn_completed",
-    ]);
+    await ask();
+    await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
+    assert.equal(existsSync(made), false);
+    await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
+    await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
+    await turnEnds();
+    assert.equal(existsSync(made), true);
+    if (process.argv.includes("--idle")) {
+      await waitFor("session needs input", async () => (await status()) === "NEEDS_INPUT", 90);
+      assert.deepEqual((await alerts()).sort(), [
+        "session.permission_required",
+        "session.turn_completed",
+      ]);
+    }
+    await api(`/sessions/${id}/stop`, "POST");
+    console.log("Claude follows CodePiper policies and reports when it waits.");
   }
-  await api(`/sessions/${id}/stop`, "POST");
-  console.log("Claude follows CodePiper policies and reports when it waits.");
 } catch (error) {
   if (id) console.error(screen().toString());
   throw error;

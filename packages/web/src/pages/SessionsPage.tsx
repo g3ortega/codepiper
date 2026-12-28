@@ -1,8 +1,10 @@
+import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
 import { filterSessions, type SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import { libraryOrder } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";
@@ -20,15 +22,6 @@ import { cn, formatRelativeTime, getStatusColor } from "../lib/utils";
 const PAGE_SIZE = 15;
 const ROW_COLUMNS =
   "lg:grid lg:grid-cols-[minmax(0,1fr)_7rem_8.5rem_3.5rem_6rem_5rem_8rem] gap-x-3 items-center px-4 py-3";
-const STATUS_PRIORITY: Record<string, number> = {
-  RUNNING: 0,
-  STARTING: 1,
-  NEEDS_PERMISSION: 2,
-  NEEDS_INPUT: 3,
-  STOPPED: 4,
-  CRASHED: 5,
-};
-
 function getStatusVariant(status: string) {
   switch (getStatusColor(status)) {
     case "green":
@@ -53,6 +46,7 @@ export function SessionsPage() {
     error,
     updateSessionStatus,
     updateSessionTags,
+    setSessionKept,
   } = useSessionNavigation();
   const { counts } = useNotifications();
   const [query, setQuery] = useState<SessionListQuery>({});
@@ -61,11 +55,7 @@ export function SessionsPage() {
   const [currentPage, setCurrentPage] = useState(1);
 
   const filteredSessions = useMemo(
-    () =>
-      filterSessions(sessions, query, sessionDisplayNames).sort((a, b) => {
-        const priority = (STATUS_PRIORITY[a.status] ?? 99) - (STATUS_PRIORITY[b.status] ?? 99);
-        return priority || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      }),
+    () => filterSessions(sessions, query, sessionDisplayNames).sort(libraryOrder),
     [sessions, query, sessionDisplayNames]
   );
 
@@ -103,7 +93,8 @@ export function SessionsPage() {
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Sessions</h1>
           <p className="text-sm text-muted-foreground mt-1 hidden sm:block">
-            Manage your interactive CLI sessions
+            Waiting sessions come first. Use Keep history in a session’s menu to skip automatic
+            cleanup.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
@@ -182,6 +173,7 @@ export function SessionsPage() {
               const unreadCount = counts.bySession[session.id] ?? 0;
               const name = getSessionDisplayName(session, sessionDisplayNames);
               const shortId = session.id.slice(0, 8);
+              const requested = modelLabel(requestedModel(session));
               return (
                 <li
                   key={session.id}
@@ -196,11 +188,21 @@ export function SessionsPage() {
                       aria-label={`Open ${name} (${shortId})`}
                       className="block text-sm font-medium text-foreground truncate after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                     >
+                      {session.kept && (
+                        <span className="mr-1.5 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+                          Kept
+                        </span>
+                      )}
                       <bdi>{name}</bdi>
                     </Link>
                     <div title={session.cwd} className="text-xs text-muted-foreground truncate">
                       {session.cwd}
                     </div>
+                    {requested && (
+                      <p className="truncate text-xs text-muted-foreground" title={requested}>
+                        Requested · <bdi>{requested}</bdi>
+                      </p>
+                    )}
                   </div>
                   <div className="relative flex flex-wrap items-center justify-end ml-auto lg:order-last">
                     <Button
@@ -215,7 +217,11 @@ export function SessionsPage() {
                       <Tags className="h-4 w-4" aria-hidden="true" />
                       Tags
                     </Button>
-                    <SessionRowActions session={session} onStatusChange={updateSessionStatus} />
+                    <SessionRowActions
+                      session={session}
+                      onStatusChange={updateSessionStatus}
+                      onKeep={setSessionKept}
+                    />
                   </div>
                   <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 lg:contents">
                     <ProviderBadge

@@ -1,3 +1,4 @@
+import { type LaunchModel, launchModelError, modelLabel } from "@codepiper/core/src/launchModel";
 import { dump, JSON_SCHEMA, load, YAMLException } from "js-yaml";
 import type { Workflow } from "@/types/api";
 
@@ -20,6 +21,28 @@ export function formatDefinition(definition: Record<string, unknown>, format: Wo
   return format === "json"
     ? JSON.stringify(definition, null, 2)
     : dump(definition, { schema: JSON_SCHEMA, lineWidth: -1 });
+}
+
+interface SourceText {
+  text: string;
+  format: WorkflowFormat;
+}
+
+export interface DefinitionSource extends SourceText {
+  original?: SourceText;
+  converted?: string;
+}
+
+export function convertDefinition({
+  text,
+  format,
+  original,
+  converted,
+}: DefinitionSource): DefinitionSource {
+  if (original && text === converted) return original;
+  const next = format === "yaml" ? "json" : "yaml";
+  const result = formatDefinition(parseDefinition(text, format), next);
+  return { format: next, text: result, original: { text, format }, converted: result };
 }
 
 export function parseDefinition(text: string, format: WorkflowFormat) {
@@ -70,6 +93,11 @@ export function workflowPayload(
     throw new Error("This workflow ID is already in use. Choose another ID.");
   }
 
+  const { definition, name, description } = inspectDefinition(text, format);
+  return { id, name, description, definition };
+}
+
+export function inspectDefinition(text: string, format: WorkflowFormat) {
   const definition = parseDefinition(text, format);
   const { name, description, steps } = definition;
   if (typeof name !== "string" || !name.trim()) throw new Error("Give the workflow a name.");
@@ -79,8 +107,14 @@ export function workflowPayload(
   if (!Array.isArray(steps) || steps.length === 0) {
     throw new Error("Add at least one step to the steps list.");
   }
-  workflowPlan(steps);
-  return { id, name, description, definition };
+  const plan = workflowPlan(steps);
+  const names = new Set<string>();
+  for (const [index, step] of plan.entries()) {
+    if (names.has(step.name))
+      throw new Error(`Step ${index + 1} repeats the name “${step.name}”. Choose another name.`);
+    names.add(step.name);
+  }
+  return { definition, name, description, plan };
 }
 
 export function parseVariables(text: string) {
@@ -114,9 +148,25 @@ export function workflowPlan(steps: unknown): PlannedStep[] {
     const branches: PlannedStep["branches"] = [];
     let kind = step.type;
     switch (step.type) {
-      case "session":
-        kind = typeof step.provider === "string" ? `Session · ${step.provider}` : "Session";
+      case "session": {
+        const provider = typeof step.provider === "string" ? step.provider : "";
+        const choice = step as LaunchModel;
+        if (
+          step.args !== undefined &&
+          !(Array.isArray(step.args) && step.args.every((arg) => typeof arg === "string"))
+        )
+          throw new Error(`${step.name} needs a list of text arguments.`);
+        const problem = launchModelError(provider, choice, step.args);
+        if (problem) throw new Error(`${step.name} — ${problem}`);
+        if (isObject(step.extract)) {
+          for (const [name, config] of Object.entries(step.extract)) {
+            if (!(isObject(config) && ["regex", "jsonpath"].includes(String(config.type))))
+              throw new Error(`${step.name} — choose regex or jsonpath for ${name}.`);
+          }
+        }
+        kind = ["Session", provider, modelLabel(choice)].filter(Boolean).join(" · ");
         break;
+      }
       case "if":
         kind = "Condition";
         branches.push({ label: "Then", steps: workflowPlan(step.then) });
@@ -141,6 +191,10 @@ export function workflowPlan(steps: unknown): PlannedStep[] {
       case "log":
         kind = "Log";
         break;
+      default:
+        throw new Error(
+          `Step ${index + 1} has an unknown type. Use session, if, parallel, foreach or log.`
+        );
     }
     return { name: step.name, kind, branches };
   });

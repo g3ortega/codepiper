@@ -101,7 +101,6 @@ export function CreateEnvSetDialog({ onCreated }: CreateEnvSetDialogProps) {
           </DialogDescription>
         </DialogHeader>
 
-        {/* Disclaimer */}
         <div className="border border-amber-500/20 bg-amber-500/[0.04] rounded-lg px-3 py-2.5">
           <p className="text-[11px] text-amber-300/80 leading-relaxed">
             Variables are encrypted at rest. Not intended for critical production secrets.

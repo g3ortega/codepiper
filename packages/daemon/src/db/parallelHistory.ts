@@ -18,6 +18,7 @@ interface SlotRow {
   label: string;
   base_commit: string;
   providers_json: string;
+  models_json: string | null;
   created_at: string;
   position: number;
   id: string;
@@ -55,6 +56,11 @@ export class ParallelHistory {
           JSON.stringify(run.providers),
           run.createdAt
         );
+      if (run.models) {
+        this.db
+          .query("INSERT INTO parallel_models (run_id, models_json) VALUES (?, ?)")
+          .run(run.id, JSON.stringify(run.models));
+      }
       if (run.launchId !== undefined) {
         this.db
           .query("INSERT INTO parallel_launch_ids (launch_id, run_id) VALUES (?, ?)")
@@ -80,8 +86,9 @@ export class ParallelHistory {
 
   list(id?: string): StoredRun[] {
     const sql = `SELECT s.run_id, l.launch_id, s.position, s.id, s.failed, r.repo_root, r.label,
-                        r.base_commit, r.providers_json, r.created_at
+                        r.base_commit, r.providers_json, m.models_json, r.created_at
                    FROM parallel_slots s JOIN parallel_runs r ON r.id = s.run_id
+                   LEFT JOIN parallel_models m ON m.run_id = r.id
                    LEFT JOIN parallel_launch_ids l ON l.run_id = r.id`;
     const rows =
       id === undefined
@@ -98,6 +105,7 @@ export class ParallelHistory {
           label: row.label,
           baseCommit: row.base_commit,
           providers: JSON.parse(row.providers_json),
+          ...(row.models_json && { models: JSON.parse(row.models_json) }),
           createdAt: row.created_at,
           attempts: [],
         };

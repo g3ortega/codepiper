@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import type { PTYProcess } from "./ptyProcess";
@@ -18,6 +18,107 @@ describe("SessionManager input queue", () => {
     await db.init();
     eventBus = new EventBus();
     sessionManager = new SessionManager(db, eventBus);
+  });
+
+  afterEach(() => db.close());
+
+  it("respects a workflow policy or cancellation that arrives just before input", async () => {
+    const write = mock(() => {});
+    const sendKey = mock(async () => {});
+    const id = "preflight";
+    sessionManager.registerSession(
+      {
+        id,
+        provider: "codex",
+        cwd: "/tmp",
+        status: "RUNNING",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      { closed: false, write, sendKey } as unknown as PTYProcess
+    );
+    const controller = new AbortController();
+    const prompt = (beforeWrite: () => Promise<void>) =>
+      sessionManager.sendText(id, "update", {
+        initial: true,
+        submit: true,
+        signal: controller.signal,
+        beforeWrite,
+      });
+    await expect(
+      prompt(async () => {
+        throw new Error("Policy denied");
+      })
+    ).rejects.toThrow("Policy denied");
+    await expect(prompt(async () => controller.abort())).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    expect(sendKey).not.toHaveBeenCalled();
+  });
+
+  it("keeps paste and submit together and rejects prompts during permission requests", async () => {
+    const id = "compose";
+    const writes: string[] = [];
+    const process = {
+      closed: false,
+      write(text: string) {
+        writes.push(text);
+      },
+      async sendKey(key: string) {
+        writes.push(key);
+      },
+    } as unknown as PTYProcess;
+    sessionManager.registerSession(
+      {
+        id,
+        provider: "claude-code",
+        cwd: "/tmp",
+        status: "RUNNING",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      process
+    );
+    const prompt = (text: string) => sessionManager.sendText(id, text, { submit: true });
+    await Promise.all([prompt("review"), sessionManager.sendKeys(id, ["escape"]), prompt("next")]);
+    expect(writes).toEqual(["review", "Enter", "Escape", "next", "Enter"]);
+    sessionManager.updateSessionStatus(id, "NEEDS_PERMISSION");
+    await expect(prompt("stop here")).rejects.toMatchObject({ textDelivered: false });
+    expect(writes).toHaveLength(5);
+    await sessionManager.sendKeys(id, ["escape"]);
+    expect(writes.at(-1)).toBe("Escape");
+  });
+
+  it("does not press Enter after an intervening request or a workflow cancellation", async () => {
+    const id = "interrupted";
+    const writes: string[] = [];
+    const controller = new AbortController();
+    const process = {
+      closed: false,
+      write(text: string) {
+        writes.push(text);
+        if (text === "first") sessionManager.updateSessionStatus(id, "NEEDS_PERMISSION");
+        else controller.abort();
+      },
+    } as unknown as PTYProcess;
+    sessionManager.registerSession(
+      {
+        id,
+        provider: "claude-code",
+        cwd: "/tmp",
+        status: "RUNNING",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      process
+    );
+    await expect(sessionManager.sendText(id, "first", { submit: true })).rejects.toMatchObject({
+      textDelivered: true,
+    });
+    sessionManager.updateSessionStatus(id, "RUNNING");
+    await expect(
+      sessionManager.sendText(id, "second", { submit: true, signal: controller.signal })
+    ).rejects.toThrow();
+    expect(writes).toEqual(["first", "second"]);
   });
 
   it("serializes concurrent sendKeys calls per session", async () => {

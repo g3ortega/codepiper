@@ -40,6 +40,7 @@ export type WsPtyFramePayload = WsPtyOutputPayload | WsPtyPatchPayload;
 export type WsSessionsPayload =
   | { type: "session_created"; session: Session }
   | { type: "session_updated"; session: Session }
+  | { type: "session_keep_updated"; sessionId: string; kept: boolean }
   | { type: "session_tags_updated"; sessionId: string; tags: string[] }
   | { type: "session_deleted"; sessionId: string }
   | ({ type?: string; session?: unknown; sessionId?: string } & Record<string, unknown>);

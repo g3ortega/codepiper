@@ -1,13 +1,13 @@
 ---
 title: Architecture Overview
-description: Understand how CodePiper's components work together. Daemon, providers, tmux, and the data flow between them.
+description: Trace a terminal, a message and a session record from the client to the host.
 section: concepts
 order: 1
 ---
 
 ## System Topology
 
-CodePiper is a daemon-based orchestrator. A single long-running process (the **daemon**) manages all sessions, policies, analytics, and state while multiple clients connect to it.
+The dashboard and CLI can control the same session because the daemon manages the terminal on the host.
 
 ```
 ┌──────────┐     unix socket     ┌────────────┐     tmux      ┌──────────────┐
@@ -25,25 +25,17 @@ CodePiper is a daemon-based orchestrator. A single long-running process (the **d
                                   └─────────┘
 ```
 
-**CLI** connects over a Unix socket at `/tmp/codepiper.sock`. It's fast, local, and restricted to the current user by default.
+The **CLI** connects over a Unix socket, by default `/tmp/codepiper.sock`.
 
-**Web UI** connects over HTTP (configurable port) and WebSocket (`/ws` on the same host and port). The daemon serves the pre-built React SPA and API endpoints under `/api`.
+The **web dashboard** connects over HTTP (configurable port) and WebSocket (`/ws` on the same host and port). The daemon serves the pre-built React SPA and API endpoints under `/api`.
 
 **Providers** (Claude Code, Codex CLI and, in the source checkout, OpenCode) run inside tmux sessions. The daemon spawns, monitors, and controls them.
 
-**SQLite** is the single source of truth for all state: sessions, events, policies, analytics, auth, workflows.
+**SQLite** holds the session library and recorded events. A running terminal lives in tmux. The provider manages its own conversation files. Review notes and paused workflow drafts stay in the signed-in browser tab.
 
 ## The Daemon
 
-The daemon is the core of CodePiper. When you run `codepiper daemon`, it:
-
-1. Opens a Unix socket for CLI communication
-2. Optionally starts an HTTP server for the web dashboard (`--web`)
-3. Initializes the SQLite database
-4. Starts the WebSocket server for real-time streaming
-5. Checks for surviving tmux sessions it can adopt
-
-Clients can disconnect while sessions run on an awake host. See [session persistence and cleanup](/codepiper/docs/concepts/sessions/#session-persistence) for shutdown behavior.
+`codepiper daemon` opens the local database and CLI socket. At startup it checks for surviving terminals and applies the [session retention policy](/codepiper/docs/concepts/sessions/#cleanup). Add `--web` to serve the dashboard, HTTP API and WebSocket on the same port.
 
 ### Key Services
 
@@ -138,7 +130,7 @@ The daemon uses `bun:sqlite` for persistent records. Running terminal processes 
 
 | Category | What's Stored |
 |----------|--------------|
-| **Sessions** | ID, provider, working directory, status, timestamps and per-session tags (source checkout) |
+| **Sessions** | ID, provider, working directory, status and timestamps. The checkout also stores tags, launch settings and the keep flag. |
 | **Events** | Hook events, transcript entries, PTY snapshots (all timestamped) |
 | **Policies** | Rules, sets, session assignments, decision audit log |
 | **Analytics** | Token usage per request, model distribution, tool usage |
@@ -148,22 +140,6 @@ The daemon uses `bun:sqlite` for persistent records. Running terminal processes 
 
 The database file is created automatically on first run. No external database server is required.
 
-## Web Dashboard Architecture
+## Browser state
 
-The web dashboard is a React SPA built with Vite:
-
-- **UI framework**: React + Tailwind CSS + shadcn/ui
-- **Charts**: Recharts for analytics visualization
-- **Terminal**: xterm.js with tmux output polling and cursor sync
-- **Real-time**: WebSocket connection for live session updates
-- **Auth**: Cookie-based sessions with CSRF protection
-
-The dashboard is served by the daemon's HTTP server. No separate web server is needed.
-
-{/* TODO: Add screenshot of the dashboard overview page */}
-
-## What's Next
-
-- [Sessions & Providers](/codepiper/docs/concepts/sessions/): Deep dive into the provider abstraction
-- [Permission Policies](/codepiper/docs/concepts/policies/): How the policy engine works
-- [Security Model](/codepiper/docs/concepts/security/): Authentication, encryption, and access control
+The daemon serves the built React dashboard and its assets. The browser loads Monaco when you open a workflow definition or a text diff. Git review reads repository snapshots. Saving a workflow sends a parsed definition to the daemon. [Review notes](/codepiper/docs/getting-started/dashboard/#review-changed-files) and [workflow drafts](/codepiper/docs/guides/workflow-authoring/#pause-or-change-format) disappear on reload or sign-out.

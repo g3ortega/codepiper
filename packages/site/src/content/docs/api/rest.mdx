@@ -28,6 +28,7 @@ Returns a `sessions` array. In the development checkout, each list item includes
 | --- | --- |
 | `q` | Case-insensitive substring of display name, ID, working directory, provider or a tag |
 | `tag` | Exact normalized tag |
+| `kept` | Use `1` to include only records protected from automatic cleanup |
 | `provider` | Provider ID, for example `opencode` |
 | `status` | Session status, for example `RUNNING` |
 
@@ -44,6 +45,35 @@ Content-Type: application/json
 
 In the development checkout, send the **entire** tag list. Send `{"tags":[]}` to clear it. A successful response contains the normalized `tags` array. Invalid tags return `400` and a missing session returns `404`. See [tag limits and normalization](/codepiper/docs/concepts/sessions/#tags-and-search).
 
+### Keep session history
+
+```http
+PUT /api/sessions/:id/keep
+Content-Type: application/json
+
+{"kept":true}
+```
+
+The development daemon excludes kept sessions from [automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup). Pass `false` to restore eligibility. A successful response confirms `kept`. Supply just that boolean field. An invalid request returns `400` and a missing session returns `404`. The worktree setting is separate.
+
+### Search session history
+
+```http
+POST /api/sessions/:id/history
+Content-Type: application/json
+
+{"view":"logs","q":"retry","role":"assistant","limit":25}
+```
+
+This read-only query searches stored Claude Code history in the development checkout. Use `logs` for messages and `events` for recorded events. Search text is literal and case-insensitive. Pass up to 256 characters in `q`. The default page size is 25 and `limit` accepts 1 through 50.
+
+| Filter | Values |
+| --- | --- |
+| `role` in `logs` | `user`, `assistant`, `system` |
+| `source` in `events` | `hook`, `pty`, `transcript`, `statusline` |
+
+The response includes `entries`, `scanned`, `head` and the cursors `older` and `newer`. Use one cursor per request. Pass `older` as `before` to continue searching earlier entries, even if the current page is empty. Pass `newer` as `after` to read forward. To see nearby entries, send a view and `around` with the entry ID and omit filters. Invalid queries return `400`, missing sessions or entries return `404`, and providers without the requested history return `422`.
+
 ### Create Session
 
 ```
@@ -54,6 +84,8 @@ POST /sessions
 |-------|------|----------|-------------|
 | `provider` | string | Yes | `claude-code`, `codex` or `opencode` (source only) |
 | `cwd` | string | Yes | Absolute path to working directory |
+| `model` | string | No | Claude Code alias or Claude Code or Codex model ID (source only) |
+| `effort` | string | No | One of the provider’s advertised effort levels (source only) |
 | `billingMode` | string | No | `subscription` (default) or `api` |
 | `dangerousMode` | boolean | No | Bypass CodePiper policy checks for supported providers |
 | `worktree` | object | No | Pass `branch` and a boolean `createBranch`. Optional `startPoint` for a new branch and `keep` to retain the checkout. |
@@ -62,7 +94,7 @@ POST /sessions
 | `workspaceId` | string | No | Workspace scope |
 | `args` | string[] | No | Provider arguments for Claude Code or Codex |
 
-OpenCode starts a fresh interactive terminal. It rejects extra arguments, `dangerousMode: true` and `providerResume`.
+OpenCode starts a fresh interactive terminal. It rejects extra arguments, launch model, effort, `dangerousMode: true` and `providerResume`. For Claude Code and Codex, avoid conflicting model overrides in `args`. The daemon saves structured choices under `session.metadata.launch`.
 
 ### Look up a session launch
 
@@ -123,7 +155,16 @@ POST /sessions/:id/send
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `text` | string | Yes | Text to send |
-| `newline` | boolean | No | Append newline (default: true) |
+| `newline` | boolean | No | Press Enter after writing the text. Defaults to `false`. |
+
+In the source checkout, pass `{"text":"Show the failing test","newline":true}` to submit a message. A string such as `"true"` returns `400`. A permission question can interrupt the request before submission.
+
+| `409` with `code: "waiting_for_permission"` | Next action |
+| --- | --- |
+| `textDelivered: false` | Answer the question, then retry the message. |
+| `textDelivered: true` | The text reached the prompt. Check the terminal before pressing Enter or sending anything else. |
+
+If the reply disappears, inspect the terminal before retrying. Sending twice can start the same work twice.
 
 ### Send Keys
 
@@ -160,7 +201,7 @@ POST /sessions/:id/resize
 POST /sessions/:id/upload-image
 ```
 
-Upload an image file for visual context. Multipart form data.
+Send one PNG, JPEG, GIF or WebP file of up to 10 MiB in the `image` field of a multipart form. The response includes `path` and `filename`. To refer to the image, include the returned path in [one message](#send-text). Uploading an image leaves the prompt untouched.
 
 ### Validate Session
 
@@ -188,23 +229,33 @@ GET /providers
 
 Returns provider runtime info and capability metadata for each registered provider.
 
-## Model (Claude Code only)
+## Model selection
 
-### Get Current Model
+In the source checkout, check `GET /providers` for `launchHints.model` before sending a model or effort. Older daemons may ignore unknown fields. The hint lists supported efforts. Codex also advertises `bundled: true`.
 
+```http
+GET /providers/codex/models
 ```
+
+Returns `models` from the installed CLI. Each entry has `id`, `efforts` and optionally `defaultEffort`. A failed probe returns `503`. Manual IDs and provider defaults remain available. The list does not check account access.
+
+```http
 GET /sessions/:id/model
 ```
 
-### Switch Model
+For example, a session started with an alias but no recorded assistant reply can return the following.
 
-```
-PUT /sessions/:id/model
+```json
+{
+  "provider": "claude-code",
+  "launch": {"model":"sonnet","effort":"high"},
+  "model": "unknown",
+  "source": "unknown",
+  "supportsModelSwitch": false
+}
 ```
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `model` | string | Yes | Model alias or full ID (e.g. `sonnet`, `opus`, `claude-sonnet-4-5`) |
+An observed model comes with `source: "transcript"` and an ISO timestamp in `observedAt`. The field `launch` is absent if there were no structured settings. To switch, use the provider’s own picker. The development daemon returns `409` for `PUT /sessions/:id/model` and sends no terminal input. Both model routes return `404` for a missing session.
 
 ## Policies
 
@@ -302,8 +353,6 @@ Returns the merged, priority-ordered list of all rules that apply to this sessio
 
 ## Session Policies
 
-OpenCode starts a fresh interactive terminal. It rejects extra arguments, `dangerousMode: true` and `providerResume`.
-
 ### Get Session Policy
 
 ```
@@ -368,7 +417,7 @@ Daily token breakdown (prompt, completion, cache creation, cache read).
 GET /analytics/tokens-by-model?range=7d
 ```
 
-Per-model token counts and cost estimates.
+Per-model token counts and cost estimates. In the source checkout, `costEstimate` is `null` when a complete estimate is unavailable. The report can include `pricedRequests`, `unpricedRequests` and `pricedSubtotal`. Never treat a missing rate as a zero price. See [how to read the estimate](/codepiper/docs/concepts/analytics/#cost-estimation).
 
 ### Sessions by Provider
 

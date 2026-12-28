@@ -1,7 +1,3 @@
-/**
- * Tests for WebSocket streaming support
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ProviderEvent } from "@codepiper/core";
 import { EventBus } from "@codepiper/core";

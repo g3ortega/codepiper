@@ -1,7 +1,3 @@
-/**
- * Unit tests for TranscriptTailer
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -11,7 +7,6 @@ const TEST_DIR = path.join(import.meta.dir, "../../../../test/fixtures/tailer-te
 
 describe("TranscriptTailer", () => {
   beforeEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -19,7 +14,6 @@ describe("TranscriptTailer", () => {
   });
 
   afterEach(() => {
-    // Clean up test directory
     if (fs.existsSync(TEST_DIR)) {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });
     }
@@ -641,11 +635,9 @@ describe("TranscriptTailer", () => {
       await tailer.start();
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // Delete file while tailing to trigger error
       fs.unlinkSync(transcriptPath);
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      // Should have called onError
       expect(errors.length).toBeGreaterThan(0);
 
       await tailer.stop();

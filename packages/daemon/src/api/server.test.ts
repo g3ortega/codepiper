@@ -1,7 +1,3 @@
-/**
- * Tests for the daemon API server
- */
-
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -87,7 +83,6 @@ describe("DaemonServer", () => {
 
   beforeEach(
     async () => {
-      // Create temp directory for socket
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-test-"));
       socketPath = path.join(tempDir, "test.sock");
 
@@ -102,12 +97,10 @@ describe("DaemonServer", () => {
       originalPath = process.env.PATH;
       process.env.PATH = originalPath ? `${binDir}:${originalPath}` : binDir;
 
-      // Initialize database and event bus
       db = new Database(":memory:");
       await db.init();
       eventBus = new EventBus();
 
-      // Create session manager
       sessionManager = new SessionManager(db, eventBus);
     },
     { timeout: 20_000 }
@@ -131,7 +124,6 @@ describe("DaemonServer", () => {
         await server.stop();
       }
 
-      // Clean up temp directory
       try {
         if (fs.existsSync(socketPath)) {
           fs.unlinkSync(socketPath);
@@ -436,7 +428,6 @@ describe("DaemonServer", () => {
     });
 
     test("GET /sessions/:id should return session details", async () => {
-      // Create a session first
       const createResponse = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,
@@ -449,7 +440,6 @@ describe("DaemonServer", () => {
 
       const { session } = await createResponse.json();
 
-      // Get session details
       const response = await fetch(`http://localhost/sessions/${session.id}`, {
         unix: socketPath,
       });
@@ -672,7 +662,6 @@ describe("DaemonServer", () => {
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
 
-      // Create a session
       const response = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,
@@ -739,7 +728,6 @@ describe("DaemonServer", () => {
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
 
-      // Create a session
       const response = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,

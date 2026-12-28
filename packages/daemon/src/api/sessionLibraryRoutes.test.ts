@@ -52,8 +52,8 @@ describe("session library over the daemon socket", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  function put(id: string, body: unknown) {
-    return fetch(`http://localhost/sessions/${id}/tags`, {
+  function put(id: string, body: unknown, route = "tags") {
+    return fetch(`http://localhost/sessions/${id}/${route}`, {
       method: "PUT",
       unix: socket,
       headers: { "Content-Type": "application/json" },
@@ -118,6 +118,68 @@ describe("session library over the daemon socket", () => {
     expect(await ids("q=absent")).toEqual([]);
   });
 
+  test("keeps active and historical sessions independently from tags without changing age", async () => {
+    const broadcast = spyOn(server.wsManager, "broadcastSessionChange");
+    db.replaceSessionTags("active", ["fixture"]);
+    db.replaceSessionTags("history", ["keep"]);
+    expect(await list("?kept=1")).toEqual([]);
+    for (const id of ["active", "history"]) {
+      const before = db.getSession(id)?.updatedAt;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await put(id, { kept: true }, "keep");
+        expect(result.status).toBe(200);
+        expect(await result.json()).toEqual({ kept: true });
+      }
+      expect(db.getSession(id)?.updatedAt).toEqual(before);
+      expect(broadcast).toHaveBeenCalledWith({
+        type: "session_keep_updated",
+        sessionId: id,
+        kept: true,
+      });
+      db.updateSession(id, { metadata: { ui: { customName: "Changed" } } });
+      const detail = await fetch(`http://localhost/sessions/${id}`, { unix: socket });
+      expect((await detail.json()).session.kept).toBe(true);
+    }
+    expect(await list("?kept=1&tag=fixture&provider=codex&status=running")).toMatchObject([
+      { id: "active", kept: true },
+    ]);
+    expect(await list("?kept=1&q=history")).toMatchObject([{ id: "history", kept: true }]);
+    expect(broadcast).toHaveBeenCalledTimes(2);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await put("history", { kept: false }, "keep");
+      expect(await result.json()).toEqual({ kept: false });
+    }
+    expect(broadcast).toHaveBeenCalledTimes(3);
+    expect(broadcast).toHaveBeenLastCalledWith({
+      type: "session_keep_updated",
+      sessionId: "history",
+      kept: false,
+    });
+    expect(await list("?kept=1")).toMatchObject([{ id: "active", kept: true }]);
+    const historical = (await list("?tag=keep"))[0];
+    expect(historical?.id).toBe("history");
+    expect(historical).not.toHaveProperty("kept");
+  });
+  test("rejects invalid keep settings and missing IDs without effects", async () => {
+    const broadcast = spyOn(server.wsManager, "broadcastSessionChange");
+    for (const body of [
+      "{",
+      null,
+      [],
+      {},
+      { kept: 1 },
+      { kept: "false" },
+      { kept: null },
+      { kept: true, tags: ["unexpected"] },
+    ]) {
+      expect((await put("history", body, "keep")).status).toBe(400);
+    }
+    for (const kept of [true, false])
+      expect((await put("missing", { kept }, "keep")).status).toBe(404);
+    expect(await list("?kept=1")).toEqual([]);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
   test("rejects invalid edits and unknown sessions without writing or notifying", async () => {
     db.replaceSessionTags("history", ["keep"]);
     const broadcast = spyOn(server.wsManager, "broadcastSessionChange");
@@ -147,6 +209,11 @@ describe("session library over the daemon socket", () => {
   test("rejects ambiguous and oversized filters", async () => {
     for (const filter of [
       "tag=a&tag=b",
+      "kept=",
+      "kept=0",
+      "kept=true",
+      "kept=1&kept=1",
+      "kept=%201",
       "q=a&q=b",
       "tag=a%2Cb",
       `q=${"x".repeat(MAX_SESSION_QUERY_LENGTH + 1)}`,

@@ -10,7 +10,6 @@ describe("GitUtils", () => {
   const createdWorktrees: string[] = [];
 
   beforeAll(() => {
-    // Create a temporary directory for all tests
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitutils-test-"));
     repoDir = path.join(tempDir, "test-repo");
     fs.mkdirSync(repoDir, { recursive: true });
@@ -25,7 +24,6 @@ describe("GitUtils", () => {
     Bun.spawnSync(["git", "add", "README.md"], { cwd: repoDir });
     Bun.spawnSync(["git", "commit", "-m", "Initial commit"], { cwd: repoDir });
 
-    // Create a test branch
     Bun.spawnSync(["git", "branch", "test-branch"], { cwd: repoDir });
   });
 
@@ -39,7 +37,6 @@ describe("GitUtils", () => {
       }
     }
 
-    // Clean up temp directory
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {
@@ -192,7 +189,6 @@ describe("GitUtils", () => {
       const worktreePath = path.join(tempDir, "wt-to-remove");
       const branchName = "branch-for-remove-test";
 
-      // Create a branch and worktree
       await GitUtils.createWorktree({
         repoPath: repoDir,
         worktreePath,
@@ -339,7 +335,6 @@ describe("GitUtils", () => {
       const stashed = await GitUtils.stashChanges(worktreePath, "test-session-1");
       expect(stashed).toBe(true);
 
-      // Verify the working tree is now clean
       const dirty = await GitUtils.hasUncommittedChanges(worktreePath);
       expect(dirty).toBe(false);
 

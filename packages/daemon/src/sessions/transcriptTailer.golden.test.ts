@@ -1,7 +1,3 @@
-/**
- * Golden file tests for TranscriptTailer
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";

@@ -1,7 +1,3 @@
-/**
- * PolicyMatcher Tests - Pattern matching utilities
- */
-
 import { describe, expect, test } from "bun:test";
 import { matchPattern, normalizePath, valueToString } from "./policyMatcher";
 

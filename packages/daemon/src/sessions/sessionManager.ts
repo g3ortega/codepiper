@@ -14,13 +14,13 @@ import type {
   SessionStatus,
 } from "../../../core";
 import { SessionNotFoundError } from "../../../core";
+import { type LaunchModel, launchModelFields } from "../../../core/src/launchModel";
 import type { ParallelSlot } from "../../../core/src/parallel";
 import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
-import { verifySessionWorktree } from "../git/worktreeIdentity";
-import { resolveCodexAppServerSpikeState } from "../providers/codexAppServerScaffold";
+import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
 import { PTYProcess } from "./ptyProcess";
@@ -33,9 +33,9 @@ import {
 } from "./tmuxSession";
 import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
 import { TranscriptTailer } from "./transcriptTailer";
-import { transcriptUsage } from "./transcriptUsage";
+import { transcriptTime, transcriptUsage } from "./transcriptUsage";
 
-export interface CreateSessionOptions {
+export interface CreateSessionOptions extends LaunchModel {
   provider: ProviderId;
   cwd: string;
   env?: Record<string, string>;
@@ -62,7 +62,7 @@ export interface CreateSessionOptions {
   parallel?: ParallelSlot;
 }
 
-interface LaunchMetadata {
+interface LaunchMetadata extends LaunchModel {
   args: string[];
   billingMode: BillingMode;
   envSetIds: string[];
@@ -76,7 +76,6 @@ interface SessionMetadataShape extends Record<string, unknown> {
     dangerousMode?: boolean;
     codexHostAccessProfileEnabled?: boolean;
   };
-  experimental?: Record<string, unknown>;
   worktree?: Record<string, unknown>;
   parallel?: ParallelSlot;
 }
@@ -260,6 +259,16 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
   return (security as Record<string, unknown>).dangerousMode === true;
 }
 
+export class PromptBlockedError extends Error {
+  constructor(readonly textDelivered: boolean) {
+    super(
+      textDelivered
+        ? "The text reached the terminal. A permission request appeared before Enter. Inspect the terminal before sending anything else."
+        : "The terminal is waiting for permission. Answer in the terminal before sending this message."
+    );
+  }
+}
+
 export class SessionManager {
   private readonly socketPath: string;
   private sessions = new Map<string, ManagedSession>();
@@ -281,10 +290,6 @@ export class SessionManager {
     return `${getHomeDir()}/.codepiper/sessions`;
   }
 
-  /**
-   * Get the image upload directory for a session.
-   * Images uploaded via the web dashboard are saved here and referenced by file path.
-   */
   getSessionRuntimeDir(sessionId: string): string {
     return `${this.getSessionsRootDir()}/${sessionId}`;
   }
@@ -364,25 +369,22 @@ export class SessionManager {
       throw new Error(launchError);
     }
 
-    if (!fs.existsSync(cwd)) {
-      throw new Error(`Working directory does not exist: ${cwd}`);
-    }
-    this.checkDirectoryAvailable(cwd);
-
     const existingDbSession = reuseExistingRecord ? this.db.getSession(sessionId) : undefined;
     if (reuseExistingRecord && !existingDbSession) {
       throw new SessionNotFoundError(sessionId);
     }
 
+    if (existingDbSession) {
+      if (existingDbSession.cwd !== cwd) throw new Error("The saved working directory changed.");
+      await prepareResumeCheckout(existingDbSession);
+    }
+    if (!fs.existsSync(cwd)) {
+      throw new Error(`Working directory does not exist: ${cwd}`);
+    }
+    this.checkDirectoryAvailable(cwd);
+
     const billingMode = options.billingMode ?? "subscription";
     const daemonSettings = this.db.getDaemonSettings();
-    const codexAppServerSpike =
-      provider === "codex"
-        ? resolveCodexAppServerSpikeState({
-            terminalFeatures: daemonSettings.terminalFeatures,
-          })
-        : undefined;
-
     // Start with safe subset of process.env, then merge user-provided env
     const sessionEnv: Record<string, string> = {};
     for (const key of SAFE_INHERITED_ENV_KEYS) {
@@ -444,11 +446,6 @@ export class SessionManager {
 
     // Always scrub — controls session nesting, not billing
     delete sessionEnv.CLAUDECODE;
-
-    if (codexAppServerSpike?.enrolled) {
-      // Scaffold marker for future app-server adapter wiring.
-      sessionEnv.CODEPIPER_CODEX_APP_SERVER_SPIKE = "1";
-    }
 
     if (provider === "opencode" && !Bun.which("opencode", { PATH: sessionEnv.PATH, cwd })) {
       throw new Error("OpenCode CLI was not found on the session PATH. Run codepiper doctor.");
@@ -534,10 +531,10 @@ export class SessionManager {
         sessionId,
         settingsPath,
         providerArgs: args,
+        ...launchModelFields(options),
         dangerousMode,
         providerResume,
         codexHostAccessProfileEnabled: daemonSettings.codexHostAccessProfileEnabled,
-        terminalFeatures: daemonSettings.terminalFeatures,
       });
 
       if (providerDefinition.runtime === "tmux") {
@@ -581,6 +578,7 @@ export class SessionManager {
     };
     if (options.parallel) metadata.parallel = options.parallel;
     metadata.launch = {
+      ...launchModelFields(options),
       args,
       billingMode,
       envSetIds: options.envSetIds ?? [],
@@ -619,15 +617,6 @@ export class SessionManager {
       metadata.security = {
         ...(metadata.security ?? {}),
         codexHostAccessProfileEnabled: true,
-      };
-    }
-    if (codexAppServerSpike?.configured) {
-      metadata.experimental = {
-        codexAppServerSpike: {
-          configured: codexAppServerSpike.configured,
-          enrolled: codexAppServerSpike.enrolled,
-          mode: codexAppServerSpike.mode,
-        },
       };
     }
     const sessionMetadata = Object.keys(metadata).length > 0 ? metadata : undefined;
@@ -768,11 +757,11 @@ export class SessionManager {
       );
     }
 
-    await verifySessionWorktree(dbSession);
     return await this.createSession({
       provider: dbSession.provider,
       cwd: dbSession.cwd,
       args: launch?.args ?? [],
+      ...launchModelFields(launch ?? {}),
       billingMode: launch?.billingMode ?? "subscription",
       dangerousMode: isDangerousModeMetadata(metadata),
       envSetIds: launch?.envSetIds ?? [],
@@ -851,6 +840,7 @@ export class SessionManager {
       env: {},
       cols: dbSession.ptyCols || 120,
       rows: dbSession.ptyRows || 30,
+      outputLogPath: `${this.getSessionRuntimeDir(sessionId)}/output.log`,
       onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
       onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
       onModeChange: (mode) => this.handleModeChange(sessionId, mode),
@@ -964,8 +954,13 @@ export class SessionManager {
     if (typeof info.repoRoot !== "string" || typeof info.worktreePath !== "string") return;
     if (info.worktreePath !== GitUtils.getWorktreePath(info.repoRoot, session.id)) return;
     try {
-      await verifySessionWorktree(session);
-      if (await GitUtils.hasWorktreeFiles(info.worktreePath)) return;
+      const verified = await verifySessionWorktree(session);
+      if (!verified || verified.branch !== info.branch || verified.branch === "HEAD") return;
+      const [dirty, head] = await Promise.all([
+        GitUtils.hasWorktreeFiles(info.worktreePath),
+        GitUtils.getHead(info.worktreePath),
+      ]);
+      if (dirty || !head) return;
       // New launches register before their first await. Reserve the directory
       // between the last synchronous check and Git finishing removal.
       const root = fs.realpathSync(info.worktreePath);
@@ -973,13 +968,16 @@ export class SessionManager {
       this.removingWorktrees.add(root);
       try {
         await GitUtils.removeWorktree(info.repoRoot, info.worktreePath);
+        const current = this.db.getSession(session.id);
+        if (current) {
+          session.metadata = { ...current.metadata, releasedWorktree: { ...verified, head } };
+          this.db.updateSession(session.id, { metadata: session.metadata });
+        }
       } finally {
         this.removingWorktrees.delete(root);
       }
     } catch {
-      console.warn(
-        `Worktree preserved for session ${session.id}. Check it with git worktree list.`
-      );
+      console.warn(`Could not finish worktree cleanup for ${session.id}. Check git worktree list.`);
     }
   }
 
@@ -1068,70 +1066,104 @@ export class SessionManager {
     this.sessions.clear();
   }
 
-  async sendText(sessionId: string, text: string): Promise<void> {
-    await this.enqueueInputOperation(sessionId, async () => {
-      const session = this.requireSession(sessionId);
-
-      if (session.process.closed) {
-        throw new Error(`Session ${sessionId} is closed`);
-      }
-
-      // Auto-exit scroll/search mode so typing goes to the live session
-      await this.autoExitScrollMode(session);
-
-      try {
-        session.process.write(text);
-        if (session.process instanceof TmuxSession) await session.process.flush();
-        session.updatedAt = new Date();
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        throw new Error(`Failed to send text to session ${sessionId}: ${errorMsg}`);
-      }
-    });
-  }
-
-  flushWrites(sessionId: string): void {
-    const session = this.requireSession(sessionId);
-
-    // Flush pending writes if the session supports it (TmuxSession)
-    if ("flush" in session.process && typeof session.process.flush === "function") {
-      session.process.flush();
+  // Raw terminal keystrokes can answer a permission question. Composed prompts cannot.
+  async sendText(
+    sessionId: string,
+    text: string,
+    prompt?: {
+      submit: boolean;
+      signal?: AbortSignal;
+      initial?: boolean;
+      beforeWrite?: () => Promise<void>;
     }
+  ): Promise<void> {
+    const target = this.requireSession(sessionId);
+    const check = (delivered: boolean) => {
+      if (target.process.closed || this.sessions.get(sessionId) !== target)
+        throw new Error(`Session ${sessionId} is closed`);
+      prompt?.signal?.throwIfAborted();
+      if (prompt && target.status === "NEEDS_PERMISSION") throw new PromptBlockedError(delivered);
+    };
+    check(false);
+    const terminal = target.process;
+    if (prompt?.initial && terminal instanceof TmuxSession) {
+      const deadline = performance.now() + 15_000;
+      let started = target.provider !== "claude-code";
+      while (true) {
+        check(false);
+        if (!started)
+          started =
+            this.db.getEventsBySessionId(sessionId, {
+              source: "hook",
+              type: "SessionStart",
+              limit: 1,
+            }).length > 0;
+        if (started && (await terminal.hasInputPrompt(target.provider))) break;
+        if (performance.now() >= deadline)
+          throw new Error(
+            "The provider did not show a ready input prompt. No workflow text was sent. Check the terminal for setup questions."
+          );
+        await Bun.sleep(100);
+      }
+    }
+    await this.enqueueInputOperation(sessionId, async () => {
+      check(false);
+      await this.autoExitScrollMode(target);
+      check(false);
+      if (prompt?.beforeWrite) await prompt.beforeWrite();
+      if (
+        prompt?.initial &&
+        terminal instanceof TmuxSession &&
+        !(await terminal.hasInputPrompt(target.provider))
+      )
+        throw new Error("The input prompt changed. No workflow text was sent.");
+      check(false);
+      try {
+        if (terminal instanceof TmuxSession && prompt && /[\r\n]/.test(text)) {
+          await terminal.pastePrompt(text);
+        } else {
+          terminal.write(text);
+          if (terminal instanceof TmuxSession) await terminal.flush();
+        }
+        target.updatedAt = new Date();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`Failed to send text to session ${sessionId}: ${detail}`);
+      }
+      if (!prompt?.submit) return;
+      // Some TUIs need a render turn to process pasted text before Enter.
+      await Bun.sleep(20);
+      check(true);
+      await this.writeKeys(target, ["enter"]);
+    });
   }
 
-  async sendKeys(sessionId: string, keys: string[]): Promise<void> {
+  async sendKeys(sessionId: string, keys: string[]) {
+    const target = this.requireSession(sessionId);
     await this.enqueueInputOperation(sessionId, async () => {
-      const session = this.requireSession(sessionId);
-
-      if (session.process.closed) {
+      if (target.process.closed || this.sessions.get(sessionId) !== target)
         throw new Error(`Session ${sessionId} is closed`);
-      }
-
-      // Auto-exit scroll/search mode so keys go to the live session
-      await this.autoExitScrollMode(session);
-
-      try {
-        // For TmuxSession, use sendKey() for special keys
-        if ("sendKey" in session.process && typeof session.process.sendKey === "function") {
-          for (const key of keys) {
-            const normalized = key.trim().toLowerCase();
-            // Map common key names to tmux key names
-            const tmuxKey = this.mapToTmuxKey(normalized);
-            await session.process.sendKey(tmuxKey);
-          }
-        } else {
-          // For PTYProcess, use write() with control sequences
-          for (const key of keys) {
-            const normalized = key.trim().toLowerCase();
-            session.process.write(this.mapToPtyKeySequence(normalized));
-          }
-        }
-        session.updatedAt = new Date();
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        throw new Error(`Failed to send keys to session ${sessionId}: ${errorMsg}`);
-      }
+      await this.autoExitScrollMode(target);
+      await this.writeKeys(target, keys);
     });
+  }
+
+  private async writeKeys(session: ManagedSession, keys: string[]) {
+    const terminal = session.process;
+    try {
+      for (const key of keys) {
+        const normalized = key.trim().toLowerCase();
+        if ("sendKey" in terminal && typeof terminal.sendKey === "function") {
+          await terminal.sendKey(this.mapToTmuxKey(normalized));
+        } else {
+          terminal.write(this.mapToPtyKeySequence(normalized));
+        }
+      }
+      session.updatedAt = new Date();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to send keys to session ${session.id}: ${detail}`);
+    }
   }
 
   private enqueueInputOperation(sessionId: string, operation: () => Promise<void>): Promise<void> {
@@ -1271,63 +1303,6 @@ export class SessionManager {
     await this.requireTmuxSession(sessionId).searchPrevious();
   }
 
-  /**
-   * Switch model for a session (claude-code only)
-   * Uses the /model slash command
-   */
-  async switchModel(sessionId: string, model: string): Promise<void> {
-    const session = this.requireSession(sessionId);
-
-    const capabilities = getProviderDefinition(session.provider).capabilities;
-    if (!capabilities.supportsModelSwitch) {
-      throw new Error(`Model switching is not supported for provider ${session.provider}`);
-    }
-
-    if (session.process.closed) {
-      throw new Error(`Session ${sessionId} is closed`);
-    }
-
-    try {
-      // Send /model command
-      const command = `/model ${model}\r`;
-      session.process.write(command);
-
-      // Update metadata to track current model
-      session.metadata = {
-        ...session.metadata,
-        currentModel: model,
-      };
-      session.updatedAt = new Date();
-
-      // Update database
-      this.db.updateSession(sessionId, {
-        metadata: session.metadata,
-      });
-
-      // Record model switch in database
-      this.db.insertModelSwitch({
-        sessionId,
-        fromModel: session.metadata?.previousModel as string | undefined,
-        toModel: model,
-        reason: "Manual model switch via API",
-      });
-
-      // Update previous model for next switch
-      session.metadata.previousModel = model;
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to switch model for session ${sessionId}: ${errorMsg}`);
-    }
-  }
-
-  /**
-   * Get current model for a session
-   */
-  getCurrentModel(sessionId: string): string | undefined {
-    const session = this.requireSession(sessionId);
-    return session.metadata?.currentModel as string | undefined;
-  }
-
   updateSessionStatus(sessionId: string, status: SessionStatus): void {
     const session = this.requireSession(sessionId);
     if (session.status === status) return;
@@ -1439,6 +1414,10 @@ export class SessionManager {
     return handle;
   }
 
+  drainTranscript(sessionId: string): void {
+    this.tailers.get(sessionId)?.drain();
+  }
+
   private async startTranscriptTailer(
     sessionId: string,
     transcriptPath: string,
@@ -1504,7 +1483,7 @@ export class SessionManager {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
 
     const type = typeof parsed.type === "string" && parsed.type ? parsed.type : "unknown";
-    const timestamp = new Date();
+    const timestamp = transcriptTime(parsed.timestamp) ?? new Date();
     const record = { sessionId, source: "transcript" as const, type, timestamp, payload: parsed };
     const id = db.insertEvent(record);
 

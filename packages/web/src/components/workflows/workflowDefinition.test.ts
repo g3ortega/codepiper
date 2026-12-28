@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Workflow } from "@/types/api";
 import {
+  convertDefinition,
   formatDefinition,
+  inspectDefinition,
   parseDefinition,
   parseVariables,
   starterDefinition,
@@ -72,6 +74,30 @@ describe("workflow editor", () => {
     ).toEqual(starterDefinition);
   });
 
+  test("restores exact YAML after an unedited conversion, including comments", () => {
+    const original = { format: "yaml" as const, text: `# Before release\n${yaml}` };
+    const json = convertDefinition(original);
+    expect(json.text).not.toContain("# Before release");
+    expect(convertDefinition(json)).toEqual(original);
+    const changed = { ...json, text: json.text.replace("Review changes", "Review today") };
+    const revised = convertDefinition(changed);
+    expect(revised.text).toContain("Review today");
+    expect(convertDefinition(revised).text).toEqual(changed.text);
+  });
+
+  test("previews steps without an ID and reports the same definition problems as save", () => {
+    const plan = inspectDefinition(yaml, "yaml").plan;
+    expect(plan[0].branches[0].steps.map((step) => step.name)).toEqual(["read", "choose"]);
+    for (const [text, reason] of [
+      ["name: Check\nsteps: [{ name: x, type: typo }]", "unknown type"],
+      ["name: Check\nsteps: [{ name: x, type: log }, { name: x, type: log }]", "Step 2 repeats"],
+      ["name: Check\nsteps: [", "line"],
+    ]) {
+      expect(() => inspectDefinition(text, "yaml")).toThrow(reason);
+      expect(() => workflowPayload("valid", text, "yaml", [])).toThrow(reason);
+    }
+  });
+
   test("rejects duplicate, empty and unroutable IDs before posting", () => {
     expect(() => workflowPayload("review", yaml, "yaml", [original])).toThrow("already in use");
     for (const id of ["", "a/b", "work flow", "test?", "a.b", "executions"]) {
@@ -140,4 +166,21 @@ describe("workflow sequence", () => {
     expect(JSON.stringify(steps)).not.toContain("Check the patch");
     expect(JSON.stringify(steps)).not.toContain("${CWD}");
   });
+});
+
+test("shows the model in the plan and flags unsupported settings before save", () => {
+  const step = {
+    name: "check",
+    type: "session",
+    provider: "claude-code",
+    model: "sonnet",
+    effort: "high",
+  };
+  expect(workflowPlan([step])[0]?.kind).toBe("Session · claude-code · sonnet · high effort");
+  expect(() => workflowPlan([{ ...step, effort: "no" }])).toThrow("effort");
+  expect(() => workflowPlan([{ ...step, model: 42 }])).toThrow("model ID");
+  expect(() => workflowPlan([{ ...step, args: ["--model=opus"] }])).toThrow("overrides");
+  expect(() =>
+    workflowPlan([{ ...step, extract: { xml: { type: "xpath", path: "/*" } } }])
+  ).toThrow("regex or jsonpath");
 });

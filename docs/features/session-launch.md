@@ -43,6 +43,10 @@ Editing the input clears earlier results. Closing the dialog forgets the pasted 
 - **Resume** asks Claude Code or Codex to reopen a known conversation after the process stops. Managed worktrees must still belong to their original repository. CodePiper does not infer Codex identity from the most recent transcript in a directory.
 - **Resume by ID** in a stopped terminal opens a new form when the conversation ID is unknown. Check the provider and directory, then give the provider’s conversation ID. This starts a new CodePiper session. Launch arguments, environment sets and policy bypass settings stay behind. For a managed worktree, select the directory yourself after confirming its identity.
 
+### When CodePiper removed the checkout
+
+If CodePiper stopped a session and removed its clean, managed worktree, **Resume** can recreate it. The daemon records the original branch, commit and repository identity only when it removes the checkout. It verifies all three and checks the path before recreating it. If the branch moved, another worktree uses it, the path is occupied or the repository changed, the daemon refuses the restore. Inspect `git worktree list` and the branch before choosing a different directory. Older records without that evidence cannot automatically recreate a missing checkout.
+
 A fork has its own conversation. An older record may contain its parent’s ID. CodePiper ignores that ID for automatic resume. A matching Claude Code SessionStart hook can identify a distinct child. For a Codex fork, enter the child ID manually. Use the provider’s session list if you don’t have it.
 
 **Stop** remains available while a terminal is waiting for input or permission. If tmux cannot confirm termination, the session stays on record. Recheck the terminal before trying another action. A failed stop can still interrupt the process. Read the [worktree cleanup rules](parallel-sessions.md) before stopping a session in a shared checkout.

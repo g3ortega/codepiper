@@ -228,6 +228,31 @@ describe("validateWorkflow", () => {
     expect(errors[0].message).toContain("eventType");
   });
 
+  test("checks session model, effort and extraction before starting", () => {
+    const step = {
+      type: "session",
+      name: "review",
+      provider: "claude-code",
+      cwd: "/tmp",
+      model: "sonnet",
+      effort: "high",
+    } as const;
+    const validate = (override: object) =>
+      validateWorkflow({ name: "review", steps: [{ ...step, ...override }] })
+        .map((e) => e.message)
+        .join(" ");
+    expect(validate({})).toBe("");
+    expect(validate({ model: "bad model" })).toContain("model ID");
+    expect(validate({ effort: "unsupported" })).toContain("effort");
+    expect(validate({ args: ["--model", "opus"] })).toContain("overrides");
+    expect(validate({ args: 12 })).toContain("arguments");
+    expect(validate({ extract: { last: { type: "regex", pattern: "[" } } })).toContain(
+      "regular expression"
+    );
+    expect(validate({ wait: [{ type: "timeout" }] })).toContain("duration");
+    expect(validate({ wait: [{ type: "stop", timeout: "soon" }] })).toContain("timeout");
+  });
+
   test("should validate extract configuration", () => {
     const workflow: WorkflowDefinition = {
       name: "Valid Extract",
@@ -240,7 +265,6 @@ describe("validateWorkflow", () => {
           extract: {
             result1: { type: "regex", pattern: "Result: (.*)" },
             result2: { type: "jsonpath", path: "$.data.value" },
-            result3: { type: "xpath", path: "//div[@id='result']" },
           },
         },
       ],

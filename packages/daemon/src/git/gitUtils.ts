@@ -251,9 +251,6 @@ export const GitUtils = {
     return result.exitCode === 0 && result.stdout.trim() === "true";
   },
 
-  /**
-   * Get root of the git repo containing dirPath.
-   */
   async getRepoRoot(dirPath: string, signal?: AbortSignal): Promise<string> {
     return line(["rev-parse", "--show-toplevel"], dirPath, "Failed to get repo root", signal);
   },
@@ -290,9 +287,6 @@ export const GitUtils = {
     );
   },
 
-  /**
-   * List all local branches.
-   */
   async listBranches(repoPath: string): Promise<string[]> {
     const output = await runGitOrThrow(
       ["branch", "--format=%(refname:short)"],
@@ -336,12 +330,17 @@ export const GitUtils = {
     return entries;
   },
 
-  /**
-   * Check if a branch exists locally.
-   */
+  async localBranchHead(repoPath: string, branch: string) {
+    if (!(await GitUtils.isBranchName(repoPath, branch))) return;
+    const result = await runGit(
+      ["rev-parse", "--verify", "-q", "--end-of-options", `refs/heads/${branch}`],
+      repoPath
+    );
+    return result.exitCode === 0 ? result.stdout.trimEnd() : undefined;
+  },
+
   async branchExists(repoPath: string, branch: string): Promise<boolean> {
-    const result = await runGit(["rev-parse", "--verify", `refs/heads/${branch}`], repoPath);
-    return result.exitCode === 0;
+    return Boolean(await GitUtils.localBranchHead(repoPath, branch));
   },
 
   /**
@@ -431,16 +430,13 @@ export const GitUtils = {
       const args = ["worktree", "add", "-b", branch, worktreePath, startPoint ?? "HEAD"];
       await runGitOrThrow(args, repoPath, "Failed to create worktree with new branch");
     } else {
-      if (!(await GitUtils.branchExists(repoPath, branch)))
+      if (!(await GitUtils.localBranchHead(repoPath, branch)))
         throw new Error("Existing local branch required");
       const args = ["worktree", "add", worktreePath, branch];
       await runGitOrThrow(args, repoPath, "Failed to create worktree");
     }
   },
 
-  /**
-   * Remove a git worktree.
-   */
   async removeWorktree(repoPath: string, worktreePath: string, force = false): Promise<void> {
     const args = ["worktree", "remove"];
     if (force) {
@@ -490,9 +486,6 @@ export const GitUtils = {
     return parseStatus(output);
   },
 
-  /**
-   * Get commit log.
-   */
   async getLog(dirPath: string, opts?: { limit?: number; since?: string }): Promise<GitLogEntry[]> {
     const args = ["log", "--format=%H%x00%h%x00%an%x00%ae%x00%aI%x00%s"];
     if (opts?.limit) {

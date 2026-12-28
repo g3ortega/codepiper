@@ -121,7 +121,7 @@ export function isTextEditingTarget(target: EventTarget | null): boolean {
     target.isContentEditable ||
     // Window capture runs before dialog and navigation handlers can consume keys or paste.
     target.closest(
-      "[contenteditable='true'], dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], nav, header"
+      "[contenteditable='true'], [data-message-composer], dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], nav, header"
     ) !== null
   );
 }

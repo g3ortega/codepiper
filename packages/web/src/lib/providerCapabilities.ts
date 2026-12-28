@@ -35,7 +35,7 @@ export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = [
     capabilities: {
       nativeHooks: true,
       supportsDangerousMode: true,
-      supportsModelSwitch: true,
+      supportsModelSwitch: false,
       supportsTranscriptTailing: true,
       supportsTmuxAdoption: true,
       policyChannel: "native-hooks",

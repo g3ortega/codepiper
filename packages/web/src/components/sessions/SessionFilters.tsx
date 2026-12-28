@@ -29,7 +29,7 @@ export function SessionFilters({
 }: SessionFiltersProps) {
   const searchId = useId();
   return (
-    <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-[minmax(0,1fr)_10rem_10rem_10rem_auto] items-end text-xs font-medium text-muted-foreground">
+    <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-[minmax(0,1fr)_9rem_9rem_9rem_auto_auto] items-end text-xs font-medium text-muted-foreground">
       <label
         htmlFor={searchId}
         className="grid gap-1.5 col-span-2 min-w-0 sm:col-span-4 xl:col-span-1"
@@ -41,7 +41,7 @@ export function SessionFilters({
             id={searchId}
             ref={searchRef}
             type="search"
-            placeholder="Name, ID, folder, provider or tag"
+            placeholder="Name, ID, folder, model or tag"
             maxLength={MAX_SESSION_QUERY_LENGTH}
             value={query.q ?? ""}
             onChange={(e) => onChange({ ...query, q: e.target.value })}
@@ -94,6 +94,15 @@ export function SessionFilters({
             </option>
           ))}
         </select>
+      </label>
+      <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
+        <input
+          type="checkbox"
+          className="size-4 accent-primary"
+          checked={!!query.kept}
+          onChange={(e) => onChange({ ...query, kept: e.currentTarget.checked })}
+        />
+        Kept only
       </label>
       <Button
         type="button"

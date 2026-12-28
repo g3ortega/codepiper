@@ -42,17 +42,11 @@ export function formatRelativeTime(date: string | Date): string {
   return then.toLocaleDateString();
 }
 
-/**
- * Truncate string with ellipsis
- */
 export function truncate(str: string, length: number): string {
   if (str.length <= length) return str;
   return `${str.slice(0, length)}...`;
 }
 
-/**
- * Get status color for session status
- */
 export function getStatusColor(
   status: string
 ): "green" | "yellow" | "red" | "gray" | "blue" | "cyan" {
@@ -74,9 +68,6 @@ export function getStatusColor(
   }
 }
 
-/**
- * Get status emoji for session status
- */
 export function getStatusEmoji(status: string): string {
   switch (status) {
     case "RUNNING":
