@@ -37,6 +37,7 @@ export function reconcileStartupHistory(db: Database, retentionMs: number, manag
     const cleaned = db.cleanupOldSessions(retentionMs, { managedIds });
     const missing = db.db.query<StoredEvent, []>(`
       SELECT e.id, e.session_id, e.ts, e.payload_json FROM events e
+      JOIN sessions s ON s.id = e.session_id
       WHERE e.source = 'transcript' AND e.type = 'assistant'
         AND e.id NOT IN (SELECT event_id FROM token_usage WHERE event_id IS NOT NULL)
       ORDER BY e.id

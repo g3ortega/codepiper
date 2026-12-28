@@ -70,6 +70,19 @@ describe("session cleanup", () => {
     expect(db.getTokenUsageBySessionId("old").map((row) => row.eventId)).toEqual([good]);
   });
 
+  test("a transcript row without its session is skipped, not a reason to stay down", () => {
+    insert("keep", "STOPPED", now);
+    insert("lost", "STOPPED", now);
+    assistant("lost", new Date(1));
+    const good = assistant("keep", new Date(2));
+    db.db.run("PRAGMA foreign_keys = OFF");
+    db.db.run("DELETE FROM sessions WHERE id = 'lost'");
+    db.db.run("PRAGMA foreign_keys = ON");
+    expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: 0, backfilled: 1 });
+    expect(db.getTokenUsageBySessionId("keep").map((row) => row.eventId)).toEqual([good]);
+    expect(db.getEventsBySessionId("lost")).toHaveLength(1);
+  });
+
   test("a failed usage write rolls back cleanup and leaves both events available to retry", () => {
     insert("expired", "STOPPED", 1);
     insert("keep", "RUNNING");
