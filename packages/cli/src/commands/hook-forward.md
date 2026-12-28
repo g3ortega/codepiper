@@ -41,8 +41,9 @@ The command handles all Claude Code hook events:
 
 - Fired when Claude Code needs permission to run a tool
 - **Special handling**: Outputs decision JSON to stdout for Claude Code to read
-- Decision can be `allow` or `deny`
-- Can include `updatedInput` or `updatedPermissions`
+- `allow` and `deny` answer the request. `ask` prints nothing, so Claude shows its own prompt
+- Can include `updatedInput` or `updatedPermissions` with `allow`
+- Claude sends this event only when it is about to ask. In auto mode it runs lower-risk commands without asking, so no policy is checked for them
 
 ### Stop
 
@@ -54,8 +55,7 @@ The command handles all Claude Code hook events:
 
 Following Claude Code hook spec:
 
-- `0`: Success (or allow for PermissionRequest)
-- `2`: Block action (for PermissionRequest deny)
+- `0`: Success, including a denied PermissionRequest. Claude reads the decision from stdout and ignores exit code 2 for this event
 - `1`: Error
 
 ## Example Hook Event Flow
@@ -120,7 +120,12 @@ Following Claude Code hook spec:
 **Output (stdout):**
 
 ```json
-{ "decision": "allow" }
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionRequest",
+    "decision": { "behavior": "allow" }
+  }
+}
 ```
 
 **Exit code:** 0
@@ -139,10 +144,15 @@ Following Claude Code hook spec:
 **Output (stdout):**
 
 ```json
-{ "decision": "deny", "denialMessage": "Dangerous command blocked" }
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionRequest",
+    "decision": { "behavior": "deny", "message": "Dangerous command blocked" }
+  }
+}
 ```
 
-**Exit code:** 2 (blocks action)
+**Exit code:** 0
 
 ## Integration with Overlay Settings
 

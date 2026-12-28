@@ -11,8 +11,7 @@
  * - CODEPIPER_SECRET: Authentication token
  *
  * Exit codes:
- * - 0: Success
- * - 2: Block action (for PermissionRequest deny)
+ * - 0: Success, including a denied permission request
  * - 1: Error
  */
 
@@ -34,11 +33,14 @@ interface PermissionResponse {
   updatedPermissions?: unknown;
 }
 
-interface ClaudePermissionDecision {
-  decision: "allow" | "deny";
-  denialMessage?: string;
-  updatedInput?: unknown;
-  updatedPermissions?: unknown;
+/** Claude reads a permission answer only in this shape, and only with exit code 0. */
+interface ClaudePermissionOutput {
+  hookSpecificOutput: {
+    hookEventName: "PermissionRequest";
+    decision:
+      | { behavior: "allow"; updatedInput?: unknown; updatedPermissions?: unknown }
+      | { behavior: "deny"; message: string | undefined };
+  };
 }
 
 /**
@@ -221,30 +223,17 @@ export async function forwardHook(
       return { exitCode: 0 };
     }
 
-    const outputPayload: ClaudePermissionDecision = {
-      decision: normalizedDecision,
+    const { updatedInput, updatedPermissions } = decision;
+    const output: ClaudePermissionOutput = {
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision:
+          normalizedDecision === "allow"
+            ? { behavior: "allow", updatedInput, updatedPermissions }
+            : { behavior: "deny", message: decision.denialMessage ?? decision.message },
+      },
     };
-
-    if (decision.updatedInput !== undefined) {
-      outputPayload.updatedInput = decision.updatedInput;
-    }
-    if (decision.updatedPermissions !== undefined) {
-      outputPayload.updatedPermissions = decision.updatedPermissions;
-    }
-    if (normalizedDecision === "deny") {
-      const denialMessage = decision.denialMessage ?? decision.message;
-      if (typeof denialMessage === "string") {
-        outputPayload.denialMessage = denialMessage;
-      }
-    }
-
-    // Output decision JSON to stdout for Claude Code to read
-    const output = JSON.stringify(outputPayload);
-
-    // Exit with appropriate code
-    const exitCode = normalizedDecision === "deny" ? 2 : 0;
-
-    return { exitCode, output };
+    return { exitCode: 0, output: JSON.stringify(output) };
   }
 
   // For other events, exit successfully without output

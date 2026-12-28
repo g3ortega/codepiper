@@ -247,13 +247,13 @@ describe("Hooks Integration", () => {
           {
             id: "allow-reads",
             action: "allow",
-            tool: "read",
+            tool: "Read",
             reason: "Read operations are safe",
           },
           {
             id: "deny-writes",
             action: "deny",
-            tool: "write",
+            tool: "Write",
             reason: "Write operations denied",
           },
         ],
@@ -269,13 +269,8 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "PermissionRequest",
           data: {
-            input: "Read file package.json",
-            requestedPermissions: [
-              {
-                operation: "read",
-                path: "/test/cwd/package.json",
-              },
-            ],
+            tool_name: "Read",
+            tool_input: { file_path: "/test/cwd/package.json" },
           },
         }),
       });
@@ -304,13 +299,8 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "PermissionRequest",
           data: {
-            input: "Write file test.txt",
-            requestedPermissions: [
-              {
-                operation: "write",
-                path: "/test/cwd/test.txt",
-              },
-            ],
+            tool_name: "Write",
+            tool_input: { file_path: "/test/cwd/test.txt" },
           },
         }),
       });
@@ -535,8 +525,8 @@ describe("Hooks Integration", () => {
           sessionId,
           event: "PermissionRequest",
           data: {
-            input: "Read file",
-            requestedPermissions: [{ operation: "read", path: "/test/file.txt" }],
+            tool_name: "Read",
+            tool_input: { file_path: "/test/file.txt" },
           },
         }),
       });

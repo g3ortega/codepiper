@@ -11,7 +11,7 @@ import type { EventBus, SessionStatus } from "../../../core";
 import type { Database, UpdateSessionParams } from "../db/db";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import type { PermissionRequest as PolicyPermissionRequest } from "../sessions/policyTypes";
+import type { PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
 import { isDangerousModeMetadata } from "../sessions/sessionManager";
 
@@ -31,22 +31,9 @@ interface HookEventPayload {
   data: Record<string, any>;
 }
 
-interface PermissionRequest {
-  input: string;
-  requestedPermissions: Array<{
-    operation: string;
-    path: string;
-  }>;
-}
-
 interface PermissionDecision {
   decision: "allow" | "deny" | "ask";
   allow: boolean;
-  updatedInput?: string;
-  updatedPermissions?: Array<{
-    operation: string;
-    path: string;
-  }>;
   message?: string;
   denialMessage?: string;
 }
@@ -242,138 +229,43 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
 }
 
 async function handlePermissionRequest(
-  payload: HookEventPayload,
+  { sessionId, data }: HookEventPayload,
   ctx: HookContext
 ): Promise<Response> {
-  const { sessionId, data } = payload;
   const session = ctx.db.getSession(sessionId);
-  const dangerousMode = isDangerousModeMetadata(session?.metadata);
+  const tool = typeof data.tool_name === "string" ? data.tool_name : "unknown";
+  const args = isObjectRecord(data.tool_input) ? data.tool_input : {};
 
-  let decision: PermissionDecision;
-  let policyAction: "allow" | "deny" | "ask" = "ask";
-
-  if (dangerousMode) {
-    policyAction = "allow";
-    decision = toPermissionDecision("allow", "Dangerous mode bypassed CodePiper policy checks");
-    const payloadWithDecision = { ...data, decision, policyAction, dangerousMode: true };
-    const eventId = ctx.db.insertEvent({
-      sessionId,
-      source: "hook",
-      type: "PermissionRequest",
-      payload: payloadWithDecision,
-    });
-
-    if (ctx.auditLogger) {
-      ctx.auditLogger.logDecision({
-        sessionId,
-        eventId,
-        toolName: "dangerous_mode_bypass",
-        args: { provider: session?.provider ?? "unknown" },
-        decision: {
-          action: "allow",
-          reason: "Dangerous mode bypassed CodePiper policy checks",
-        },
-      });
-    }
-
-    ctx.eventBus.emit("session:event", {
-      id: eventId,
-      sessionId,
-      type: "PermissionRequest",
-      source: "hook",
-      timestamp: new Date(),
-      payload: payloadWithDecision,
-    });
-  } else if (ctx.policyEngine && ctx.auditLogger) {
-    // Use PolicyEngine if available, otherwise fall back to simple evaluation
-    const permData = data as unknown as PermissionRequest;
-
-    // Get session for CWD
-    const cwd = session?.cwd ?? "/";
-
-    // Build policy permission request
-    const policyRequest: PolicyPermissionRequest = {
-      sessionId,
-      tool: permData.requestedPermissions?.[0]?.operation ?? "unknown",
-      args: { input: permData.input },
-      cwd,
+  let policyDecision: PolicyDecision;
+  if (isDangerousModeMetadata(session?.metadata)) {
+    policyDecision = {
+      action: "allow",
+      reason: "Dangerous mode bypassed CodePiper policy checks",
     };
-
-    // Load applicable policies (direct + policy sets + global, deduplicated)
-    const allPolicies = ctx.db.getEffectivePolicies(sessionId);
-
-    // Evaluate with policy engine
-    const policyDecision = await ctx.policyEngine.evaluate(policyRequest, allPolicies);
-    policyAction = policyDecision.action;
-
-    // Convert policy decision to permission decision
-    decision = toPermissionDecision(policyDecision.action, policyDecision.reason);
-
-    // Store event with decision (use the permission decision format)
-    const payloadWithDecision = { ...data, decision, policyAction };
-    const eventId = ctx.db.insertEvent({
-      sessionId,
-      source: "hook",
-      type: "PermissionRequest",
-      payload: payloadWithDecision,
-    });
-
-    // Log decision to audit log
-    ctx.auditLogger.logDecision({
-      sessionId,
-      eventId,
-      toolName: policyRequest.tool,
-      args: policyRequest.args,
-      decision: policyDecision,
-    });
-
-    // Emit event on bus
-    ctx.eventBus.emit("session:event", {
-      id: eventId,
-      sessionId,
-      type: "PermissionRequest",
-      source: "hook",
-      timestamp: new Date(),
-      payload: payloadWithDecision,
-    });
+  } else if (ctx.policyEngine) {
+    policyDecision = await ctx.policyEngine.evaluate(
+      { sessionId, tool, args, cwd: session?.cwd ?? "/" },
+      ctx.db.getEffectivePolicies(sessionId)
+    );
   } else {
-    // Fallback to simple MVP policy
-    decision = evaluatePermission(data as unknown as PermissionRequest);
-    policyAction = decision.decision;
-
-    // Store event with decision
-    const payloadWithDecision = { ...data, decision, policyAction };
-    const eventId = ctx.db.insertEvent({
-      sessionId,
-      source: "hook",
-      type: "PermissionRequest",
-      payload: payloadWithDecision,
-    });
-
-    // Emit event on bus
-    ctx.eventBus.emit("session:event", {
-      id: eventId,
-      sessionId,
-      type: "PermissionRequest",
-      source: "hook",
-      timestamp: new Date(),
-      payload: payloadWithDecision,
-    });
+    policyDecision = { action: "ask" };
   }
 
-  // Automatically send approval/denial to session if policy is clear
-  if (ctx.sessionManager?.getSession(sessionId) && policyAction !== "ask") {
-    try {
-      if (policyAction === "allow") {
-        await sendApproval(sessionId, ctx.sessionManager);
-      } else if (policyAction === "deny") {
-        await sendDenial(sessionId, ctx.sessionManager);
-      }
-    } catch (error) {
-      console.error(`Failed to send permission response to session ${sessionId}:`, error);
-      // Don't fail the request - decision is still recorded
-    }
-  }
+  // hook-forward gives this decision to Claude. Never answer by typing into the terminal:
+  // each prompt has its own options, and "2" can mean "always allow".
+  const decision = toPermissionDecision(policyDecision.action, policyDecision.reason);
+  const eventId = recordAndEmit(ctx, sessionId, "PermissionRequest", {
+    ...data,
+    decision,
+    policyAction: policyDecision.action,
+  });
+  ctx.auditLogger?.logDecision({
+    sessionId,
+    eventId,
+    toolName: tool,
+    args,
+    decision: policyDecision,
+  });
 
   return Response.json(decision);
 }
@@ -554,22 +446,6 @@ function getProviderLabel(provider: string): string {
   return "this session";
 }
 
-/**
- * Evaluate permission request using simple MVP policy:
- * allow all read operations, deny write and execute operations.
- */
-function evaluatePermission(request: PermissionRequest): PermissionDecision {
-  const hasWriteOp = request.requestedPermissions.some(
-    (perm) => perm.operation === "write" || perm.operation === "execute"
-  );
-
-  if (hasWriteOp) {
-    return toPermissionDecision("deny", "Write operations are denied by default policy");
-  }
-
-  return toPermissionDecision("allow");
-}
-
 function toPermissionDecision(
   action: "allow" | "deny" | "ask",
   message?: string
@@ -587,24 +463,4 @@ function toPermissionDecision(
   }
 
   return decision;
-}
-
-/**
- * Send approval to Claude Code session
- * Claude Code permission prompts typically use:
- * 1 = Yes/Approve
- */
-async function sendApproval(sessionId: string, sessionManager: SessionManager): Promise<void> {
-  console.log(`[Permission] Auto-approving permission request for session ${sessionId}`);
-  await sessionManager.sendKeys(sessionId, ["1", "enter"]);
-}
-
-/**
- * Send denial to Claude Code session
- * Claude Code permission prompts typically use:
- * 2 = No/Deny or 3 = Cancel
- */
-async function sendDenial(sessionId: string, sessionManager: SessionManager): Promise<void> {
-  console.log(`[Permission] Auto-denying permission request for session ${sessionId}`);
-  await sessionManager.sendKeys(sessionId, ["2", "enter"]);
 }

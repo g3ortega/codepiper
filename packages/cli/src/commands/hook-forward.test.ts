@@ -45,6 +45,9 @@ const TEST_OPTIONS = {
   secret: "test-secret",
 };
 
+const answer = (decision: object) =>
+  JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
+
 describe("hook-forward command", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
@@ -208,7 +211,7 @@ describe("hook-forward command", () => {
       );
 
       expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(JSON.stringify({ decision: "allow" }));
+      expect(result.output).toBe(answer({ behavior: "allow" }));
     });
 
     test("returns decision JSON for deny", async () => {
@@ -229,13 +232,8 @@ describe("hook-forward command", () => {
         TEST_OPTIONS
       );
 
-      expect(result.exitCode).toBe(2);
-      expect(result.output).toBe(
-        JSON.stringify({
-          decision: "deny",
-          denialMessage: "Command not allowed",
-        })
-      );
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toBe(answer({ behavior: "deny", message: "Command not allowed" }));
     });
 
     test("returns decision JSON with updatedInput", async () => {
@@ -260,10 +258,7 @@ describe("hook-forward command", () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.output).toBe(
-        JSON.stringify({
-          decision: "allow",
-          updatedInput: { command: "ls -la /safe/path" },
-        })
+        answer({ behavior: "allow", updatedInput: { command: "ls -la /safe/path" } })
       );
     });
 
@@ -282,7 +277,7 @@ describe("hook-forward command", () => {
       expect(result.exitCode).toBe(0);
     });
 
-    test("exits with code 2 for deny decision (blocks action)", async () => {
+    test("exits with code 0 for deny decision, because Claude ignores code 2 here", async () => {
       const mockFetch = mock(async () => {
         return new Response(JSON.stringify({ decision: "deny" }), { status: 200 });
       });
@@ -294,7 +289,7 @@ describe("hook-forward command", () => {
         TEST_OPTIONS
       );
 
-      expect(result.exitCode).toBe(2);
+      expect(result.exitCode).toBe(0);
     });
 
     test("normalizes legacy daemon allow=true response", async () => {
@@ -310,7 +305,7 @@ describe("hook-forward command", () => {
       );
 
       expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(JSON.stringify({ decision: "allow" }));
+      expect(result.output).toBe(answer({ behavior: "allow" }));
     });
 
     test("normalizes legacy daemon allow=false response", async () => {
@@ -331,13 +326,8 @@ describe("hook-forward command", () => {
         TEST_OPTIONS
       );
 
-      expect(result.exitCode).toBe(2);
-      expect(result.output).toBe(
-        JSON.stringify({
-          decision: "deny",
-          denialMessage: "Blocked by policy",
-        })
-      );
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toBe(answer({ behavior: "deny", message: "Blocked by policy" }));
     });
 
     test("returns no output for ask decision", async () => {

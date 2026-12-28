@@ -22,7 +22,7 @@ Key capabilities:
 
 - Spawn and resume multiple concurrent provider sessions
 - Web dashboard with real-time terminal view, conversation rendering, and analytics
-- Permission policy engine with auto-approval/denial via tmux keystrokes
+- Permission policy engine that answers Claude permission requests through its hook
 - Transcript tailing with crash-safe byte-offset resumption
 - Workflow orchestration via YAML/JSON DSL
 - Token usage tracking and cost estimation
@@ -101,8 +101,10 @@ Implemented providers:
 
 1. PermissionRequest hook arrives → PolicyEngine evaluates
 2. Decision stored in database + audit log
-3. If "allow" or "deny": tmux send-keys automatically ("1"+Enter or "2"+Enter)
-4. If "ask": waits for manual user response
+3. If "allow" or "deny": `hook-forward` prints the decision for Claude. Never type an answer: menu numbers change, and "2" can mean "always allow"
+4. If "ask": Claude shows its prompt and waits for the user
+
+Claude raises this hook only when it would ask. In auto mode it runs lower-risk commands without asking, so policies do not see them.
 
 For no-hook providers (e.g. Codex), daemon enforces policy on terminal input channels (`terminal_input` / `terminal_keys`) before dispatch. If policy default is `ask` with no matching rule, input is allowed; explicit `ask` matches are blocked (provider cannot render interactive approval prompt).
 
