@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type Direction,
   keepsPolling,
   mergePage,
   nextStep,
@@ -71,16 +70,12 @@ describe("history window", () => {
   });
 
   test("reads on past empty pages in the same direction, and stops at a result or the end", () => {
-    const next = (direction: Direction, options: Partial<Page<Row>>, empty = true) =>
-      nextStep(page(0, 1, options), direction, empty);
-    for (const direction of ["first", "older"] as const)
-      expect(next(direction, { older: 80 })).toMatchObject({
-        direction: "older",
-        cursor: { before: 80 },
-      });
-    expect(next("newer", { newer: 90 })?.cursor).toEqual({ after: 90 });
-    expect(next("older", { older: 80 }, false)).toBeNull();
-    expect(next("older", { newer: 90 })).toBeNull();
+    const next = (options: Partial<Page<Row>>, empty = true) =>
+      nextStep(page(0, 1, options), empty);
+    expect(next({ older: 80 })).toMatchObject({ direction: "older", cursor: { before: 80 } });
+    expect(next({ newer: 90 })).toMatchObject({ direction: "newer", cursor: { after: 90 } });
+    expect(next({ older: 80 }, false)).toBeNull();
+    expect(next({})).toBeNull();
     const searched = mergePage(
       page(0, 1, { older: 80, scanned: 1000 }),
       page(0, 1, { scanned: 400 }),

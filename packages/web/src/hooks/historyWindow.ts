@@ -24,16 +24,10 @@ export async function readPage<T>(
 }
 
 /** A page can be empty and still have more behind it, so read on in the same direction. */
-export function nextStep(
-  { older, newer }: Page<unknown>,
-  direction: Direction,
-  empty: boolean
-): Step | null {
+export function nextStep({ older, newer }: Page<unknown>, empty: boolean): Step | null {
   if (!empty) return null;
-  if (direction !== "newer" && older !== null)
-    return { direction: "older", cursor: { before: older }, readingOn: true };
-  if (direction === "newer" && newer !== null)
-    return { direction, cursor: { after: newer }, readingOn: true };
+  if (older !== null) return { direction: "older", cursor: { before: older }, readingOn: true };
+  if (newer !== null) return { direction: "newer", cursor: { after: newer }, readingOn: true };
   return null;
 }
 
@@ -45,7 +39,8 @@ export function keepsPolling(page: Page<unknown>, failed: Direction | null) {
 export function mergePage<T extends { id: number }>(
   current: Page<T> | undefined,
   next: Page<T>,
-  direction: Direction
+  direction: Direction,
+  size = WINDOW_SIZE
 ): Page<T> {
   if (!current || direction === "first") return next;
   const older = direction === "older";
@@ -56,12 +51,8 @@ export function mergePage<T extends { id: number }>(
     : older
       ? [...current.entries, ...unseen]
       : [...unseen, ...current.entries];
-  const dropped = items.length > WINDOW_SIZE;
-  const entries = !dropped
-    ? items
-    : older
-      ? items.slice(-WINDOW_SIZE)
-      : items.slice(0, WINDOW_SIZE);
+  const dropped = items.length > size;
+  const entries = !dropped ? items : older ? items.slice(-size) : items.slice(0, size);
   // When the opposite edge falls out of memory, it must still be reachable.
   return {
     entries,

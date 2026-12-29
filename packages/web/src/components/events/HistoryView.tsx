@@ -1,6 +1,5 @@
 import {
   HISTORY_ROLES,
-  HISTORY_SOURCES,
   type HistoryEntry,
   type HistoryQuery,
   historyNeedle,
@@ -8,6 +7,7 @@ import {
 } from "@codepiper/core/src/history";
 import { ChevronDown, ChevronUp, RefreshCw, Search, Square } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,6 +24,9 @@ import { api } from "@/lib/api";
 import { holdPlace, type ReadingPlace, restorePlace } from "@/lib/readingPlace";
 import { cn } from "@/lib/utils";
 
+// Claude Code sessions store events of these two kinds only.
+const SOURCES = ["hook", "transcript"] as const;
+
 interface HistoryProps {
   sessionId: string;
   view: HistoryQuery["view"];
@@ -34,14 +37,15 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
   const name = logs ? "messages" : "events";
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState<HistoryQuery>({ view });
-  const [selected, setSelected] = useState<HistoryEntry>();
+  const [params, setParams] = useSearchParams();
+  const selected = Number(params.get("entry")) || undefined;
   const input = useRef<HTMLInputElement>(null);
   const previous = useRef<HTMLButtonElement>(null);
   const searching = !!(query.q || query.role || query.source);
   const apply = (filter?: string) => {
     const q = draft.trim() || undefined;
     const role = HISTORY_ROLES.find((value) => value === filter);
-    const source = HISTORY_SOURCES.find((value) => value === filter);
+    const source = SOURCES.find((value) => value === filter);
     setQuery({ view, q, role, source });
   };
 
@@ -75,7 +79,7 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
           onChange={(event) => apply(event.target.value)}
         >
           <option value="">{logs ? "All roles" : "All sources"}</option>
-          {(logs ? HISTORY_ROLES : HISTORY_SOURCES).map((value) => (
+          {(logs ? HISTORY_ROLES : SOURCES).map((value) => (
             <option key={value} value={value}>
               {value === "tool" ? "tool output" : value}
             </option>
@@ -99,15 +103,15 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
               }
             : undefined
         }
-        onContext={(entry, trigger) => {
+        onContext={(id, trigger) => {
           previous.current = trigger;
-          setSelected(entry);
+          setParams({ entry: String(id) });
         }}
       />
       <Dialog
         open={!!selected}
         onOpenChange={(open) => {
-          if (!open) setSelected(undefined);
+          if (!open) setParams({}, { replace: true });
         }}
       >
         {selected && (
@@ -121,7 +125,7 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
             <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 px-4 pt-3">
               <div className="text-left">
                 <DialogTitle>
-                  {logs ? "Message" : "Event"} #{selected.id}
+                  {logs ? "Message" : "Event"} #{selected}
                 </DialogTitle>
                 <DialogDescription>Nearby entries without filters, newest first.</DialogDescription>
               </div>
@@ -143,9 +147,9 @@ interface ListProps {
   sessionId: string;
   query: HistoryQuery;
   asleep?: boolean;
-  anchor?: HistoryEntry;
+  anchor?: number;
   onClear?: () => void;
-  onContext?: (entry: HistoryEntry, trigger: HTMLButtonElement) => void;
+  onContext?: (id: number, trigger: HTMLButtonElement) => void;
 }
 
 function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: ListProps) {
@@ -158,15 +162,13 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
   const live = !(asleep || anchor || onClear) && following;
   const read = useCallback(
     (cursor: Cursor, signal: AbortSignal) => {
-      const around =
-        cursor.before === undefined && cursor.after === undefined ? anchor?.id : undefined;
+      const around = cursor.before === undefined && cursor.after === undefined ? anchor : undefined;
       return api.getHistory(sessionId, { view, q, role, source, around, ...cursor }, signal);
     },
     [view, q, role, source, anchor, sessionId]
   );
   const { page, request, readingOn, failed, load, stop } = useHistoryPages(read, live);
   const entries = page?.entries ?? [];
-  const context = anchor?.id;
   const name = view === "logs" ? "messages" : "events";
   const remaining = !!(page?.older || page?.newer);
   const searched = page && `${page.scanned.toLocaleString()} events searched`;
@@ -237,7 +239,9 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
           role="alert"
           className="mx-3 flex items-center justify-between gap-2 rounded-md bg-muted px-3 text-sm"
         >
-          Couldn’t load {name}. Check the daemon connection.
+          {anchor && !page
+            ? "Couldn’t open this entry. It may be deleted, or the daemon cannot be reached."
+            : `Couldn’t load ${name}. Check the daemon connection.`}
           <Button type="button" variant="link" className="h-11" onClick={() => loadMore(failed)}>
             Retry
           </Button>
@@ -279,24 +283,24 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
           <article
             key={entry.id}
             data-row={entry.id}
-            ref={entry.id === context ? target : undefined}
+            ref={entry.id === anchor ? target : undefined}
             className={cn(
               "min-w-0 rounded-lg border px-3 text-sm [overflow-wrap:anywhere]",
-              entry.id === context ? "border-primary bg-primary/5" : "bg-card"
+              entry.id === anchor ? "border-primary bg-primary/5" : "bg-card"
             )}
           >
             <HistoryCard
               entry={entry}
               logs={view === "logs"}
               match={match}
-              focus={entry.id === context}
+              focus={entry.id === anchor}
             />
             {onContext && !!onClear && (
               <Button
                 type="button"
                 variant="link"
                 className="h-11 px-0 text-xs"
-                onClick={(event) => onContext(entry, event.currentTarget)}
+                onClick={(event) => onContext(entry.id, event.currentTarget)}
               >
                 Show in context
               </Button>
@@ -368,7 +372,13 @@ const HistoryCard = memo(function HistoryCard({
           timeStyle: "medium",
         })}
       </time>
-      <span className="font-mono">#{entry.id}</span>
+      <Link
+        to={{ search: `?entry=${entry.id}` }}
+        aria-label={`Link to entry ${entry.id}`}
+        className="font-mono hover:underline"
+      >
+        #{entry.id}
+      </Link>
     </span>
   );
   const body = (

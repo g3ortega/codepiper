@@ -20,7 +20,11 @@ export function holdPlace(list: HTMLElement | null, edge: "first" | "last") {
 
 /** Scroll by as much as the row has moved. The list needs `overflow-anchor: none`, or the browser does it too. */
 export function restorePlace(list: HTMLElement, place: ReadingPlace) {
-  const row = rowsOf(list).find((item) => Number(item.dataset.row) === place.id);
+  const rows = rowsOf(list);
+  // A message that grew carries the ID of its new last row.
+  const row =
+    rows.find((item) => Number(item.dataset.row) === place.id) ??
+    rows.find((item) => Number(item.dataset.row) > place.id);
   if (!row) return;
   const offset = offsetOf(list, row);
   list.scrollTop += offset - place.offset;

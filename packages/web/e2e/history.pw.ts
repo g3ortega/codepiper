@@ -187,27 +187,29 @@ test("conversation skips metadata and attaches output to the right tool after pa
     type,
     payload: { message: { content } },
   });
+  const pages: Record<string, unknown[]> = {
+    0: Array.from({ length: 50 }, (_, i) => transcript(i + 1, "progress", null)),
+    50: [
+      transcript(51, "assistant", [
+        { type: "tool_use", id: "result", name: "Read", input: { path: "fixture.ts" } },
+      ]),
+    ],
+    51: [
+      transcript(52, "user", [
+        { type: "tool_result", tool_use_id: "result", content: "Expected output" },
+      ]),
+    ],
+  };
   await page.route("**/api/sessions/saved/events?**", (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    const before = params.get("before");
-    const events =
-      before === "3"
-        ? [
-            transcript(2, "user", [
-              { type: "tool_result", tool_use_id: "result", content: "Expected output" },
-            ]),
-            transcript(1, "assistant", [
-              { type: "tool_use", id: "result", name: "Read", input: { path: "fixture.ts" } },
-            ]),
-          ]
-        : Array.from({ length: 50 }, (_, i) => transcript(52 - i, "progress", null));
-    return route.fulfill({ json: { events, hasMore: !before } });
+    const since = new URL(route.request().url()).searchParams.get("since") ?? "";
+    return route.fulfill({ json: { events: pages[since], hasMore: since !== "51" } });
   });
   await page.goto("/sessions/saved/terminal");
   await page.getByRole("button", { name: "Conversation", exact: true }).click();
-  const tool = page.getByRole("button", { name: "Read", exact: true });
+  const tool = page.getByRole("button", { name: "Read fixture.ts" });
   await tool.click();
   await expect(tool).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Load newer messages" }).click();
   await expect(page.getByText("Expected output")).toBeVisible();
   await expect(page.getByText("No conversation data yet.")).toHaveCount(0);
 });
@@ -216,34 +218,62 @@ test("loading newer messages keeps the message that was read last in its place",
   page,
 }) => {
   await page.route("**/api/sessions/saved/events?**", (route) => {
+    const since = Number(new URL(route.request().url()).searchParams.get("since"));
+    const events = Array.from({ length: 50 }, (_, i) => ({
+      id: since + i + 1,
+      source: "transcript",
+      timestamp,
+      type: "user",
+      payload: { message: { content: `Message ${since + i + 1}` } },
+    }));
+    return route.fulfill({ json: { events, hasMore: since < 100 } });
+  });
+  await page.goto("/sessions/saved/terminal");
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  const newer = page.getByRole("button", { name: "Load newer messages" });
+  await newer.scrollIntoViewIfNeeded();
+  const last = page.getByText("Message 50", { exact: true });
+  const place = await last.boundingBox();
+  await newer.click();
+  await expect(page.getByText("Message 100", { exact: true })).toBeAttached();
+  expect(Math.abs(((await last.boundingBox())?.y ?? 0) - (place?.y ?? 0))).toBeLessThan(2);
+});
+
+test("a finished conversation opens at its first message, and a message links to its entry", async ({
+  page,
+}) => {
+  const asked: (string | null)[] = [];
+  await page.route("**/api/sessions/saved/events?**", (route) => {
     const params = new URL(route.request().url()).searchParams;
-    const after = Number(params.get("since") ?? 0);
-    const before = Number(params.get("before") ?? 201);
-    const ids = Array.from({ length: 200 }, (_, i) => i + 1).filter((i) => i > after && i < before);
-    if (params.get("order") === "desc") ids.reverse();
-    const events = ids.slice(0, 50).map((id) => ({
+    asked.push(params.get("since"));
+    const message = (id: number, content: string) => ({
       id,
       source: "transcript",
       timestamp,
       type: "user",
-      payload: { message: { content: `Message ${id}` } },
-    }));
-    return route.fulfill({ json: { events, hasMore: ids.length > 50 } });
+      payload: { message: { content } },
+    });
+    const start = params.get("order") === "asc";
+    const events = [start ? message(1, "First question") : message(900, "Last question")];
+    return route.fulfill({ json: { events, hasMore: true } });
   });
+  const calls = await history(page, (route, query) =>
+    query.around ? send(route, [entry(1, "First question")]) : send(route, [])
+  );
   await page.goto("/sessions/saved/terminal");
   await page.getByRole("button", { name: "Conversation", exact: true }).click();
-  const earlier = page.getByRole("button", { name: "Load earlier messages" });
-  for (const first of [101, 51]) {
-    await earlier.click();
-    await expect(page.getByText(`Message ${first}`, { exact: true })).toBeAttached();
-  }
-  const last = page.getByText("Message 150", { exact: true });
-  await last.scrollIntoViewIfNeeded();
-  await page.getByRole("button", { name: "Load newer messages" }).scrollIntoViewIfNeeded();
-  const place = await last.boundingBox();
-  await page.getByRole("button", { name: "Load newer messages" }).click();
-  await expect(page.getByText("Message 200", { exact: true })).toBeAttached();
-  expect(Math.abs(((await last.boundingBox())?.y ?? 0) - (place?.y ?? 0))).toBeLessThan(2);
+  await expect(page.getByText("First question")).toBeVisible();
+  expect(asked).toEqual(["0"]);
+  await page.getByRole("button", { name: "Go to the last message" }).click();
+  await expect(page.getByText("Last question")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  await page.getByTitle("Open in Logs").click();
+  await expect(page).toHaveURL(/\/sessions\/saved\/logs\?entry=1$/);
+  await expect(page.getByRole("dialog").getByText("First question")).toBeVisible();
+  expect(calls).toContainEqual({ view: "logs", around: 1 });
+  await page.getByRole("button", { name: "Back to results" }).click();
+  await expect(page).toHaveURL(/\/logs$/);
 });
 
 test("a stale search cannot replace newer results", async ({ page }) => {

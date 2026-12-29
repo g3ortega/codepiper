@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Event } from "../../types/api";
-import { parseTranscriptEvents } from "./conversationHistory";
+import { parseTranscriptEvents, stepsTitle } from "./conversationHistory";
 
 function row(id: number, type: string, content: unknown): Event {
   return {
@@ -31,9 +31,9 @@ test("conversation preserves event order and joins tool results by ID across lat
     row(1, "user", "Start"),
   ]);
   expect(messages.map((message) => message.id)).toEqual([1, 2, 4]);
-  expect(messages[1].toolUses.map((tool) => tool.result)).toEqual([
-    { text: "Okay", isError: false },
-    { text: "Error", isError: true },
+  expect(messages[1].steps).toMatchObject([
+    { name: "Read", result: { text: "Okay", isError: false } },
+    { name: "Check", result: { text: "Error", isError: true } },
   ]);
 });
 
@@ -81,8 +81,35 @@ test("a reply in several rows shows its tokens once, with the cached part", () =
     reply(2, [{ type: "tool_use", id: "one", name: "Read" }], 40),
     reply(1, "I will look.", 12),
   ]);
-  expect(messages.map((message) => message.tokens)).toEqual([
-    undefined,
-    { input: 3, cached: 900, output: 40 },
+  expect(messages).toHaveLength(1);
+  expect(messages[0].tokens).toEqual({ input: 3, cached: 900, output: 40 });
+});
+
+test("the steps between two texts fold into one line, in their order", () => {
+  const step = (id: number, name: string) =>
+    row(id, "assistant", [{ type: "tool_use", id: `t${id}`, name }]);
+  const failure = { type: "tool_result", tool_use_id: "t5", content: "No", is_error: true };
+  const messages = parseTranscriptEvents([
+    row(8, "assistant", "Done"),
+    row(7, "assistant", [{ type: "thinking", thinking: "All good" }]),
+    row(6, "user", [failure]),
+    step(5, "Bash"),
+    step(4, "Read"),
+    step(3, "Read"),
+    row(2, "assistant", "I will look."),
+    row(1, "user", "Fix it"),
   ]);
+  expect(messages.map(({ first, id, content }) => [first, id, content])).toEqual([
+    [1, 1, "Fix it"],
+    [2, 7, "I will look."],
+    [8, 8, "Done"],
+  ]);
+  const { steps } = messages[1];
+  expect(steps.map((item) => ("name" in item ? item.name : "thinking"))).toEqual([
+    "Read",
+    "Read",
+    "Bash",
+    "thinking",
+  ]);
+  expect(stepsTitle(steps)).toBe("3 steps: Read, Bash (1 failed)");
 });

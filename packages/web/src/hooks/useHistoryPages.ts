@@ -24,24 +24,29 @@ function noEntries(entries: unknown[]) {
 export function useHistoryPages<T extends { id: number }>(
   read: Read<T>,
   live: boolean,
-  isEmpty: (entries: T[]) => boolean = noEntries
+  isEmpty: (entries: T[]) => boolean = noEntries,
+  start: Cursor = {},
+  size?: number
 ) {
   const [page, setPage] = useState<Page<T>>();
-  const [pending, setPending] = useState<Step | null>({ direction: "first", cursor: {} });
+  const [first] = useState(start);
+  const [pending, setPending] = useState<Step | null>({ direction: "first", cursor: first });
   const request = pending?.direction;
   const [failed, setFailed] = useState<Direction | null>(null);
   const load = useCallback(
     (direction: Direction) => {
       const cursor =
         direction === "first"
-          ? {}
+          ? page
+            ? {}
+            : first
           : direction === "older"
             ? { before: page?.older ?? undefined }
             : { after: page?.newer ?? page?.head };
       if (direction !== "poll") setFailed(null);
       setPending((current) => current ?? { direction, cursor });
     },
-    [page]
+    [page, first]
   );
   const stop = useCallback(() => setPending(null), []);
 
@@ -54,9 +59,9 @@ export function useHistoryPages<T extends { id: number }>(
       .then(() => readPage(read, pending, controller.signal))
       .then((result) => {
         if (!active) return;
-        setPage((prev) => mergePage(prev, result.page, result.direction));
+        setPage((prev) => mergePage(prev, result.page, result.direction, size));
         setFailed(null);
-        setPending(nextStep(result.page, result.direction, isEmpty(result.page.entries)));
+        setPending(nextStep(result.page, isEmpty(result.page.entries)));
       })
       .catch(() => {
         if (!active) return;
@@ -69,7 +74,7 @@ export function useHistoryPages<T extends { id: number }>(
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [pending, read, isEmpty]);
+  }, [pending, read, isEmpty, size]);
 
   useEffect(() => {
     if (!(live && page && keepsPolling(page, failed)) || request) return;
@@ -91,7 +96,11 @@ function noMessages(events: Event[]) {
   return !parseTranscriptEvents(events).length;
 }
 
-export function useConversation(sessionId: string, live: boolean) {
+// Most rows of a conversation are tool steps, which the reader folds.
+const CONVERSATION_PAGE = 200;
+const CONVERSATION_WINDOW = 500;
+
+export function useConversation(sessionId: string, live: boolean, fromStart: boolean) {
   const read = useCallback(
     async ({ before, after }: Cursor, signal: AbortSignal): Promise<Page<Event>> => {
       const ascending = after !== undefined;
@@ -101,7 +110,7 @@ export function useConversation(sessionId: string, live: boolean) {
           source: "transcript",
           before,
           since: after,
-          limit: 50,
+          limit: CONVERSATION_PAGE,
           order: ascending ? "asc" : "desc",
         },
         signal
@@ -118,5 +127,11 @@ export function useConversation(sessionId: string, live: boolean) {
     },
     [sessionId]
   );
-  return useHistoryPages(read, live, noMessages);
+  return useHistoryPages(
+    read,
+    live,
+    noMessages,
+    fromStart ? { after: 0 } : {},
+    CONVERSATION_WINDOW
+  );
 }
