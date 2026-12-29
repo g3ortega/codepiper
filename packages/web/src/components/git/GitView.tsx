@@ -13,7 +13,8 @@ import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { type ApiError, api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, isActiveSession } from "@/lib/utils";
+import type { Session } from "@/types/api";
 import { BranchSelector } from "./BranchSelector";
 import { CommitList } from "./CommitList";
 import { DiffViewer } from "./DiffViewer";
@@ -35,7 +36,7 @@ import { checkVersions, type FileDiff, readDiff } from "./reviewData";
 import {
   dropStaleMarks,
   emptyReview,
-  type ReviewSession,
+  recordSend,
   reviewTargets,
   saveNote,
   startDraft,
@@ -43,7 +44,7 @@ import {
 import { type Source, useGitFiles } from "./useGitFiles";
 
 interface GitViewProps {
-  session: ReviewSession;
+  session: Session;
   active: boolean;
 }
 
@@ -336,6 +337,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
         </button>
         <ReviewNotes
           sessionId={sessionId}
+          running={isActiveSession(session)}
           notes={notes}
           current={current}
           reviewedCount={review.reviewed.size}
@@ -352,6 +354,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
               notes: review.notes.filter((note) => note.id !== id),
             }))
           }
+          onSend={(ids, sent) => updateReview((review) => recordSend(review, ids, sent))}
           onChecked={onChecked}
         />
       </div>

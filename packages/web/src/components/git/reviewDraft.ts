@@ -53,11 +53,20 @@ export function startDraft(note: ReviewNote): NoteDraft {
   };
 }
 
-export function saveNote(review: Review, note: ReviewNote): Review {
+export function saveNote(review: Review, saved: ReviewNote): Review {
+  const note = { ...saved, sent: undefined };
   const notes = review.notes.some((n) => n.id === note.id)
     ? review.notes.map((n) => (n.id === note.id ? note : n))
     : [...review.notes, note];
   return { ...review, notes, draft: undefined };
+}
+
+/** Records the outcome of one prompt. A note that was edited meanwhile was not in it. */
+export function recordSend(review: Review, ids: number[], sent: ReviewNote["sent"]): Review {
+  const notes = review.notes.map((note) =>
+    ids.includes(note.id) && (sent === "unconfirmed" || note.sent) ? { ...note, sent } : note
+  );
+  return { ...review, notes };
 }
 
 export function reviewTargets({ notes, reviewed, draft }: Review) {

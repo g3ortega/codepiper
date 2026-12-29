@@ -49,6 +49,8 @@ export interface ReviewNote {
   lines: Record<Side, number>;
   anchor: Anchor;
   text: string;
+  /** "unconfirmed" until the session answers, and after a lost answer. */
+  sent?: "sent" | "unconfirmed";
 }
 
 export function parseBase(value: string | null) {

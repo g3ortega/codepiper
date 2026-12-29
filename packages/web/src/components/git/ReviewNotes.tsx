@@ -1,5 +1,6 @@
-import { Check, ClipboardCopy, MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { Check, ClipboardCopy, MessageSquare, Pencil, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,6 +10,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { api, mayHaveArrived } from "@/lib/api";
 import {
   type Anchor,
   anchorLabel,
@@ -201,6 +203,7 @@ export function NoteEditor({ draft, outdated, onChange, onSave, onClose, onPause
 
 interface ReviewProps {
   sessionId: string;
+  running: boolean;
   notes: ReviewNote[];
   current?: { file: ReviewFile; diff: FileDiff };
   hasDraft: boolean;
@@ -209,6 +212,7 @@ interface ReviewProps {
   onClear: () => void;
   onEdit: (note: ReviewNote) => void;
   onRemove: (id: number) => void;
+  onSend: (ids: number[], sent: ReviewNote["sent"]) => void;
   onChecked: (versions: Map<string, string | null>) => void;
 }
 
@@ -243,6 +247,7 @@ export function ReviewNotes(props: ReviewProps) {
 
 function Summary({
   sessionId,
+  running,
   notes,
   current,
   hasDraft,
@@ -251,6 +256,7 @@ function Summary({
   onClear,
   onEdit,
   onRemove,
+  onSend,
   onChecked,
 }: ReviewProps) {
   const [clearing, setClearing] = useState(false);
@@ -259,15 +265,16 @@ function Summary({
     "checking" | "ready" | "error" | "copied" | "manual" | "changed"
   >("checking");
   const [preview, setPreview] = useState(false);
+  const [sending, setSending] = useState(false);
   const [remove, setRemove] = useState<number>();
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
   const promptField = useRef<HTMLTextAreaElement>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload checks again.
   useEffect(() => {
     const id = ++generation.current;
     const cancelled = () => generation.current !== id || document.hidden;
-    if (reload) setPreview(false);
     setState("checking");
     void checkVersions(
       sessionId,
@@ -290,7 +297,9 @@ function Summary({
 
   const isCurrent = (note: ReviewNote, results = versions) =>
     !results.has(note.file.key) || results.get(note.file.key) === note.version;
-  const ready = notes.filter((note) => isCurrent(note));
+  const upToDate = notes.filter((note) => isCurrent(note));
+  const ready = upToDate.filter((note) => note.sent !== "sent");
+  const unconfirmed = ready.some((note) => note.sent);
   const busy = state === "checking";
   const valid = !busy && state !== "error";
   const canPreview = valid && !hasDraft && ready.length > 0;
@@ -300,7 +309,34 @@ function Summary({
     if (state === "manual") promptField.current?.select();
   }, [state]);
 
-  async function checkAndProceed(action: "preview" | "copy") {
+  // The outcome belongs to the review, so it is recorded even after this dialog closes.
+  async function send() {
+    const ids = ready.map((note) => note.id);
+    setSending(true);
+    onSend(ids, "unconfirmed");
+    try {
+      await api.sendText(sessionId, { text: prompt, newline: true });
+      onSend(ids, "sent");
+      setPreview(false);
+      toast.success("Review notes sent");
+    } catch (error) {
+      if (!mayHaveArrived(error)) onSend(ids, undefined);
+      toast.error("Could not send the review notes", {
+        description: (error as Error).message,
+        duration: 15_000,
+      });
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function checkAndProceed(action: "preview" | "copy" | "send") {
+    if (
+      action === "send" &&
+      unconfirmed &&
+      !window.confirm("Check the terminal first. Send another copy of these notes?")
+    )
+      return;
     const id = ++generation.current;
     const cancelled = () => generation.current !== id || document.hidden;
     setState("checking");
@@ -329,6 +365,11 @@ function Summary({
       setPreview(true);
       return;
     }
+    if (action === "send") {
+      setState("ready");
+      await send();
+      return;
+    }
     try {
       await navigator.clipboard.writeText(prompt);
       if (!cancelled()) setState("copied");
@@ -344,7 +385,9 @@ function Summary({
         <DialogTitle>{preview ? "Feedback prompt" : "Review notes"}</DialogTitle>
         <DialogDescription className="mt-1">
           {preview
-            ? "Copy this prompt and paste it into your agent’s terminal. Nothing is sent automatically."
+            ? running
+              ? "Read it before you send it. The agent starts to work on it at once."
+              : "This session has ended. Copy the prompt to use it in another one."
             : "This tab keeps your review when you switch sessions. Reloading or signing out clears it."}
         </DialogDescription>
       </div>
@@ -393,6 +436,23 @@ function Summary({
                   <p className="mb-2 text-sm font-medium">
                     Outdated. This change moved or disappeared. The prompt skips this note.
                   </p>
+                )}
+                {note.sent && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 font-medium">
+                      {note.sent === "sent"
+                        ? "Sent. The next prompt skips this note."
+                        : "This note may have arrived. Check the terminal."}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={sending}
+                      onClick={() => onSend([note.id], note.sent === "sent" ? undefined : "sent")}
+                    >
+                      {note.sent === "sent" ? "Include again" : "It arrived"}
+                    </Button>
+                  </div>
                 )}
                 {remove === note.id ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -469,9 +529,15 @@ function Summary({
               </button>
             </p>
           )}
+          {preview && unconfirmed && !sending && (
+            <p role="alert">
+              These notes may have arrived. Check the terminal before you send them again.
+            </p>
+          )}
           {valid && ready.length !== notes.length && (
             <p>
-              {notes.length - ready.length} outdated · {ready.length} included
+              {notes.length - upToDate.length} outdated · {upToDate.length - ready.length} sent ·{" "}
+              {ready.length} included
             </p>
           )}
         </div>
@@ -505,7 +571,7 @@ function Summary({
               <>
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || sending}
                   onClick={() => {
                     setPreview(false);
                     setState("ready");
@@ -515,7 +581,8 @@ function Summary({
                 </Button>
                 <Button
                   className="gap-1.5"
-                  disabled={!(valid && prompt)}
+                  variant={running ? "outline" : "default"}
+                  disabled={!(valid && prompt) || sending}
                   onClick={() => checkAndProceed("copy")}
                 >
                   {state === "copied" ? (
@@ -525,6 +592,16 @@ function Summary({
                   )}
                   Copy prompt
                 </Button>
+                {running && (
+                  <Button
+                    className="gap-1.5"
+                    disabled={!(valid && prompt) || sending}
+                    onClick={() => checkAndProceed("send")}
+                  >
+                    <Send className="size-4" />
+                    {sending ? "Sending…" : "Send to this session"}
+                  </Button>
+                )}
               </>
             ) : (
               <Button disabled={!canPreview} onClick={() => checkAndProceed("preview")}>

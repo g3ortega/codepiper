@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { ApiError, mayHaveArrived } from "@/lib/api";
 import { type ReviewNote, workingFiles } from "./review";
 import {
   dropStaleMarks,
   emptyReview,
   type Review,
+  recordSend,
   reviewIdentity,
   reviewSummaries,
   reviewTargets,
@@ -96,5 +98,30 @@ describe("interrupted reviews", () => {
     expect(changed.draft?.note.version).toEqual("original");
     expect(review.reviewed.size).toBe(2);
     expect(dropStaleMarks(changed, new Map([[staged.key, null]])).reviewed.size).toBe(0);
+  });
+
+  test("a sent note is marked, and a note edited during the send counts as new", () => {
+    const other = { ...note, id: 2 };
+    const review = saveNote(saveNote(emptyReview, note), other);
+    const pending = recordSend(review, [1, 2], "unconfirmed");
+    expect(pending.notes.map((n) => n.sent)).toEqual(["unconfirmed", "unconfirmed"]);
+    const edited = saveNote(pending, { ...pending.notes[1], text: "Another point." });
+    const sent = recordSend(edited, [1, 2], "sent");
+    expect(sent.notes.map((n) => n.sent)).toEqual(["sent", undefined]);
+    expect(recordSend(pending, [1, 2], undefined).notes.map((n) => n.sent)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(sent.notes[1].text).toBe("Another point.");
+  });
+
+  test("only a clear refusal says that the notes did not arrive", () => {
+    const blocked = (textDelivered: boolean) =>
+      new ApiError("Answer the question first.", 409, { textDelivered });
+    expect(mayHaveArrived(new ApiError("Blocked by policy", 403, { error: "" }))).toBe(false);
+    expect(mayHaveArrived(blocked(false))).toBe(false);
+    expect(mayHaveArrived(blocked(true))).toBe(true);
+    expect(mayHaveArrived(new ApiError("Failed to fetch", 0))).toBe(true);
+    expect(mayHaveArrived(new ApiError("Bad gateway", 502))).toBe(true);
   });
 });

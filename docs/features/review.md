@@ -20,7 +20,9 @@ Choose **Add note** for the whole file, or select lines first. **Mark reviewed**
 
 You can **Pause** a note, open another session and return with **Continue review**. Each session can have one unfinished note.
 
-Notes stay in the memory of one browser tab. CodePiper does not send them to the daemon or store them in the browser. Reloading, closing the tab, signing out or deleting the session removes them. The prompt that you copy has paths, line numbers and your text, without the source code.
+**Preview prompt** joins the notes into one message with paths, line numbers and your text, without the source code. **Send to this session** types it into the terminal and presses Enter, under the same [policies](../../packages/site/src/content/docs/concepts/policies.mdx) as a typed prompt. Sent notes stay in the list, and the next prompt skips them. If the answer is lost, the notes say that they may have arrived. Check the terminal before you send them again.
+
+Until you send them, notes stay in the memory of one browser tab. Reloading, closing the tab, signing out or deleting the session removes them.
 
 ## When files change
 
