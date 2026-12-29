@@ -379,6 +379,15 @@ describe("logs command", () => {
       });
     }
 
+    test("JSON output escapes the control characters that a terminal acts on", async () => {
+      rows = [event(1, "user", { message: { content: "\u009b2J \u007f" } })];
+      using log = output();
+      await runLogsCommand([sessionId, "-s", socket, "--format", "json"]);
+      const text = log.lines.join("\n");
+      expect(text).toContain('"\\u009b2J \\u007f"');
+      expect(JSON.parse(text)).toEqual(rows);
+    });
+
     test("pretty output handles nested tool results and strips terminal controls", async () => {
       rows = [
         event(1, "user", {

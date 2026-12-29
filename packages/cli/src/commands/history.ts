@@ -1,5 +1,10 @@
 import { parseArgs } from "node:util";
-import { type HistoryEntry, type HistoryPage, historyProblem } from "../../../core/src/history";
+import {
+  type HistoryEntry,
+  type HistoryPage,
+  historyProblem,
+  terminalJson,
+} from "../../../core/src/history";
 import { daemonPost, getSocketPath } from "../lib/api";
 import { terminalText } from "../lib/format";
 import { resolveSessionId } from "../lib/sessionId";
@@ -94,5 +99,5 @@ export async function runHistoryCommand(args: string[]) {
     process.off("SIGINT", stop);
     if (process.stderr.isTTY) process.stderr.write("\r\x1b[K");
   }
-  console.log(json ? JSON.stringify(page, null, 2) : formatHistory(page));
+  console.log(json ? terminalJson(page, 2) : formatHistory(page));
 }

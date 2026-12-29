@@ -1,5 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { type HistorySource, messageText, readMessage } from "../../../core/src/history";
+import {
+  type HistorySource,
+  messageText,
+  readMessage,
+  terminalJson,
+} from "../../../core/src/history";
 import { daemonJson, getSocketPath } from "../lib/api";
 import { commandValue } from "../lib/args";
 import { resolveSessionId } from "../lib/sessionId";
@@ -158,7 +163,7 @@ function conversation(options: LogsOptions) {
 const PREVIEW_LENGTH = 200;
 
 function formatEvent(event: LogEvent, options: LogsOptions): string | undefined {
-  if (options.format === "json") return JSON.stringify(event);
+  if (options.format === "json") return terminalJson(event);
   const { payload, ...row } = event;
   const message = row.source === "transcript" ? readMessage(row.type, payload) : undefined;
   const words = conversation(options);
@@ -234,7 +239,7 @@ export async function runLogsCommand(args: string[]): Promise<void> {
   if (options.since !== undefined && more && events.length)
     console.error(`More events follow. Continue with --since ${events.at(-1)?.id}.`);
   if (options.format === "json") {
-    console.log(JSON.stringify(events, null, 2));
+    console.log(terminalJson(events, 2));
     return;
   }
   let count = 0;

@@ -98,6 +98,17 @@ test("JSON has every transcript row across pages, and only those present at the 
   expect(result.events[0].payload).toEqual({ content: "Message 0" });
 });
 
+test("JSON has the tags, and no character that a terminal acts on", async () => {
+  db.replaceSessionTags("saved-claude-code", ["urgent", "api"]);
+  const content = "\u009b2J clear \u007f";
+  add("user", { content });
+  const text = await (await read("json")).text();
+  expect(text).not.toMatch(/[\u007f-\u009f]/);
+  const saved = JSON.parse(text);
+  expect(saved.session.tags).toEqual(["urgent", "api"]);
+  expect(saved.events[0].payload).toEqual({ content });
+});
+
 test("a session that is deleted during its export ends in an error, not in a short file", async () => {
   for (let i = 0; i < 600; i++) add("user", { content: `Message ${i}` });
   const response = await read("json");

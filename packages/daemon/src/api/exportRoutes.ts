@@ -1,4 +1,9 @@
-import { type HistoryRole, messageText, readMessage } from "../../../core/src/history";
+import {
+  type HistoryRole,
+  messageText,
+  readMessage,
+  terminalJson,
+} from "../../../core/src/history";
 import { getSessionCustomName } from "../../../core/src/sessionLibrary";
 import type { SessionHandle } from "../../../core/src/types";
 import type { EventRecord } from "../db/db";
@@ -74,7 +79,10 @@ Thinking is left out. The JSON export has it.
   };
 }
 
-function json({ id, provider, cwd, tags, createdAt, updatedAt, ...session }: SessionHandle) {
+function json(
+  { id, provider, cwd, createdAt, updatedAt, ...session }: SessionHandle,
+  tags: string[]
+) {
   const name = getSessionCustomName(session);
   const about = {
     format: "codepiper-conversation",
@@ -85,11 +93,11 @@ function json({ id, provider, cwd, tags, createdAt, updatedAt, ...session }: Ses
   let separator = "\n";
   return {
     type: "application/json",
-    start: `${JSON.stringify(about).slice(0, -1)},"events":[`,
+    start: `${terminalJson(about).slice(0, -1)},"events":[`,
     write(events: EventRecord[]) {
       let text = "";
       for (const { id, timestamp, type, payload } of events) {
-        text += separator + JSON.stringify({ id, timestamp, type, payload });
+        text += separator + terminalJson({ id, timestamp, type, payload });
         separator = ",\n";
       }
       return text;
@@ -142,7 +150,8 @@ export async function handleExportSession(
     )
   )
     return failure(422, "This provider does not record its conversation.");
-  const writer = format === "md" ? markdown(session) : json(session);
+  const writer =
+    format === "md" ? markdown(session) : json(session, db.listSessionTags().get(sessionId) ?? []);
   return new Response(exportText({ db }, sessionId, writer), {
     headers: {
       "Cache-Control": "no-store",
