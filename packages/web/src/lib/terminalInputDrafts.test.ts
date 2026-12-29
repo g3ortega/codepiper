@@ -135,3 +135,37 @@ test("signing out during an upload stops the message", async () => {
   expect(client.sent).toEqual([]);
   expect(stored.size).toBe(0);
 });
+
+test("a pending upload cannot send to a reopened terminal after sign-out", async () => {
+  const client = daemon();
+  stageImages("s", [photo("a.png"), photo("b.png")]);
+  const pending = sendInput("s", client);
+  clearInputDrafts();
+  setInputText("s", "New draft");
+  await pending;
+  expect(client.uploads).toEqual(["a.png"]);
+  expect(client.sent).toEqual([]);
+  expect(getInputDraft("s")).toMatchObject({ text: "New draft", delivery: "idle", history: [] });
+});
+
+test("a late reply cannot clear or flag a new draft in the same terminal", async () => {
+  for (const outcome of ["confirmed", "lost"]) {
+    const client = daemon();
+    if (outcome === "lost") {
+      client.answers.push(() => Promise.reject(new ApiError("Connection lost", 0)));
+    }
+    setInputText("s", "Before sign-out");
+    const pending = sendInput("s", client);
+    clearInputDrafts();
+    setInputText("s", "After sign-in");
+    await pending;
+    expect(client.sent).toEqual(["Before sign-out"]);
+    expect(getInputDraft("s")).toMatchObject({
+      text: "After sign-in",
+      delivery: "idle",
+      error: null,
+      history: [],
+    });
+    expect([...stored]).toEqual([["codepiper:input:s", "After sign-in"]]);
+  }
+});

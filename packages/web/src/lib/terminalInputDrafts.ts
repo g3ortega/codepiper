@@ -29,6 +29,7 @@ export interface InputDraft {
 const drafts = new Map<string, InputDraft>();
 const listeners = new Map<string, () => void>();
 let nextImage = 0;
+let draftGeneration = 0;
 
 function read(key: string) {
   try {
@@ -162,7 +163,9 @@ export async function sendInput(
 ) {
   const { text, images, delivery } = getInputDraft(sessionId);
   if (delivery === "sending") return;
-  const signedOut = () => !drafts.has(sessionId);
+  // The same terminal can reopen before an upload or a send returns.
+  const generation = draftGeneration;
+  const signedOut = () => generation !== draftGeneration;
   const fail = (next: "retry" | "check", error: string) => {
     if (signedOut()) return;
     if (next === "retry") write(`${sessionId}:check`, "");
@@ -207,6 +210,7 @@ export async function sendInput(
 }
 
 export function clearInputDrafts() {
+  draftGeneration++;
   drafts.clear();
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
