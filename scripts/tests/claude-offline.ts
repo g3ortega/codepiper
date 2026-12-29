@@ -291,7 +291,7 @@ async function verifyMoves() {
   await waitFor("Claude shows its list", () => screen().includes("moved to the background"));
   await press("enter");
   await waitFor("Claude shows the conversation again", () => screen().includes("⏺ Done."));
-  assert.notEqual(await conversation(), first);
+  await waitFor("CodePiper follows it", async () => (await conversation()) !== first);
   // The earlier prompt starts like the choices of a question, and is still on the screen.
   await send(filePrompt);
   await shows("waiting");
@@ -476,6 +476,8 @@ try {
 } finally {
   daemon.kill("SIGTERM");
   await daemon.exited;
+  // Conversations that Claude moved to its background go on without CodePiper.
+  Bun.spawnSync([claude, "daemon", "stop", "--any"], { env: { HOME: root, TMPDIR: root } });
   model.stop(true);
   await stopFixtureTmux(root);
   rmSync(root, { recursive: true, force: true });
