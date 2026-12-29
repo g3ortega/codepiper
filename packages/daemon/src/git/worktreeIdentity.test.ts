@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { SessionHandle } from "../../../core";
 import { GitUtils } from "./gitUtils";
-import { prepareResumeCheckout } from "./worktreeIdentity";
+import { inspectRetainedWorktrees } from "./retainedWorktrees";
+import { prepareResumeCheckout, verifySessionWorktree } from "./worktreeIdentity";
 
 let dir: string;
 let repoRoot: string;
@@ -64,6 +65,26 @@ describe("restoring a released checkout", () => {
     expect(fs.existsSync(cwd)).toBe(false);
   });
 });
+
+test("a checkout is found in a folder whose accents are stored as separate characters", async () => {
+  const folder = path.join(dir, "cafe\u0301");
+  fs.mkdirSync(folder);
+  const moved = path.join(folder, "repo");
+  fs.renameSync(repoRoot, moved);
+  const checkout = GitUtils.getWorktreePath(moved, session.id);
+  const worktree = { repoRoot: moved, worktreePath: checkout, branch: "work" };
+  await GitUtils.createWorktree({ ...worktree, repoPath: moved, createBranch: false });
+  const running = { ...session, cwd: checkout, metadata: { worktree } };
+  const verified = await verifySessionWorktree(running);
+  expect(verified?.branch).toBe("work");
+  expect((await inspectRetainedWorktrees(moved)).worktrees).toMatchObject([{ state: "verified" }]);
+
+  const head = git(checkout, "rev-parse", "HEAD");
+  await GitUtils.removeWorktree(moved, checkout);
+  const releasedWorktree = { ...verified, head };
+  await prepareResumeCheckout({ ...running, metadata: { worktree, releasedWorktree } });
+  expect(fs.existsSync(path.join(checkout, "notes.txt"))).toBe(true);
+}, 15000);
 
 test("edits that Git was told to skip keep a worktree, and a sparse checkout does not", async () => {
   await prepareResumeCheckout(session);

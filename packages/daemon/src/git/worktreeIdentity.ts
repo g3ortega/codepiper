@@ -7,11 +7,11 @@ type Registry = Awaited<ReturnType<typeof readWorktreeRegistry>>;
 type Identity =
   { state: "verified"; branch: string } | { state: "missing" | "unknown" | "unverified" };
 
-// Git records physical paths. macOS also exposes its temporary directories under /tmp and /var.
+// Git records physical paths. macOS also exposes its temporary directories under /tmp and /var,
+// and finds an accented name in either Unicode form. Git can record another form than the disk has.
 function systemPath(location: string) {
-  return process.platform === "darwin" && /^\/(?:tmp|var)\//.test(location)
-    ? `/private${location}`
-    : location;
+  if (process.platform !== "darwin") return location;
+  return location.normalize("NFC").replace(/^\/(?=(?:tmp|var)\/)/, "/private/");
 }
 
 export function isManagedWorktreePath(repoRoot: string, cwd: string, id = basename(cwd)) {
@@ -25,15 +25,16 @@ export async function readWorktreeRegistry(directory: string, signal?: AbortSign
   const repoRoot = systemPath(directory);
   if (
     !isAbsolute(repoRoot) ||
-    (await realpath(repoRoot)) !== repoRoot ||
-    (await GitUtils.getRepoRoot(repoRoot, signal)) !== repoRoot
+    systemPath(await realpath(repoRoot)) !== repoRoot ||
+    systemPath(await GitUtils.getRepoRoot(repoRoot, signal)) !== repoRoot
   ) {
     throw new Error("Could not verify the source repository.");
   }
-  const { common, entries } = await Promise.allKeyed({
+  const { common, listed } = await Promise.allKeyed({
     common: GitUtils.getCommonDirectory(repoRoot, signal),
-    entries: GitUtils.listWorktrees(repoRoot, signal),
+    listed: GitUtils.listWorktrees(repoRoot, signal),
   });
+  const entries = new Map([...listed].map(([location, entry]) => [systemPath(location), entry]));
   return { repoRoot, common, entries };
 }
 
@@ -56,7 +57,7 @@ export async function verifyWorktree(
     return { state: "unverified" };
 
   try {
-    if ((await realpath(cwd)) !== cwd || !(await lstat(join(cwd, ".git"))).isFile()) {
+    if (systemPath(await realpath(cwd)) !== cwd || !(await lstat(join(cwd, ".git"))).isFile()) {
       return { state: "unverified" };
     }
     const { root, common, branch } = await Promise.allKeyed({
@@ -64,7 +65,9 @@ export async function verifyWorktree(
       common: GitUtils.getCommonDirectory(cwd, signal),
       branch: GitUtils.getCurrentBranch(cwd, signal),
     });
-    return root === cwd && common === source.common && branch === (registration.branch ?? "HEAD")
+    return systemPath(root) === cwd &&
+      common === source.common &&
+      branch === (registration.branch ?? "HEAD")
       ? { state: "verified", branch }
       : { state: "unverified" };
   } catch (error) {
@@ -150,7 +153,7 @@ export async function prepareResumeCheckout(session: SessionHandle) {
   if (state.state === "missing") {
     if (
       source.entries.has(target) ||
-      (await realpath(dirname(target)).catch(() => null)) !== dirname(target)
+      systemPath(await realpath(dirname(target)).catch(() => "")) !== dirname(target)
     )
       throw new CheckoutRestoreError(
         "The saved worktree location changed. Check git worktree list before resuming."
