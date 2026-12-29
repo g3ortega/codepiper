@@ -239,6 +239,117 @@ test("loading newer messages keeps the message that was read last in its place",
   expect(Math.abs(((await last.boundingBox())?.y ?? 0) - (place?.y ?? 0))).toBeLessThan(2);
 });
 
+test("Find in conversation reaches unloaded messages and closes at the same reading position", async ({
+  page,
+}) => {
+  const term = "receipt reference";
+  const target = entry(620, "Receipt reference #42");
+  const calls = await history(page, (route, query) => {
+    if (query.around === target.id) return send(route, [target, entry(619, "Before the invoice")]);
+    if (query.before === 700) return send(route, [target]);
+    return send(route, [], { scanned: 256, older: 700, head: 956 });
+  });
+  await page.route("**/api/sessions/saved/events?**", (route) => {
+    const events = Array.from({ length: 50 }, (_, i) => ({
+      id: i + 1,
+      source: "transcript",
+      timestamp,
+      type: "user",
+      payload: { message: { content: `Message ${i + 1}` } },
+    }));
+    return route.fulfill({ json: { events, hasMore: true } });
+  });
+  await page.goto("/sessions/saved/terminal");
+  await expect(page.getByRole("button", { name: "Find in conversation" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  const reading = page.getByText("Message 28", { exact: true });
+  await reading.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const place = await reading.boundingBox();
+  await page.keyboard.press("Control+f");
+  const find = page.getByRole("dialog", { name: "Find in conversation" });
+  const search = find.getByRole("searchbox");
+  await expect(search).toBeFocused();
+  const close = find.getByRole("button", { name: "Close", exact: true });
+  const box = await find.boundingBox();
+  const button = await close.boundingBox();
+  if (!(box && button)) throw new Error("Missing conversation search dialog");
+  expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+  expect(button.y).toBeGreaterThanOrEqual(box.y);
+  expect(calls).toEqual([]);
+  await search.fill(term);
+  await search.press("Enter");
+  await expect(find.locator("mark")).toHaveText("Receipt reference");
+  expect(calls).toContainEqual({ view: "logs", q: term, before: 700 });
+  await expect(find.getByRole("link", { name: "Link to entry 620" })).toHaveAttribute(
+    "href",
+    "/sessions/saved/logs?entry=620"
+  );
+  const context = find.getByRole("button", { name: "Show in context" });
+  await context.click();
+  const nearby = page.getByRole("dialog", { name: "Message #620" });
+  await expect(nearby.getByText("Before the invoice")).toBeVisible();
+  await expect(page).toHaveURL(/\/sessions\/saved\/terminal$/);
+  await page.keyboard.press("Escape");
+  await expect(context).toBeFocused();
+  await expect(search).toHaveValue(term);
+  await page.keyboard.press("Escape");
+  await expect(find).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Find in conversation" })).toBeFocused();
+  expect(Math.abs(((await reading.boundingBox())?.y ?? 0) - (place?.y ?? 0))).toBeLessThan(2);
+  expect(
+    await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))
+  ).not.toContain(term);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const trigger = page.getByRole("button", { name: "Find in conversation" });
+  await expect(trigger).toBeInViewport({ ratio: 1 });
+  await trigger.click();
+  await expect(search).toHaveValue("");
+  await search.fill(term);
+  await search.press("Enter");
+  await expect(context).toBeInViewport();
+  expect(await find.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await close.click();
+  await expect(find).toHaveCount(0);
+});
+
+test("Enter and Shift+Enter step through the shown results until the query changes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const calls = await history(page, (route, query) => {
+    const items =
+      query.q === "item"
+        ? Array.from({ length: 8 }, (_, i) => entry(8 - i, `Item ${8 - i}: ${"text ".repeat(25)}`))
+        : [entry(20, "New phrase")];
+    return send(route, items);
+  });
+  await page.goto("/sessions/saved/logs");
+  const search = page.getByRole("searchbox", { name: "Search messages" });
+  await search.fill("item");
+  await search.press("Enter");
+  const picked = page.locator('article[aria-current="true"]');
+  await expect(picked).toHaveAttribute("data-row", "8");
+  const initial = calls.length;
+  await search.press("Shift+Enter");
+  await expect(picked).toHaveAttribute("data-row", "1");
+  await expect(picked).toBeInViewport();
+  await expect(search).toBeFocused();
+  await search.press("Enter");
+  await expect(picked).toHaveAttribute("data-row", "8");
+  await page.getByRole("button", { name: "Next result" }).click();
+  await expect(picked).toHaveAttribute("data-row", "7");
+  await page.getByRole("button", { name: "Previous result" }).click();
+  await expect(picked).toHaveAttribute("data-row", "8");
+  expect(calls).toHaveLength(initial);
+  expect(await page.evaluate(() => document.body.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  await search.fill("phrase");
+  await search.press("Enter");
+  await expect(page.locator("mark")).toHaveText("phrase");
+  await expect(page.getByRole("button", { name: "Next result" })).toHaveCount(0);
+  expect(calls.at(-1)).toEqual({ view: "logs", q: "phrase" });
+});
+
 test("a finished conversation opens at its first message, and a message links to its entry", async ({
   page,
 }) => {

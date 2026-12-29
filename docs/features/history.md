@@ -2,6 +2,8 @@
 
 CodePiper stores messages and events for Claude Code sessions. In the dashboard, use the [**Logs** and **Events** tabs](../../packages/site/src/content/docs/getting-started/dashboard.mdx#find-a-message-or-event).
 
+In [**Conversation**](../../packages/site/src/content/docs/getting-started/dashboard.mdx#search-without-losing-your-place), Ctrl+F or ⌘+F searches the same stored messages. Enter and Shift+Enter cycle through the results on screen. **Search earlier** reads farther back. Opening a result in context keeps the reader in place. The entry number links to that message in **Logs**.
+
 ## Command line
 
 ```sh

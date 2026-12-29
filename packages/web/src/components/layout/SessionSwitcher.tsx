@@ -10,6 +10,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom";
 import { ProjectFilter } from "@/components/sessions/ProjectFilter";
 import { ProviderLogo } from "@/components/sessions/ProviderLogo";
+import { useDialogShortcut } from "@/hooks/useDialogShortcut";
 import { getProviderInfo, supportsSessionHistoryViews } from "@/lib/providerCapabilities";
 import { cn, isActiveSession } from "@/lib/utils";
 import type { Session } from "@/types/api";
@@ -512,36 +513,7 @@ function SwitcherPanel() {
 
 export function SessionSwitcher() {
   const { open, setOpen, showSwitcher } = useSessionNavigation();
-  useEffect(() => {
-    function shortcut(event: globalThis.KeyboardEvent) {
-      if (
-        open ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.shiftKey ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== "k"
-      )
-        return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.closest("input, textarea, select, .xterm, .monaco-editor"))
-      )
-        return;
-      if (
-        document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu'], dialog[open]")
-      )
-        return;
-      event.preventDefault();
-      showSwitcher(target instanceof HTMLElement && target !== document.body ? target : null);
-    }
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
-  }, [open, showSwitcher]);
+  useDialogShortcut("k", open, showSwitcher);
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       {open && <SwitcherPanel />}

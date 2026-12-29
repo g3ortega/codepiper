@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
+import { FindInConversation } from "@/components/events/HistoryView";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import { getTerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
@@ -1732,6 +1733,10 @@ export function TerminalView({
                 {sessionNotificationEnabled === false ? "Muted" : "Inherit"}
               </span>
             </button>
+          )}
+
+          {viewMode === "conversation" && conversationViewEnabled && (
+            <FindInConversation key={sessionId} sessionId={sessionId} />
           )}
 
           {viewMode !== "attach" && !isEnded && !IS_TOUCH_DEVICE && (

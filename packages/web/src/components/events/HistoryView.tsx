@@ -6,7 +6,16 @@ import {
   MAX_HISTORY_QUERY_LENGTH,
 } from "@codepiper/core/src/history";
 import { ChevronDown, ChevronUp, RefreshCw, Search, Square } from "lucide-react";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type Ref,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,9 +25,11 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Cursor, Direction } from "@/hooks/historyWindow";
+import { useDialogShortcut } from "@/hooks/useDialogShortcut";
 import { useHistoryPages } from "@/hooks/useHistoryPages";
 import { api } from "@/lib/api";
 import { holdPlace, type ReadingPlace, restorePlace } from "@/lib/readingPlace";
@@ -33,13 +44,87 @@ interface HistoryProps {
 }
 
 export function HistoryView({ sessionId, view }: HistoryProps) {
+  const [params, setParams] = useSearchParams();
+  return (
+    <HistorySearch
+      sessionId={sessionId}
+      view={view}
+      selected={Number(params.get("entry")) || undefined}
+      select={(id) => {
+        if (id) setParams({ entry: String(id) });
+        else setParams({}, { replace: true });
+      }}
+    />
+  );
+}
+
+export function FindInConversation({ sessionId }: { sessionId: string }) {
+  const [open, setOpen] = useState(false);
+  const [selected, select] = useState<number>();
+  useDialogShortcut("f", open, () => setOpen(true));
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) select(undefined);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button
+          variant="ghost"
+          className="h-11 min-w-11 gap-1.5 px-2 text-xs"
+          aria-label="Find in conversation"
+          aria-keyshortcuts="Control+F Meta+F"
+          title="Find in conversation (Ctrl+F or ⌘+F)"
+        >
+          <Search aria-hidden className="size-4" />
+          <span className="hidden sm:inline">Find</span>
+        </Button>
+      </DialogTrigger>
+      {open && (
+        <DialogContent className="relative max-h-[94dvh] !max-w-3xl grid-cols-1 grid-rows-[auto_minmax(0,1fr)] !gap-0 !p-0">
+          <DialogHeader className="p-4 pr-20 text-left">
+            <DialogTitle>Find in conversation</DialogTitle>
+            <DialogDescription>
+              Search all saved messages, including earlier pages.
+            </DialogDescription>
+          </DialogHeader>
+          <HistorySearch
+            sessionId={sessionId}
+            view="logs"
+            selected={selected}
+            select={select}
+            searchOnly
+          />
+          <DialogClose asChild>
+            <Button className="absolute right-2 top-2 h-11" variant="ghost">
+              Close
+            </Button>
+          </DialogClose>
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}
+
+function HistorySearch({
+  sessionId,
+  view,
+  selected,
+  select,
+  searchOnly,
+}: HistoryProps & {
+  selected?: number;
+  select: (id?: number) => void;
+  searchOnly?: boolean;
+}) {
   const logs = view === "logs";
   const name = logs ? "messages" : "events";
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState<HistoryQuery>({ view });
-  const [params, setParams] = useSearchParams();
-  const selected = Number(params.get("entry")) || undefined;
   const input = useRef<HTMLInputElement>(null);
+  const move = useRef<MoveResult>(null);
   const previous = useRef<HTMLButtonElement>(null);
   const searching = !!(query.q || query.role || query.source);
   const apply = (filter?: string) => {
@@ -50,7 +135,12 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
   };
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-col">
+    <div
+      className={cn(
+        "mx-auto flex min-h-0 w-full max-w-4xl flex-col",
+        searchOnly ? searching && "h-[min(72dvh,36rem)]" : "h-full"
+      )}
+    >
       <form
         className="flex flex-wrap gap-2 border-b bg-background p-3 sm:px-4"
         onSubmit={(event) => {
@@ -70,6 +160,20 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
             placeholder={logs ? "Search this conversation" : "Find an event or payload"}
             className="h-11 pl-9 text-base sm:text-sm"
             onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key !== "Enter" ||
+                event.nativeEvent.isComposing ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                draft.trim() !== query.q ||
+                !move.current
+              )
+                return;
+              event.preventDefault();
+              move.current(event.shiftKey ? -1 : 1);
+            }}
           />
         </div>
         <select
@@ -89,29 +193,32 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
           Search
         </Button>
       </form>
-      <HistoryList
-        key={JSON.stringify(query)}
-        sessionId={sessionId}
-        query={query}
-        asleep={!!selected}
-        onClear={
-          searching
-            ? () => {
-                setDraft("");
-                setQuery({ view });
-                input.current?.focus();
-              }
-            : undefined
-        }
-        onContext={(id, trigger) => {
-          previous.current = trigger;
-          setParams({ entry: String(id) });
-        }}
-      />
+      {(!searchOnly || searching) && (
+        <HistoryList
+          key={JSON.stringify(query)}
+          sessionId={sessionId}
+          query={query}
+          move={move}
+          asleep={!!selected}
+          onClear={
+            searching
+              ? () => {
+                  setDraft("");
+                  setQuery({ view });
+                  input.current?.focus();
+                }
+              : undefined
+          }
+          onContext={(id, trigger) => {
+            previous.current = trigger;
+            select(id);
+          }}
+        />
+      )}
       <Dialog
         open={!!selected}
         onOpenChange={(open) => {
-          if (!open) setParams({}, { replace: true });
+          if (!open) select();
         }}
       >
         {selected && (
@@ -143,16 +250,19 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
   );
 }
 
+type MoveResult = (step: -1 | 1) => void;
+
 interface ListProps {
   sessionId: string;
   query: HistoryQuery;
+  move?: Ref<MoveResult>;
   asleep?: boolean;
   anchor?: number;
   onClear?: () => void;
   onContext?: (id: number, trigger: HTMLButtonElement) => void;
 }
 
-function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: ListProps) {
+function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContext }: ListProps) {
   const { view, q, role, source } = query;
   const [following, setFollowing] = useState(true);
   const element = useRef<HTMLDivElement>(null);
@@ -173,6 +283,22 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
   const remaining = !!(page?.older || page?.newer);
   const searched = page && `${page.scanned.toLocaleString()} events searched`;
   const match = useMemo(() => (q ? historyNeedle(q, view === "events") : undefined), [q, view]);
+  const [picked, setPicked] = useState<number>();
+  const position =
+    q && entries.length > 1
+      ? Math.max(
+          0,
+          entries.findIndex((row) => row.id === picked)
+        )
+      : -1;
+  const stepResult: MoveResult = (step) => {
+    if (position < 0) return;
+    const next = entries[(position + step + entries.length) % entries.length];
+    if (!next) return;
+    setPicked(next.id);
+    element.current?.querySelector(`[data-row="${next.id}"]`)?.scrollIntoView({ block: "center" });
+  };
+  useImperativeHandle(move, () => stepResult);
 
   const loadMore = (direction: Direction) => {
     if (direction === "older") place.current = holdPlace(element.current, "last");
@@ -194,12 +320,41 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!anchor && (
-        <div className="flex min-h-11 items-center gap-3 px-3 text-xs text-muted-foreground sm:px-4">
+        <div className="flex min-h-11 items-center gap-1 px-3 text-xs text-muted-foreground sm:gap-3 sm:px-4">
           {onClear ? (
             <>
-              <span className="min-w-0 flex-1 truncate">
-                {entries.length} shown{q && ` for “${q}”`}
-              </span>
+              {position >= 0 ? (
+                <>
+                  <span className="min-w-0 flex-1 truncate tabular-nums" aria-live="polite">
+                    {position + 1} / {entries.length}
+                    <span className="hidden sm:inline"> shown for “{q}”</span>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="size-11 p-0"
+                    aria-label="Previous result"
+                    title="Previous result (Shift+Enter)"
+                    onClick={() => stepResult(-1)}
+                  >
+                    <ChevronUp aria-hidden className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="size-11 p-0"
+                    aria-label="Next result"
+                    title="Next result (Enter)"
+                    onClick={() => stepResult(1)}
+                  >
+                    <ChevronDown aria-hidden className="size-4" />
+                  </Button>
+                </>
+              ) : (
+                <span className="min-w-0 flex-1 truncate">
+                  {entries.length} shown{q && <span className="hidden sm:inline"> for “{q}”</span>}
+                </span>
+              )}
               <Button type="button" variant="link" className="h-11 px-1" onClick={onClear}>
                 Clear filters
               </Button>
@@ -222,7 +377,7 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
           <Button
             type="button"
             variant="ghost"
-            className="h-11 gap-1.5 px-1 text-xs"
+            className="h-11 min-w-11 gap-1.5 px-1 text-xs"
             disabled={!!request}
             onClick={() => {
               if (element.current) element.current.scrollTop = 0;
@@ -230,7 +385,9 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
             }}
           >
             <RefreshCw aria-hidden className="size-3.5" />
-            {following && !page?.newer ? "Refresh" : "Latest"}
+            <span className={position >= 0 ? "sr-only sm:not-sr-only" : undefined}>
+              {following && !page?.newer ? "Refresh" : "Latest"}
+            </span>
           </Button>
         </div>
       )}
@@ -283,13 +440,17 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
           <article
             key={entry.id}
             data-row={entry.id}
+            aria-current={entry.id === entries[position]?.id || undefined}
             ref={entry.id === anchor ? target : undefined}
             className={cn(
               "min-w-0 rounded-lg border px-3 text-sm [overflow-wrap:anywhere]",
-              entry.id === anchor ? "border-primary bg-primary/5" : "bg-card"
+              entry.id === anchor || entry.id === entries[position]?.id
+                ? "border-primary bg-primary/5"
+                : "bg-card"
             )}
           >
             <HistoryCard
+              sessionId={sessionId}
               entry={entry}
               logs={view === "logs"}
               match={match}
@@ -343,11 +504,13 @@ function Highlight({ text, match }: { text: string; match?: RegExp }) {
 }
 
 const HistoryCard = memo(function HistoryCard({
+  sessionId,
   entry,
   logs,
   match,
   focus,
 }: {
+  sessionId: string;
   entry: HistoryEntry;
   logs: boolean;
   match?: RegExp;
@@ -373,7 +536,7 @@ const HistoryCard = memo(function HistoryCard({
         })}
       </time>
       <Link
-        to={{ search: `?entry=${entry.id}` }}
+        to={`/sessions/${sessionId}/${logs ? "logs" : "events"}?entry=${entry.id}`}
         aria-label={`Link to entry ${entry.id}`}
         className="font-mono hover:underline"
       >
