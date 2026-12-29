@@ -45,6 +45,7 @@ describe("SessionManager WebSocket Integration", () => {
       pid: 2,
       closed: false,
       write: () => {},
+      readPaneState: async () => "input",
     } as unknown as TmuxSession);
     sessionManager.setWebSocketManager(mockWsManager);
     async function event(event: string, type?: string) {
