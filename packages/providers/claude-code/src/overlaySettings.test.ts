@@ -37,12 +37,13 @@ describe("Claude settings overlay", () => {
       "SessionStart",
       "Stop",
       "StopFailure",
+      "SubagentStop",
       "UserPromptSubmit",
     ]);
     const command = settings.hooks.SessionStart[0]?.hooks[0]?.command;
     expect(command).toContain("session-1.hook-forward.sh");
     for (const [event, hooks] of Object.entries(settings.hooks)) {
-      const waits = event !== "UserPromptSubmit";
+      const waits = event !== "UserPromptSubmit" && event !== "SubagentStop";
       expect(hooks).toEqual([
         { hooks: [{ type: "command", command, timeout: 60, ...(!waits && { async: true }) }] },
       ]);

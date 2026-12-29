@@ -100,6 +100,14 @@ describe("what a Claude Code session does now", () => {
     expect(db.listSessionNotifications({ sessionId: id })).toEqual([]);
   });
 
+  test("a subagent from an earlier turn does not hide that the session is idle", async () => {
+    await hook("Stop", { prompt_id: "b" });
+    await hook("SubagentStop", { prompt_id: "a", agent_id: "helper" });
+    expect(state()).toBe("ready");
+    await hook("Notification", { notification_type: "idle_prompt", prompt_id: "b" });
+    expect(now()?.status).toBe("NEEDS_INPUT");
+  });
+
   test("an open question is waiting, and the turn goes on after the answer", async () => {
     await hook("UserPromptSubmit", { prompt_id: "a" });
     const began = now()?.activity?.since;

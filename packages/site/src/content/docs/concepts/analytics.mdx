@@ -7,6 +7,8 @@ order: 5
 
 Token and cost data comes from Claude Code transcripts. Codex and OpenCode sessions count as sessions, without tokens or cost.
 
+In the source checkout, the tokens of a subagent are added when it finishes. Sessions from older versions do not include them.
+
 ## Cost estimation
 
 CodePiper multiplies the recorded tokens by the API rates it has for each model. It is an estimate of API cost, not your bill, and it says nothing about a subscription.

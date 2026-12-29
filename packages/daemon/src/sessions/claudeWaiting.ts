@@ -102,6 +102,8 @@ export function idleDisposition(db: Database, sessionId: string, promptId: unkno
     const input =
       event.source === "transcript" && event.type === "user" ? reply(event.payload) : undefined;
     const hook = event.source === "hook" && isRecord(event.payload) ? event.payload : undefined;
+    // A subagent can end in a later turn than the one that started it.
+    if (hook?.agent_id) continue;
     const turn = hook?.prompt_id ?? (input && !input.ids.length ? input.promptId : undefined);
     if (!nonempty(turn)) continue;
     if (turn === promptId) {

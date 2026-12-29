@@ -17,6 +17,7 @@ import type { PolicyEngine } from "../sessions/policyEngine";
 import type { PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
 import { isDangerousModeMetadata } from "../sessions/sessionManager";
+import { countSubagentUsage } from "../sessions/subagentUsage";
 
 export interface HookContext {
   db: Database;
@@ -48,6 +49,7 @@ const VALID_EVENT_TYPES = [
   "Stop",
   "StopFailure",
   "Interrupt",
+  "SubagentStop",
   "PermissionRequest",
 ];
 const STOP_NOTIFICATION_EVENT_TYPE = "session.turn_completed";
@@ -140,6 +142,13 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     case "Interrupt":
       recordAndEmit(ctx, sessionId, event, data);
       return Response.json({ success: true });
+    case "SubagentStop": {
+      const eventId = recordAndEmit(ctx, sessionId, event, data);
+      await countSubagentUsage(ctx.db, session, eventId, data.agent_transcript_path).catch(() =>
+        console.warn(`Could not read the usage of a subagent for session ${sessionId}.`)
+      );
+      return Response.json({ success: true });
+    }
     case "Stop":
     case "StopFailure":
       // Claude reports an idle prompt only after Stop, so an earlier wait is over.

@@ -23,6 +23,9 @@ const filePrompt = "Make the file";
 const slowPrompt = `${filePrompt} slowly`;
 const failingPrompt = "Ask the server that refuses";
 const longPrompt = "Think for a while";
+const delegatePrompt = "Ask a subagent";
+const subagentPrompt = "Answer the main conversation";
+const subagentTokens = 1000;
 const receipt = { verdict: "accepted", files: 2 };
 const workflowRequests: string[] = [];
 let lastModel = "";
@@ -54,19 +57,21 @@ const model = Bun.serve({
       if (JSON.stringify(body.messages.slice(last + 1)).includes(longPrompt)) await Bun.sleep(5000);
     }
     if (isWorkflow) workflowRequests.push(body.model);
+    const delegates = said.includes(delegatePrompt);
+    const [name, input] = delegates
+      ? [
+          "Agent",
+          { description: "Answer", prompt: subagentPrompt, subagent_type: "general-purpose" },
+        ]
+      : ["Bash", { command: `${said.includes(slowPrompt) ? "sleep 6; " : ""}touch made.txt` }];
     const useTool =
       !answered &&
-      said.includes(filePrompt) &&
-      body.tools?.some((tool: { name: string }) => tool.name === "Bash");
+      (delegates || said.includes(filePrompt)) &&
+      body.tools?.some((tool: { name: string }) => tool.name === name);
     const [block, delta] = useTool
       ? [
-          { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: "Bash", input: {} },
-          {
-            type: "input_json_delta",
-            partial_json: JSON.stringify({
-              command: said.includes(slowPrompt) ? "sleep 6; touch made.txt" : "touch made.txt",
-            }),
-          },
+          { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name, input: {} },
+          { type: "input_json_delta", partial_json: JSON.stringify(input) },
         ]
       : [
           { type: "text", text: "" },
@@ -88,7 +93,9 @@ const model = Bun.serve({
       {
         type: "message_delta",
         delta: { stop_reason: useTool ? "tool_use" : "end_turn" },
-        usage: { output_tokens: 1 },
+        usage: {
+          output_tokens: !delegates && said.includes(subagentPrompt) ? subagentTokens : 1,
+        },
       },
       { type: "message_stop" },
     ];
@@ -357,6 +364,14 @@ try {
     await shows("failed");
     await api(`/sessions/${id}/stop`, "POST");
     await verifyResume();
+
+    await ask(delegatePrompt);
+    await waitFor("counts the tokens of a subagent", async () => {
+      const { outputTokens } = await api("/analytics/overview?range=today");
+      return outputTokens >= subagentTokens;
+    });
+    await shows("ready");
+    await api(`/sessions/${id}/stop`, "POST");
     console.log("Claude follows CodePiper policies, reports what it does and keeps its model.");
   }
 } catch (error) {

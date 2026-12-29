@@ -19,7 +19,11 @@ const events = [
   "Stop",
   "StopFailure",
   "Interrupt",
+  "SubagentStop",
 ] as const;
+
+/** These only report, so Claude does not wait for them. */
+const reports = ["UserPromptSubmit", "SubagentStop"];
 
 interface HookCommand {
   type: "command";
@@ -77,8 +81,7 @@ export async function generateOverlaySettings(options: OverlaySettingsOptions): 
     type: "command",
     command,
     timeout: 60,
-    // Every prompt waits for the hooks before it, and this one only reports.
-    ...(event === "UserPromptSubmit" && { async: true }),
+    ...(reports.includes(event) && { async: true }),
   });
   const settings = {
     hooks: Object.fromEntries(events.map((event) => [event, [{ hooks: [forward(event)] }]])),
