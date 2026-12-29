@@ -39,6 +39,9 @@
   },
   "files": [
     "README.md",
+    "assets/providers/claude.svg",
+    "assets/providers/codex.svg",
+    "assets/providers/opencode.svg",
     "CHANGELOG.md",
     "LICENSE",
     "LEGAL_NOTICE.md",

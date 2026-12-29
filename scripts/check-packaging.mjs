@@ -18,6 +18,9 @@ const fromPrepack = args.has("--prepack");
 
 const MAX_PACK_SIZE_BYTES = 6 * 1024 * 1024; // 6MB
 const MAX_ENTRY_COUNT = 240;
+const PROVIDER_LOGOS = new Map(
+  ["claude", "codex", "opencode"].map((name) => [`assets/providers/${name}.svg`, name])
+);
 
 const REQUIRED_PATHS = [
   "bin/codepiper",
@@ -170,11 +173,15 @@ function assertRequiredPaths(filePaths) {
       fail(`required runtime path missing from package: ${requiredPath}`);
     }
   }
-  for (const name of ["claude", "codex", "opencode"]) {
+  const readme = readFileSync(join(ROOT_DIR, "README.md"), "utf8");
+  for (const [path, name] of PROVIDER_LOGOS) {
+    if (!(filePaths.includes(path) && readme.includes(`](${path})`))) {
+      fail(`The packaged README must link to the included ${path}`);
+    }
     const assets = filePaths.filter(
-      (path) => path.startsWith(`packages/web/dist/assets/${name}-`) && path.endsWith(".svg")
+      (file) => file.startsWith(`packages/web/dist/assets/${name}-`) && file.endsWith(".svg")
     );
-    const source = readFileSync(join(ROOT_DIR, "assets/providers", `${name}.svg`));
+    const source = readFileSync(join(ROOT_DIR, path));
     if (assets.length !== 1 || !readFileSync(join(ROOT_DIR, assets[0])).equals(source)) {
       fail(`Expected one current SVG for ${name} in the dashboard. Run bun run build:web.`);
     }
@@ -202,6 +209,7 @@ function assertGzipVariants(filePaths) {
 function assertForbiddenPaths(filePaths) {
   const violations = [];
   for (const filePath of filePaths) {
+    if (PROVIDER_LOGOS.has(filePath)) continue;
     for (const { regex, reason } of FORBIDDEN_PATTERNS) {
       if (regex.test(filePath)) {
         violations.push(`${filePath} (${reason})`);

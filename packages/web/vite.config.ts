@@ -67,6 +67,11 @@ export default defineConfig({
             { name: "chart-vendor", test: /node_modules\/recharts\// },
             { name: "terminal-vendor", test: /node_modules\/@xterm\// },
             { name: "icons", test: /node_modules\/(?:lucide-react|@lucide)\// },
+            {
+              name: "script-grammar",
+              includeDependenciesRecursively: false,
+              test: /monaco-editor\/.*\/definitions\/(?:java|type)script\/(?:java|type)script\.js$/,
+            },
           ],
         },
       },
