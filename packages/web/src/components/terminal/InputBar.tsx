@@ -74,12 +74,13 @@ function ImagePreview({
 
 interface InputBarProps {
   sessionId: string;
-  /** Hidden, not closed, so that voice input goes on. */
+  /** Preserve the draft and any recording while browsing terminal history. */
   hidden: boolean;
+  onFocusChange: (focused: boolean) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-export function InputBar({ sessionId, hidden, inputRef }: InputBarProps) {
+export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBarProps) {
   const subscribe = useCallback(
     (listener: () => void) => watchInputDraft(sessionId, listener),
     [sessionId]
@@ -196,6 +197,10 @@ export function InputBar({ sessionId, hidden, inputRef }: InputBarProps) {
       hidden={hidden}
       aria-label="Message composer"
       data-message-composer=""
+      onFocus={() => onFocusChange(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onFocusChange(false);
+      }}
       className="min-w-0 shrink-0 border-t border-border bg-card px-2 py-1.5"
       style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom, 0px))" }}
       onPaste={(event) => {

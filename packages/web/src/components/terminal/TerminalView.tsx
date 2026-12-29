@@ -295,6 +295,7 @@ export function TerminalView({
   const [composerOpen, setComposerOpen] = useState(
     () => IS_TOUCH_DEVICE || hasInputDraft(sessionId)
   );
+  const [composerFocused, setComposerFocused] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("terminal");
   const [connected, setConnected] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
@@ -320,6 +321,9 @@ export function TerminalView({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const isEnded = sessionStatus === "STOPPED" || sessionStatus === "CRASHED";
+  // A mode change from another device must not redirect a draft to the shell.
+  const composerVisible =
+    composerOpen && (composerFocused || viewMode !== "terminal" || terminalMode === "interactive");
   const conversationViewEnabled = supportsConversationView;
   const shortcutKeys = IS_TOUCH_DEVICE ? MOBILE_SHORTCUT_KEYS : DESKTOP_SHORTCUT_KEYS;
   const writeRafRef = useRef<number | null>(null);
@@ -535,25 +539,13 @@ export function TerminalView({
     };
   }, [showDiagnostics, diagnosticsRefreshTick, sessionId]);
 
-  // Focus search input when entering search mode
   useEffect(() => {
+    if (isEnded || viewMode !== "terminal" || isTextEditingTarget(document.activeElement)) return;
     if (terminalMode === "search") {
-      setTimeout(() => searchInputRef.current?.focus(), 50);
+      searchInputRef.current?.focus();
+    } else if (!IS_TOUCH_DEVICE && terminalMode === "interactive") {
+      terminalInstanceRef.current?.focus();
     }
-  }, [terminalMode]);
-
-  // Keep terminal focus sticky on desktop while in live mode so cursor
-  // visibility stays consistent after view/tab switches.
-  useEffect(() => {
-    if (IS_TOUCH_DEVICE || isEnded || viewMode !== "terminal" || terminalMode !== "interactive") {
-      return;
-    }
-    const term = terminalInstanceRef.current;
-    if (!term) {
-      return;
-    }
-    const timer = setTimeout(() => term.focus(), 0);
-    return () => clearTimeout(timer);
   }, [viewMode, terminalMode, isEnded]);
 
   // Render terminal updates with an incremental-first strategy:
@@ -1742,8 +1734,8 @@ export function TerminalView({
           {viewMode !== "attach" && !isEnded && !IS_TOUCH_DEVICE && (
             <button
               type="button"
-              onClick={() => (composerOpen ? setComposerOpen(false) : openComposer())}
-              aria-pressed={composerOpen}
+              onClick={() => (composerVisible ? setComposerOpen(false) : openComposer())}
+              aria-pressed={composerVisible}
               title="Write a message, with images"
               className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono text-muted-foreground/70 hover:text-foreground hover:bg-accent/60 aria-pressed:text-primary aria-pressed:bg-primary/10 transition-colors"
             >
@@ -2136,7 +2128,8 @@ export function TerminalView({
         <InputBar
           key={sessionId}
           sessionId={sessionId}
-          hidden={viewMode === "terminal" && terminalMode !== "interactive"}
+          hidden={!composerVisible}
+          onFocusChange={setComposerFocused}
           inputRef={composerRef}
         />
       )}

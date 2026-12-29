@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 const time = "2026-01-02T03:04:05Z";
 const session = {
@@ -47,9 +47,12 @@ async function fixture(page: Page) {
   const failures: ResponseFailure[] = [];
   let failUpload = 0;
   const raw: string[] = [];
+  const topic = `session:${session.id}:events`;
+  let events: WebSocketRoute | undefined;
   await page.routeWebSocket("**/ws", (socket) => {
     socket.onMessage((message) => {
       const frame = JSON.parse(String(message));
+      if (frame.op === "subscribe" && frame.topic === topic) events = socket;
       if (/^pty_(input|paste|key)$/.test(frame.op)) raw.push(frame.key ?? frame.data ?? frame.op);
     });
   });
@@ -88,6 +91,7 @@ async function fixture(page: Page) {
       "/api/sessions/fixture/policy-sets": { policySets: [] },
       "/api/sessions/fixture/effective-policies": { policies: [] },
       "/api/sessions/fixture/output": { output: "Ready" },
+      "/api/sessions/fixture/terminal/mode": { output: "Ready" },
       "/api/providers": { providers: [] },
     };
     if (pathname in responses) return route.fulfill({ json: responses[pathname] });
@@ -108,6 +112,15 @@ async function fixture(page: Page) {
     uploads,
     failures,
     raw,
+    async changeMode(mode: "scroll" | "search" | "interactive") {
+      await expect.poll(() => !!events).toBe(true);
+      events?.send(
+        JSON.stringify({
+          topic,
+          data: { type: "terminal_mode_change", sessionId: session.id, mode },
+        })
+      );
+    },
     failAt: (i: number) => {
       failUpload = i;
     },
@@ -569,8 +582,74 @@ test("a message goes out once when the composer closes during its upload", async
   await expect(button("Send")).toBeDisabled();
 });
 
+test("a terminal search from another device leaves the phone draft focused", async ({ page }) => {
+  const { message, raw, requests, changeMode } = await fixture(page);
+  await message.fill("Review");
+  await changeMode("search");
+  const search = page.getByPlaceholder("Search...", { exact: true });
+  await expect(search).toBeVisible();
+  await page.keyboard.type(" this");
+  await changeMode("interactive");
+  await expect(search).toBeHidden();
+  await expect(message).toHaveValue("Review this");
+  await expect(message).toBeFocused();
+  expect({ raw, requests }).toEqual({ raw: [], requests: [] });
+});
+
 test.describe("with a mouse and a keyboard", () => {
   test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  for (const draft of ["", "Existing "]) {
+    test(`Compose from terminal search keeps the next keys in the ${draft ? "saved" : "new"} draft`, async ({
+      page,
+    }) => {
+      const { message, raw, requests } = await fixture(page);
+      const compose = page.getByTitle("Write a message, with images");
+      if (draft) {
+        await compose.click();
+        await message.fill(draft);
+      }
+      await page.getByTitle("Search history (/)").click();
+      await expect(page.getByPlaceholder("Search...", { exact: true })).toBeFocused();
+      await expect(compose).toHaveAttribute("aria-pressed", "false");
+      await compose.click();
+      await expect(message).toBeVisible();
+      // A locator keypress would refocus the field and hide a handoff to xterm.
+      await page.keyboard.type("draft only");
+      await expect.soft(message).toHaveValue(`${draft}draft only`);
+      expect({ raw, requests }).toEqual({ raw: [], requests: [] });
+      await expect(message).toBeFocused();
+    });
+  }
+
+  test("scrolling on another device keeps the active draft under the keyboard", async ({
+    page,
+  }) => {
+    const { message, raw, requests, changeMode } = await fixture(page);
+    await page.getByTitle("Write a message, with images").click();
+    await message.fill("pending");
+    await changeMode("scroll");
+    await expect(page.getByTitle("Exit scroll mode (Esc)")).toBeVisible();
+    await page.keyboard.type(" review");
+    await changeMode("interactive");
+    await expect(page.getByTitle("Search history (/)")).toBeVisible();
+    await page.keyboard.type(" notes");
+    await expect.soft(message).toHaveValue("pending review notes");
+    expect({ raw, requests }).toEqual({ raw: [], requests: [] });
+    await expect(message).toBeFocused();
+  });
+
+  test("exiting terminal search without a draft returns the keyboard to the terminal", async ({
+    page,
+  }) => {
+    const { raw } = await fixture(page);
+    await page.getByTitle("Search history (/)").click();
+    await expect(page.getByPlaceholder("Search...", { exact: true })).toBeFocused();
+    await page.getByTitle("Exit mode (Esc)").click();
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+    await page.keyboard.type("x");
+    await expect.poll(() => raw.join("")).toBe("x");
+  });
 
   test("images pasted into the terminal wait in the composer", async ({ page }) => {
     const { bar, message, uploads, requests } = await fixture(page);
