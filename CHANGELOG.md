@@ -10,6 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - Back up `~/.codepiper`. This version keeps session history by default. Set `CODEPIPER_RETENTION_HOURS` to expire old stopped or crashed sessions at startup. Set `CODEPIPER_CLEANUP_INTERVAL_MINUTES` as well for periodic cleanup. Run `codepiper retention` to preview the next startup without opening the daemon.
 - Use Bun 1.5.0 or later. Building the dashboard requires Node 24. Claude Code hooks require 2.1.101 or later. OpenCode needs `--standalone`.
+- Interactive `attach` passes Ctrl+C to the running program. Detach with the keys printed on connection. Use Ctrl+] through the daemon or the tmux prefix followed by `d` in native tmux. Ctrl+C still exits `attach --follow`.
 - Interrupted workflow runs now show as failed after a restart. Startup protects their sessions before marking the runs failed. A later cleanup can remove those sessions. Use `codepiper keep ID` to retain one.
 
 ### Sessions

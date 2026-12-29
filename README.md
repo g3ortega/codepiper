@@ -47,7 +47,9 @@ For the published version, run `npm i -g codepiper@0.2.1` and write `codepiper` 
 
 ### Return to a terminal
 
-Open it again in the dashboard or with `attach`. Closing the page, or pressing Ctrl+C in `attach`, leaves the session running. You can also use `tmux attach-session -t codepiper-SESSION_ID`, and leave it with Ctrl+B and then D.
+Open the session again in the dashboard or with [`attach`](packages/site/src/content/docs/api/cli.mdx#attach). Closing the page or detaching leaves the session running.
+
+In this checkout, **Ctrl+C goes to the running program** during interactive use. Read the first line of `attach` before detaching. In local tmux, press the prefix (usually Ctrl+B), then `d`. For a connection through the daemon, press Ctrl+]. To watch without typing, use `attach SESSION_ID --follow` and press Ctrl+C to leave.
 
 - After a daemon restart, **Recover** reconnects to a terminal that is still running. **Resume** starts a new process with the same Claude Code or Codex conversation.
 - If you lost the reply when you started a session, [check it](docs/features/session-launch.md#if-a-launch-stalls) before you start another.
