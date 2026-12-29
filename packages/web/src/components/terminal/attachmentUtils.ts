@@ -26,6 +26,7 @@ export function hasFilePayload(transfer: DataTransfer | null): boolean {
   return Array.from(transfer.types ?? []).includes("Files");
 }
 
+/** The images to attach from a paste, or none if it has text of its own. */
 export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null): File[] {
   if (!transfer) {
     return [];
@@ -48,7 +49,11 @@ export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null)
     if (i === -1) files.push(file);
     else unmatched.splice(i, 1);
   }
-  return files;
+  // A spreadsheet adds a picture of the cells to their text. A file manager adds the names of the files.
+  const names = new Set(files.map((file) => file.name));
+  const lines = transfer.getData("text/plain").split(/[\r\n]+/);
+  const named = lines.every((line) => !line.trim() || names.has(line.trim().replace(/^.*\//, "")));
+  return named ? files : [];
 }
 
 function extractErrorStatus(error: unknown): number | null {

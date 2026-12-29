@@ -17,10 +17,11 @@ const image = (name: string) => ({ name, mimeType: "image/png", buffer: png });
 
 test.use({ hasTouch: true, viewport: { width: 360, height: 640 } });
 
-const pasteImages = (target: Locator, names: string[]) =>
+const pasteImages = (target: Locator, names: string[], text = "") =>
   target.evaluate(
-    (el, { base64, names }) => {
+    (el, { base64, names, text }) => {
       const transfer = new DataTransfer();
+      if (text) transfer.setData("text/plain", text);
       const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       for (const name of names) transfer.items.add(new File([binary], name, { type: "image/png" }));
       const paste = new ClipboardEvent("paste", {
@@ -30,9 +31,9 @@ const pasteImages = (target: Locator, names: string[]) =>
       });
       if (!paste.clipboardData?.files.length)
         Object.defineProperty(paste, "clipboardData", { value: transfer });
-      el.dispatchEvent(paste);
+      return el.dispatchEvent(paste);
     },
-    { base64: png.toString("base64"), names }
+    { base64: png.toString("base64"), names, text }
   );
 
 interface ResponseFailure {
@@ -271,6 +272,16 @@ test("picking and pasting images stages them, then retries just the failed uploa
     ]);
   expect(uploads).toEqual(["keep.png", "second.png", "second.png", "third.png"]);
   await expect(message).toHaveValue("");
+  await expect(bar.getByRole("img")).toHaveCount(0);
+});
+
+test("cells copied from a spreadsheet arrive as text, not as their picture", async ({ page }) => {
+  const { bar, message, raw } = await fixture(page);
+  const cells = "Name\tTotal\nRent\t900";
+  // The browser itself inserts the text of a paste that the page leaves alone.
+  expect(await pasteImages(message, ["image.png"], cells)).toBe(true);
+  await pasteImages(page.locator("body"), ["image.png"], cells);
+  await expect.poll(() => raw).toEqual([cells]);
   await expect(bar.getByRole("img")).toHaveCount(0);
 });
 

@@ -10,6 +10,7 @@ function createTransfer(payload: {
   files?: File[];
   items?: Array<{ kind?: string; type: string; file?: File | null }>;
   types?: string[];
+  text?: string;
 }): DataTransfer {
   return {
     files: payload.files ?? [],
@@ -20,6 +21,7 @@ function createTransfer(payload: {
         getAsFile: () => item.file ?? null,
       })) ?? [],
     types: payload.types ?? [],
+    getData: () => payload.text ?? "",
   } as unknown as DataTransfer;
 }
 
@@ -67,6 +69,15 @@ describe("attachmentUtils", () => {
       expect(images[0]).toBe(a);
       expect(images[1]).toBe(b);
     }
+  });
+
+  it("prefers the text of copied cells to their picture, but not the names of copied files", () => {
+    const files = ["one.png", "two.png"].map((name) => new File([], name, { type: "image/png" }));
+    const paste = (text: string) =>
+      extractImageFilesFromDataTransfer(createTransfer({ files, text }));
+    expect(paste("Name\tTotal\nRent\t900")).toEqual([]);
+    expect(paste("one.png\rtwo.png")).toEqual(files);
+    expect(paste("/home/me/one.png\n/home/me/two.png\n")).toEqual(files);
   });
 
   it("normalizes upload error diagnostics", () => {
