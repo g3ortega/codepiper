@@ -452,34 +452,38 @@ steps:
     test("keeps the text with its comments, and saves only over the revision that was read", async () => {
       const created = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
       expect(created.status).toBe(201);
-      expect((await created.json()).workflow).toMatchObject({
+      const { workflow } = await created.json();
+      const { revision } = workflow;
+      expect(workflow).toMatchObject({
         name: "Release notes",
-        revision: 1,
         definition: { steps: [{ name: "greet", type: "log", message: "Hello" }] },
         ...yaml(first),
       });
       const repeated = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
       expect(repeated.status).toBe(409);
-      expect((await repeated.json()).workflow).toMatchObject({ revision: 1, ...yaml(first) });
+      expect((await repeated.json()).workflow).toMatchObject({ revision, ...yaml(first) });
 
       const second = first.replace("Hello", "Bye");
       const put = (body: object) => handleUpdateWorkflow(send(body, "PUT"), ctx, "notes");
-      const updated = await put({ revision: 1, ...yaml(second) });
-      expect((await updated.json()).workflow).toMatchObject({ revision: 2, ...yaml(second) });
-      const late = await put({ revision: 1, ...yaml(first) });
+      const saved = { revision: revision + 1, ...yaml(second) };
+      const updated = await put({ revision, ...yaml(second) });
+      expect((await updated.json()).workflow).toMatchObject(saved);
+      const late = await put({ revision, ...yaml(first) });
       expect(late.status).toBe(409);
-      expect((await late.json()).workflow).toMatchObject({ revision: 2, ...yaml(second) });
+      expect((await late.json()).workflow).toMatchObject(saved);
       expect((await put(yaml(first))).status).toBe(400);
       const missing = send({ revision: 1, ...yaml(first) }, "PUT");
       expect((await handleUpdateWorkflow(missing, ctx, "gone")).status).toBe(404);
     });
 
     test("a run keeps the definition that it started with", async () => {
-      await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      const created = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      const { revision } = (await created.json()).workflow;
       const started = await handleExecuteWorkflow(send({}), ctx, "notes");
       const { executionId } = await started.json();
-      const second = yaml(first.replace("Hello", "Bye"));
-      await handleUpdateWorkflow(send({ revision: 1, ...second }, "PUT"), ctx, "notes");
+      const edit = { revision, ...yaml(first.replace("Hello", "Bye")) };
+      const saved = await handleUpdateWorkflow(send(edit, "PUT"), ctx, "notes");
+      expect(saved.status).toBe(200);
       const { execution } = await (
         await handleGetExecution(send({}), ctx, "notes", executionId)
       ).json();

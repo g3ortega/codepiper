@@ -71,12 +71,25 @@ describe("WorkflowDb", () => {
     test("updateWorkflow replaces only the revision that was read", () => {
       const first = { id: "wf-3", name: "Original", definition: { steps: [] } };
       workflowDb.createWorkflow(first);
+      const revision = Number(workflowDb.getWorkflow("wf-3")?.revision);
       const source = { text: "# why\nname: Updated\nsteps: []\n", format: "yaml" as const };
       const edited = { ...first, name: "Updated", description: "Added", source };
-      expect(workflowDb.updateWorkflow(edited, 1)).toBe(true);
-      expect(workflowDb.getWorkflow("wf-3")).toMatchObject({ ...edited, revision: 2 });
-      expect(workflowDb.updateWorkflow({ ...edited, name: "Too late" }, 1)).toBe(false);
-      expect(workflowDb.getWorkflow("wf-3")).toMatchObject({ ...edited, revision: 2 });
+      const saved = { ...edited, revision: revision + 1 };
+      expect(workflowDb.updateWorkflow(edited, revision)).toBe(true);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject(saved);
+      expect(workflowDb.updateWorkflow({ ...edited, name: "Too late" }, revision)).toBe(false);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject(saved);
+    });
+
+    test("an edit of a deleted workflow never replaces a new one with the same ID", () => {
+      const first = { id: "wf-4", name: "First", definition: { steps: [] } };
+      workflowDb.createWorkflow(first);
+      // Workflows from before the upgrade have revision 1.
+      db.db.run("UPDATE workflows SET revision = 1 WHERE id = 'wf-4'");
+      workflowDb.deleteWorkflow("wf-4");
+      workflowDb.createWorkflow({ ...first, name: "Second" });
+      expect(workflowDb.updateWorkflow({ ...first, name: "Stale" }, 1)).toBe(false);
+      expect(workflowDb.getWorkflow("wf-4")?.name).toBe("Second");
     });
 
     test("a database from an older version keeps its workflows and runs", async () => {

@@ -12,7 +12,10 @@ export interface Workflow {
   definition: any;
   /** The text it was saved from. Workflows from older versions have none. */
   source?: WorkflowSource;
-  /** Counts the saves. An update must name the revision that it replaces. */
+  /**
+   * Goes up with each save. An update must name the revision that it replaces. It starts at the
+   * time of creation, so an edit of a deleted workflow never replaces a new one with its ID.
+   */
   revision: number;
   createdAt: Date;
   updatedAt: Date;
@@ -116,8 +119,9 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       const now = Date.now();
       const stmt = bunDb.prepare(`
         INSERT INTO workflows (
-          id, name, description, definition_json, source_text, source_format, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          id, name, description, definition_json, source_text, source_format, created_at, updated_at,
+          revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
@@ -127,6 +131,7 @@ export function createWorkflowDb(db: Database): WorkflowDb {
         JSON.stringify(params.definition),
         params.source?.text ?? null,
         params.source?.format ?? null,
+        now,
         now,
         now
       );
