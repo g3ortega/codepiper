@@ -46,6 +46,7 @@ async function probeOnce(args: string[], name?: string) {
     )
       return serverChanging;
     if (code !== 1) return null;
+    if (args[0] === "has-session" && reason === "no current target") return serverChanging;
 
     // A clean host has no socket. A stale socket can instead refuse the connection.
     if (

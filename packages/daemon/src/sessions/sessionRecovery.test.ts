@@ -177,6 +177,18 @@ test("a server exiting after the last kill is rechecked without assuming the pan
   expect(calls.slice(5)).toEqual(Array(5).fill("list-sessions -F #{session_name}"));
 });
 
+test("no current target after Stop needs a fresh answer before reopening", async () => {
+  const closing = "echo 'no current target' >&2; exit 1";
+  replies["has-session"] = [closing, missing];
+  expect(await hasTmuxSession("codepiper-first")).toBe(false);
+  replies["has-session"] = [closing, "exit 0"];
+  expect(await hasTmuxSession("codepiper-first")).toBe(true);
+  replies["has-session"] = closing;
+  await expect(manager.resumeSession("first")).rejects.toThrow(TmuxUnavailableError);
+  expect(db.getSession("first")?.status).toBe("NEEDS_PERMISSION");
+  expect(calls).toEqual(Array(7).fill("has-session -t =codepiper-first"));
+});
+
 test("a missing executable, a stalled probe or an unrelated target cannot prove absence", async () => {
   delete replies["list-sessions"];
   expect(await listTmuxSessionNames()).toBeNull();
