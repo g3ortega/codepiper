@@ -196,12 +196,15 @@ exec "$dir/real-tmux" "$@"
       const server = Number(info?.stdout);
       expect(server).toBeGreaterThan(1);
       process.kill(server, "SIGSTOP");
+      // Never leave it stopped, also when a call below does not return.
+      const resume = setTimeout(() => process.kill(server, "SIGCONT"), 10_000);
       try {
         const began = performance.now();
         expect(await runTmuxClient(["list-sessions"], 300)).toBeNull();
         expect(await hasTmuxSession("hangs")).toBeNull();
         expect(performance.now() - began).toBeLessThan(10_000);
       } finally {
+        clearTimeout(resume);
         process.kill(server, "SIGCONT");
       }
       expect(await waitForCondition(() => hasTmuxSession("hangs").then(Boolean))).toBe(true);
