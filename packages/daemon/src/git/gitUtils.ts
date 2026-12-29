@@ -455,8 +455,22 @@ export const GitUtils = {
   },
 
   // Git can remove ignored files from an otherwise clean checkout.
+  /** Whether removing this worktree could lose something, also in files that Git was told to skip. */
   async hasWorktreeFiles(repoPath: string): Promise<boolean> {
-    return (await runGitOrThrow(WORKTREE_STATUS, repoPath)).length > 0;
+    if ((await runGitOrThrow(WORKTREE_STATUS, repoPath)).length) return true;
+    const listed = await runGit(["ls-files", "-v", "-z"], repoPath, 64 * 1024 * 1024);
+    if (listed.exitCode !== 0) throw new Error("Failed to list files");
+    // "S" is skip-worktree and a lower-case letter assume-unchanged. A sparse checkout skips
+    // files that are not on disk.
+    const skipped = listed.stdout.split("\0").filter((entry) => /^[a-zS] /.test(entry));
+    const found = await Promise.all(
+      skipped.map((entry) =>
+        lstat(path.join(repoPath, entry.slice(2))).catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+        })
+      )
+    );
+    return found.some(Boolean);
   },
 
   async getWorktreeCounts(cwd: string, signal: AbortSignal) {

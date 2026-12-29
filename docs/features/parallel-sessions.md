@@ -46,4 +46,4 @@ Before you remove one, stop its session, run `git -C /path/to/checkout status --
 
 `codepiper start --worktree` makes a branch and a worktree for one session. `--create-branch <name>` names the branch, `--base <ref>` sets where it starts, and `--branch <name>` uses an existing one.
 
-When you stop the session, CodePiper removes the worktree only if it is clean and no other session of this daemon started in it. It cannot see an editor, another daemon or a shell that moved there later. Add `--keep-worktree` if something else uses the folder.
+When you stop the session, CodePiper removes the worktree only if it is clean and no other session of this daemon started in it. A file that Git was told to skip (`skip-worktree` or `assume-unchanged`) keeps the worktree. It cannot see an editor, another daemon or a shell that moved there later. Add `--keep-worktree` if something else uses the folder.

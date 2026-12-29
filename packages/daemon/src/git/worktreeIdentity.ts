@@ -175,7 +175,8 @@ export async function prepareResumeCheckout(session: SessionHandle) {
   if (
     restored?.branch !== branch ||
     restored.common !== common ||
-    (await GitUtils.getHead(target)) !== head
+    // An earlier attempt can have restored it, and someone can have committed there since.
+    (state.state === "missing" && (await GitUtils.getHead(target)) !== head)
   )
     throw new CheckoutRestoreError(
       "The checkout changed during restore. Inspect the worktree before resuming."
