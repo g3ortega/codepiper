@@ -16,12 +16,17 @@ export interface DraftImage {
   path?: string;
 }
 
-export interface InputDraft {
+interface Message {
   text: string;
   images: DraftImage[];
+  error: string | null;
+}
+
+export interface InputDraft extends Message {
+  /** On its way, so that the field is free. If it fails, it returns to an empty field or waits here. */
+  outgoing: Message | null;
   /** After a failed send: "retry" when nothing arrived, "check" when the message may be there. */
   delivery: "idle" | "sending" | "retry" | "check";
-  error: string | null;
   /** Sent and cleared messages, oldest first. */
   history: string[];
 }
@@ -68,11 +73,16 @@ export function getInputDraft(sessionId: string): InputDraft {
   let draft = drafts.get(sessionId);
   if (!draft) {
     const check = read(`${sessionId}:check`) !== null;
+    const left = read(`${sessionId}:outgoing`);
+    const error = check
+      ? "Check the terminal before resending. Reattach any missing images."
+      : left && "This message was not sent. Reattach any missing images.";
     draft = {
       text: read(sessionId) ?? "",
       images: [],
-      delivery: check ? "check" : "idle",
-      error: check ? "Check the terminal before resending. Reattach any missing images." : null,
+      error: left ? null : error,
+      outgoing: left ? { text: left, images: [], error } : null,
+      delivery: check ? "check" : left ? "retry" : "idle",
       history: readHistory(sessionId),
     };
     drafts.set(sessionId, draft);
@@ -80,8 +90,15 @@ export function getInputDraft(sessionId: string): InputDraft {
   return draft;
 }
 
+const hasContent = ({ text, images }: Message) => Boolean(text || images.length);
+
 function update(sessionId: string, change: Partial<InputDraft>) {
-  drafts.set(sessionId, { ...getInputDraft(sessionId), ...change });
+  const draft = { ...getInputDraft(sessionId), ...change };
+  drafts.set(sessionId, draft);
+  // After a reload, a message on its way returns to an empty field.
+  const next = hasContent(draft);
+  write(sessionId, (next ? draft : (draft.outgoing ?? draft)).text);
+  write(`${sessionId}:outgoing`, (next && draft.outgoing?.text) || "");
   listeners.get(sessionId)?.();
 }
 
@@ -93,19 +110,19 @@ export function watchInputDraft(sessionId: string, listener: () => void) {
 }
 
 export function hasInputDraft(sessionId: string) {
-  const { text, images, delivery } = getInputDraft(sessionId);
-  return Boolean(text || images.length || delivery !== "idle");
+  const draft = getInputDraft(sessionId);
+  return hasContent(draft) || draft.delivery !== "idle";
 }
 
 /** A refused message can go out with Enter again once it is another message. */
-function afterEdit({ delivery, error }: InputDraft): Pick<InputDraft, "delivery" | "error"> {
-  return delivery === "check" ? { delivery, error } : { delivery: "idle", error: null };
+function afterEdit({ delivery, outgoing }: InputDraft) {
+  if (outgoing) return { error: null };
+  return delivery === "check" ? {} : { delivery: "idle" as const, error: null };
 }
 
 export function setInputText(sessionId: string, text: string) {
   const draft = getInputDraft(sessionId);
-  if (draft.delivery === "sending" || text === draft.text) return;
-  write(sessionId, text);
+  if (text === draft.text) return;
   update(sessionId, { ...afterEdit(draft), text });
 }
 
@@ -115,7 +132,9 @@ export function appendInputText(sessionId: string, addition: string) {
 }
 
 export function setInputError(sessionId: string, error: string | null) {
-  if (getInputDraft(sessionId).delivery !== "check") update(sessionId, { error });
+  const { outgoing, delivery } = getInputDraft(sessionId);
+  // Only a new problem may replace the warning about a message that may have arrived.
+  if (error || outgoing || delivery !== "check") update(sessionId, { error });
 }
 
 export function rememberInput(sessionId: string, text: string) {
@@ -128,7 +147,7 @@ export function rememberInput(sessionId: string, text: string) {
 
 export function stageImages(sessionId: string, files: File[]) {
   const draft = getInputDraft(sessionId);
-  if (draft.delivery === "sending" || !files.length) return;
+  if (!files.length) return;
   const images = [...draft.images];
   let issue: string | null = null;
   for (const file of files) {
@@ -146,41 +165,54 @@ export function stageImages(sessionId: string, files: File[]) {
 
 export function removeImage(sessionId: string, id: number) {
   const draft = getInputDraft(sessionId);
-  if (draft.delivery === "sending") return;
   update(sessionId, { ...afterEdit(draft), images: draft.images.filter((item) => item.id !== id) });
 }
 
+const EMPTY = { text: "", images: [], error: null };
+
+/** Ends a message that arrived or was given up. The next one, if it was begun, stays in the field. */
 export function discardInput(sessionId: string) {
-  rememberInput(sessionId, getInputDraft(sessionId).text);
-  write(sessionId, "");
+  const { text, outgoing } = getInputDraft(sessionId);
+  rememberInput(sessionId, outgoing?.text ?? text);
   write(`${sessionId}:check`, "");
-  update(sessionId, { text: "", images: [], delivery: "idle", error: null });
+  update(sessionId, { ...(!outgoing && EMPTY), outgoing: null, delivery: "idle" });
 }
 
 export function isUploading(sessionId: string) {
-  const { delivery, images } = getInputDraft(sessionId);
-  return delivery === "sending" && images.some(({ path }) => !path);
+  const { delivery, outgoing } = getInputDraft(sessionId);
+  return delivery === "sending" && !!outgoing?.images.some(({ path }) => !path);
 }
 
-/** Sends the draft once, also when the composer closes before the end. */
+/** Sends the message that failed aside, or else the draft. The composer can close before the end. */
 export async function sendInput(
   sessionId: string,
   client: Pick<typeof api, "uploadImage" | "sendText"> = api
 ) {
-  const { text, images, delivery } = getInputDraft(sessionId);
+  const draft = getInputDraft(sessionId);
+  const { delivery, outgoing } = draft;
   if (delivery === "sending") return;
+  const { text, images } = outgoing ?? draft;
   // The same terminal can reopen before an upload or a send returns.
   const generation = draftGeneration;
   const signedOut = () => generation !== draftGeneration;
   const fail = (next: "retry" | "check", error: string) => {
     if (signedOut()) return;
     if (next === "retry") write(`${sessionId}:check`, "");
-    update(sessionId, { delivery: next, error });
+    const message = { text, images, error };
+    const nextBegun = hasContent(getInputDraft(sessionId));
+    update(sessionId, {
+      ...(nextBegun ? { outgoing: message } : { ...message, outgoing: null }),
+      delivery: next,
+    });
     if (!listeners.has(sessionId))
       toast.error("Check your message", { description: error, duration: 15_000 });
   };
 
-  update(sessionId, { delivery: "sending", error: null });
+  update(sessionId, {
+    ...(!outgoing && EMPTY),
+    outgoing: { text, images, error: null },
+    delivery: "sending",
+  });
   const notSent = delivery === "check" ? "check" : "retry";
   const reached = await orderedInput.enqueue(sessionId, "", async () => {
     try {

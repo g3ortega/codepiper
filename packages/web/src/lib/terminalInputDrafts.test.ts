@@ -4,8 +4,10 @@ import { ApiError } from "./api";
 import {
   clearInputDrafts,
   getInputDraft,
+  hasInputDraft,
   removeImage,
   sendInput,
+  setInputError,
   setInputText,
   stageImages,
 } from "./terminalInputDrafts";
@@ -66,23 +68,66 @@ test("restore only the latest 50 messages", () => {
   expect(getInputDraft("s").history).toEqual(items.slice(3));
 });
 
-test("a message goes out once and leaves no draft, also with the composer closed", async () => {
+test("a message goes out once and leaves the text that was typed meanwhile", async () => {
   const client = daemon();
   setInputText("s", "Compare these");
   stageImages("s", [photo("a.png"), photo("b.png")]);
   const first = sendInput("s", client);
   void sendInput("s", client);
   setInputText("s", "typed during the upload");
+  expect(Object.fromEntries(stored)).toEqual({
+    "codepiper:input:s": "typed during the upload",
+    "codepiper:input:s:outgoing": "Compare these",
+  });
   await first;
   expect(client.sent).toEqual(["Compare these\n\n/tmp/a.png\n/tmp/b.png"]);
   expect(getInputDraft("s")).toEqual({
-    text: "",
+    text: "typed during the upload",
     images: [],
+    outgoing: null,
     delivery: "idle",
     error: null,
     history: ["Compare these"],
   });
+  setInputText("s", "");
   expect([...stored.keys()]).toEqual(["codepiper:input:s:history"]);
+});
+
+test("a message that fails after the next one was begun stays apart until it is sent", async () => {
+  const client = daemon();
+  client.answers.push(() => Promise.reject(new ApiError("Disk full", 500)));
+  setInputText("s", "First");
+  stageImages("s", [photo("a.png")]);
+  const first = sendInput("s", client);
+  setInputText("s", "Second");
+  stageImages("s", [photo("b.png")]);
+  await first;
+  expect(getInputDraft("s")).toMatchObject({ text: "Second", error: null, delivery: "retry" });
+  expect(getInputDraft("s").outgoing?.text).toBe("First");
+  expect(getInputDraft("s").outgoing?.images).toHaveLength(1);
+  expect(getInputDraft("s").outgoing?.error).toContain("No message was sent");
+
+  setInputText("s", "Second, longer");
+  await sendInput("s", client);
+  expect(client.sent).toEqual(["First\n\n/tmp/a.png"]);
+  await sendInput("s", client);
+  expect(client.sent).toEqual(["First\n\n/tmp/a.png", "Second, longer\n\n/tmp/b.png"]);
+  expect(hasInputDraft("s")).toBe(false);
+});
+
+test("a reload during a send keeps the message on its way and the next one apart", () => {
+  for (const [id, delivery, word] of [
+    ["sent", "check", "Check the terminal"],
+    ["waiting", "retry", "not sent"],
+  ] as const) {
+    const key = `codepiper:input:${id}`;
+    stored.set(key, "Second");
+    stored.set(`${key}:outgoing`, "First");
+    if (delivery === "check") stored.set(`${key}:check`, "1");
+    expect(getInputDraft(id)).toMatchObject({ text: "Second", error: null, delivery });
+    expect(getInputDraft(id).outgoing).toMatchObject({ text: "First" });
+    expect(getInputDraft(id).outgoing?.error).toContain(word);
+  }
 });
 
 test("a failed upload sends nothing, keeps what was uploaded, and any edit makes a new message", async () => {
@@ -112,7 +157,11 @@ test("a message that may have arrived stays marked through edits, until it is kn
   await sendInput("s", client);
   expect(getInputDraft("s").error).toContain("may have arrived");
   setInputText("s", "Deploy now");
+  setInputError("s", null);
   expect(getInputDraft("s").delivery).toBe("check");
+  expect(getInputDraft("s").error).toContain("may have arrived");
+  stageImages("s", [new File(["<svg/>"], "a.svg", { type: "image/svg+xml" })]);
+  expect(getInputDraft("s").error).toContain("Invalid image type");
   expect(stored.get("codepiper:input:s:check")).toBe("1");
 
   client.answers.push(() => Promise.reject(new ApiError("Answer the question first.", 409)));

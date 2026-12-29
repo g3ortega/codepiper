@@ -39,15 +39,7 @@ function enterSendsByDefault() {
   return window.matchMedia("(pointer: fine)").matches;
 }
 
-function ImagePreview({
-  file,
-  disabled,
-  remove,
-}: {
-  file: File;
-  disabled: boolean;
-  remove: () => void;
-}) {
+function ImagePreview({ file, remove }: { file: File; remove: () => void }) {
   const [preview, setPreview] = useState("");
   useEffect(() => {
     const url = URL.createObjectURL(file);
@@ -63,8 +55,7 @@ function ImagePreview({
         type="button"
         aria-label={`Remove ${file.name}`}
         onClick={remove}
-        disabled={disabled}
-        className="absolute end-0 top-0 flex size-11 items-start justify-end p-1 disabled:opacity-50"
+        className="absolute end-0 top-0 flex size-11 items-start justify-end p-1"
       >
         <X className="size-6 rounded-full bg-background p-1 text-foreground shadow" />
       </button>
@@ -85,10 +76,12 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     (listener: () => void) => watchInputDraft(sessionId, listener),
     [sessionId]
   );
-  const { text, images, delivery, error, history } = useSyncExternalStore(subscribe, () =>
+  const { text, images, outgoing, delivery, error, history } = useSyncExternalStore(subscribe, () =>
     getInputDraft(sessionId)
   );
   const sending = delivery === "sending";
+  // The next message was begun before this one failed.
+  const failed = sending ? null : outgoing;
   const voice = useVoiceInput(sessionId);
   const [enterSends, setEnterSends] = useState(enterSendsByDefault);
   const [composing, setComposing] = useState(false);
@@ -98,18 +91,18 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   const historyIndexRef = useRef(-1);
   const draftRef = useRef("");
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text decides the height, and a hidden field has none
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the text or placeholder decides the height, and a hidden field has none
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
     const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 20;
     el.style.height = `${Math.min(el.scrollHeight, lineHeight * MAX_ROWS)}px`;
-  }, [text, hidden, inputRef]);
+  }, [text, sending, hidden, inputRef]);
 
   const canSend =
     (text.trim().length > 0 || images.length > 0) &&
-    !sending &&
+    !outgoing &&
     voice.state === "idle" &&
     !composing;
 
@@ -126,7 +119,6 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   }
 
   function handleSend() {
-    if (!canSend) return;
     if (
       delivery === "check" &&
       !window.confirm("Check the terminal first. Send another copy of this message?")
@@ -152,15 +144,14 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || sending)
-      return;
+    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
       (enterSends || event.ctrlKey || event.metaKey)
     ) {
       event.preventDefault();
-      if (!event.repeat && delivery === "idle") handleSend();
+      if (!event.repeat && delivery === "idle" && canSend) handleSend();
       return;
     }
     if (event.key === "Escape" && text) {
@@ -234,13 +225,39 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
         stageImages(sessionId, Array.from(event.dataTransfer.files));
       }}
     >
+      {failed && (
+        <div
+          role="alert"
+          className="mb-1 flex flex-wrap items-center gap-x-3 rounded-md bg-destructive/10 px-2 text-sm text-destructive"
+        >
+          <span className="min-w-0 flex-1 basis-48 py-1 [overflow-wrap:anywhere]">
+            {failed.error}
+            <q className="line-clamp-2">
+              {[failed.text, ...failed.images.map(({ file }) => file.name)].join(" ").trim()}
+            </q>
+          </span>
+          <button type="button" onClick={handleSend} className="min-h-11 shrink-0 underline">
+            {delivery === "check" ? "Send again" : "Retry"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              keepFocus();
+              discardInput(sessionId);
+            }}
+            className="min-h-11 shrink-0 underline"
+          >
+            Discard
+          </button>
+        </div>
+      )}
       {error && (
         <div
           role="alert"
           className="mb-1 flex items-center gap-2 rounded-md bg-destructive/10 px-2 text-sm text-destructive"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
-          {delivery === "check" ? (
+          {delivery === "check" && !failed ? (
             <button
               type="button"
               onClick={() => {
@@ -273,7 +290,6 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             <ImagePreview
               key={id}
               file={file}
-              disabled={sending}
               remove={() => {
                 keepFocus();
                 removeImage(sessionId, id);
@@ -288,7 +304,13 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
           rows={1}
           aria-label="Message"
           enterKeyHint={enterSends ? "send" : "enter"}
-          placeholder={images.length ? "Add a message (optional)" : "Message"}
+          placeholder={
+            sending
+              ? `Sending: ${outgoing?.text || "images"}`
+              : images.length
+                ? "Add a message (optional)"
+                : "Message"
+          }
           value={text}
           onChange={(event) => editDraft(event.currentTarget.value)}
           onCompositionStart={() => setComposing(true)}
@@ -298,7 +320,6 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             setComposing(false);
           }}
           onKeyDown={handleKeyDown}
-          readOnly={sending}
           className="block w-full resize-none overflow-y-auto bg-transparent font-mono text-base leading-5 outline-none"
         />
         {cleared && !text && (
@@ -329,7 +350,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             type="button"
             onClick={() => fileInputRef.current?.click()}
             aria-label="Attach images"
-            disabled={sending || images.length >= MAX_IMAGE_ATTACHMENTS_PER_BATCH}
+            disabled={images.length >= MAX_IMAGE_ATTACHMENTS_PER_BATCH}
             className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-accent disabled:opacity-50"
           >
             <Paperclip className="size-5" />
@@ -338,7 +359,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             <button
               type="button"
               onClick={() => void voice.toggle()}
-              disabled={sending || voice.state === "processing" || delivery === "check"}
+              disabled={voice.state === "processing" || (delivery === "check" && !failed)}
               aria-label={
                 voice.state === "processing"
                   ? "Transcribing"
@@ -385,6 +406,8 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
                 <Loader2 aria-hidden className="size-4 animate-spin" />
                 Sending…
               </>
+            ) : failed ? (
+              "Send"
             ) : delivery === "check" ? (
               "Send again"
             ) : delivery === "retry" ? (

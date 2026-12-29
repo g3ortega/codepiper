@@ -190,8 +190,8 @@ test("Return adds a line and Escape can be undone before an explicit send", asyn
   await expect(message).toHaveValue(text);
   expect(requests).toEqual([]);
   await button("Send").tap();
+  await expect.poll(() => requests).toEqual([{ text, newline: true }]);
   await expect(message).toHaveValue("");
-  expect(requests).toEqual([{ text, newline: true }]);
   expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
@@ -215,8 +215,8 @@ test("Enter is optional on a hardware keyboard and never submits an IME candidat
   await message.pressSequentially("second");
   await expect(message).toHaveValue("first\nsecond");
   await message.press("Enter");
+  await expect.poll(() => requests).toEqual([{ text: "first\nsecond", newline: true }]);
   await expect(message).toHaveValue("");
-  expect(requests).toEqual([{ text: "first\nsecond", newline: true }]);
 });
 
 test("the composer preserves committed text when composition ends before the last input event", async ({
@@ -236,8 +236,8 @@ test("the composer preserves committed text when composition ends before the las
   expect(requests).toEqual([]);
   expect(raw).toEqual([]);
   await button("Send").tap();
+  await expect.poll(() => requests).toEqual([{ text: "Review 東京", newline: true }]);
   await expect(message).toHaveValue("");
-  expect(requests).toEqual([{ text: "Review 東京", newline: true }]);
 });
 
 test("picking and pasting images stages them, then retries just the failed upload", async ({
@@ -261,14 +261,16 @@ test("picking and pasting images stages them, then retries just the failed uploa
   expect(requests).toEqual([]);
   await expect(bar.getByRole("img")).toHaveCount(3);
   await button("Retry").tap();
-  await expect(message).toHaveValue("");
+  await expect
+    .poll(() => requests)
+    .toEqual([
+      {
+        text: "Review all three\n\n/tmp/upload/1.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
+        newline: true,
+      },
+    ]);
   expect(uploads).toEqual(["keep.png", "second.png", "second.png", "third.png"]);
-  expect(requests).toEqual([
-    {
-      text: "Review all three\n\n/tmp/upload/1.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
-      newline: true,
-    },
-  ]);
+  await expect(message).toHaveValue("");
   await expect(bar.getByRole("img")).toHaveCount(0);
 });
 
@@ -284,11 +286,11 @@ test("a refused send keeps text and uploaded images until the user retries", asy
   await message.press("Control+Enter");
   expect(requests).toHaveLength(1);
   await button("Retry").tap();
-  await expect(message).toHaveValue("");
+  await expect
+    .poll(() => requests)
+    .toEqual(Array(2).fill({ text: "Check this\n\n/tmp/upload/1.png", newline: true }));
   expect(uploads).toEqual(["one.png"]);
-  expect(requests).toEqual(
-    Array(2).fill({ text: "Check this\n\n/tmp/upload/1.png", newline: true })
-  );
+  await expect(message).toHaveValue("");
 });
 
 test("an acknowledged paste or lost response requires checking the terminal", async ({ page }) => {
@@ -317,6 +319,7 @@ test("an acknowledged paste or lost response requires checking the terminal", as
   expect(requests).toHaveLength(2);
   page.once("dialog", (dialog) => dialog.accept());
   await button("Send again").tap();
+  await expect(button("Send")).toBeDisabled();
   await expect(message).toHaveValue("");
   await page.reload();
   await expect(button("Send")).toBeDisabled();
@@ -342,41 +345,70 @@ test("attachment limits leave a usable image-only draft on a small phone", async
   await expect(bar.getByRole("img")).toHaveCount(4);
   expect(uploads).toEqual([]);
   await button("Send").tap();
+  await expect
+    .poll(() => requests)
+    .toEqual([
+      {
+        text: "/tmp/upload/1.png\n/tmp/upload/2.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
+        newline: true,
+      },
+    ]);
   await expect(bar.getByRole("img")).toHaveCount(0);
-  expect(requests).toEqual([
-    {
-      text: "/tmp/upload/1.png\n/tmp/upload/2.png\n/tmp/upload/3.png\n/tmp/upload/4.png",
-      newline: true,
-    },
-  ]);
 });
 
-test("a second submit cannot change the draft while an upload is pending", async ({ page }) => {
-  const { message, picker, button, requests, uploads } = await fixture(page);
-  let resume!: () => void;
-  const stalled = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  await page.route("**/upload-image", async (route) => {
-    await stalled;
-    await route.fallback();
-  });
+test("the next message can be written while one is sent, and waits for its turn", async ({
+  page,
+}) => {
+  const { bar, message, picker, button, requests, uploads } = await fixture(page);
+  const release = await hold(page, "**/upload-image");
   await message.pressSequentially("One message");
   await picker.setInputFiles(image("one.png"));
   await button("Send").tap();
-  try {
-    await expect(message).not.toBeEditable();
-    await expect(button("Remove one.png")).toBeDisabled();
-    await expect(button("Attach images")).toBeDisabled();
-    await message.press("Control+Enter");
-    await expect(message).toHaveValue("One message");
-    expect(requests).toEqual([]);
-  } finally {
-    resume();
-  }
-  await expect(message).toHaveValue("");
+  await expect(message).toHaveAttribute("placeholder", "Sending: One message");
+  await message.pressSequentially("The next");
+  await pasteImages(message, ["two.png"]);
+  await expect(button("Remove two.png")).toBeVisible();
+  await message.press("Control+Enter");
+  await expect(button("Sending…")).toBeDisabled();
+  expect(requests).toEqual([]);
+  release();
+  await expect(button("Send")).toBeEnabled();
   expect(uploads).toEqual(["one.png"]);
   expect(requests).toEqual([{ text: "One message\n\n/tmp/upload/1.png", newline: true }]);
+  await expect(message).toHaveValue("The next");
+  await expect(bar.getByRole("img")).toHaveCount(1);
+  await button("Send").tap();
+  await expect
+    .poll(() => requests.slice(1))
+    .toEqual([{ text: "The next\n\n/tmp/upload/2.png", newline: true }]);
+});
+
+test("a message that fails stays apart from the next one, also after a reload", async ({
+  page,
+}) => {
+  const { bar, message, button, requests, failures } = await fixture(page);
+  failures.push({ status: 0, error: "Lost response" });
+  const release = await hold(page, "**/sessions/fixture/send");
+  await message.pressSequentially("First");
+  await button("Send").tap();
+  await message.pressSequentially("Second");
+  release();
+  const failed = bar.getByRole("alert");
+  await expect(failed).toContainText("The message may have arrived");
+  await expect(failed).toContainText("First");
+  await expect(message).toHaveValue("Second");
+  await expect(button("Send")).toBeDisabled();
+  await page.reload();
+  await expect(failed).toContainText("Check the terminal before resending");
+  await expect(failed).toContainText("First");
+  await expect(message).toHaveValue("Second");
+  await message.press("Control+Enter");
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Send again").tap();
+  await expect(failed).toBeHidden();
+  await expect(message).toHaveValue("Second");
+  await button("Send").tap();
+  await expect.poll(() => requests.map(({ text }) => text)).toEqual(["First", "First", "Second"]);
 });
 
 test("focused controls keep Tab, Escape and button presses out of the terminal", async ({
@@ -399,8 +431,10 @@ test("focused controls keep Tab, Escape and button presses out of the terminal",
   await button("Remove second.png").press("Tab");
   await expect(message).toBeFocused();
   await button("Send").press("Enter");
+  await expect
+    .poll(() => requests)
+    .toEqual([{ text: "Read the screenshot\n\n/tmp/upload/1.png", newline: true }]);
   await expect(message).toHaveValue("");
-  expect(requests).toEqual([{ text: "Read the screenshot\n\n/tmp/upload/1.png", newline: true }]);
   expect(raw).toEqual([]);
 });
 
@@ -622,20 +656,13 @@ test("a hardware keyboard keeps writing in the message while a tablet scrolls", 
 
 test("a message goes out once when the composer closes during its upload", async ({ page }) => {
   const { message, picker, button, requests } = await fixture(page);
-  let resume!: () => void;
-  const stalled = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  await page.route("**/upload-image", async (route) => {
-    await stalled;
-    await route.fallback();
-  });
+  const release = await hold(page, "**/upload-image");
   await message.pressSequentially("One message");
   await picker.setInputFiles(image("one.png"));
   await button("Send").tap();
   await page.getByRole("button", { name: "Attach", exact: true }).tap();
   await expect(message).toBeHidden();
-  resume();
+  release();
   await expect
     .poll(() => requests)
     .toEqual([{ text: "One message\n\n/tmp/upload/1.png", newline: true }]);
@@ -793,9 +820,9 @@ test.describe("with a mouse and a keyboard", () => {
     expect(requests).toEqual([]);
     await message.pressSequentially("Compare both");
     await message.press("Enter");
+    await expect
+      .poll(() => requests)
+      .toEqual([{ text: "Compare both\n\n/tmp/upload/1.png\n/tmp/upload/2.png", newline: true }]);
     await expect(bar.getByRole("img")).toHaveCount(0);
-    expect(requests).toEqual([
-      { text: "Compare both\n\n/tmp/upload/1.png\n/tmp/upload/2.png", newline: true },
-    ]);
   });
 });
