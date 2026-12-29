@@ -2,7 +2,13 @@
 import { providers } from "@/providers";
 
 const sessions = [
-  { name: "Review checkout", provider: providers.claude, status: "Needs permission", id: "a1b2c3d4", waiting: true },
+  {
+    name: "Review checkout",
+    provider: providers.claude,
+    status: "Needs permission",
+    id: "a1b2c3d4",
+    waiting: true,
+  },
   { name: "Update receipts", provider: providers.claude, status: "Working", id: "e50b17fc" },
   { name: "Check totals", provider: providers.codex, status: "Terminal open", id: "46a94c28" },
   { name: "Write release notes", provider: providers.opencode, status: "Stopped", id: "55eb7920" },

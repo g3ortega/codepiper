@@ -79,13 +79,18 @@ const groups = [
   ["contributing", "Contributing"],
 ] as const;
 
-const sidebar = groups.map(([key, section]) => ({
-  section,
-  links: docs
-    .filter(({ id, data }) => (id.startsWith("guides/remote-access/") ? "remote-access" : data.section) === key)
-    .sort((a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id))
-    .map(({ id, data }) => ({ href: `${base}/docs/${id}/`, label: data.title })),
-})).filter(({ links }) => links.length);
+const sidebar = groups
+  .map(([key, section]) => ({
+    section,
+    links: docs
+      .filter(
+        ({ id, data }) =>
+          (id.startsWith("guides/remote-access/") ? "remote-access" : data.section) === key
+      )
+      .sort((a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id))
+      .map(({ id, data }) => ({ href: `${base}/docs/${id}/`, label: data.title })),
+  }))
+  .filter(({ links }) => links.length);
 const activePages = sidebar.flatMap(({ links }) => links);
 const currentIndex = activePages.findIndex((link) => currentPath === link.href);
 const prevPage = currentIndex > 0 ? activePages[currentIndex - 1] : null;
