@@ -127,6 +127,46 @@ test.afterEach(async ({ page }) => {
   expect((await page.pageErrors()).map((error) => error.message)).toEqual([]);
 });
 
+test("New Session uses the selected project and provider without reusing a worktree or launching", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  const root = "/git/shop project";
+  await page.goto("/sessions");
+  await expect.poll(view.subscribed).toBe(1);
+  view.send({ type: "session_created", session: demo });
+  view.send({
+    type: "session_created",
+    session: {
+      ...demo,
+      id: "other",
+      provider: "opencode",
+      cwd: "/tmp/checkout",
+      metadata: { worktree: { repoRoot: root, branch: "experiment" } },
+    },
+  });
+  const main = page.getByRole("main");
+  const project = main.getByRole("combobox", { name: "Project" });
+  const provider = main.getByRole("combobox", { name: "Provider" });
+  await project.selectOption(root);
+  await provider.selectOption("opencode");
+  await view.open.click();
+  await expect(view.cwd).toHaveValue(root);
+  await expect(view.dialog.getByRole("button", { name: "OpenCode", pressed: true })).toBeVisible();
+  await expect(view.create).toBeEnabled();
+  await expect(view.summary).not.toContainText("experiment");
+  await view.cwd.fill("/git/my own folder");
+  await expect(view.summary).toContainText("/git/my own folder");
+  await page.keyboard.press("Escape");
+  await project.selectOption("");
+  await provider.selectOption("");
+  await view.open.click();
+  await expect(view.cwd).toHaveValue("");
+  await expect(view.dialog.getByRole("button", { name: "Codex", pressed: true })).toBeVisible();
+  await expect(view.create).toBeDisabled();
+  expect(view.posts).toHaveLength(0);
+});
+
 test("a long first MFA setup and a subsequent login each start a fresh live connection", async ({
   page,
 }) => {

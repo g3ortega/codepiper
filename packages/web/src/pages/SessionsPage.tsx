@@ -123,7 +123,10 @@ export function SessionsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
           <FindLaunch />
-          <CreateSessionDialog />
+          <CreateSessionDialog
+            initialDirectory={query.project}
+            initialProvider={query.provider || undefined}
+          />
         </div>
       </div>
 

@@ -47,6 +47,7 @@ import {
 
 interface CreateSessionDialogProps {
   initialProvider?: ProviderId;
+  initialDirectory?: string;
   resumeFrom?: Session;
   onOpenChange?: (open: boolean) => void;
   onSessionCreated?: () => void;
@@ -61,6 +62,7 @@ const loadEnvironments = (signal: AbortSignal) => api.getEnvSets(signal);
 export function CreateSessionDialog({
   children,
   initialProvider,
+  initialDirectory,
   resumeFrom,
   onOpenChange,
   onSessionCreated,
@@ -107,6 +109,7 @@ export function CreateSessionDialog({
         open && (
           <SessionForm
             initialProvider={resumeFrom?.provider ?? initialProvider}
+            initialDirectory={initialDirectory}
             resumeFrom={resumeFrom}
             creating={creating}
             setCreating={setCreating}
@@ -123,12 +126,14 @@ export function CreateSessionDialog({
 
 function SessionForm({
   initialProvider,
+  initialDirectory = "",
   resumeFrom,
   creating,
   setCreating,
   onSessionCreated,
 }: {
   initialProvider?: ProviderId;
+  initialDirectory?: string;
   resumeFrom?: Session;
   creating: boolean;
   setCreating: (busy: boolean) => void;
@@ -139,7 +144,7 @@ function SessionForm({
   const { launch } = useSessionLaunch();
   const [explicitProvider, setExplicitProvider] = useState(initialProvider);
   const [typedPath, setTypedPath] = useState(
-    resumeFrom && !resumeFrom.metadata?.worktree ? resumeFrom.cwd : ""
+    resumeFrom ? (resumeFrom.metadata?.worktree ? "" : resumeFrom.cwd) : initialDirectory
   );
   const [workspaceId, setWorkspaceId] = useState("");
   const [options, setOptions] = useState<LaunchOptions>(
