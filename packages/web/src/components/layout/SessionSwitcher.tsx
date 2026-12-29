@@ -1,4 +1,4 @@
-import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
+import { modelLabel, reportedModel, requestedModel } from "@codepiper/core/src/launchModel";
 import {
   isWaiting,
   MAX_SESSION_QUERY_LENGTH,
@@ -6,14 +6,25 @@ import {
 } from "@codepiper/core/src/sessionLibrary";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, GitBranch, GitFork, Pin, Search, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { ProjectFilter } from "@/components/sessions/ProjectFilter";
 import { ProviderLogo } from "@/components/sessions/ProviderLogo";
-import { getProviderInfo } from "@/lib/providerCapabilities";
-import { cn } from "@/lib/utils";
+import { getProviderInfo, supportsSessionHistoryViews } from "@/lib/providerCapabilities";
+import { cn, isActiveSession } from "@/lib/utils";
 import type { Session } from "@/types/api";
 import { useSessionNavigation } from "./SessionNavigation";
-import { matchLiveSessions, sessionLabel, sessionPath } from "./sessionOrder";
+import { matchSessionTerms, sessionLabel, sessionPath } from "./sessionOrder";
+
+const PAGE_SIZE = 40;
+
+function switchPath(session: Session, review = false) {
+  if (review) return sessionPath(session, "git");
+  const logs =
+    !isActiveSession(session) &&
+    supportsSessionHistoryViews(getProviderInfo(session.provider).capabilities);
+  return sessionPath(session, logs ? "logs" : "terminal");
+}
 
 const focus = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const action = cn(
@@ -81,7 +92,9 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
   const pinned = pins.has(session.id);
   const provider = getProviderInfo(session.provider);
   const requested = modelLabel(requestedModel(session));
-  const { root, run } = sessionProject(session);
+  const reported = modelLabel(reportedModel(session));
+  const { root, branch, run } = sessionProject(session);
+  const live = isActiveSession(session);
   return (
     <li>
       {heading && (
@@ -92,7 +105,7 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
       <div className="flex items-center rounded-xl focus-within:bg-accent hover:bg-accent/60">
         <Link
           data-open-session={session.id}
-          to={sessionPath(session)}
+          to={switchPath(session)}
           aria-current={currentId === session.id ? "page" : undefined}
           title={`${label} · ${session.cwd}`}
           className={cn(focus, "min-w-0 flex-1 rounded-lg px-[12px] py-[10px]")}
@@ -116,13 +129,17 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
               <ProviderLogo provider={session.provider} size={16} />
               <bdi className="truncate">{provider.label}</bdi>
             </span>
-            {requested && (
-              <bdi className="truncate" title={`Requested · ${requested}`}>
-                {requested}
+            {(reported || requested) && (
+              <bdi
+                className="truncate"
+                title={reported ? `Reported · ${reported}` : `Requested · ${requested}`}
+              >
+                {reported || requested}
               </bdi>
             )}
             <span className="font-mono">{session.id.slice(0, 8)}</span>
             <bdi className="truncate">{root || session.cwd}</bdi>
+            {branch && !name?.endsWith(` · ${branch}`) && <bdi className="truncate">{branch}</bdi>}
           </span>
           {Boolean(session.tags?.length) && (
             <span className="mt-1 block truncate text-xs text-muted-foreground">
@@ -146,19 +163,21 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
           <GitBranch className="size-[17px]" aria-hidden="true" />
           <span className="hidden sm:inline">Git</span>
         </Link>
-        <button
-          type="button"
-          aria-label={`${pinned ? "Unpin" : "Pin"} ${label}`}
-          title={pinned ? "Unpin session" : "Pin session"}
-          onClick={() => togglePin(session.id)}
-          className={cn(
-            focus,
-            "grid size-[44px] shrink-0 place-items-center rounded-lg hover:bg-muted hover:text-foreground",
-            pinned ? "text-primary" : "text-muted-foreground"
-          )}
-        >
-          <Pin aria-hidden="true" className={cn("size-[17px]", pinned && "fill-current")} />
-        </button>
+        {(live || pinned) && (
+          <button
+            type="button"
+            aria-label={`${pinned ? "Unpin" : "Pin"} ${label}`}
+            title={pinned ? "Unpin session" : "Pin session"}
+            onClick={() => togglePin(session.id)}
+            className={cn(
+              focus,
+              "grid size-[44px] shrink-0 place-items-center rounded-lg hover:bg-muted hover:text-foreground",
+              pinned ? "text-primary" : "text-muted-foreground"
+            )}
+          >
+            <Pin aria-hidden="true" className={cn("size-[17px]", pinned && "fill-current")} />
+          </button>
+        )}
       </div>
       {run && (
         <Link
@@ -179,14 +198,34 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
 }
 
 function SwitcherPanel() {
-  const { live, names, pins, recent, loading, error, refresh, temporary, opener } =
+  const { sessions, live, names, pins, recent, loading, error, refresh, temporary, opener } =
     useSessionNavigation();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const [project, setProject] = useState("");
+  const [includePast, setIncludePast] = useState(false);
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const search = useRef<HTMLInputElement>(null);
-  const results = useRef<HTMLUListElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
-  const matches = error ? [] : matchLiveSessions(live, names, query);
+  const candidates = useMemo(() => {
+    if (!includePast) return live;
+    const past = sessions
+      .filter((s) => !isActiveSession(s))
+      .sort(
+        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id)
+      );
+    return [...live, ...past];
+  }, [includePast, live, sessions]);
+  const matches = useMemo(
+    () => (error ? [] : matchSessionTerms(candidates, names, query, project)),
+    [error, candidates, names, query, project]
+  );
+
+  function resetResults() {
+    setLimit(PAGE_SIZE);
+    if (results.current) results.current.scrollTop = 0;
+  }
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -215,7 +254,7 @@ function SwitcherPanel() {
     if (event.key === "Enter") {
       if (inSearch && matches[0]) {
         event.preventDefault();
-        navigate(sessionPath(matches[0], event.shiftKey ? "git" : "terminal"));
+        navigate(switchPath(matches[0], event.shiftKey));
       } else if (event.shiftKey && target.hasAttribute("data-open-session")) {
         event.preventDefault();
         const selected = matches.find((session) => session.id === target.dataset.openSession);
@@ -233,18 +272,28 @@ function SwitcherPanel() {
       actions[index + (event.key === "ArrowRight" ? 1 : -1)]?.focus();
       return;
     }
+    if (!inSearch && (event.key === "Home" || event.key === "End")) {
+      event.preventDefault();
+      const rows = results.current?.querySelectorAll<HTMLAnchorElement>("[data-open-session]");
+      if (rows?.length) rows[event.key === "Home" ? 0 : rows.length - 1].focus();
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const rows = results.current?.querySelectorAll<HTMLAnchorElement>("[data-open-session]");
     if (!rows?.length) return;
     const link = target.closest("li")?.querySelector<HTMLAnchorElement>("[data-open-session]");
     const current = link ? Array.from(rows).indexOf(link) : -1;
-    const index =
-      event.key === "ArrowDown" ? current + 1 : current === -1 ? rows.length - 1 : current - 1;
-    (rows[index] ?? search.current)?.focus();
+    const more = results.current?.querySelector<HTMLButtonElement>("[data-more-results]");
+    if (event.key === "ArrowDown") {
+      (target === more ? search.current : (rows[current + 1] ?? more ?? search.current))?.focus();
+    } else {
+      (current === -1 ? rows[rows.length - 1] : (rows[current - 1] ?? search.current))?.focus();
+    }
   }
 
   function section(session: Session) {
+    if (!isActiveSession(session)) return "Stopped or crashed";
     if (isWaiting(session)) return "Waiting for you";
     if (pins.has(session.id)) return "Pinned";
     if (recent.has(session.id)) return "Recently opened";
@@ -301,9 +350,9 @@ function SwitcherPanel() {
               </div>
             </div>
             <Dialog.Description className="sr-only">
-              Search by name, ID, project, parallel run, provider, model or tag. Use Up and Down
-              between results, Left and Right between actions, Enter to open the terminal, or Shift
-              and Enter for Git.
+              Search by name, ID, project, branch, parallel run, provider, model or tag. Quote a
+              phrase to keep words together. Use Up and Down between results, Left and Right between
+              actions, Enter to open a session, or Shift and Enter for Git.
             </Dialog.Description>
             <div className="flex min-h-[46px] items-center gap-[8px] rounded-lg border bg-background px-[12px] focus-within:ring-2 focus-within:ring-ring">
               <Search className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -315,20 +364,49 @@ function SwitcherPanel() {
                 autoComplete="off"
                 autoCapitalize="off"
                 spellCheck={false}
-                aria-label="Search live sessions"
-                placeholder="Name, project, provider, model, tag"
+                aria-label={includePast ? "Search all sessions" : "Search live sessions"}
+                placeholder='Name, "phrase" or #tag'
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  if (results.current) results.current.scrollTop = 0;
+                  resetResults();
                 }}
                 className="min-w-0 flex-1 bg-transparent py-2 text-base outline-none placeholder:text-sm placeholder:text-muted-foreground sm:placeholder:text-base"
               />
               <span role="status" className="shrink-0 font-mono text-xs text-muted-foreground">
                 {matches.length}
-                <span className="sr-only"> matching live sessions</span>
+                <span className="sr-only">
+                  {includePast ? " matching sessions" : " matching live sessions"}
+                </span>
               </span>
             </div>
+            {!error && (
+              <div className="flex flex-wrap items-center gap-x-3 empty:hidden mt-2">
+                <ProjectFilter
+                  compact
+                  sessions={candidates}
+                  value={project}
+                  onChange={(value) => {
+                    setProject(value);
+                    resetResults();
+                  }}
+                />
+                {(includePast || sessions.length > live.length) && (
+                  <label className="flex min-h-[44px] items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={includePast}
+                      className="size-4 accent-primary"
+                      onChange={(event) => {
+                        setIncludePast(event.currentTarget.checked);
+                        resetResults();
+                      }}
+                    />
+                    Include past
+                  </label>
+                )}
+              </div>
+            )}
           </div>
           {temporary && (
             <p role="status" className="px-4 pt-2 text-sm">
@@ -347,31 +425,59 @@ function SwitcherPanel() {
               Loading sessions…
             </p>
           ) : matches.length ? (
-            <ul
+            <div
               ref={results}
-              aria-label="Live sessions"
               className="min-h-[92px] flex-1 overflow-y-auto overscroll-contain px-[6px] pb-2 sm:px-3"
             >
-              {matches.map((session, index) => {
-                const group = section(session);
-                return (
-                  <SessionResult
-                    key={session.id}
-                    session={session}
-                    heading={index > 0 && section(matches[index - 1]) === group ? undefined : group}
-                  />
-                );
-              })}
-            </ul>
+              <ul aria-label={includePast ? "All sessions" : "Live sessions"}>
+                {matches.slice(0, limit).map((session, index) => {
+                  const group = section(session);
+                  return (
+                    <SessionResult
+                      key={session.id}
+                      session={session}
+                      heading={
+                        index > 0 && section(matches[index - 1]) === group ? undefined : group
+                      }
+                    />
+                  );
+                })}
+              </ul>
+              {matches.length > limit && (
+                <button
+                  type="button"
+                  data-more-results=""
+                  className={action}
+                  onClick={() => {
+                    setLimit(limit + PAGE_SIZE);
+                    requestAnimationFrame(() =>
+                      results.current
+                        ?.querySelectorAll<HTMLAnchorElement>("[data-open-session]")
+                        [limit]?.focus()
+                    );
+                  }}
+                >
+                  Show {Math.min(PAGE_SIZE, matches.length - limit)} more
+                </button>
+              )}
+            </div>
           ) : (
             <div className="m-auto p-5 text-center text-sm">
-              <p>{live.length ? "No matching live sessions" : "No live sessions"}</p>
-              {live.length ? (
+              <p>
+                {includePast
+                  ? "No matching sessions"
+                  : live.length
+                    ? "No matching live sessions"
+                    : "No live sessions"}
+              </p>
+              {query || project ? (
                 <button
                   type="button"
                   className={action}
                   onClick={() => {
                     setQuery("");
+                    setProject("");
+                    resetResults();
                     search.current?.focus();
                   }}
                 >
@@ -379,7 +485,9 @@ function SwitcherPanel() {
                 </button>
               ) : (
                 <p className="mt-2 text-muted-foreground">
-                  Open Sessions to start one or revisit saved work.
+                  {sessions.length
+                    ? "Choose Include past to revisit a session."
+                    : "Open Sessions to start one."}
                 </p>
               )}
             </div>

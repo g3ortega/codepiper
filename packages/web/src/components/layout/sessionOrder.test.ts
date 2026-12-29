@@ -4,7 +4,7 @@ import { filterSessions, libraryOrder } from "@codepiper/core/src/sessionLibrary
 import { buildSessionDisplayNameMap } from "../../lib/sessionPresentation";
 import type { Session } from "../../types/api";
 import {
-  matchLiveSessions,
+  matchSessionTerms,
   nextWaiting,
   orderLiveSessions,
   parsePreferences,
@@ -75,14 +75,28 @@ describe("session navigation", () => {
     ];
     const names = buildSessionDisplayNameMap(sessions);
     const { live } = orderLiveSessions(sessions, parsePreferences(null));
-    expect(matchLiveSessions(live, names, "   ")).toBe(live);
-    expect(matchLiveSessions(live, names, "#Cafe\u0301 components CLAUDE CODE [2] 345")).toEqual([
+    expect(matchSessionTerms(live, names, "   ")).toBe(live);
+    expect(matchSessionTerms(live, names, "#Cafe\u0301 components CLAUDE CODE [2] 345")).toEqual([
       sessions[2],
     ]);
-    expect(matchLiveSessions(live, names, "ROUTES  fix")).toEqual([sessions[1]]);
-    expect(matchLiveSessions(live, names, "nonsearchable")).toEqual([]);
-    expect(matchLiveSessions(live, names, "saved")).toEqual([]);
-    expect(matchLiveSessions(live, names, "#components")).toEqual([]);
+    expect(matchSessionTerms(live, names, "ROUTES  fix")).toEqual([sessions[1]]);
+    expect(matchSessionTerms(live, names, "nonsearchable")).toEqual([]);
+    expect(matchSessionTerms(live, names, "saved")).toEqual([]);
+    expect(matchSessionTerms(live, names, "#components")).toEqual([]);
+  });
+
+  test("phrases stay in a single field, including unfinished searches and tags with spaces", () => {
+    const first = { ...session("one", 1), cwd: "/work/backend", tags: ["needs review", "urgent"] };
+    const second = { ...session("two", 2), cwd: "/work/frontend", tags: ["review", "needs"] };
+    const rows = [first, second];
+    const names = buildSessionDisplayNameMap(rows);
+    expect(matchSessionTerms(rows, names, "needs review")).toEqual(rows);
+    expect(matchSessionTerms(rows, names, '#"needs review"')).toEqual([first]);
+    expect(matchSessionTerms(rows, names, '"needs review" Claude')).toEqual([first]);
+    expect(matchSessionTerms(rows, names, '"needs rev')).toEqual([first]);
+    expect(matchSessionTerms(rows, names, '"review needs"')).toEqual([]);
+    expect(matchSessionTerms(rows, names, "review", "/work/frontend/")).toEqual([second]);
+    expect(matchSessionTerms(rows, names, "", "/work")).toEqual([]);
   });
 
   test("worktree members match their original project and run without indexing prompts", () => {
@@ -95,10 +109,10 @@ describe("session navigation", () => {
       },
     };
     const names = buildSessionDisplayNameMap([member]);
-    expect(matchLiveSessions([member], names, "CHECKOUT VARIANTS")).toEqual([member]);
-    expect(matchLiveSessions([member], names, "private-prompt")).toEqual([]);
+    expect(matchSessionTerms([member], names, "CHECKOUT VARIANTS")).toEqual([member]);
+    expect(matchSessionTerms([member], names, "private-prompt")).toEqual([]);
     expect(
-      matchLiveSessions(
+      matchSessionTerms(
         [{ ...member, metadata: { parallel: { label: 2 }, worktree: null } }],
         names,
         "variants"
@@ -134,7 +148,7 @@ test("the library puts the oldest pending request first and finds model and effo
   };
   const rows = [session("newer", 4), session("permission", 2, "NEEDS_PERMISSION"), old];
   const names = buildSessionDisplayNameMap(rows);
-  expect(matchLiveSessions(rows, names, "EXAMPLE-Next high")).toEqual([old]);
+  expect(matchSessionTerms(rows, names, "EXAMPLE-Next high")).toEqual([old]);
   expect(rows.sort(libraryOrder).map((row) => row.id)).toEqual(["old", "permission", "newer"]);
 });
 

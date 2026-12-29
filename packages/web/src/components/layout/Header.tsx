@@ -481,7 +481,7 @@ export function Header() {
             {/* Connection status — desktop only */}
             <div
               className={cn(
-                "hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all",
+                "hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-medium",
                 wsConnected
                   ? "bg-emerald-500/[0.1] text-emerald-700 border border-emerald-500/30 dark:bg-emerald-500/[0.08] dark:text-emerald-400 dark:border-emerald-500/20"
                   : "bg-red-500/[0.1] text-red-700 border border-red-500/30 dark:bg-red-500/[0.08] dark:text-red-400 dark:border-red-500/20"

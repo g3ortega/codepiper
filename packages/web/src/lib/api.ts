@@ -419,12 +419,23 @@ export class ApiClient {
     return this.request(`/sessions/${id}/output`);
   }
 
-  getHistory(id: string, query: HistoryQuery, signal?: AbortSignal): Promise<HistoryPage> {
-    return this.request(`/sessions/${id}/history`, {
+  async getHistory(id: string, query: HistoryQuery, signal?: AbortSignal): Promise<HistoryPage> {
+    const page = await this.request<HistoryPage>(`/sessions/${id}/history`, {
       method: "POST",
       body: JSON.stringify(query),
       signal,
     });
+    if (
+      !(Array.isArray(page?.entries) && Number.isSafeInteger(page.scanned)) ||
+      page.scanned < 0 ||
+      !Number.isSafeInteger(page.head) ||
+      page.head < 0 ||
+      ![page.older, page.newer].every(
+        (cursor) => cursor === null || (Number.isSafeInteger(cursor) && cursor > 0)
+      )
+    )
+      throw new Error("The daemon returned an incomplete history page.");
+    return page;
   }
 
   async getEvents(

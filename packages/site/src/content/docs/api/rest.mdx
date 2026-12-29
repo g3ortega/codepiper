@@ -47,11 +47,12 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 
 ### List sessions
 
-`GET /sessions` returns `{"sessions":[…]}`. Combine these filters (**source**). Each can appear once and hold up to 256 characters.
+`GET /sessions` returns `{"sessions":[…]}`. Combine these filters (**source**). Each can appear once. The limit is 256 characters except for `project`.
 
 | Parameter | Match |
 | --- | --- |
-| `q` | Part of the name, ID, folder, provider, requested model or a tag |
+| `q` | Part of a name, ID, folder, branch, provider, model, effort or tag |
+| `project` | The exact absolute path of a project, up to 4,096 characters. Includes its managed worktrees. Case matters, a trailing slash is optional |
 | `tag` | An exact tag |
 | `provider` | A provider ID |
 | `status` | A status, such as `RUNNING`, an [activity](#activity), such as `working`, or `waiting` for every session that needs you |

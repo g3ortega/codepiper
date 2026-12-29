@@ -5,8 +5,8 @@ import {
   type SessionListQuery,
 } from "@codepiper/core/src/sessionLibrary";
 import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
 import { sessionLabel, sessionVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
@@ -30,6 +30,7 @@ const ROW_COLUMNS =
 export function SessionsPage() {
   const {
     sessions,
+    libraryVisit,
     waiting,
     names: sessionDisplayNames,
     loading,
@@ -40,10 +41,42 @@ export function SessionsPage() {
     deleteSession,
   } = useSessionNavigation();
   const { counts } = useNotifications();
-  const [query, setQuery] = useState<SessionListQuery>({});
+  const { key } = useLocation();
+  const [visit] = useState(() => (libraryVisit.current?.key === key ? libraryVisit.current : null));
+  const [query, setQuery] = useState<SessionListQuery>(visit?.query ?? {});
   const [edit, setEdit] = useState<TagEdit | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(visit?.page ?? 1);
+  const list = useRef<HTMLUListElement>(null);
+
+  useEffect(() => {
+    if (loading || !visit) return;
+    const row = list.current?.querySelector<HTMLAnchorElement>(
+      `[data-session-link="${CSS.escape(visit.id)}"]`
+    );
+    (row ?? search.current)?.focus();
+  }, [loading, visit]);
+
+  function moveFocus(event: KeyboardEvent) {
+    if (
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const rows = list.current?.querySelectorAll<HTMLAnchorElement>("[data-session-link]");
+    if (!rows?.length) return;
+    const index =
+      event.currentTarget instanceof HTMLAnchorElement
+        ? Array.from(rows).indexOf(event.currentTarget)
+        : -1;
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? index + 1 : index < 0 ? rows.length - 1 : index - 1;
+    (rows[next] ?? search.current)?.focus();
+  }
 
   const filteredSessions = useMemo(
     () => filterSessions(sessions, query, sessionDisplayNames).sort(libraryOrder),
@@ -98,10 +131,12 @@ export function SessionsPage() {
       {(sessions.length > 0 || Object.keys(query).length > 0) && (
         <SessionFilters
           query={query}
+          sessions={sessions}
           waiting={waiting.length}
           tagOptions={tagOptions}
           providerOptions={providerOptions}
           searchRef={search}
+          onSearchKeyDown={moveFocus}
           onChange={changeFilters}
           onClear={clearFilters}
         />
@@ -160,7 +195,7 @@ export function SessionsPage() {
             <div>Created</div>
             <div className="text-right">Actions</div>
           </div>
-          <ul aria-label="Sessions" className="space-y-2 lg:space-y-0">
+          <ul ref={list} aria-label="Sessions" className="space-y-2 lg:space-y-0">
             {paginatedSessions.map((session) => {
               const unreadCount = counts.bySession[session.id] ?? 0;
               const name = getSessionDisplayName(session, sessionDisplayNames);
@@ -177,7 +212,14 @@ export function SessionsPage() {
                 >
                   <div className="min-w-0 flex-1 basis-32">
                     <Link
-                      to={`/sessions/${session.id}`}
+                      to={`/sessions/${encodeURIComponent(session.id)}`}
+                      data-session-link={session.id}
+                      onKeyDown={moveFocus}
+                      onClick={(event) => {
+                        if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) {
+                          libraryVisit.current = { key, query, page: safePage, id: session.id };
+                        }
+                      }}
                       aria-label={`Open ${name} (${shortId})`}
                       className="block text-sm font-medium text-foreground truncate after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                     >

@@ -58,7 +58,9 @@ To compare two models on the same commit, start a [parallel run](/codepiper/docs
 
 This needs the source checkout. In **Sessions**, choose **Tags** on a session, enter a list such as `review, frontend` and choose **Save tags**, or run `codepiper tag <session-id> review frontend`. A session can have 12 tags of up to 32 characters. CodePiper stores them in lowercase.
 
-Search matches the name, ID, folder, provider and tags of a session. To search inside a conversation, use [history search](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event).
+Search matches the name, ID, folder, managed branch, provider, model, effort and tags of a session. The **Project** filter groups managed worktrees with the repository you started them from. For other sessions it matches the exact launch folder. From a shell, use `codepiper sessions --project .` in the original folder.
+
+To search inside a conversation, use [history search](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event).
 
 ## Recovery and resume
 

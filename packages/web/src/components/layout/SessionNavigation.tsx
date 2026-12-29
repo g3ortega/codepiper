@@ -1,3 +1,4 @@
+import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import {
   createContext,
   type ReactNode,
@@ -79,6 +80,13 @@ function useNavigationModel() {
   const tab = route?.params["*"];
   const { key } = useLocation();
   const [open, setOpen] = useState(false);
+  // Only Browser Back to the same list entry restores its filters. Keep searches out of storage and URLs.
+  const libraryVisit = useRef<{
+    key: string;
+    query: SessionListQuery;
+    page: number;
+    id: string;
+  } | null>(null);
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   const openedAt = useRef(key);
   const showSwitcher = useCallback(
@@ -105,6 +113,7 @@ function useNavigationModel() {
   return {
     ...feed,
     names,
+    libraryVisit,
     currentId,
     ...order,
     togglePin,

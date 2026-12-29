@@ -1,7 +1,8 @@
 import { isWaiting } from "@codepiper/core/src/sessionLibrary";
-import { Check, Ellipsis, Monitor, Plus, Search } from "lucide-react";
+import { Check, Ellipsis, Plus, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { cn } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
 import { type NavigationItem, navigation } from "./navigation";
@@ -163,7 +165,7 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
                 <NavLink
                   key={s.id}
                   to={sessionPath(s)}
-                  aria-label={`${displayName} · ${sessionLabel(s)}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
+                  aria-label={`${displayName} · ${getProviderInfo(s.provider).label} · ${sessionLabel(s)}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
                     "flex items-center gap-1.5 shrink-0 min-h-[44px] px-2.5 rounded-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring border active:scale-95 transition-all",
                     isViewing
@@ -171,15 +173,15 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
                       : "bg-card/60 border-border/40"
                   )}
                 >
-                  <Monitor
-                    className={cn(
-                      "h-3 w-3 shrink-0",
-                      isAttention
-                        ? "text-amber-400 drop-shadow-[0_0_3px_rgba(251,191,36,0.6)]"
-                        : "text-emerald-400 drop-shadow-[0_0_3px_rgba(16,185,129,0.5)]",
-                      isAttention && "pulse-live"
+                  <span className="relative">
+                    <ProviderLogo provider={s.provider} size={16} />
+                    {isAttention && (
+                      <span
+                        aria-hidden
+                        className="absolute -bottom-1 -left-1 size-2 rounded-full bg-amber-500 ring-2 ring-card"
+                      />
                     )}
-                  />
+                  </span>
                   {unreadCount > 0 && (
                     <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-semibold leading-none text-amber-950 shadow-[0_0_8px_rgba(245,158,11,0.4)]">
                       {unreadCount > 99 ? "99+" : unreadCount}

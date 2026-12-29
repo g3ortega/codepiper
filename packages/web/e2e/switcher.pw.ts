@@ -269,6 +269,169 @@ test("a parallel member links back to its original run even when its checkout pa
   await expect(page.getByRole("article", { name: "Terminal A" })).toContainText("OpenCode");
 });
 
+test("project scope includes managed worktrees, keeps waits global and finds saved logs without restarting", async ({
+  page,
+}) => {
+  const shop = "/work/shop";
+  const worker = session("worker", 5, {
+    cwd: "/scratch/slot-b",
+    metadata: {
+      worktree: { repoRoot: shop, branch: "fix/vat" },
+      ui: { customName: "VAT receipts" },
+    },
+    tags: ["owner review"],
+  });
+  const past = session("past", 6, {
+    cwd: shop,
+    status: "STOPPED",
+    provider: "claude-code",
+    metadata: { ui: { customName: "Earlier receipts" } },
+  });
+  const view = await fixture(page, [
+    { ...approval, cwd: "/personal/shop" },
+    worker,
+    session("main", 4, { cwd: shop }),
+    past,
+  ]);
+  const writes: string[] = [];
+  let historyReads = 0;
+  await page.route("**/api/sessions/past/history", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON().view).toBe("logs");
+    historyReads++;
+    return route.fulfill({
+      json:
+        historyReads === 1
+          ? { ok: true }
+          : {
+              entries: [
+                {
+                  id: 1,
+                  timestamp: past.createdAt,
+                  source: "transcript",
+                  type: "assistant",
+                  text: "Last receipt",
+                  clippedStart: false,
+                  clippedEnd: false,
+                },
+              ],
+              head: 1,
+              scanned: 1,
+              older: null,
+              newer: null,
+            },
+    });
+  });
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (
+      req.method() !== "GET" &&
+      path.startsWith("/api/sessions/") &&
+      path !== "/api/sessions/past/history"
+    )
+      writes.push(path);
+  });
+  await page.goto("/");
+  await view.trigger.click();
+  const project = view.dialog.getByRole("combobox", { name: "Project" });
+  await expect(project.getByRole("option", { name: "/personal/shop" })).toHaveCount(1);
+  const reads = view.requests();
+  await project.selectOption(shop);
+  await expect(view.rows).toHaveCount(2);
+  await expect(view.dialog.getByRole("link", { name: /next waiting/ })).toHaveAttribute(
+    "href",
+    "/sessions/approval/terminal"
+  );
+  await view.search.fill('"VAT receipts" #"owner review" fix/vat');
+  await expect(view.rows).toHaveCount(1);
+  await expect(view.rows.first()).toContainText("fix/vat");
+  await view.search.fill("earlier");
+  await expect(view.rows).toHaveCount(0);
+  await view.dialog.getByRole("checkbox", { name: "Include past" }).check();
+  const saved = view.dialog.getByRole("list", { name: "All sessions" }).getByRole("listitem");
+  await expect(saved).toHaveCount(1);
+  await expect(saved).toContainText("Stopped");
+  await expect(saved.getByRole("button", { name: /^Pin/ })).toHaveCount(0);
+  expect(view.requests()).toBe(reads);
+  await view.dialog.getByRole("textbox", { name: "Search all sessions" }).press("Enter");
+  await expect(page).toHaveURL(/\/sessions\/past\/logs$/);
+  await expect(page.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load messages");
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByText("Last receipt")).toBeVisible();
+  expect(historyReads).toBe(2);
+  expect(writes).toEqual([]);
+  expect(view.input).toEqual([]);
+});
+
+test("bounded switcher results can be expanded and traversed without capturing text navigation", async ({
+  page,
+}) => {
+  const view = await fixture(
+    page,
+    Array.from({ length: 82 }, (_, i) => session(`live-${i}`, i, { cwd: "/project" }))
+  );
+  await page.goto("/");
+  await view.trigger.click();
+  await expect(view.rows).toHaveCount(40);
+  await view.search.press("End");
+  await expect(view.search).toBeFocused();
+  await view.search.press("ArrowDown");
+  await page.keyboard.press("End");
+  await expect(view.rows.last().getByRole("link").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(view.dialog.getByRole("button", { name: "Show 40 more" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(view.rows).toHaveCount(80);
+  await expect(view.rows.nth(40).getByRole("link").first()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(view.rows.first().getByRole("link").first()).toBeFocused();
+  await view.search.fill("live-81");
+  await expect(view.rows).toHaveCount(1);
+  await view.search.clear();
+  await expect(view.rows).toHaveCount(40);
+});
+
+test("Back returns to a filtered page and row without putting the query in storage or the address", async ({
+  page,
+}) => {
+  const project = "/work/private-folder";
+  const records = Array.from({ length: 19 }, (_, i) =>
+    session(`record-${i}`, i, {
+      cwd: project,
+      metadata: { ui: { customName: `Release notes ${i}` } },
+    })
+  );
+  await fixture(page, [...records, session("other", 99, { cwd: "/other/private-folder" })]);
+  await page.goto("/sessions");
+  const main = page.getByRole("main");
+  const projectFilter = main.getByRole("combobox", { name: "Project" });
+  await projectFilter.selectOption(project);
+  const search = main.getByRole("searchbox", { name: "Search sessions" });
+  await search.fill("release notes");
+  await main.getByRole("button", { name: "Next page" }).click();
+  const links = main.getByRole("list", { name: "Sessions" }).getByRole("link", { name: /^Open / });
+  await expect(links).toHaveCount(4);
+  await search.press("ArrowDown");
+  await expect(links.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(links.nth(1)).toBeFocused();
+  const selected = await links.nth(1).getAttribute("href");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`${selected}/terminal$`));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/sessions$/);
+  await expect(projectFilter).toHaveValue(project);
+  await expect(search).toHaveValue("release notes");
+  await expect(links).toHaveCount(4);
+  await expect(links.nth(1)).toBeFocused();
+  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  expect(storage).not.toMatch(/release notes|private-folder/i);
+  await page.reload();
+  await expect(search).toHaveValue("");
+  await expect(projectFilter).toHaveValue("");
+});
+
 test("pins and ten-session recency are local IDs and survive reopening the dashboard", async ({
   page,
 }) => {
@@ -475,6 +638,35 @@ test("pins degrade to temporary state when browser storage is unavailable", asyn
 
 test.describe("phone session switching", () => {
   test.use({ viewport: { width: 320, height: 568 }, hasTouch: true });
+  test("project and a result fit above the bottom bar before opening more filters", async ({
+    page,
+  }) => {
+    const view = await fixture(page, [
+      { ...approval, cwd: "/one/cart" },
+      { ...target, cwd: "/two/cart" },
+    ]);
+    await page.goto("/sessions");
+    const main = page.getByRole("main");
+    const project = main.getByRole("combobox", { name: "Project" });
+    await expect(project).toBeInViewport({ ratio: 1 });
+    const first = main.getByRole("link", { name: /^Open / }).first();
+    const hit = await first.boundingBox();
+    const bar = await page.getByRole("navigation", { name: "Primary" }).boundingBox();
+    if (!(hit && bar)) throw new Error("Missing session or bottom bar");
+    expect(hit.y + hit.height).toBeLessThanOrEqual(bar.y);
+    await project.selectOption("/two/cart");
+    await expect(first).toContainText("Basket totals");
+    view.send({ type: "session_deleted", sessionId: target.id });
+    await expect(main.getByText(/No sessions match/)).toBeVisible();
+    await expect(project).toHaveValue("/two/cart");
+    await main.getByRole("button", { name: "Show all sessions" }).tap();
+    await expect(first).toContainText("cart");
+    await expect(main.getByRole("combobox", { name: "Project" })).toHaveCount(0);
+    await main.getByRole("button", { name: "Filters", exact: true }).tap();
+    await expect(main.getByLabel("Kept only")).toBeVisible();
+    expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  });
+
   test("keeps the switcher reachable from a session, through magnification and dismissal", async ({
     page,
   }) => {

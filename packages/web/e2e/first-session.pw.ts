@@ -243,9 +243,12 @@ test("provider logos load locally on the dashboard, in the picker and on a phone
   }));
   await page.goto("/sessions");
   const list = main.getByRole("list", { name: "Sessions" });
+  const nav = page.getByRole("navigation", { name: "Primary" });
   for (const [name, slug] of marks) {
     const row = list.getByRole("listitem").filter({ hasText: name });
     await expect(row.locator(`img[src^="/assets/${slug}-"]`)).toBeVisible();
+    const shortcut = nav.getByRole("link", { name: new RegExp(` · ${name} ·`) });
+    await expect(shortcut.locator(`img[src^="/assets/${slug}-"]`)).toBeVisible();
   }
   expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   expect(state.writes).toEqual([]);

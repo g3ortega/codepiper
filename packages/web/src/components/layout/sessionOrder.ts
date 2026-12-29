@@ -70,21 +70,28 @@ export function nextWaiting(waiting: Session[], currentTerminalId?: string) {
   return waiting[index + 1] ?? waiting[0];
 }
 
-export function matchLiveSessions(live: Session[], names: Map<string, string>, input: string) {
-  if (!input.trim()) return live;
-  return input
-    .trim()
-    .split(/\s+/u)
-    .reduce((matches, word) => {
-      if (word.startsWith("#") && word.length > 1) {
-        const tag = word.slice(1).toLowerCase().normalize("NFC");
-        return matches.filter((session) => session.tags?.some((value) => value.includes(tag)));
-      }
-      return filterSessions(matches, { q: word }, names);
-    }, live);
+export function matchSessionTerms(
+  rows: Session[],
+  names: Map<string, string>,
+  input: string,
+  project = ""
+) {
+  let matches = project ? filterSessions(rows, { project }, names) : rows;
+  // Also match while a user is still typing the closing quote.
+  for (const term of input.match(/#?"[^"]*"?|\S+/gu) ?? []) {
+    const word = term.replace(/^(#?)"([^"]*)"?$/u, "$1$2");
+    if (word.startsWith("#") && word.length > 1) {
+      const tag = word.slice(1).toLowerCase().normalize("NFC").replace(/\s+/gu, " ");
+      matches = matches.filter((session) => session.tags?.some((value) => value.includes(tag)));
+    } else if (word) {
+      matches = filterSessions(matches, { q: word }, names);
+    }
+    if (!matches.length) break;
+  }
+  return matches;
 }
 
-export function sessionPath(session: Session, tab: "terminal" | "git" = "terminal") {
+export function sessionPath(session: Session, tab: "terminal" | "git" | "logs" = "terminal") {
   return `/sessions/${encodeURIComponent(session.id)}/${tab}`;
 }
 
