@@ -89,6 +89,17 @@ describe("what a Claude Code session does now", () => {
     expect(state()).toBe("working");
   });
 
+  test("an interruption ends its own turn, not the one that started after it", async () => {
+    await hook("UserPromptSubmit", { prompt_id: "a" });
+    await hook("Interrupt", { prompt_id: "a" });
+    expect(state()).toBe("ready");
+    await hook("UserPromptSubmit", { prompt_id: "b" });
+    await hook("UserPromptSubmit", { prompt_id: "c" });
+    await hook("Interrupt", { prompt_id: "b" });
+    expect(state()).toBe("working");
+    expect(db.listSessionNotifications({ sessionId: id })).toEqual([]);
+  });
+
   test("an open question is waiting, and the turn goes on after the answer", async () => {
     await hook("UserPromptSubmit", { prompt_id: "a" });
     const began = now()?.activity?.since;

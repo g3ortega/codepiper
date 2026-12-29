@@ -31,6 +31,7 @@ describe("Claude settings overlay", () => {
     const settings: ClaudeCodeSettings = JSON.parse(text);
     expect(Object.keys(settings)).toEqual(["hooks"]);
     expect(Object.keys(settings.hooks).sort()).toEqual([
+      "Interrupt",
       "Notification",
       "PermissionRequest",
       "SessionStart",

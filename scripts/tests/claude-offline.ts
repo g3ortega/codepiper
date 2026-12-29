@@ -180,6 +180,7 @@ const alerts = async (): Promise<string[]> =>
   );
 
 const send = (text: string) => api(`/sessions/${id}/send`, "POST", { text, newline: true });
+const press = (key: string) => api(`/sessions/${id}/keys`, "POST", { keys: [key] });
 const reopen = (body: object) => api(`/sessions/${id}/resume`, "POST", body);
 
 async function atPrompt() {
@@ -217,6 +218,12 @@ async function verifyResume() {
   fixtureTmux(root, "send-keys", "-t", `codepiper-${id}`, "Enter");
   await shows("working", 4);
   await assert.rejects(reopen({ restart: true }), /returned 409/);
+  await press("escape");
+  await shows("ready", 3);
+  // Claude puts the text back in its prompt.
+  await waitFor("Claude is ready", () => !screen().includes("esc to interrupt"));
+  await press("enter");
+  await shows("working", 3);
   await shows("ready");
   assert.match(lastModel, /opus/);
   assert.match((await session()).observed.model, /opus/);
@@ -327,7 +334,7 @@ try {
     await shows("waiting");
     // Claude ignores keys for a moment after the question opens.
     await Bun.sleep(600);
-    await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
+    await press("1");
     await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
     await shows("working");
     assert.equal(existsSync(made), false, "The wait ended only when the command did");

@@ -28,7 +28,7 @@ OpenCode handles its own settings, sign-in and permission questions. Choose a mo
 
 ## Policy and workflow limits
 
-Claude Code asks CodePiper only when it is about to ask you. In [auto mode](https://code.claude.com/docs/en/permission-modes) it runs many tools without asking, and those calls never reach a policy. The hooks need Claude Code 2.1.78 or later.
+Claude Code asks CodePiper only when it is about to ask you. In [auto mode](https://code.claude.com/docs/en/permission-modes) it runs many tools without asking, and those calls never reach a policy. The hooks need Claude Code 2.1.101 or later.
 
 For Codex and OpenCode, CodePiper checks the text, keys and pastes that you send through its API. A matching `deny` or `ask` rule blocks them. Without a matching rule they pass. It does not see what you type directly in tmux, or the tools that the provider runs.
 

@@ -6,13 +6,13 @@ import { claudePrompt, ownHooks, recent } from "./claudeWaiting";
 export interface ClaudeTurn {
   state: "working" | "ready" | "failed";
   since: Date;
-  /** The prompt of the last turn that ended. */
-  ended?: unknown;
+  /** The prompt that runs, or that ran last. */
+  prompt?: unknown;
 }
 
 export type ClaudeEvent = Pick<EventRecord, "source" | "type" | "payload" | "timestamp">;
 
-const TURN_ENDS = ["Stop", "StopFailure", "Interrupt"];
+const TURN_ENDS = ["Stop", "StopFailure"];
 
 const fromSubagent = (payload: unknown) => !isRecord(payload) || Boolean(payload.agent_id);
 
@@ -36,26 +36,26 @@ function lineState({ type, payload }: ClaudeEvent): ClaudeTurn["state"] | undefi
 export function followTurn(turn: ClaudeTurn | undefined, event: ClaudeEvent) {
   const { source, type, payload, timestamp } = event;
   if (!isRecord(payload) || fromSubagent(payload)) return turn;
-  const change = (state: ClaudeTurn["state"], ended = turn?.ended): ClaudeTurn => ({
-    state,
-    since: timestamp,
-    ended,
-  });
   const prompt = payload.prompt_id;
+  const change = (state: ClaudeTurn["state"]): ClaudeTurn => ({ state, since: timestamp, prompt });
   if (source === "transcript") {
     const state = lineState(event);
     // The reader can be behind the hooks.
     const news = state && state !== turn?.state && !(turn && timestamp <= turn.since);
     return news ? change(state) : turn;
   }
-  if (TURN_ENDS.includes(type)) return change(type === "StopFailure" ? "failed" : "ready", prompt);
+  if (TURN_ENDS.includes(type)) return change(type === "StopFailure" ? "failed" : "ready");
+  // Claude takes the next prompt before this hook has run.
+  if (type === "Interrupt")
+    return turn?.state === "working" && turn.prompt && turn.prompt !== prompt
+      ? turn
+      : change("ready");
   // Claude can compact in the middle of a turn.
   if (type === "SessionStart") return payload.source === "compact" ? turn : change("ready");
-  if (type === "UserPromptSubmit") {
-    // This hook does not hold Claude up, so a short turn can end before it arrives.
-    const late = Boolean(prompt) && prompt === turn?.ended;
-    return late || turn?.state === "working" ? turn : change("working");
-  }
+  // This hook does not hold Claude up, so a short turn can end before it arrives. A prompt that
+  // waits in the queue has the ID of the turn that runs.
+  if (type === "UserPromptSubmit")
+    return prompt && prompt === turn?.prompt ? turn : change("working");
   const idle = type === "Notification" && claudePrompt(payload) === "idle_prompt";
   return idle && turn?.state !== "ready" && turn?.state !== "failed" ? change("ready") : turn;
 }

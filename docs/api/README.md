@@ -45,6 +45,7 @@ The daemon checks the origin of browser writes and WebSocket connections against
 | `PermissionRequest` | Checks the policies and answers `allow`, `deny` or `ask`             |
 | `Stop`              | Marks the session as ready and creates a "Turn completed" alert      |
 | `StopFailure`       | Creates a "Turn failed" alert, when the turn ended with an API error |
+| `Interrupt`         | Marks the session as ready. Claude Code 2.1.335 and later send it    |
 
 Hooks of a subagent, or of a copy that `/fork` left in the background, are saved but do not change the session.
 

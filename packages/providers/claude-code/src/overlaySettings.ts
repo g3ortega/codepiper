@@ -10,7 +10,7 @@ export interface OverlaySettingsOptions {
   outputDir?: string;
 }
 
-// Claude Code before 2.1.78 does not know StopFailure and then ignores every hook in the file.
+// Claude Code before 2.1.101 ignores every hook in the file when it does not know one of them.
 const events = [
   "SessionStart",
   "UserPromptSubmit",
@@ -18,6 +18,7 @@ const events = [
   "PermissionRequest",
   "Stop",
   "StopFailure",
+  "Interrupt",
 ] as const;
 
 interface HookCommand {

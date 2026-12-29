@@ -47,6 +47,7 @@ const VALID_EVENT_TYPES = [
   "Notification",
   "Stop",
   "StopFailure",
+  "Interrupt",
   "PermissionRequest",
 ];
 const STOP_NOTIFICATION_EVENT_TYPE = "session.turn_completed";
@@ -134,6 +135,9 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
       return handleNotification(body, ctx);
     case "UserPromptSubmit":
       if (session.status === "NEEDS_INPUT") updateRuntime(ctx, sessionId, { status: "RUNNING" });
+      recordAndEmit(ctx, sessionId, event, data);
+      return Response.json({ success: true });
+    case "Interrupt":
       recordAndEmit(ctx, sessionId, event, data);
       return Response.json({ success: true });
     case "Stop":

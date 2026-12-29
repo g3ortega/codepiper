@@ -21,9 +21,9 @@ It lists the configured events and removes its temporary files. It sends no prom
 
 `generateOverlaySettings` writes `<session-id>.json` and `<session-id>.hook-forward.sh`. Give it a private output directory. On each write it sets the directory and script to mode `0700` and the JSON to `0600`. The script contains the session credential. Keep it out of logs and screenshots. Callers own the files they generate.
 
-The [command hooks](https://code.claude.com/docs/en/hooks) share a script for `SessionStart`, `UserPromptSubmit`, `Notification`, `PermissionRequest`, `Stop` and `StopFailure`. It forwards the event on standard input to the [CLI](../../cli/src/commands/hook-forward.ts), which posts to the daemon socket. Generating a settings file alone does not register a session with the daemon.
+The [command hooks](https://code.claude.com/docs/en/hooks) share a script for `SessionStart`, `UserPromptSubmit`, `Notification`, `PermissionRequest`, `Stop`, `StopFailure` and `Interrupt`. It forwards the event on standard input to the [CLI](../../cli/src/commands/hook-forward.ts), which posts to the daemon socket. Generating a settings file alone does not register a session with the daemon.
 
-Claude Code 2.1.78 or later is required. Older versions do not know `StopFailure` and then ignore every hook in the file. `codepiper doctor` reports this.
+Claude Code 2.1.101 or later is required. Older versions ignore every hook in the file when they do not know one of them. `codepiper doctor` reports this.
 
 ## Run the tests
 
