@@ -598,12 +598,14 @@ test("leaving scroll mode resizes the terminal and reads the screen once", async
 });
 
 test("opening a session reads its state once, and a scroll is one request", async ({ page }) => {
-  const { message } = await fixture(page);
   const reads: string[] = [];
   page.on("request", (request) => {
     const read = /\/fixture\/(output|terminal\/\w+)$/.exec(new URL(request.url()).pathname);
     if (read?.[1]) reads.push(read[1]);
   });
+  const { message } = await fixture(page);
+  // The composer is visible before the terminal asks. That read must not count for the next page.
+  await expect.poll(() => reads).toContain("terminal/info");
   // Settings that arrive after the terminal must not build it again.
   await page.route("**/api/settings/daemon", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -615,6 +617,7 @@ test("opening a session reads its state once, and a scroll is one request", asyn
       },
     });
   });
+  reads.length = 0;
   await page.reload();
   await expect(message).toBeVisible();
   await page.waitForTimeout(800);
