@@ -2,7 +2,7 @@
  * API types matching the daemon's API responses
  */
 
-import type { ProviderId } from "@codepiper/core";
+import type { ObservedModel, ProviderId, SessionActivity } from "@codepiper/core";
 import type { LaunchModel } from "@codepiper/core/src/launchModel";
 
 export type {
@@ -33,6 +33,8 @@ export interface Session {
   ptyCols?: number;
   transcriptPath?: string;
   metadata?: Record<string, unknown>;
+  activity?: SessionActivity;
+  observed?: ObservedModel;
 }
 
 export interface Event {
@@ -222,11 +224,19 @@ export interface PolicyDecision {
   timestamp: string;
 }
 
+export interface WorkflowSource {
+  text: string;
+  format: "yaml" | "json";
+}
+
 export interface Workflow {
   id: string;
   name: string;
   description?: string;
   definition: Record<string, unknown>;
+  /** The saved text with its comments. Workflows from older versions have none. */
+  source?: WorkflowSource;
+  revision: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -240,6 +250,14 @@ export interface WorkflowExecution {
   error?: string;
   errorMessage?: string;
   context?: Record<string, unknown>;
+  /** What this run executes. Lists of runs and runs from older versions have none. */
+  definition?: Record<string, unknown>;
+}
+
+export interface WorkflowValidationError {
+  message: string;
+  path?: string;
+  line?: number;
 }
 
 export interface WorkflowExecutionStep {

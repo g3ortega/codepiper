@@ -1,4 +1,4 @@
-import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
+import { modelLabel, reportedModel, requestedModel } from "@codepiper/core/src/launchModel";
 import {
   filterSessions,
   libraryOrder,
@@ -8,7 +8,7 @@ import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { statusVariant } from "@/components/layout/sessionOrder";
+import { sessionLabel, sessionVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";
@@ -30,6 +30,7 @@ const ROW_COLUMNS =
 export function SessionsPage() {
   const {
     sessions,
+    waiting,
     names: sessionDisplayNames,
     loading,
     error,
@@ -97,6 +98,7 @@ export function SessionsPage() {
       {(sessions.length > 0 || Object.keys(query).length > 0) && (
         <SessionFilters
           query={query}
+          waiting={waiting.length}
           tagOptions={tagOptions}
           providerOptions={providerOptions}
           searchRef={search}
@@ -164,6 +166,7 @@ export function SessionsPage() {
               const name = getSessionDisplayName(session, sessionDisplayNames);
               const shortId = session.id.slice(0, 8);
               const requested = modelLabel(requestedModel(session));
+              const reported = modelLabel(reportedModel(session));
               return (
                 <li
                   key={session.id}
@@ -191,6 +194,11 @@ export function SessionsPage() {
                     {requested && (
                       <p className="truncate text-xs text-muted-foreground" title={requested}>
                         Requested · <bdi>{requested}</bdi>
+                      </p>
+                    )}
+                    {reported && (
+                      <p className="truncate text-xs text-muted-foreground" title={reported}>
+                        Reported · <bdi>{reported}</bdi>
                       </p>
                     )}
                   </div>
@@ -221,10 +229,10 @@ export function SessionsPage() {
                       className="justify-self-start"
                     />
                     <Badge
-                      variant={statusVariant(session.status)}
+                      variant={sessionVariant(session)}
                       className="justify-self-start [overflow-wrap:anywhere]"
                     >
-                      {session.status}
+                      {sessionLabel(session)}
                     </Badge>
                     <div className={unreadCount ? "" : "hidden lg:block"}>
                       {unreadCount ? (

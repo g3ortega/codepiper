@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { isModelId, launchModelArgs, launchModelError, splitModelArgs } from "./launchModel";
+import {
+  isModelId,
+  launchModelArgs,
+  launchModelError,
+  reportedModel,
+  splitModelArgs,
+} from "./launchModel";
 
 describe("provider model selection", () => {
   test("accepts current aliases, context suffixes and namespaced IDs without hard-coding releases", () => {
@@ -105,4 +111,15 @@ describe("provider model selection", () => {
       "arguments"
     );
   });
+});
+
+test("shows a reported model only when it is not the choice at launch", () => {
+  const report = (launch: object, model: string, effort?: string) =>
+    reportedModel({ metadata: { launch }, observed: { model, effort, at: "" } });
+  const reply = { model: "claude-opus-5-6", effort: "high" };
+  expect(report({ model: "opus[1m]" }, "claude-opus-5-6", "high")).toBeUndefined();
+  expect(report({ model: "sonnet" }, "claude-opus-5-6", "high")).toEqual(reply);
+  expect(report({ model: "opus", effort: "max" }, "claude-opus-5-6", "high")).toEqual(reply);
+  expect(report({}, "claude-opus-5-6", "high")).toEqual(reply);
+  expect(reportedModel({ metadata: { launch: { model: "opus" } } })).toBeUndefined();
 });

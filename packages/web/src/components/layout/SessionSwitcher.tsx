@@ -1,14 +1,18 @@
 import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
-import { MAX_SESSION_QUERY_LENGTH, sessionProject } from "@codepiper/core/src/sessionLibrary";
+import {
+  isWaiting,
+  MAX_SESSION_QUERY_LENGTH,
+  sessionProject,
+} from "@codepiper/core/src/sessionLibrary";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, GitBranch, GitFork, Pin, Search, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getProviderPresentation } from "@/lib/providerPresentation";
-import { cn, needsAttention } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import type { Session } from "@/types/api";
 import { useSessionNavigation } from "./SessionNavigation";
-import { matchLiveSessions, sessionPath, statusLabels } from "./sessionOrder";
+import { matchLiveSessions, sessionLabel, sessionPath } from "./sessionOrder";
 
 const focus = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const action = cn(
@@ -56,7 +60,7 @@ export function WaitingJump() {
     <Link
       to={sessionPath(next)}
       aria-label={`${waiting.length} waiting. Open next waiting session, ${names.get(next.id)}`}
-      title={`Open ${names.get(next.id)} · ${statusLabels[next.status]}`}
+      title={`Open ${names.get(next.id)} · ${sessionLabel(next)}`}
       className={cn(
         focus,
         "inline-flex min-h-[44px] shrink-0 items-center gap-[4px] rounded-lg bg-amber-500/10 px-[8px] text-sm font-medium text-amber-800 hover:bg-amber-500/20 sm:gap-[6px] sm:px-[10px] md:min-h-9 dark:text-amber-300"
@@ -97,12 +101,10 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
             <span
               className={cn(
                 "text-xs font-medium",
-                needsAttention(session)
-                  ? "text-amber-800 dark:text-amber-300"
-                  : "text-muted-foreground"
+                isWaiting(session) ? "text-amber-800 dark:text-amber-300" : "text-muted-foreground"
               )}
             >
-              {statusLabels[session.status]}
+              {sessionLabel(session)}
             </span>
             {currentId === session.id && (
               <span className="text-xs font-medium text-primary">Current</span>
@@ -242,7 +244,7 @@ function SwitcherPanel() {
   }
 
   function section(session: Session) {
-    if (needsAttention(session)) return "Waiting for you";
+    if (isWaiting(session)) return "Waiting for you";
     if (pins.has(session.id)) return "Pinned";
     if (recent.has(session.id)) return "Recently opened";
     return "Live sessions";

@@ -1,12 +1,13 @@
+import { isWaiting } from "@codepiper/core/src/sessionLibrary";
 import { Monitor, Plus } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { resolveBuildId } from "@/lib/serviceWorker";
-import { cn, needsAttention } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
 import { type NavigationItem, navigation } from "./navigation";
 import { useSessionNavigation } from "./SessionNavigation";
-import { sessionPath, statusLabels } from "./sessionOrder";
+import { sessionLabel, sessionPath } from "./sessionOrder";
 
 const navBefore = [navigation.dashboard, navigation.sessions];
 const navAfter = [navigation.analytics, navigation.workflows, navigation.policies];
@@ -135,14 +136,14 @@ export function Sidebar() {
             <div className="w-5 border-t border-emerald-500/20 mb-0.5" />
             {recentActive.map((s) => {
               const displayName = names.get(s.id);
-              const isAttention = needsAttention(s);
+              const isAttention = isWaiting(s);
               const isViewing = currentId === s.id;
               const unreadCount = counts.bySession[s.id] ?? 0;
               return (
                 <NavLink
                   key={s.id}
                   to={sessionPath(s)}
-                  aria-label={`${displayName} · ${statusLabels[s.status]}${pins.has(s.id) ? " · Pinned" : ""}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
+                  aria-label={`${displayName} · ${sessionLabel(s)}${pins.has(s.id) ? " · Pinned" : ""}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
                     "group relative flex items-center justify-center w-10 h-8 rounded-lg transition-all duration-200",
                     isViewing ? "bg-emerald-500/[0.12]" : "hover:bg-emerald-500/10"
@@ -168,7 +169,7 @@ export function Sidebar() {
                   <span className="absolute left-full ml-2.5 px-2.5 py-1.5 rounded-md bg-popover border border-border text-xs text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20 max-w-[200px]">
                     <bdi className="block truncate font-medium">{displayName}</bdi>
                     <span className="block text-[11px]">
-                      {statusLabels[s.status]}
+                      {sessionLabel(s)}
                       {pins.has(s.id) && " · Pinned"}
                     </span>
                     {unreadCount > 0 && (

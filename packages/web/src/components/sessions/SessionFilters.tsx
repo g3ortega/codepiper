@@ -4,11 +4,13 @@ import {
 } from "@codepiper/core/src/sessionLibrary";
 import { Search } from "lucide-react";
 import { type Ref, useId } from "react";
+import { activityLabels, statusLabels } from "../layout/sessionOrder";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
 interface SessionFiltersProps {
   query: SessionListQuery;
+  waiting: number;
   providerOptions: Array<{ value: string; label: string }>;
   tagOptions: string[];
   searchRef: Ref<HTMLInputElement>;
@@ -21,6 +23,7 @@ const selectClass =
 
 export function SessionFilters({
   query,
+  waiting,
   providerOptions,
   tagOptions,
   searchRef,
@@ -57,12 +60,12 @@ export function SessionFilters({
           onChange={(e) => onChange({ ...query, status: e.target.value })}
         >
           <option value="">All statuses</option>
-          <option value="RUNNING">Running</option>
-          <option value="STARTING">Starting</option>
-          <option value="STOPPED">Stopped</option>
-          <option value="CRASHED">Crashed</option>
-          <option value="NEEDS_PERMISSION">Needs permission</option>
-          <option value="NEEDS_INPUT">Needs input</option>
+          <option value="waiting">Waiting ({waiting})</option>
+          <option value="working">{activityLabels.working}</option>
+          <option value="unknown">{activityLabels.unknown}</option>
+          <option value="starting">{statusLabels.STARTING}</option>
+          <option value="stopped">{statusLabels.STOPPED}</option>
+          <option value="crashed">{statusLabels.CRASHED}</option>
         </select>
       </label>
       <label className="grid gap-1.5 min-w-0">

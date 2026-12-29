@@ -19,7 +19,7 @@ import { HistoryView } from "../components/events/HistoryView";
 import { GitView } from "../components/git/GitView";
 import { reviewIdentity } from "../components/git/reviewDraft";
 import { useSessionNavigation } from "../components/layout/SessionNavigation";
-import { statusVariant } from "../components/layout/sessionOrder";
+import { sessionLabel, sessionVariant } from "../components/layout/sessionOrder";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
@@ -510,9 +510,9 @@ function SessionDetail() {
                 busy={!!reopening || ending}
                 reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
               />
-              <Badge variant={statusVariant(session.status)} className="shrink-0">
+              <Badge variant={sessionVariant(session)} className="shrink-0">
                 {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
-                {session.status}
+                {sessionLabel(session)}
               </Badge>
               {readError && (
                 <span role="status" className="text-xs text-amber-800 dark:text-amber-300">

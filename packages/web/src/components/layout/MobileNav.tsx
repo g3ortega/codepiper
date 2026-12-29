@@ -1,3 +1,4 @@
+import { isWaiting } from "@codepiper/core/src/sessionLibrary";
 import { Check, Ellipsis, Monitor, Plus, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
@@ -9,12 +10,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
-import { cn, needsAttention } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
 import { type NavigationItem, navigation } from "./navigation";
 import { useSessionNavigation } from "./SessionNavigation";
 import { SessionSwitcherButton } from "./SessionSwitcher";
-import { sessionPath, statusLabels } from "./sessionOrder";
+import { sessionLabel, sessionPath } from "./sessionOrder";
 
 const morePages = [navigation.analytics, navigation.workflows, navigation.settings];
 
@@ -155,14 +156,14 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
           <div className="flex min-w-0 items-center gap-[6px] overflow-x-auto scrollbar-none">
             {recentActive.map((s) => {
               const displayName = names.get(s.id);
-              const isAttention = needsAttention(s);
+              const isAttention = isWaiting(s);
               const isViewing = currentId === s.id;
               const unreadCount = counts.bySession[s.id] ?? 0;
               return (
                 <NavLink
                   key={s.id}
                   to={sessionPath(s)}
-                  aria-label={`${displayName} · ${statusLabels[s.status]}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
+                  aria-label={`${displayName} · ${sessionLabel(s)}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
                     "flex items-center gap-1.5 shrink-0 min-h-[44px] px-2.5 rounded-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring border active:scale-95 transition-all",
                     isViewing

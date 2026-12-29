@@ -21,13 +21,6 @@ export function isActiveSession(session: Session): boolean {
 }
 
 /**
- * Returns true if the session needs user attention (permission or input).
- */
-export function needsAttention(session: Session): boolean {
-  return session.status === "NEEDS_PERMISSION" || session.status === "NEEDS_INPUT";
-}
-
-/**
  * Format relative time (e.g., "2 hours ago")
  */
 export function formatRelativeTime(date: string | Date): string {

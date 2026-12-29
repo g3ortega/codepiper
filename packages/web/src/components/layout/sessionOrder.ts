@@ -1,5 +1,6 @@
-import { filterSessions, waitingOrder } from "@codepiper/core/src/sessionLibrary";
-import { isActiveSession, needsAttention } from "../../lib/utils";
+import type { SessionActivity } from "@codepiper/core";
+import { filterSessions, isWaiting, waitingOrder } from "@codepiper/core/src/sessionLibrary";
+import { isActiveSession } from "../../lib/utils";
 import type { Session } from "../../types/api";
 
 export interface SessionPreferences {
@@ -48,7 +49,7 @@ export function orderLiveSessions(sessions: Session[], preferences: SessionPrefe
   const other: Session[] = [];
   for (const session of sessions) {
     if (!isActiveSession(session)) continue;
-    (needsAttention(session) ? waiting : other).push(session);
+    (isWaiting(session) ? waiting : other).push(session);
   }
 
   // Visiting or pinning a waiting session must not change the order of the next jump.
@@ -96,18 +97,23 @@ export const statusLabels = {
   CRASHED: "Crashed",
 } satisfies Record<Session["status"], string>;
 
-export function statusVariant(status: Session["status"]) {
-  switch (status) {
-    case "RUNNING":
-      return "success";
-    case "STARTING":
-      return "warning";
-    case "CRASHED":
-      return "destructive";
-    case "NEEDS_PERMISSION":
-    case "NEEDS_INPUT":
-      return "default";
-    default:
-      return "secondary";
-  }
+export const activityLabels = {
+  working: "Working",
+  ready: "Ready",
+  waiting: statusLabels.NEEDS_PERMISSION,
+  failed: "Turn failed",
+  unknown: "Status unknown",
+} satisfies Record<SessionActivity["state"], string>;
+
+/** What the CLI does, when that is known. Otherwise whether its terminal runs. */
+export function sessionLabel({ status, activity }: Session) {
+  const live = status === "RUNNING" || status === "NEEDS_INPUT";
+  return live && activity ? activityLabels[activity.state] : statusLabels[status];
+}
+
+export function sessionVariant(session: Session) {
+  const { status, activity } = session;
+  if (status === "CRASHED") return "destructive";
+  if (isWaiting(session)) return activity?.state === "failed" ? "destructive" : "warning";
+  return status === "RUNNING" && activity?.state !== "unknown" ? "success" : "secondary";
 }

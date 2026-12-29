@@ -5,7 +5,7 @@ import type { SessionHandle, SessionStatus } from "./types";
 // The daemon uses Date objects and the dashboard receives ISO strings.
 type Session = Pick<
   SessionHandle,
-  "id" | "provider" | "cwd" | "status" | "tags" | "kept" | "metadata"
+  "id" | "provider" | "cwd" | "status" | "activity" | "tags" | "kept" | "metadata"
 > & {
   createdAt: Date | string;
 };
@@ -19,6 +19,7 @@ export interface SessionListQuery {
   tag?: string;
   kept?: boolean;
   provider?: string;
+  /** A status, an activity, or "waiting" for every session that needs a person. */
   status?: string;
 }
 
@@ -61,12 +62,13 @@ export function filterSessions<T extends Session>(
   const search = searchText(query.q ?? "");
   const tag = searchText(query.tag ?? "");
   const provider = searchText(query.provider ?? "");
-  const status = query.status?.trim().toUpperCase();
+  const status = searchText(query.status ?? "");
   // Default labels like "repo [2]" must refer to the entire library even when filtered.
   const names = search ? (displayNames ?? buildSessionDisplayNameMap(sessions)) : undefined;
   return sessions.filter((session) => {
     if (query.kept && !session.kept) return false;
-    if (status && session.status !== status) return false;
+    if (status === "waiting" ? !isWaiting(session) : status && !hasStatus(session, status))
+      return false;
     if (provider && searchText(session.provider) !== provider) return false;
     if (tag && !session.tags?.includes(tag)) return false;
     if (!search) return true;
@@ -88,12 +90,16 @@ export function filterSessions<T extends Session>(
   });
 }
 
-export const isWaiting = ({ status }: Pick<Session, "status">) =>
-  status === "NEEDS_PERMISSION" || status === "NEEDS_INPUT";
+const hasStatus = ({ status, activity }: Session, wanted: string) =>
+  status.toLowerCase() === wanted || activity?.state === wanted;
 
-const statusOrder: Record<SessionStatus, number> = {
-  NEEDS_PERMISSION: 0,
-  NEEDS_INPUT: 0,
+/** Nothing goes on until a person answers or sends the next prompt. */
+export const isWaiting = ({ status, activity }: Pick<Session, "status" | "activity">) =>
+  status === "NEEDS_PERMISSION" ||
+  status === "NEEDS_INPUT" ||
+  (status === "RUNNING" && (activity?.state === "ready" || activity?.state === "failed"));
+
+const statusOrder: Partial<Record<SessionStatus, number>> = {
   RUNNING: 1,
   STARTING: 2,
   STOPPED: 3,
@@ -102,16 +108,19 @@ const statusOrder: Record<SessionStatus, number> = {
 
 type Dated = Session & { updatedAt: Date | string };
 
+const waitBegan = ({ activity, updatedAt }: Dated) =>
+  Number(new Date(activity?.since ?? updatedAt));
+
 export function waitingOrder(a: Dated, b: Dated) {
-  return Number(new Date(a.updatedAt)) - Number(new Date(b.updatedAt)) || a.id.localeCompare(b.id);
+  return waitBegan(a) - waitBegan(b) || a.id.localeCompare(b.id);
 }
 
-/** Sessions that need an answer come first, the longest wait at the top. */
+/** Sessions that need a person come first, the longest wait at the top. */
 export function libraryOrder(a: Dated, b: Dated) {
-  const rank = statusOrder[a.status] ?? 5;
-  const diff = rank - (statusOrder[b.status] ?? 5);
+  const rank = (session: Dated) => (isWaiting(session) ? 0 : (statusOrder[session.status] ?? 5));
+  const diff = rank(a) - rank(b);
   if (diff) return diff;
-  return rank === 0
+  return isWaiting(a)
     ? waitingOrder(a, b)
     : Number(new Date(b.createdAt)) - Number(new Date(a.createdAt)) || a.id.localeCompare(b.id);
 }

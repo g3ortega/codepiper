@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { libraryOrder } from "@codepiper/core/src/sessionLibrary";
+import type { SessionActivity } from "@codepiper/core";
+import { filterSessions, libraryOrder } from "@codepiper/core/src/sessionLibrary";
 import { buildSessionDisplayNameMap } from "../../lib/sessionPresentation";
 import type { Session } from "../../types/api";
 import {
@@ -8,6 +9,7 @@ import {
   orderLiveSessions,
   parsePreferences,
   pinSession,
+  sessionLabel,
   visitSession,
 } from "./sessionOrder";
 
@@ -134,4 +136,32 @@ test("the library puts the oldest pending request first and finds model and effo
   const names = buildSessionDisplayNameMap(rows);
   expect(matchLiveSessions(rows, names, "EXAMPLE-Next high")).toEqual([old]);
   expect(rows.sort(libraryOrder).map((row) => row.id)).toEqual(["old", "permission", "newer"]);
+});
+
+test("a finished turn waits from its end, and an unknown state is never called running", () => {
+  const at = (id: string, state: SessionActivity["state"], since: number) => ({
+    ...session(id, 9),
+    activity: { state, since: new Date(since).toISOString() },
+  });
+  const rows = [
+    session("asks", 5, "NEEDS_PERMISSION"),
+    at("codex", "unknown", 1),
+    at("busy", "working", 2),
+    at("failed", "failed", 6),
+    at("done", "ready", 3),
+    { ...at("ended", "ready", 1), status: "STOPPED" as const },
+  ];
+  const order = [...rows].sort(libraryOrder);
+  expect(order.map((row) => row.id)).toEqual(["done", "asks", "failed", "busy", "codex", "ended"]);
+  expect(order.map(sessionLabel)).toEqual([
+    "Ready",
+    "Needs permission",
+    "Turn failed",
+    "Working",
+    "Status unknown",
+    "Stopped",
+  ]);
+  const waiting = filterSessions(rows, { status: "waiting" });
+  expect(waiting.map((row) => row.id)).toEqual(["asks", "failed", "done"]);
+  expect(filterSessions(rows, { status: "Working" })).toEqual([rows[2]]);
 });

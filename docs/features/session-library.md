@@ -4,6 +4,8 @@
 
 Search in **Sessions** covers names, IDs, folders, providers, tags, projects, parallel run names, and the requested model and effort. The **Tag** filter needs the exact tag.
 
+The status **Waiting** lists the sessions that need you: a permission or question is open, a turn is finished, or a turn failed. They always come first, the longest wait at the top. Codex and OpenCode do not report this, so their status is unknown while they run.
+
 Choose **Tags** on a session to edit its list, then **Save tags**. A new session has no tags. Everyone who can sign in can read them.
 
 Choose **Keep history** in a session's menu to protect it from [automatic cleanup](../api/metrics-and-maintenance.md) and from deletion. **Stop keeping history…** undoes it. A pin only changes the order in your browser, and `--keep-worktree` only protects files.

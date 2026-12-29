@@ -10,7 +10,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useReviewSummaries } from "@/components/git/ReviewDraftProvider";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { sessionPath, statusLabels, statusVariant } from "@/components/layout/sessionOrder";
+import { sessionLabel, sessionPath, sessionVariant } from "@/components/layout/sessionOrder";
 import { RecentRuns } from "@/components/parallel/RecentRuns";
 import { CreateSessionDialog } from "@/components/sessions/CreateSessionDialog";
 import { FirstSession } from "@/components/sessions/FirstSession";
@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { formatNumber } from "@/lib/formatting";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 import { getProviderPresentation } from "@/lib/providerPresentation";
-import { cn, formatRelativeTime, isActiveSession, needsAttention } from "@/lib/utils";
+import { cn, formatRelativeTime, isActiveSession } from "@/lib/utils";
 
 const card = "min-w-0 overflow-hidden rounded-xl border bg-card";
 const header =
@@ -78,11 +78,7 @@ function SessionOverview() {
                     {label} · <span className="font-mono">{session.id.slice(0, 8)}</span>
                   </p>
                 </div>
-                <Badge
-                  variant={needsAttention(session) ? "warning" : statusVariant(session.status)}
-                >
-                  {statusLabels[session.status]}
-                </Badge>
+                <Badge variant={sessionVariant(session)}>{sessionLabel(session)}</Badge>
                 <span className="hidden w-24 text-right text-xs text-muted-foreground lg:inline">
                   {formatRelativeTime(session.updatedAt)}
                 </span>
