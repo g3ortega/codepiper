@@ -34,7 +34,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `POST /sessions/:id/stop` | Interrupt the provider, then end the terminal |
 | `POST /sessions/:id/kill` | End the terminal at once |
 | `POST /sessions/:id/recover` | Reconnect to a terminal that still runs in tmux |
-| `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation |
+| `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation. Optional: `model`, `effort`, and `restart: true` to stop a live terminal first. `409` while a turn is running or a question is open (**source**) |
 
 `stop` and `kill` return `503` when tmux cannot confirm that the terminal ended. The session stays in the list.
 
@@ -135,7 +135,7 @@ Speech to text runs a command that you choose. Set it on the daemon. Without it 
 | `GET /providers/codex/models` | Models that the installed Codex CLI knows. `503` if it cannot be read (**source**) |
 | `GET /sessions/:id/model` | The requested settings in `launch` and the last model in the transcript in `model` (**source**) |
 
-`model` is `unknown` until a Claude Code reply reports one. You cannot change the model through the API.
+`model` is `unknown` until a Claude Code reply reports one. To change the model through the API, resume the session with another `model`.
 
 ## Events and history
 

@@ -26,6 +26,8 @@ export type ProviderResumeMode = "resume" | "fork";
 export interface ProviderResumeTarget {
   providerSessionId: string;
   mode?: ProviderResumeMode;
+  /** The CLI reserved this ID but saved nothing under it. */
+  unused?: boolean;
 }
 
 export interface ProviderBuildCommandArgs extends LaunchModel {

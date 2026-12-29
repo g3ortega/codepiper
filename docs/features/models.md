@@ -15,6 +15,10 @@ A provider can still choose another model than the one you asked for. **Requeste
 
 Type `/model` in Claude Code or Codex, or `/models` in OpenCode. CodePiper does not type it for you, because it could end up inside a prompt you are writing. `PUT /sessions/:id/model` returns `409`.
 
+A conversation keeps the model it used last when you resume it, not the one you launched it with. Claude Code forgets the effort when it reopens a conversation, so CodePiper passes the last effort it knows again. Model and effort settings in saved provider arguments are left out.
+
+To move a conversation to another model without `/model`, restart its terminal: choose **Restart with this model** in the model details, or run `codepiper resume <session-id> --model <id> --restart`. CodePiper answers `409` while a turn is running or a question is open. It cannot see a running turn in Codex, and the restart stops it.
+
 `codepiper model <session-id>` also lists up to five earlier models with their event numbers. `codepiper history <session-id> --around <event>` shows the messages around the change.
 
 ## In a parallel run

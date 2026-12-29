@@ -48,15 +48,37 @@ export function launchModelFields({ model, effort }: LaunchModel): LaunchModel {
   return { ...(model !== undefined && { model }), ...(effort !== undefined && { effort }) };
 }
 
-function hasOverride(provider: string, args: readonly string[]) {
-  return args.some((arg, i) => {
-    if (/^--model(?:=|$)/.test(arg)) return true;
-    if (provider === "claude-code") return /^--effort(?:=|$)/.test(arg);
-    if (arg.startsWith("-m")) return true;
-    const config =
-      arg === "-c" || arg === "--config" ? args[i + 1] : arg.match(/^(?:-c=?|--config=)(.+)$/)?.[1];
-    return config && /^\s*(?:model|model_reasoning_effort)\s*=/.test(config);
-  });
+const MODEL_FLAGS = {
+  "claude-code": /^(?:(--model|--effort)(?:=(.*))?)$/s,
+  codex: /^(?:(--model|--config)(?:=(.*))?|(-m|-c)=?(.+)?)$/s,
+};
+
+/** Take the model and effort out of a provider's own arguments, in any form its CLI accepts. */
+export function splitModelArgs(provider: string, args: readonly string[]) {
+  const pattern = provider === "codex" ? MODEL_FLAGS.codex : MODEL_FLAGS["claude-code"];
+  const choice: LaunchModel = {};
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    const [, long, longValue, short, shortValue] = arg.match(pattern) ?? [];
+    const flag = long ?? short;
+    const inline = longValue ?? shortValue;
+    let value = inline ?? args[i + 1] ?? "";
+    let name = flag === "--effort" ? "effort" : "model";
+    if (flag === "--config" || flag === "-c") {
+      const setting = value.match(/^\s*(model|model_reasoning_effort)\s*=\s*(.*?)\s*$/s);
+      name = setting ? (setting[1] === "model" ? "model" : "effort") : "";
+      value = setting?.[2]?.replace(/^(["'])(.*)\1$/s, "$2") ?? "";
+    }
+    if (!(flag && name)) {
+      rest.push(arg);
+      continue;
+    }
+    if (inline === undefined) i++;
+    if (name === "effort") choice.effort = value;
+    else choice.model = value;
+  }
+  return { choice, args: rest };
 }
 
 export function launchModelError(
@@ -77,7 +99,7 @@ export function launchModelError(
   const levels = provider === "codex" ? CODEX_EFFORTS : CLAUDE_EFFORTS;
   if (effort !== undefined && !levels.includes(effort))
     return `Choose an effort level from ${levels.join(", ")}.`;
-  if (hasOverride(provider, args))
+  if (splitModelArgs(provider, args).args.length < args.length)
     return "Remove model and effort overrides from provider arguments.";
 }
 

@@ -50,7 +50,7 @@ codepiper model <session-id>
 
 The Codex list comes from the installed CLI. Your account may offer other models.
 
-`codepiper model` shows the model you requested and the last one that the Claude Code transcript reported. It shows `unknown` for Codex, for OpenCode and before the first reply. To change the model of a running session, use `/model` in Claude Code or Codex.
+`codepiper model` shows the model you requested and the last one that the Claude Code transcript reported. It shows `unknown` for Codex, for OpenCode and before the first reply. To change the model of a running session, use `/model` in Claude Code or Codex, or choose **Restart with this model** in the model details.
 
 To compare two models on the same commit, start a [parallel run](/codepiper/docs/guides/parallel-sessions/).
 
@@ -63,7 +63,7 @@ Search matches the name, ID, folder, provider and tags of a session. To search i
 ## Recovery and resume
 
 - **Recover** reconnects CodePiper to a terminal that is still running in tmux. It works for every provider.
-- **Resume** starts a new process with a saved Claude Code or Codex conversation. Use it after a reboot, which ends every terminal.
+- **Resume** starts a new process with a saved Claude Code or Codex conversation. Use it after a reboot, which ends every terminal. The conversation keeps the model it used last.
 - **Resume by ID** creates a session from a conversation ID that you paste. Use it when CodePiper does not know the ID, for example for a fork whose new ID it could not confirm.
 
 If tmux does not answer, choose **Recheck terminals** before you start another session. The original terminal may still be running.

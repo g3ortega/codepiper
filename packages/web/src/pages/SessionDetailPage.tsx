@@ -1,3 +1,4 @@
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
 import {
   ArrowLeft,
   Bell,
@@ -75,6 +76,7 @@ function SessionDetail() {
   const [savingName, setSavingName] = useState(false);
   const [reopening, setReopening] = useState<"resume" | "recover">();
   const actionInFlight = useRef(false);
+  const [restarts, setRestarts] = useState(0);
   const [ending, setEnding] = useState(false);
   const sessionRevision = useRef(0);
   const [providerOptions, setProviderOptions] = useState<ProviderInfo[]>([
@@ -292,18 +294,32 @@ function SessionDetail() {
   const handleStop = () => void endSession("stop");
   const handleKill = () => void endSession("kill");
 
-  const reopen = async (action: "resume" | "recover") => {
-    if (!id || actionInFlight.current) return;
+  const reopen = async (
+    action: "resume" | "recover",
+    options?: LaunchModel & { restart?: boolean }
+  ) => {
+    if (!id || actionInFlight.current) return false;
     actionInFlight.current = true;
     sessionRevision.current++;
     setReopening(action);
     try {
-      const response = await (action === "resume" ? api.resumeSession(id) : api.recoverSession(id));
-      toast.success(action === "resume" ? "Session resumed" : "Session recovered");
+      const response = await (action === "resume"
+        ? api.resumeSession(id, options)
+        : api.recoverSession(id));
+      toast.success(
+        options?.restart
+          ? "Session restarted"
+          : action === "resume"
+            ? "Session resumed"
+            : "Session recovered"
+      );
       setSession(response.session);
+      if (options?.restart) setRestarts((count) => count + 1);
       void refreshSessions();
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : `Failed to ${action} session`);
+      return false;
     } finally {
       actionInFlight.current = false;
       setReopening(undefined);
@@ -488,7 +504,12 @@ function SessionDetail() {
               <Badge variant="outline" className="font-mono text-[10px] shrink-0">
                 {truncate(session.id, 8)}
               </Badge>
-              <SessionModel key={session.id} session={session} />
+              <SessionModel
+                session={session}
+                provider={getProviderInfo(session.provider, providerOptions)}
+                busy={!!reopening || ending}
+                reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
+              />
               <Badge variant={statusVariant(session.status)} className="shrink-0">
                 {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
                 {session.status}
@@ -603,6 +624,7 @@ function SessionDetail() {
           <div className="flex-1 min-h-0 overflow-auto">
             <TabsContent value="terminal" className="h-full m-0">
               <TerminalView
+                key={restarts}
                 sessionId={session.id}
                 sessionStatus={session.status}
                 canResume={canResume}

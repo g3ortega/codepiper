@@ -14,7 +14,12 @@ import type {
   SessionStatus,
 } from "../../../core";
 import { isRecord, SessionNotFoundError } from "../../../core";
-import { type LaunchModel, launchModelFields } from "../../../core/src/launchModel";
+import {
+  CLAUDE_EFFORTS,
+  type LaunchModel,
+  launchModelFields,
+  splitModelArgs,
+} from "../../../core/src/launchModel";
 import type { ParallelSlot } from "../../../core/src/parallel";
 import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
 import { withSessionCustomName } from "../../../core/src/sessionLibrary";
@@ -25,6 +30,7 @@ import { GitUtils } from "../git/gitUtils";
 import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
+import { claudeReport } from "./claudeWaiting";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "./sessionRecovery";
 import {
   type TerminalCursor,
@@ -54,6 +60,10 @@ export interface CreateSessionOptions extends LaunchModel {
    * Internal: when true, update existing DB row instead of inserting a new one.
    */
   reuseExistingRecord?: boolean;
+  /** Internal: stop the live terminal of this session once nothing else can refuse the launch. */
+  restart?: boolean;
+  /** Internal: the choice to keep on record when the conversation itself already has it. */
+  requested?: LaunchModel;
   worktree?: {
     branch: string;
     createBranch: boolean;
@@ -61,6 +71,10 @@ export interface CreateSessionOptions extends LaunchModel {
     keep?: boolean;
   };
   parallel?: ParallelSlot;
+}
+
+export interface ResumeOptions extends LaunchModel {
+  restart?: boolean;
 }
 
 interface LaunchMetadata extends LaunchModel {
@@ -257,7 +271,7 @@ export class SessionManager {
   }
 
   async createSession(options: CreateSessionOptions): Promise<SessionHandle> {
-    if (!this.canStart(1)) {
+    if (!this.canStart(options.restart ? 0 : 1)) {
       throw new Error(
         `Maximum concurrent sessions (${MAX_CONCURRENT_SESSIONS}) reached. Stop an existing session first.`
       );
@@ -266,7 +280,7 @@ export class SessionManager {
     if (
       this.pendingLaunches.has(sessionId) ||
       this.pendingAdoptions.has(sessionId) ||
-      this.sessions.has(sessionId)
+      (this.sessions.has(sessionId) && !options.restart)
     ) {
       throw new Error("This session is already starting or running.");
     }
@@ -417,6 +431,9 @@ export class SessionManager {
       };
     }
 
+    const live = this.sessions.get(sessionId);
+    if (live) await this.stopForRestart(live);
+
     // Create image upload directory for this session
     ensurePrivateDirectory(this.getSessionsRootDir());
     const runtimeDir = this.getSessionRuntimeDir(sessionId);
@@ -490,7 +507,7 @@ export class SessionManager {
     };
     if (options.parallel) metadata.parallel = options.parallel;
     metadata.launch = {
-      ...launchModelFields(options),
+      ...launchModelFields(options.requested ?? options),
       args,
       billingMode,
       envSetIds: options.envSetIds ?? [],
@@ -606,10 +623,16 @@ export class SessionManager {
    * Reopen a closed session by delegating to provider-native resume behavior.
    * This requires a persisted provider session id in metadata.
    */
-  async resumeSession(sessionId: string): Promise<SessionHandle> {
+  async resumeSession(
+    sessionId: string,
+    { restart = false, ...options }: ResumeOptions = {}
+  ): Promise<SessionHandle> {
     if (this.terminations.has(sessionId)) throw new Error("The terminal is still stopping.");
+    const choice = launchModelFields(options);
     const existing = this.sessions.get(sessionId);
-    if (existing) {
+    if (existing && !restart) {
+      if (Object.keys(choice).length)
+        throw new SessionInUseError("The terminal is running. Restart it to change the model.");
       return this.toHandle(existing);
     }
 
@@ -618,7 +641,7 @@ export class SessionManager {
       throw new SessionNotFoundError(sessionId);
     }
 
-    const present = await hasTmuxSession(`codepiper-${sessionId}`);
+    const present = !existing && (await hasTmuxSession(`codepiper-${sessionId}`));
     if (present === null) throw new TmuxUnavailableError();
     if (present) {
       throw new Error(
@@ -646,21 +669,55 @@ export class SessionManager {
       );
     }
 
+    const saved = splitModelArgs(provider.id, launch?.args ?? []);
+    const before = { ...launchModelFields(launch ?? {}), ...saved.choice };
+    const requested = choice.model ? choice : { ...before, ...choice };
+    const unused = this.neverPrompted(dbSession, providerSessionId);
+    let passed = unused ? requested : choice;
+    // Both CLIs reopen a conversation with its own model. Claude Code alone forgets the effort.
+    if (provider.id === "claude-code" && before.effort && !Object.keys(passed).length) {
+      const effort = claudeReport(this.db, sessionId)?.effort ?? before.effort;
+      if (CLAUDE_EFFORTS.includes(effort)) passed = { effort };
+    }
+
     return await this.createSession({
       provider: dbSession.provider,
       cwd: dbSession.cwd,
-      args: launch?.args ?? [],
-      ...launchModelFields(launch ?? {}),
+      args: saved.args,
+      ...passed,
+      requested,
+      restart,
       billingMode: launch?.billingMode ?? "subscription",
       dangerousMode: isDangerousModeMetadata(metadata),
       envSetIds: launch?.envSetIds ?? [],
       providerResume: {
         providerSessionId,
         mode: "resume",
+        unused,
       },
       sessionIdOverride: sessionId,
       reuseExistingRecord: true,
     });
+  }
+
+  /** Claude Code saves a conversation with its first prompt. Until then there is none to reopen. */
+  private neverPrompted({ id, provider, transcriptPath }: SessionHandle, conversation: string) {
+    return (
+      provider === "claude-code" &&
+      transcriptPath !== undefined &&
+      path.basename(transcriptPath) === `${conversation}.jsonl` &&
+      !fs.existsSync(transcriptPath) &&
+      this.db.getTranscriptOffset(id, transcriptPath).byteOffset === 0
+    );
+  }
+
+  private async stopForRestart(session: ManagedSession) {
+    const state = await session.process.readPaneState(session.provider);
+    if (state === "question" || session.status === "NEEDS_PERMISSION")
+      throw new SessionInUseError("The terminal has an open question. Answer it before a restart.");
+    if (this.inputQueueBySession.has(session.id))
+      throw new SessionInUseError("Text is on its way to this terminal. Try again.");
+    await this.terminate(session.id, "SIGTERM");
   }
 
   // The asynchronous probe may have overlapped a launch or a more recent status update.

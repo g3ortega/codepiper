@@ -1,10 +1,17 @@
-import { modelLabel, previousModels, requestedModel } from "@codepiper/core/src/launchModel";
+import {
+  type LaunchModel,
+  modelLabel,
+  previousModels,
+  requestedModel,
+} from "@codepiper/core/src/launchModel";
+import { resumeTarget } from "@codepiper/core/src/providerSession";
 import { ChevronDown, RefreshCw, X } from "lucide-react";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 import { getProviderPresentation } from "@/lib/providerPresentation";
-import type { Session } from "@/types/api";
+import { isActiveSession } from "@/lib/utils";
+import type { ProviderInfo, Session } from "@/types/api";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -14,12 +21,24 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog";
+import { ModelPicker, useModelPicker } from "./ModelPicker";
+import { modelChoices } from "./modelChoice";
 import { ProviderBadge } from "./ProviderBadge";
 
-export function SessionModel({ session }: { session: Session }) {
+const noSessions: Session[] = [];
+
+interface Reopen {
+  provider: ProviderInfo;
+  busy: boolean;
+  reopen: (choice: LaunchModel) => Promise<boolean>;
+}
+
+export function SessionModel({ session, ...actions }: { session: Session } & Reopen) {
+  const [open, setOpen] = useState(false);
   const label = getProviderPresentation(session.provider).label;
+  const reopenable = !!actions.provider.launchHints?.model && !!resumeTarget(session);
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
         type="button"
         className="inline-flex min-h-9 min-w-0 items-center gap-1 rounded-md text-muted-foreground hover:text-foreground"
@@ -48,8 +67,50 @@ export function SessionModel({ session }: { session: Session }) {
           <code>{session.provider === "opencode" ? "/models" : "/model"}</code> at an empty prompt
           in the terminal.
         </p>
+        {reopenable && <AnotherModel session={session} {...actions} done={() => setOpen(false)} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function AnotherModel({
+  session,
+  provider,
+  busy,
+  reopen,
+  done,
+}: { session: Session; done: () => void } & Reopen) {
+  const [choice, setChoice] = useState<LaunchModel>({});
+  const picker = useModelPicker(noSessions);
+  const { error } = modelChoices(provider, choice, picker.models);
+  const live = isActiveSession(session);
+  return (
+    <section className="space-y-2" aria-label={live ? "Restart" : "Resume"}>
+      <p className="text-sm">
+        {!live
+          ? "Resume the conversation with another model."
+          : provider.capabilities.nativeHooks
+            ? "Or restart with another model. The terminal restarts and the conversation goes on. This is refused while a turn is running or a question is open."
+            : `Or restart with another model. The terminal restarts and the conversation goes on. CodePiper cannot see whether ${provider.label} is working, and a running turn stops.`}
+      </p>
+      <ModelPicker
+        provider={provider}
+        choice={choice}
+        catalog={picker}
+        onChange={setChoice}
+        error={error}
+      />
+      <Button
+        type="button"
+        className="min-h-11"
+        disabled={busy || !!error || !modelLabel(choice)}
+        onClick={async () => {
+          if (await reopen(choice)) done();
+        }}
+      >
+        {live ? "Restart with this model" : "Resume with this model"}
+      </Button>
+    </section>
   );
 }
 

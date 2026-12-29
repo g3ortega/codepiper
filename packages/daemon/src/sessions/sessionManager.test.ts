@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { EventBus, type ProviderId } from "@codepiper/core";
 import { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
+import { getProviderDefinition } from "../providers/registry";
 import { SessionManager } from "./sessionManager";
 import { reconcileSessions } from "./sessionRecovery";
 
@@ -496,6 +497,14 @@ describe("SessionManager", () => {
       });
     }
 
+    test("a restart keeps the clean checkout that the session works in", async () => {
+      const { id, cwd } = await createCheckout();
+      const restarted = await manager.resumeSession(id, { model: "sonnet", restart: true });
+      expect(restarted.cwd).toBe(cwd);
+      expect(restarted.metadata?.releasedWorktree).toBeUndefined();
+      expect(fs.existsSync(cwd)).toBe(true);
+    });
+
     test("keeps a clean checkout in use by a second terminal", async () => {
       const owner = await createCheckout();
       const other = await manager.createSession({ provider: "codex", cwd: owner.cwd });
@@ -704,6 +713,27 @@ describe("SessionManager", () => {
       expect(await manager.resumeSession(session.id)).toMatchObject(identity);
     });
 
+    test("starts an unused Claude conversation again instead of reopening nothing", async () => {
+      const build = spyOn(getProviderDefinition("claude-code"), "buildCommand");
+      try {
+        const { id } = await manager.createSession({
+          provider: "claude-code",
+          cwd: tempDir,
+          model: "opus",
+        });
+        const file = path.join(tempDir, `${id}.jsonl`);
+        db.updateSession(id, { transcriptPath: file });
+        await manager.resumeSession(id, { model: "sonnet", restart: true });
+        expect(build.mock.results.at(-1)?.value).toContain("--session-id");
+        await manager.stopSession(id);
+        fs.writeFileSync(file, "{}\n");
+        await manager.resumeSession(id);
+        expect(build.mock.results.at(-1)?.value).toContain("--resume");
+      } finally {
+        build.mockRestore();
+      }
+    });
+
     test("should reopen a stopped claude session using stored provider resume context", async () => {
       const sessionId = crypto.randomUUID();
       db.createSession({
@@ -735,30 +765,92 @@ describe("SessionManager", () => {
 
       const persisted = db.getSession(sessionId);
       const metadata = persisted?.metadata as Record<string, any>;
-      expect(metadata.launch?.args).toEqual(["--model", "sonnet"]);
+      expect(metadata.launch).toMatchObject({ model: "sonnet", args: [] });
       expect(metadata.providerSession?.id).toBe("claude-external-session-id");
       expect(metadata.security?.dangerousMode).toBe(true);
     });
 
     for (const provider of ["claude-code", "codex"] as const) {
-      test(`${provider} resumes the saved model and effort`, async () => {
+      test(`${provider} reopens a conversation with its own model`, async () => {
         const id = crypto.randomUUID();
-        const launch = {
-          model: "example",
-          effort: "high",
-          billingMode: "subscription",
-          args: [],
-          envSetIds: [],
-        };
+        const conversation = crypto.randomUUID();
+        const launch = { billingMode: "subscription", envSetIds: [] };
         db.createSession({
           id,
           provider,
           cwd: tempDir,
           status: "STOPPED",
-          metadata: { launch, providerSession: { id: crypto.randomUUID(), mode: "resume" } },
+          metadata: {
+            launch: { ...launch, effort: "high", args: ["--model", "example", "--search"] },
+            providerSession: { id: conversation, mode: "resume" },
+          },
         });
-        await manager.resumeSession(id);
-        expect(db.getSession(id)?.metadata?.launch).toEqual(launch);
+        const report = (source: string, level?: string) =>
+          db.insertEvent({
+            sessionId: id,
+            source: "hook",
+            type: level ? "Stop" : "SessionStart",
+            payload: { source, ...(level && { effort: { level } }) },
+          });
+        report("startup");
+        const build = spyOn(getProviderDefinition(provider), "buildCommand");
+        const command = () => build.mock.results.at(-1)?.value.join(" ");
+        try {
+          await manager.resumeSession(id);
+          expect(command()).toContain(conversation);
+          expect(command()).toContain("--search");
+          expect(command()).not.toContain("example");
+          // Claude Code reopens the model without its effort. Codex keeps both.
+          expect(command().includes("--effort high")).toBe(provider === "claude-code");
+          expect(command()).not.toContain("model_reasoning_effort");
+          const saved = { ...launch, model: "example", effort: "high", args: ["--search"] };
+          expect(db.getSession(id)?.metadata?.launch).toEqual(saved);
+
+          await manager.stopSession(id);
+          report("resume");
+          report("", "low");
+          await manager.resumeSession(id);
+          expect(command().includes("--effort low")).toBe(provider === "claude-code");
+          expect(command()).not.toContain("high");
+
+          await manager.stopSession(id);
+          await manager.resumeSession(id, { model: "other" });
+          expect(command()).toContain("--model other");
+          expect(command()).not.toContain("effort");
+          expect(db.getSession(id)?.metadata?.launch).toEqual({
+            ...launch,
+            model: "other",
+            args: ["--search"],
+          });
+        } finally {
+          build.mockRestore();
+        }
+      });
+      test(`${provider} restarts a live terminal only when nothing is lost`, async () => {
+        const session = await manager.createSession({
+          provider,
+          cwd: tempDir,
+          model: "example",
+          providerResume: { mode: "resume", providerSessionId: crypto.randomUUID() },
+        });
+        const { id } = session;
+        const terminal = (manager as any).sessions.get(id).process;
+        await expect(manager.resumeSession(id, { model: "other" })).rejects.toThrow("Restart it");
+        await expect(manager.resumeSession(id, { model: "-x", restart: true })).rejects.toThrow(
+          "model ID"
+        );
+        manager.updateSessionStatus(id, "NEEDS_PERMISSION");
+        await expect(manager.resumeSession(id, { model: "other", restart: true })).rejects.toThrow(
+          "open question"
+        );
+        expect((manager as any).sessions.get(id).process).toBe(terminal);
+        expect(terminal.closed).toBe(false);
+
+        manager.updateSessionStatus(id, "RUNNING");
+        const restarted = await manager.resumeSession(id, { model: "other", restart: true });
+        expect(restarted.metadata?.launch).toMatchObject({ model: "other" });
+        expect(terminal.closed).toBe(true);
+        expect(manager.listSessions().map((item) => item.id)).toEqual([id]);
       });
       test(`${provider} forks never resume their parent or a guessed conversation`, async () => {
         const parent = crypto.randomUUID();

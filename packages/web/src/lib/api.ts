@@ -1,5 +1,9 @@
 import type { HistoryPage, HistoryQuery } from "@codepiper/core/src/history";
-import type { BundledModel, SessionModelDetails } from "@codepiper/core/src/launchModel";
+import type {
+  BundledModel,
+  LaunchModel,
+  SessionModelDetails,
+} from "@codepiper/core/src/launchModel";
 import type {
   ParallelComparison,
   ParallelGroup,
@@ -59,6 +63,12 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/** Whether the text of a failed send can be in the terminal already. */
+export function mayHaveArrived(error: unknown) {
+  if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) return true;
+  return (error.response as { textDelivered?: boolean } | undefined)?.textDelivered === true;
 }
 
 export class LaunchOutcomeUnknown extends Error {
@@ -304,8 +314,14 @@ export class ApiClient {
     return this.request(`/sessions/${id}/kill`, { method: "POST" });
   }
 
-  async resumeSession(id: string): Promise<{ session: Session }> {
-    return this.request(`/sessions/${id}/resume`, { method: "POST" });
+  async resumeSession(
+    id: string,
+    options: LaunchModel & { restart?: boolean } = {}
+  ): Promise<{ session: Session }> {
+    return this.request(`/sessions/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify(options),
+    });
   }
 
   async recoverSession(id: string): Promise<{ session: Session }> {

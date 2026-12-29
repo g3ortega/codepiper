@@ -51,13 +51,14 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
     },
     buildCommand(args) {
       const command = ["claude"];
-      if (args.providerResume) {
-        command.push("--resume", args.providerResume.providerSessionId);
-        if (args.providerResume.mode === "fork") {
+      const resume = args.providerResume;
+      if (resume && !resume.unused) {
+        command.push("--resume", resume.providerSessionId);
+        if (resume.mode === "fork") {
           command.push("--fork-session");
         }
       } else {
-        command.push("--session-id", args.sessionId);
+        command.push("--session-id", resume?.providerSessionId ?? args.sessionId);
       }
       if (args.dangerousMode) {
         command.push("--dangerously-skip-permissions");

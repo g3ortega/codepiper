@@ -194,9 +194,19 @@ describe("session create/resume/recover routes", () => {
     }));
     const ctx = createContext({ resumeSession });
 
-    const res = await handleResumeSession(new Request("http://localhost"), ctx, "session-1");
+    const resume = (body?: string) =>
+      handleResumeSession(
+        new Request("http://localhost", { method: "POST", body }),
+        ctx,
+        "session-1"
+      );
 
-    expect(res.status).toBe(200);
-    expect(resumeSession).toHaveBeenCalledWith("session-1");
+    expect((await resume()).status).toBe(200);
+    expect(resumeSession).toHaveBeenLastCalledWith("session-1", { restart: undefined });
+    await resume(JSON.stringify({ model: "sonnet", restart: true }));
+    expect(resumeSession).toHaveBeenLastCalledWith("session-1", { model: "sonnet", restart: true });
+    for (const body of ["{", "[]", JSON.stringify({ restart: "yes" })])
+      expect((await resume(body)).status).toBe(400);
+    expect(resumeSession).toHaveBeenCalledTimes(2);
   });
 });

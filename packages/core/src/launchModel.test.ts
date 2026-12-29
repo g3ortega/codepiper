@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isModelId, launchModelArgs, launchModelError } from "./launchModel";
+import { isModelId, launchModelArgs, launchModelError, splitModelArgs } from "./launchModel";
 
 describe("provider model selection", () => {
   test("accepts current aliases, context suffixes and namespaced IDs without hard-coding releases", () => {
@@ -49,6 +49,19 @@ describe("provider model selection", () => {
     expect(launchModelError("claude-code", { effort: "ultra" })).toContain("effort");
     expect(launchModelError("opencode", { model: "example" })).toContain("/models");
     expect(launchModelError("other", { model: "example" })).toBeDefined();
+  });
+
+  test("takes the model and effort out of raw arguments and keeps the rest in order", () => {
+    expect(
+      splitModelArgs("codex", ["--search", "-mfirst", "-c", "model='second'", "-c", "a.b=1"])
+    ).toEqual({ choice: { model: "second" }, args: ["--search", "-c", "a.b=1"] });
+    expect(splitModelArgs("codex", ['--config=model_reasoning_effort = "high"'])).toEqual({
+      choice: { effort: "high" },
+      args: [],
+    });
+    expect(
+      splitModelArgs("claude-code", ["--effort=max", "-c", "--model", "opus", "--verbose"])
+    ).toEqual({ choice: { model: "opus", effort: "max" }, args: ["-c", "--verbose"] });
   });
 
   test("preserves legacy raw launches but prevents competing overrides", () => {

@@ -1,4 +1,5 @@
 import { type EventBus, isRecord } from "../../../core";
+import { isModelId } from "../../../core/src/launchModel";
 import type { Database, EventRecord } from "../db/db";
 import type { SessionManager } from "./sessionManager";
 import { transcriptTime } from "./transcriptUsage";
@@ -28,6 +29,21 @@ function* recent(db: Database, sessionId: string, source?: "hook" | "transcript"
     if (rows.length < 16) return;
     before = rows.at(-1)?.id;
   }
+}
+
+/** The model and effort that Claude Code reported last, since it started in this terminal. */
+export function claudeReport(db: Database, sessionId: string) {
+  let report: { model?: string; effort?: string; at: string } | undefined;
+  for (const { payload, timestamp } of recent(db, sessionId, "hook")) {
+    if (!isRecord(payload) || payload.agent_id) continue;
+    const { model, effort, source } = payload;
+    const level = isRecord(effort) ? effort.level : undefined;
+    const at = report?.at ?? timestamp.toISOString();
+    if (!report?.model && isModelId(model)) report = { ...report, model, at };
+    if (!report?.effort && nonempty(level)) report = { ...report, effort: level, at };
+    if ((report?.model && report.effort) || source === "startup" || source === "resume") break;
+  }
+  return report;
 }
 
 function reply(payload: unknown) {

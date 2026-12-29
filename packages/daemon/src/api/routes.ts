@@ -460,12 +460,30 @@ export async function handleDeleteSession(_req: Request, ctx: RouteContext, sess
 }
 
 export async function handleResumeSession(
-  _req: Request,
+  req: Request,
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
+  let body: unknown;
   try {
-    const session = await ctx.sessionManager.resumeSession(sessionId);
+    const text = await req.text();
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  }
+  if (!isRecord(body) || (body.restart !== undefined && typeof body.restart !== "boolean"))
+    return Response.json(
+      { error: "Send model, effort and restart: true or false" },
+      { status: 400 }
+    );
+  const { restart } = body;
+  const choice = launchModelFields(body);
+  try {
+    const provider = (ctx.sessionManager.getSession(sessionId) ?? ctx.db.getSession(sessionId))
+      ?.provider;
+    const issue = provider && (await bundledEffortError(provider, choice));
+    if (issue) return Response.json({ error: issue }, { status: 400 });
+    const session = await ctx.sessionManager.resumeSession(sessionId, { ...choice, restart });
     return sessionSnapshot(ctx, session);
   } catch (error) {
     return errorResponse(error, 400);
