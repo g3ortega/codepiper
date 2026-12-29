@@ -201,10 +201,12 @@ exec "$dir/real-tmux" "$@"
   }
 
   test("reads the screen again after a cut-off answer, and while OpenCode draws", async () => {
-    const field = "\\033[?2004h  ┃\\n  ┃  Build\\n  ╹▀▀▀▀▀▀▀▀\\033[2A\\033[6G";
+    // The lower edge of the field is below the last row.
+    const field = "\\033[?2004h  ┃  Hello\\n  ┃\\n  ┃  Build\\033[2A\\033[11G";
     const session = new TmuxSession({
       sessionName: "read-again",
       command: ["sh", "-c", `printf '${field}'; exec sleep 60`],
+      rows: 3,
       cwd: testDir,
       env: {},
     });

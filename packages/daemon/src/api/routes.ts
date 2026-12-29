@@ -422,6 +422,8 @@ export async function handleGetSession(
 async function endSession(ctx: RouteContext, id: string, method: "stopSession" | "killSession") {
   const { sessionManager, db } = ctx;
   try {
+    // While its terminal opens again, a session still counts as stopped.
+    await sessionManager.launched(id);
     if (!sessionManager.getSession(id)) {
       const saved = db.getSession(id);
       if (!saved) return errorResponse(new SessionNotFoundError(id));

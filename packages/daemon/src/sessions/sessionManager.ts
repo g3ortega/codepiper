@@ -96,6 +96,8 @@ interface LaunchMetadata extends LaunchModel {
   args: string[];
   billingMode: BillingMode;
   envSetIds: string[];
+  /** A launch got variables that are not saved. They can give Claude another home. */
+  ownEnv?: true;
 }
 
 interface SessionMetadataShape extends Record<string, unknown> {
@@ -417,6 +419,9 @@ export class SessionManager {
 
   /** The jobs in Claude's own background. Undefined when it does not list them. */
   private async claudeJobs(session: ManagedSession) {
+    // Without the variables of the launch, this can be the list of another home.
+    const { launch }: SessionMetadataShape = session.metadata ?? {};
+    if (launch?.ownEnv && !session.env) return;
     try {
       const listed = JSON.parse((await this.askClaude(session, "agents", "--json")) ?? "");
       if (Array.isArray(listed)) return listed as { id: string; cwd: string }[];
@@ -608,6 +613,7 @@ export class SessionManager {
       args,
       billingMode,
       envSetIds: options.envSetIds ?? [],
+      ...((prior.launch?.ownEnv || Object.keys(options.env ?? {}).length > 0) && { ownEnv: true }),
     };
     if (providerResume?.mode === "fork") {
       metadata.providerSession = {
@@ -788,6 +794,7 @@ export class SessionManager {
       restart,
       billingMode: launch?.billingMode ?? "subscription",
       dangerousMode: isDangerousModeMetadata(metadata),
+      env: existing?.env,
       envSetIds: launch?.envSetIds ?? [],
       providerResume:
         // Claude saves a fork, or a conversation in its background, only with the next prompt.

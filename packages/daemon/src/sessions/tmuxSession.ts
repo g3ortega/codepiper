@@ -651,7 +651,7 @@ export class TmuxSession {
       }
       const state = paneState(provider, raw);
       // OpenCode hides its cursor for a moment while it draws. A dialog without one keeps it hidden.
-      const drawing = provider === "opencode" && status[1] === "0" && OPENCODE_EDGE.test(raw);
+      const drawing = provider === "opencode" && status[1] === "0";
       if (state !== "menu" || !drawing || attempt === 8) return state;
       await Bun.sleep(50);
     }
@@ -1142,7 +1142,7 @@ export class TmuxSession {
 const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
 /** Of a tall question, a pane can show only the keys below it or, for Claude, the edge above it. */
 const MENU_HINT = /^\s*[❯›┃]|^▔{3}|\b(?:enter|esc)\b/i;
-const OPENCODE_EDGE = /^\s*╹▀{5,}/m;
+const OPENCODE_EDGE = /^\s*╹▀{5,}/;
 const OPENCODE_QUESTION = /△|^\s*┃\s+(?:\d+[.)]\s|Questions$|.*\b(?:enter|esc)\b)/i;
 /** Of tmux: bracketed paste, dead, cursor visible, cursor row and column. */
 const PANE_STATUS = /(?:^|\n)[01]?:[01]:([01]):\d+:\d+$/;

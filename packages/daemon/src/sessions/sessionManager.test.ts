@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus, type ProviderId } from "@codepiper/core";
 import { handleHookEvent } from "../api/hooks";
+import { handleStopSession, type RouteContext } from "../api/routes";
 import { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
 import { getProviderDefinition } from "../providers/registry";
@@ -602,6 +603,7 @@ describe("SessionManager", () => {
       "not confirmed",
       "another job",
       "no list",
+      "another home",
     ] as const) {
       test(`removes a worktree only when no background job of Claude can use it: ${scenario}`, async () => {
         const owner = await createCheckout();
@@ -612,7 +614,8 @@ describe("SessionManager", () => {
           { id: "11111111", cwd: scenario === "another job" ? path.join(cwd, "src") : tempDir },
           ...(scenario === "not confirmed" ? [{ id: "4535f46b", cwd: tempDir }] : []),
         ];
-        const failed = scenario === "not confirmed" || scenario === "removed";
+        const unconfirmed = scenario === "not confirmed" || scenario === "another home";
+        const failed = unconfirmed || scenario === "removed";
         fs.writeFileSync(
           path.join(tempDir, "bin", "claude"),
           `#!/bin/sh
@@ -626,8 +629,9 @@ exec sleep 60
         const id = "4535f46b-0000-4000-8000-000000000000";
         const providerSession = { id, mode: "resume", source: "claude-background:4535f46b" };
         const saved = db.getSession(owner.id)?.metadata;
-        const claudeJobs = scenario === "not confirmed" || scenario === "no list";
-        db.updateSession(owner.id, { metadata: { ...saved, providerSession, claudeJobs } });
+        const claudeJobs = unconfirmed || scenario === "no list";
+        const launch = { ...(saved?.launch as object), ownEnv: scenario === "another home" };
+        db.updateSession(owner.id, { metadata: { ...saved, launch, providerSession, claudeJobs } });
         await manager.detachAll();
         manager = new SessionManager(db, eventBus);
         await manager.adoptSession(owner.id);
@@ -639,7 +643,7 @@ exec sleep 60
           manager.captureClaudeConversation(owner.id, { source: "startup", session_id });
         }
         const stop = manager.stopSession(owner.id);
-        if (scenario === "not confirmed") await expect(stop).rejects.toThrow("job 4535f46b");
+        if (unconfirmed) await expect(stop).rejects.toThrow("job 4535f46b");
         else await stop;
         expect(db.getSession(owner.id)?.status).toBe("STOPPED");
         expect(manager.getSession(owner.id)).toBeUndefined();
@@ -888,6 +892,7 @@ exec sleep 60
           provider,
           cwd: tempDir,
           model: "example",
+          env: { EXAMPLE: "kept" },
           providerResume: { mode: "resume", providerSessionId: crypto.randomUUID() },
         });
         const { id } = session;
@@ -918,7 +923,8 @@ exec sleep 60
           manager.followClaude(id, { ...turn, type: "Stop", timestamp: new Date() });
         }
         const restarted = await manager.resumeSession(id, { model: "other", restart: true });
-        expect(restarted.metadata?.launch).toMatchObject({ model: "other" });
+        expect(restarted.metadata?.launch).toMatchObject({ model: "other", ownEnv: true });
+        expect((manager as any).sessions.get(id).env).toEqual({ EXAMPLE: "kept" });
         expect(terminal.closed).toBe(true);
         expect(manager.listSessions().map((item) => item.id)).toEqual([id]);
       });
@@ -1030,6 +1036,22 @@ exec sleep 60
       expect(await start()).toBe(200);
       await resumed;
       expect(manager.getSession(id)?.status).toBe("RUNNING");
+    });
+
+    test("Stop ends a terminal that is about to open again", async () => {
+      const { id } = await manager.createSession({ cwd: tempDir, provider: "claude-code" });
+      const context = { db, sessionManager: manager } as unknown as RouteContext;
+      for (const restart of [true, false]) {
+        const opened = manager.resumeSession(id, { restart });
+        // From here on, the old terminal is closed and the new one is not known yet.
+        while (manager.getSession(id) || !(manager as any).pendingLaunches.has(id))
+          await Bun.sleep(1);
+        const stopped = await handleStopSession(new Request("http://localhost"), context, id);
+        expect(stopped.status).toBe(200);
+        const terminal = await opened;
+        expect(manager.getSession(terminal.id)).toBeUndefined();
+        expect(db.getSession(id)?.status).toBe("STOPPED");
+      }
     });
 
     test("a managed checkout that has been replaced cannot be reopened", async () => {

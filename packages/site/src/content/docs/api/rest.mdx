@@ -32,7 +32,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `PUT /sessions/:id/tags` | Send `{"tags":["review"]}`. Replaces the whole list (**source**) |
 | `PUT /sessions/:id/keep` | Send `{"kept":true}` to protect it from [cleanup](/codepiper/docs/concepts/sessions/#cleanup) (**source**) |
 | `POST /sessions/:id/stop` | Interrupt the provider, then end the terminal. Fails after closing it if Claude does not confirm that its background job ended |
-| `POST /sessions/:id/kill` | End the terminal at once |
+| `POST /sessions/:id/kill` | End the terminal without interrupting the provider first. Fails like `stop` |
 | `POST /sessions/:id/recover` | Reconnect to a terminal that still runs in tmux |
 | `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation. Optional: `model`, `effort`, and `restart: true` to stop a live terminal first. `409` while a turn or a subagent is running or a question is open (**source**) |
 
@@ -71,7 +71,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `fallbackModels` | string[] | Up to three models for Claude Code to try when the first is overloaded (**source**) |
 | `dangerousMode` | boolean | Skip permission prompts and CodePiper's policies |
 | `envSetIds` | string[] | Environment sets to apply |
-| `env` | object | More environment variables |
+| `env` | object | More environment variables. They are not saved, so a resumed session does not have them. Use an environment set to keep them |
 | `args` | string[] | Provider arguments |
 | `worktree` | object | `branch`, `createBranch`, and optionally `startPoint` and `keep` |
 | `providerResume` | object | `providerSessionId`, and `mode`: `resume` or `fork` |
