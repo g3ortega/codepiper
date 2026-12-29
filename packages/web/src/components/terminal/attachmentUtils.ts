@@ -1,15 +1,8 @@
 export const IMAGE_ATTACHMENT_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENTS_PER_BATCH = 5;
-export const MAX_PENDING_IMAGE_ATTACHMENTS = 12;
 
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-export interface ImageAttachmentQueuePlan {
-  accepted: File[];
-  droppedByBatchLimit: number;
-  droppedByQueueLimit: number;
-}
 
 export function validateImageAttachment(file: File): string | null {
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
@@ -21,23 +14,6 @@ export function validateImageAttachment(file: File): string | null {
   }
 
   return null;
-}
-
-export function planImageAttachmentQueue(
-  files: File[],
-  pendingCount: number
-): ImageAttachmentQueuePlan {
-  const safePendingCount =
-    Number.isFinite(pendingCount) && pendingCount > 0 ? Math.floor(pendingCount) : 0;
-  const remainingQueueCapacity = Math.max(0, MAX_PENDING_IMAGE_ATTACHMENTS - safePendingCount);
-  const withinQueueCapacity = files.slice(0, remainingQueueCapacity);
-  const accepted = withinQueueCapacity.slice(0, MAX_IMAGE_ATTACHMENTS_PER_BATCH);
-
-  return {
-    accepted,
-    droppedByQueueLimit: Math.max(0, files.length - remainingQueueCapacity),
-    droppedByBatchLimit: Math.max(0, withinQueueCapacity.length - accepted.length),
-  };
 }
 
 export function hasFilePayload(transfer: DataTransfer | null): boolean {
@@ -73,37 +49,6 @@ export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null)
     else unmatched.splice(i, 1);
   }
   return files;
-}
-
-export function supportsClipboardImageRead(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof navigator !== "undefined" &&
-    Boolean(navigator.clipboard && typeof navigator.clipboard.read === "function")
-  );
-}
-
-export async function readImageFileFromClipboard(): Promise<File | null> {
-  if (!supportsClipboardImageRead()) {
-    return null;
-  }
-
-  const items = await navigator.clipboard.read();
-  for (const item of items) {
-    const imageType = item.types.find((type) => type.startsWith("image/"));
-    if (!imageType) {
-      continue;
-    }
-
-    const blob = await item.getType(imageType);
-    const extension = imageType.split("/")[1] || "png";
-    return new File([blob], `clipboard-${Date.now()}.${extension}`, {
-      type: imageType,
-      lastModified: Date.now(),
-    });
-  }
-
-  return null;
 }
 
 function extractErrorStatus(error: unknown): number | null {

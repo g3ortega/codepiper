@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const time = "2026-01-02T03:04:05Z";
 const session = {
@@ -16,6 +16,24 @@ const png = Buffer.from(
 const image = (name: string) => ({ name, mimeType: "image/png", buffer: png });
 
 test.use({ hasTouch: true, viewport: { width: 360, height: 640 } });
+
+const pasteImages = (target: Locator, names: string[]) =>
+  target.evaluate(
+    (el, { base64, names }) => {
+      const transfer = new DataTransfer();
+      const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      for (const name of names) transfer.items.add(new File([binary], name, { type: "image/png" }));
+      const paste = new ClipboardEvent("paste", {
+        bubbles: true,
+        clipboardData: transfer,
+        cancelable: true,
+      });
+      if (!paste.clipboardData?.files.length)
+        Object.defineProperty(paste, "clipboardData", { value: transfer });
+      el.dispatchEvent(paste);
+    },
+    { base64: png.toString("base64"), names }
+  );
 
 interface ResponseFailure {
   status: number;
@@ -78,7 +96,7 @@ async function fixture(page: Page) {
   await page.goto("/sessions/fixture");
   const bar = page.getByRole("region", { name: "Message composer" });
   const message = bar.getByRole("textbox", { name: "Message" });
-  await expect(message).toBeVisible();
+  await expect(message.or(page.getByTitle("Write a message, with images"))).toBeVisible();
   const button = (name: string) => bar.getByRole("button", { name, exact: true });
   const picker = bar.locator('input[type="file"]');
   return {
@@ -149,20 +167,7 @@ test("picking and pasting images stages them, then retries just the failed uploa
   await message.pressSequentially("Half a prompt");
   await picker.setInputFiles([image("remove.png"), image("keep.png")]);
   await button("Remove remove.png").tap();
-  await message.evaluate((el, base64) => {
-    const transfer = new DataTransfer();
-    const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    for (const name of ["second.png", "third.png"])
-      transfer.items.add(new File([binary], name, { type: "image/png" }));
-    const paste = new ClipboardEvent("paste", {
-      bubbles: true,
-      clipboardData: transfer,
-      cancelable: true,
-    });
-    if (!paste.clipboardData?.files.length)
-      Object.defineProperty(paste, "clipboardData", { value: transfer });
-    el.dispatchEvent(paste);
-  }, png.toString("base64"));
+  await pasteImages(message, ["second.png", "third.png"]);
   await expect(bar.getByRole("img")).toHaveCount(3);
   await expect(message).toHaveValue("Half a prompt");
   await message.selectText();
@@ -372,4 +377,65 @@ test("leaving scroll mode resizes the terminal and reads the screen once", async
     "output",
     "resize",
   ]);
+});
+
+test("scrolling the terminal keeps the message and its photos", async ({ page }) => {
+  const { bar, message, picker, button } = await fixture(page);
+  await page.route(/\/terminal\/scroll$/, (route) =>
+    route.fulfill({
+      json: { info: { mode: "scroll", scrollPosition: 10, historySize: 50 }, output: "Older" },
+    })
+  );
+  await message.pressSequentially("Half a message");
+  await picker.setInputFiles(image("one.png"));
+  await page.getByTitle("Scroll up (PageUp)").tap();
+  await expect(bar).toBeHidden();
+  await page.route(/\/terminal\/mode$/, (route) => route.fulfill({ json: { success: true } }));
+  await page.getByTitle("Exit scroll mode (Esc)").tap();
+  await expect(message).toHaveValue("Half a message");
+  await expect(button("Remove one.png")).toBeVisible();
+});
+
+test("a message goes out once when the composer closes during its upload", async ({ page }) => {
+  const { message, picker, button, requests } = await fixture(page);
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/upload-image", async (route) => {
+    await stalled;
+    await route.fallback();
+  });
+  await message.pressSequentially("One message");
+  await picker.setInputFiles(image("one.png"));
+  await button("Send").tap();
+  await page.getByRole("button", { name: "Attach", exact: true }).tap();
+  await expect(message).toBeHidden();
+  resume();
+  await expect
+    .poll(() => requests)
+    .toEqual([{ text: "One message\n\n/tmp/upload/1.png", newline: true }]);
+  await page.getByRole("button", { name: "Tmux", exact: true }).tap();
+  await expect(message).toHaveValue("");
+  await expect(button("Send")).toBeDisabled();
+});
+
+test.describe("with a mouse and a keyboard", () => {
+  test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  test("images pasted into the terminal wait in the composer", async ({ page }) => {
+    const { bar, message, uploads, requests } = await fixture(page);
+    await expect(bar).toBeHidden();
+    await pasteImages(page.locator("body"), ["one.png", "two.png"]);
+    await expect(bar.getByRole("img")).toHaveCount(2);
+    await expect(message).toBeFocused();
+    expect(uploads).toEqual([]);
+    expect(requests).toEqual([]);
+    await message.pressSequentially("Compare both");
+    await message.press("Enter");
+    await expect(bar.getByRole("img")).toHaveCount(0);
+    expect(requests).toEqual([
+      { text: "Compare both\n\n/tmp/upload/1.png\n/tmp/upload/2.png", newline: true },
+    ]);
+  });
 });

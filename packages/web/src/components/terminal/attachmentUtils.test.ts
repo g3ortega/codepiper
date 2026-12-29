@@ -3,9 +3,6 @@ import {
   describeAttachmentUploadError,
   extractImageFilesFromDataTransfer,
   MAX_IMAGE_ATTACHMENT_BYTES,
-  MAX_IMAGE_ATTACHMENTS_PER_BATCH,
-  MAX_PENDING_IMAGE_ATTACHMENTS,
-  planImageAttachmentQueue,
   validateImageAttachment,
 } from "./attachmentUtils";
 
@@ -70,23 +67,6 @@ describe("attachmentUtils", () => {
       expect(images[0]).toBe(a);
       expect(images[1]).toBe(b);
     }
-  });
-
-  it("plans attachment queue with batch and pending limits", () => {
-    const files = Array.from(
-      { length: MAX_IMAGE_ATTACHMENTS_PER_BATCH + 4 },
-      (_, idx) =>
-        new File([`f-${idx}`], `image-${idx}.png`, { type: "image/png", lastModified: idx })
-    );
-
-    const plan = planImageAttachmentQueue(files, 0);
-    expect(plan.accepted).toHaveLength(MAX_IMAGE_ATTACHMENTS_PER_BATCH);
-    expect(plan.droppedByBatchLimit).toBe(4);
-    expect(plan.droppedByQueueLimit).toBe(0);
-
-    const nearFullPlan = planImageAttachmentQueue(files, MAX_PENDING_IMAGE_ATTACHMENTS - 2);
-    expect(nearFullPlan.accepted).toHaveLength(2);
-    expect(nearFullPlan.droppedByQueueLimit).toBe(files.length - 2);
   });
 
   it("normalizes upload error diagnostics", () => {

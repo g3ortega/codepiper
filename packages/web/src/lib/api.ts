@@ -338,11 +338,7 @@ export class ApiClient {
     });
   }
 
-  uploadImage(
-    sessionId: string,
-    file: File,
-    opts?: { onProgress?: (progressPercent: number) => void }
-  ): Promise<{ path: string; filename: string }> {
+  uploadImage(sessionId: string, file: File): Promise<{ path: string; filename: string }> {
     const formData = new FormData();
     formData.append("image", file);
 
@@ -350,10 +346,6 @@ export class ApiClient {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${this.baseUrl}/sessions/${sessionId}/upload-image`, true);
       xhr.responseType = "json";
-
-      xhr.upload.onprogress = ({ lengthComputable, loaded, total }) => {
-        if (lengthComputable) opts?.onProgress?.(Math.round((loaded / total) * 100));
-      };
 
       xhr.onload = () => {
         const { response, status, statusText } = xhr;

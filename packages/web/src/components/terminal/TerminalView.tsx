@@ -8,22 +8,23 @@ import {
   ChevronDown,
   ChevronsDown,
   ChevronsUp,
-  Clipboard,
   Keyboard,
   Loader2,
   MessageSquare,
   Monitor,
-  Paperclip,
+  PencilLine,
   Search,
   SquareTerminal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import { getTerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
+import { hasInputDraft, stageImages } from "@/lib/terminalInputDrafts";
 import { websocketManager } from "@/lib/websocket";
 import type {
   DaemonTerminalFeaturesSettings,
@@ -37,18 +38,7 @@ import type {
   WsTerminalCursor,
 } from "@/types/websocket";
 import { AttachView } from "./AttachView";
-import {
-  describeAttachmentUploadError,
-  extractImageFilesFromDataTransfer,
-  hasFilePayload,
-  IMAGE_ATTACHMENT_ACCEPT,
-  MAX_IMAGE_ATTACHMENTS_PER_BATCH,
-  MAX_PENDING_IMAGE_ATTACHMENTS,
-  planImageAttachmentQueue,
-  readImageFileFromClipboard,
-  supportsClipboardImageRead,
-  validateImageAttachment,
-} from "./attachmentUtils";
+import { extractImageFilesFromDataTransfer, hasFilePayload } from "./attachmentUtils";
 import { ConversationView } from "./ConversationView";
 import { InputBar } from "./InputBar";
 import {
@@ -300,18 +290,14 @@ export function TerminalView({
   );
   const terminalRef = useRef<HTMLDivElement>(null);
   const terminalInstanceRef = useRef<Terminal | null>(null);
-  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [composerOpen, setComposerOpen] = useState(
+    () => IS_TOUCH_DEVICE || hasInputDraft(sessionId)
+  );
   const [viewMode, setViewMode] = useState<ViewMode>("terminal");
   const [connected, setConnected] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
-  const [attachmentNotice, setAttachmentNotice] = useState<{
-    tone: "info" | "success" | "error";
-    text: string;
-  } | null>(null);
-  const [uploadingAttachment, setUploadingAttachment] = useState(false);
-  const [attachmentUploadProgress, setAttachmentUploadProgress] = useState<number | null>(null);
-  const [hasRetryAttachment, setHasRetryAttachment] = useState(false);
-  const [dragImageActive, setDragImageActive] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [diagnosticsRefreshTick, setDiagnosticsRefreshTick] = useState(0);
   const [sessionNotificationEnabled, setSessionNotificationEnabled] = useState<boolean | null>(
@@ -357,11 +343,6 @@ export function TerminalView({
   const scrollThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollInFlightRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
-  const attachmentNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const attachmentUploadQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingAttachmentCountRef = useRef(0);
-  const failedAttachmentRef = useRef<File | null>(null);
-  const dragDepthRef = useRef(0);
   const wsConnectedRef = useRef(websocketManager.isConnected());
   const transportTelemetryRef = useRef(createTransportTelemetry());
   const pendingEchoProbeQueueRef = useRef<number[]>([]);
@@ -1458,213 +1439,19 @@ export function TerminalView({
       if (scrollThrottleRef.current) {
         clearTimeout(scrollThrottleRef.current);
       }
-      if (attachmentNoticeTimerRef.current) {
-        clearTimeout(attachmentNoticeTimerRef.current);
-      }
     };
   }, []);
 
-  const showAttachmentNotice = useCallback((tone: "info" | "success" | "error", text: string) => {
-    if (attachmentNoticeTimerRef.current) {
-      clearTimeout(attachmentNoticeTimerRef.current);
-    }
-    setAttachmentNotice({ tone, text });
-    attachmentNoticeTimerRef.current = setTimeout(() => {
-      setAttachmentNotice(null);
-      attachmentNoticeTimerRef.current = null;
-    }, 2600);
-  }, []);
-
-  const sendImageToSession = useCallback(
-    async (file: File) => {
-      if (isEnded) {
-        return;
-      }
-
-      const validationError = validateImageAttachment(file);
-      if (validationError) {
-        showAttachmentNotice("error", validationError);
-        return;
-      }
-
-      try {
-        setUploadingAttachment(true);
-        setAttachmentUploadProgress(0);
-        setHasRetryAttachment(false);
-        failedAttachmentRef.current = null;
-        showAttachmentNotice("info", "Uploading image...");
-        await ensureInteractiveForLiveInput();
-        const { path } = await api.uploadImage(sessionId, file, {
-          onProgress: (progressPercent) => setAttachmentUploadProgress(progressPercent),
-        });
-        await api.sendText(sessionId, { text: path, newline: true });
-        setAttachmentUploadProgress(null);
-        showAttachmentNotice("success", "Image attached");
-      } catch (error) {
-        console.error("Failed to attach image:", error);
-        failedAttachmentRef.current = file;
-        setHasRetryAttachment(true);
-        setAttachmentUploadProgress(null);
-        showAttachmentNotice("error", describeAttachmentUploadError(error));
-      } finally {
-        setUploadingAttachment(false);
-      }
+  const openComposer = useCallback(
+    (files: File[] = []) => {
+      flushSync(() => {
+        setComposerOpen(true);
+        void ensureInteractiveForLiveInput();
+      });
+      stageImages(sessionId, files);
+      composerRef.current?.focus();
     },
-    [ensureInteractiveForLiveInput, isEnded, sessionId, showAttachmentNotice]
-  );
-
-  const enqueueImageAttachment = useCallback(
-    (file: File) => {
-      pendingAttachmentCountRef.current += 1;
-      attachmentUploadQueueRef.current = attachmentUploadQueueRef.current
-        .catch(() => undefined)
-        .then(() => sendImageToSession(file))
-        .finally(() => {
-          pendingAttachmentCountRef.current = Math.max(0, pendingAttachmentCountRef.current - 1);
-        });
-    },
-    [sendImageToSession]
-  );
-
-  const enqueueImageAttachments = useCallback(
-    (files: File[]) => {
-      if (files.length === 0) {
-        return;
-      }
-
-      const queuePlan = planImageAttachmentQueue(files, pendingAttachmentCountRef.current);
-      if (queuePlan.accepted.length === 0) {
-        showAttachmentNotice(
-          "error",
-          `Attachment queue is full (max ${MAX_PENDING_IMAGE_ATTACHMENTS} pending)`
-        );
-        return;
-      }
-
-      for (const file of queuePlan.accepted) {
-        enqueueImageAttachment(file);
-      }
-
-      const skipped = queuePlan.droppedByBatchLimit + queuePlan.droppedByQueueLimit;
-      if (skipped > 0) {
-        showAttachmentNotice(
-          "info",
-          `Queued ${queuePlan.accepted.length} image(s), skipped ${skipped} (max ${MAX_IMAGE_ATTACHMENTS_PER_BATCH} per add, ${MAX_PENDING_IMAGE_ATTACHMENTS} pending)`
-        );
-        return;
-      }
-
-      if (queuePlan.accepted.length > 1) {
-        showAttachmentNotice("info", `Queueing ${queuePlan.accepted.length} images...`);
-      }
-    },
-    [enqueueImageAttachment, showAttachmentNotice]
-  );
-
-  const handleRetryAttachment = useCallback(() => {
-    if (uploadingAttachment) {
-      return;
-    }
-    const file = failedAttachmentRef.current;
-    if (!file) {
-      return;
-    }
-    enqueueImageAttachment(file);
-  }, [enqueueImageAttachment, uploadingAttachment]);
-
-  const canReadClipboardImages = supportsClipboardImageRead();
-
-  const handlePasteImageFromClipboard = useCallback(async () => {
-    if (!canReadClipboardImages) {
-      showAttachmentNotice("error", "Clipboard image read is not supported on this browser");
-      return;
-    }
-
-    try {
-      const file = await readImageFileFromClipboard();
-      if (!file) {
-        showAttachmentNotice("error", "No image found in clipboard");
-        return;
-      }
-      enqueueImageAttachments([file]);
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "NotAllowedError") {
-        showAttachmentNotice("error", "Clipboard permission denied");
-        return;
-      }
-      console.error("Failed to read image from clipboard:", error);
-      showAttachmentNotice("error", "Failed to read image from clipboard");
-    }
-  }, [canReadClipboardImages, enqueueImageAttachments, showAttachmentNotice]);
-
-  const handleTerminalDragEnter = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (IS_TOUCH_DEVICE || isEnded || viewMode !== "terminal") {
-        return;
-      }
-      if (!hasFilePayload(e.dataTransfer)) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      dragDepthRef.current += 1;
-      setDragImageActive(true);
-    },
-    [isEnded, viewMode]
-  );
-
-  const handleTerminalDragOver = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (IS_TOUCH_DEVICE || isEnded || viewMode !== "terminal") {
-        return;
-      }
-      if (!hasFilePayload(e.dataTransfer)) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = "copy";
-      if (!dragImageActive) {
-        setDragImageActive(true);
-      }
-    },
-    [dragImageActive, isEnded, viewMode]
-  );
-
-  const handleTerminalDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (IS_TOUCH_DEVICE) {
-      return;
-    }
-    if (!hasFilePayload(e.dataTransfer)) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setDragImageActive(false);
-    }
-  }, []);
-
-  const handleTerminalDrop = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
-      if (IS_TOUCH_DEVICE || isEnded || viewMode !== "terminal") {
-        return;
-      }
-
-      e.preventDefault();
-      e.stopPropagation();
-      dragDepthRef.current = 0;
-      setDragImageActive(false);
-
-      const files = extractImageFilesFromDataTransfer(e.dataTransfer);
-      if (files.length === 0) {
-        showAttachmentNotice("error", "Drop PNG, JPEG, GIF, or WebP images");
-        return;
-      }
-      enqueueImageAttachments(files);
-    },
-    [enqueueImageAttachments, isEnded, showAttachmentNotice, viewMode]
+    [ensureInteractiveForLiveInput, sessionId]
   );
 
   // Global keyboard shortcuts for terminal modes
@@ -1757,7 +1544,7 @@ export function TerminalView({
       const imageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
       if (imageFiles.length > 0) {
         e.preventDefault();
-        enqueueImageAttachments(imageFiles);
+        openComposer(imageFiles);
         return;
       }
 
@@ -1778,7 +1565,7 @@ export function TerminalView({
     isEnded,
     viewMode,
     terminalMode,
-    enqueueImageAttachments,
+    openComposer,
     handleScroll,
     sendLiveDispatch,
     handleExitMode,
@@ -1947,6 +1734,19 @@ export function TerminalView({
             </button>
           )}
 
+          {viewMode !== "attach" && !isEnded && !IS_TOUCH_DEVICE && (
+            <button
+              type="button"
+              onClick={() => (composerOpen ? setComposerOpen(false) : openComposer())}
+              aria-pressed={composerOpen}
+              title="Write a message, with images"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono text-muted-foreground/70 hover:text-foreground hover:bg-accent/60 aria-pressed:text-primary aria-pressed:bg-primary/10 transition-colors"
+            >
+              <PencilLine className="h-3 w-3" />
+              <span className="hidden lg:inline">Compose</span>
+            </button>
+          )}
+
           {/* Actions toggle — only for active terminal sessions (not attach mode) */}
           {viewMode === "terminal" && !isEnded && (
             <button
@@ -2020,10 +1820,21 @@ export function TerminalView({
               {/* biome-ignore lint/a11y/noStaticElementInteractions: terminal drag-and-drop target */}
               <div
                 className="relative h-full w-full px-1.5 pt-1.5 pb-2.5 md:p-2"
-                onDragEnter={handleTerminalDragEnter}
-                onDragOver={handleTerminalDragOver}
-                onDragLeave={handleTerminalDragLeave}
-                onDrop={handleTerminalDrop}
+                onDragOver={(e) => {
+                  if (!hasFilePayload(e.dataTransfer)) return;
+                  e.preventDefault();
+                  setDraggingFiles(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                    setDraggingFiles(false);
+                }}
+                onDrop={(e) => {
+                  if (!hasFilePayload(e.dataTransfer)) return;
+                  e.preventDefault();
+                  setDraggingFiles(false);
+                  openComposer(Array.from(e.dataTransfer.files));
+                }}
               >
                 <div className="h-full w-full overflow-hidden rounded-lg border border-border/70 shadow-[0_0_0_1px_rgba(0,0,0,0.32),0_18px_38px_rgba(0,0,0,0.2)]">
                   <div
@@ -2040,10 +1851,10 @@ export function TerminalView({
                     />
                   </div>
                 </div>
-                {dragImageActive && !IS_TOUCH_DEVICE && (
+                {draggingFiles && (
                   <div className="pointer-events-none absolute inset-3 md:inset-4 z-20 rounded-lg border border-cyan-400/60 bg-cyan-500/10 backdrop-blur-[1px] flex items-center justify-center">
                     <span className="text-xs md:text-sm font-mono text-cyan-200/90">
-                      Drop image(s) to attach
+                      Drop images to attach
                     </span>
                   </div>
                 )}
@@ -2055,76 +1866,6 @@ export function TerminalView({
         ) : conversationViewEnabled ? (
           <ConversationView key={sessionId} sessionId={sessionId} sessionStatus={sessionStatus} />
         ) : null}
-
-        {viewMode === "terminal" && !isEnded && !IS_TOUCH_DEVICE && (
-          <div className="pointer-events-none absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2">
-            {uploadingAttachment && attachmentUploadProgress !== null && (
-              <div className="px-2 py-1 rounded-md text-[10px] font-mono border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 backdrop-blur-sm">
-                uploading {attachmentUploadProgress}%
-              </div>
-            )}
-            {attachmentNotice && (
-              <div
-                className={`px-2 py-1 rounded-md text-[10px] font-mono border backdrop-blur-sm ${
-                  attachmentNotice.tone === "success"
-                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                    : attachmentNotice.tone === "error"
-                      ? "bg-red-500/10 border-red-500/30 text-red-300"
-                      : "bg-cyan-500/10 border-cyan-500/30 text-cyan-300"
-                }`}
-              >
-                {attachmentNotice.text}
-              </div>
-            )}
-            {hasRetryAttachment && !uploadingAttachment && (
-              <button
-                type="button"
-                onClick={handleRetryAttachment}
-                className="pointer-events-auto px-2 py-1 rounded-md text-[10px] font-mono border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 transition-colors"
-              >
-                Retry upload
-              </button>
-            )}
-            <div className="pointer-events-auto flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePasteImageFromClipboard()}
-                disabled={uploadingAttachment || !canReadClipboardImages}
-                title={
-                  canReadClipboardImages
-                    ? "Read image from clipboard"
-                    : "Clipboard image read unsupported"
-                }
-                className="h-10 w-10 rounded-full border border-border/70 bg-card/85 text-muted-foreground/75 hover:text-foreground hover:bg-card shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center"
-              >
-                <Clipboard className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => attachmentInputRef.current?.click()}
-                disabled={uploadingAttachment}
-                title={`Attach image(s) (max ${MAX_IMAGE_ATTACHMENTS_PER_BATCH} per add)`}
-                className="h-10 w-10 rounded-full border border-border/70 bg-card/85 text-muted-foreground/75 hover:text-foreground hover:bg-card shadow-lg shadow-black/20 backdrop-blur-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-            </div>
-            <input
-              ref={attachmentInputRef}
-              type="file"
-              multiple
-              accept={IMAGE_ATTACHMENT_ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                const files = Array.from(e.target.files ?? []);
-                if (files.length > 0) {
-                  enqueueImageAttachments(files);
-                }
-                e.target.value = "";
-              }}
-            />
-          </div>
-        )}
 
         {viewMode === "terminal" && showDiagnostics && terminalDiagnostics && (
           <div className="absolute left-3 right-3 bottom-3 z-30 pointer-events-none md:left-auto md:right-3 md:w-[420px]">
@@ -2385,9 +2126,15 @@ export function TerminalView({
             </div>
           </div>
         </div>
-      ) : IS_TOUCH_DEVICE ? (
-        <InputBar sessionId={sessionId} isEnded={isEnded} />
       ) : null}
+      {composerOpen && viewMode !== "attach" && !isEnded && (
+        <InputBar
+          key={sessionId}
+          sessionId={sessionId}
+          hidden={viewMode === "terminal" && terminalMode !== "interactive"}
+          inputRef={composerRef}
+        />
+      )}
     </div>
   );
 }
