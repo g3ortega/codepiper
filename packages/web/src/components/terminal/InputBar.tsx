@@ -131,8 +131,15 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   }
 
   function recall(direction: "older" | "newer") {
-    if (historyIndexRef.current < 0) draftRef.current = text;
-    const index = historyIndexRef.current + (direction === "older" ? 1 : -1);
+    let index = historyIndexRef.current;
+    if (index < 0) {
+      draftRef.current = text;
+      // An edit or another page would lose the draft. It is now the newest entry, so pass it.
+      rememberInput(sessionId, text);
+      if (text) index = 0;
+    }
+    const { history } = getInputDraft(sessionId);
+    index += direction === "older" ? 1 : -1;
     historyIndexRef.current = Math.max(-1, Math.min(index, history.length - 1));
     setInputText(
       sessionId,
@@ -171,19 +178,17 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
       event.altKey
     )
       return;
+    const recalled = historyIndexRef.current >= 0;
+    // In a draft, the arrow goes up a line, and from the first line to the start.
     if (
       event.key === "ArrowUp" &&
       history.length &&
-      !text.slice(0, selectionStart).includes("\n")
+      (recalled ? !text.slice(0, selectionStart).includes("\n") : selectionStart === 0)
     ) {
       event.preventDefault();
       recall("older");
     }
-    if (
-      event.key === "ArrowDown" &&
-      historyIndexRef.current >= 0 &&
-      !text.slice(selectionStart).includes("\n")
-    ) {
+    if (event.key === "ArrowDown" && recalled && !text.slice(selectionStart).includes("\n")) {
       event.preventDefault();
       recall("newer");
     }

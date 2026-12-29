@@ -810,6 +810,32 @@ test.describe("with a mouse and a keyboard", () => {
     await expect.poll(() => order).toEqual(["Earlier\n\n/tmp/upload/1.png", "n"]);
   });
 
+  test("the up arrow moves inside a long draft, and an older message does not replace it for good", async ({
+    page,
+  }) => {
+    const { message, requests } = await fixture(page);
+    await page.getByTitle("Write a message, with images").click();
+    await page.keyboard.type("An older message");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => requests).toHaveLength(1);
+    const draft = "This is one long paragraph about the change that I want. ".repeat(6).trim();
+    await message.fill(draft);
+    await page.keyboard.press("ArrowUp");
+    await expect(message).toHaveValue(draft);
+    expect(await message.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBeLessThan(
+      draft.length
+    );
+    await message.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+    await page.keyboard.press("ArrowUp");
+    await expect(message).toHaveValue("An older message");
+    await page.keyboard.type(", edited");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowUp");
+    await expect(message).toHaveValue("An older message, edited");
+    await page.keyboard.press("ArrowUp");
+    await expect(message).toHaveValue(draft);
+  });
+
   test("images pasted into the terminal wait in the composer", async ({ page }) => {
     const { bar, message, uploads, requests } = await fixture(page);
     await expect(bar).toBeHidden();
