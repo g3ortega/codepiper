@@ -11,7 +11,6 @@ You need macOS or Linux, [Bun](https://bun.sh), [tmux](https://github.com/tmux/t
 
 ```bash
 npm i -g codepiper@0.2.1
-codepiper doctor
 ```
 
 Release 0.2.1 supports Claude Code and Codex CLI. For OpenCode, parallel runs, workflow editing or history search, [install from source](/codepiper/docs/getting-started/installation/#from-source).
@@ -23,6 +22,8 @@ codepiper daemon --web
 ```
 
 Leave this terminal open, or add `--detach` to run the daemon in the background. The first start in an interactive terminal prints a password for the dashboard.
+
+Run `codepiper doctor` in another terminal to check that the daemon and at least one provider are available.
 
 ## Sign in
 

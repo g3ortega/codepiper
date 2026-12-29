@@ -13,25 +13,25 @@ const rows = [
 ];
 ---
 
-<section id="providers" class="py-24 px-4 reveal">
+<section id="providers" class="py-20 px-3 sm:py-24 sm:px-4">
   <div class="max-w-4xl mx-auto">
-    <div class="text-center mb-12">
+    <div class="text-center mb-6 sm:mb-12">
       <h2 class="text-h2 font-bold tracking-tight text-foreground">
         Choose a <span class="text-primary">provider</span>
       </h2>
-      <p class="mt-4 text-lg text-muted max-w-2xl mx-auto">
-        The npm release runs Claude Code and Codex CLI. This table describes the development checkout.
+      <p class="mt-4 text-base sm:text-lg text-muted max-w-2xl mx-auto">
+        The npm release runs Claude Code and Codex CLI. The source checkout adds OpenCode.
       </p>
     </div>
 
     <div class="rounded-xl border border-border bg-card/60 backdrop-blur-sm overflow-x-auto">
-      <table class="w-full text-sm" aria-label="Provider capabilities in the source checkout">
+      <table class="w-full table-fixed sm:table-auto text-xs sm:text-sm [overflow-wrap:anywhere]" aria-label="Provider capabilities in the source checkout">
         <thead>
           <tr class="border-b border-border">
-            <th scope="col" class="text-left px-3 sm:px-5 py-3 text-muted-foreground font-medium">Capability</th>
+            <th scope="col" class="w-[31%] sm:w-auto text-left px-2 sm:px-5 py-3 text-muted font-medium">Capability</th>
             {Object.values(providers).map(({ name, logo }) => (
-              <th scope="col" class="text-center px-2 sm:px-5 py-3">
-                <span class="inline-flex flex-col sm:flex-row items-center justify-center gap-2 text-sm font-semibold text-foreground">
+              <th scope="col" class="text-center px-0.5 sm:px-5 py-3 align-top">
+                <span class="inline-flex flex-col sm:flex-row items-center justify-center gap-2 font-semibold text-foreground">
                   <img src={logo} alt="" width="22" height="22" />
                   {name}
                 </span>
@@ -42,9 +42,9 @@ const rows = [
         <tbody>
           {rows.map(([capability, ...values], i) => (
             <tr class:list={["border-b border-border/50 last:border-0", i % 2 === 0 && "bg-card/20"]}>
-              <th class="text-left font-normal px-3 sm:px-5 py-3 text-muted" scope="row">{capability}</th>
+              <th class="text-left font-normal px-2 sm:px-5 py-3 text-muted" scope="row">{capability}</th>
               {values.map(value => (
-                <td class:list={["px-2 sm:px-5 py-3 text-center text-xs", value === "Yes" ? "text-emerald" : "text-muted"]}>
+                <td class:list={["px-1 sm:px-5 py-3 text-center text-xs", value === "Yes" ? "text-emerald" : "text-muted"]}>
                   {value}
                 </td>
               ))}

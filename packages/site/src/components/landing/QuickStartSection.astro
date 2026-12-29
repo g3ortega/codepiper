@@ -4,12 +4,11 @@ import CopyButton from "./CopyButton.astro";
 
 const commands = [
   { comment: `Install the npm release (${publishedVersion})`, cmd: installCommand },
-  { comment: "Check prerequisites", cmd: "codepiper doctor" },
-  { comment: "Start with web dashboard", cmd: "codepiper daemon --web" },
+  { comment: "Start the dashboard", cmd: "codepiper daemon --web" },
 ];
 ---
 
-<section class="py-24 px-4 reveal">
+<section class="py-24 px-4">
   <div class="max-w-3xl mx-auto text-center">
     <h2 class="text-h2 font-bold tracking-tight">
       Start the <span class="text-primary">dashboard</span>.
@@ -48,6 +47,10 @@ const commands = [
       </div>
     </div>
 
+    <p class="mt-6 text-muted">
+      Leave this terminal open. Run <code class="font-mono text-foreground">codepiper doctor</code> in another terminal,
+      then sign in at <code class="font-mono text-foreground">127.0.0.1:3000</code> with the password the daemon printed.
+    </p>
     <div class="mt-10 flex flex-wrap items-center justify-center gap-4">
       <a
         href="/codepiper/docs/"

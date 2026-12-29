@@ -1,19 +1,56 @@
 ---
-import PortabilityShowcase from "@/components/interactive/PortabilityShowcase";
+import { providers } from "@/providers";
 ---
 
-<section class="relative">
-  <div class="max-w-5xl mx-auto px-4">
-    <div class="text-center mb-16 reveal">
-      <h2 class="text-h2 font-bold tracking-tight">
-        Reconnect from <span class="text-primary">another device</span>
-      </h2>
-      <p class="mt-4 text-lg text-muted max-w-2xl mx-auto">
-        The dashboard listens on the host by default. For these examples, connect over a
-        <a class="text-primary underline underline-offset-4" href="/codepiper/docs/guides/remote-access/overview/">private connection</a> or attach directly to tmux.
-      </p>
+<section class="mx-auto grid max-w-4xl items-center gap-10 px-4 py-16 md:grid-cols-[1fr_17rem] md:gap-16" aria-labelledby="return-title">
+  <div>
+    <h2 id="return-title" class="text-h2 font-bold tracking-tight">
+      Reconnect from <span class="text-primary">another device</span>
+    </h2>
+    <p class="mt-4 text-lg leading-relaxed text-muted">
+      Keep the host awake and the daemon running. The terminal stays in tmux when you close the browser.
+    </p>
+    <div class="mt-6 divide-y divide-border border-y border-border leading-relaxed text-muted">
+      <details name="reconnect" open>
+        <summary class="cursor-pointer py-4 font-semibold text-foreground">Check a permission request on your phone</summary>
+        <p class="pb-5">
+          Use a <a class="text-primary underline underline-offset-4" href="/codepiper/docs/guides/remote-access/overview/">private connection</a> to reach the dashboard.
+          Sign in and open the waiting session. Read the command and answer in the terminal.
+        </p>
+      </details>
+      <details name="reconnect">
+        <summary class="cursor-pointer py-4 font-semibold text-foreground">Switch to a laptop</summary>
+        <p class="pb-5">
+          Open the same dashboard. In <strong>Sessions</strong>, check the folder and ID before typing.
+          If you lost your connection while sending, check the last message before you send it again.
+        </p>
+      </details>
+      <details name="reconnect">
+        <summary class="cursor-pointer py-4 font-semibold text-foreground">Attach over SSH</summary>
+        <p>Sign in to the host. Run <code>codepiper sessions</code> and use the ID of the running terminal.</p>
+        <pre class="my-4 overflow-x-auto rounded-lg bg-card p-3 text-sm text-foreground"><code>codepiper attach a1b2c3d4</code></pre>
+        <p class="pb-5 text-sm">After a reboot the process is gone. Check the <a class="text-primary underline underline-offset-4" href="/codepiper/docs/concepts/sessions/#recovery-and-resume">resume options</a> for your provider.</p>
+      </details>
     </div>
   </div>
-
-  <PortabilityShowcase client:idle />
+  <figure class="mx-auto w-full max-w-[17rem]">
+    <div class="rounded-[2rem] border border-border bg-card p-3 shadow-card">
+      <div class="rounded-[1.4rem] border border-border bg-background p-4">
+        <div aria-hidden="true" class="mx-auto mb-5 h-1 w-10 rounded-full bg-border"></div>
+        <div class="flex items-center gap-2 text-sm font-medium">
+          <img src={providers.claude.logo} width="20" height="20" alt="" />
+          {providers.claude.name}
+        </div>
+        <p class="mt-5 font-semibold">Review checkout</p>
+        <p class="mt-1 font-mono text-xs text-muted">/work/shop · a1b2c3d4</p>
+        <div class="mt-5 rounded-xl border border-amber/30 bg-amber/5 p-3">
+          <p class="text-sm font-semibold text-amber">Needs permission</p>
+          <p class="mt-2 text-sm text-muted">Run the checkout tests?</p>
+          <code class="mt-3 block text-xs">bun test checkout</code>
+        </div>
+        <p class="mt-4 mb-6 text-center text-xs text-muted">Answer in the terminal</p>
+      </div>
+    </div>
+    <figcaption class="mt-3 text-center text-sm text-muted">Example session on a phone</figcaption>
+  </figure>
 </section>

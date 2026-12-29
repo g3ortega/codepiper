@@ -12,7 +12,7 @@ import CopyButton from "./CopyButton.astro";
   </div>
 
   <div class="relative z-10 max-w-4xl mx-auto text-center">
-    <div class="mb-7 flex justify-center">
+    <div class="mb-4 flex justify-center sm:mb-7">
       <div class="relative">
         <div class="absolute inset-0 rounded-full bg-primary/12 blur-[40px] scale-[1.8]"></div>
         <img
@@ -20,7 +20,7 @@ import CopyButton from "./CopyButton.astro";
           alt=""
           width="96"
           height="96"
-          class="relative drop-shadow-[0_0_40px_rgba(6,182,212,0.3)]"
+          class="relative size-16 drop-shadow-[0_0_40px_rgba(6,182,212,0.3)] sm:size-24"
         />
       </div>
     </div>
@@ -33,15 +33,14 @@ import CopyButton from "./CopyButton.astro";
       </span>
     </h1>
 
-    <p class="mt-6 text-lg md:text-xl text-muted max-w-2xl mx-auto leading-relaxed">
-      Start a session in tmux on your machine. Close the browser and return to the
-      same prompt from your phone or laptop while the host stays awake.
+    <p class="mt-4 text-base sm:mt-6 sm:text-lg md:text-xl text-muted max-w-2xl mx-auto leading-relaxed text-balance">
+      Start a tmux session on your machine. Close the browser and return to the same prompt from your phone or laptop.
     </p>
 
     <a
       href="#providers"
       aria-label="Compare Claude Code, Codex CLI and OpenCode in the source checkout"
-      class="mt-6 inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-3 rounded-lg py-2 text-sm font-medium text-foreground hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary sm:gap-x-7"
+      class="mt-4 inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-3 rounded-lg py-2 text-sm font-medium text-foreground hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary sm:mt-6 sm:gap-x-7"
     >
       {Object.values(providers).map(({ name, logo }) => (
         <span class="inline-flex flex-col items-center gap-2 sm:flex-row">
@@ -52,7 +51,7 @@ import CopyButton from "./CopyButton.astro";
     </a>
     <p class="mt-1 text-sm text-muted">OpenCode requires the source checkout.</p>
 
-    <div class="mt-7 flex flex-wrap items-center justify-center gap-4">
+    <div class="mt-4 flex flex-wrap items-center justify-center gap-4 sm:mt-7">
       <a
         href="/codepiper/docs/"
         class="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 transition-colors"

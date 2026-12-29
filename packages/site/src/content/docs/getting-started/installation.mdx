@@ -49,7 +49,7 @@ Claude Code before 2.1.101 ignores the hooks that CodePiper installs, so policie
 
 ```bash
 npm i -g codepiper@0.2.1
-codepiper doctor
+codepiper daemon --web
 ```
 
 ### From source
@@ -59,7 +59,6 @@ If you already have sessions, stop the daemon and back up `~/.codepiper` first. 
 ```bash
 bun install --frozen-lockfile
 bun run build:web
-bun run cli doctor
 bun run cli retention
 bun run cli daemon --web
 ```
@@ -70,7 +69,7 @@ The examples in this documentation use `codepiper`. From source, write `bun run 
 
 ## Verify installation
 
-`codepiper doctor` checks Bun, tmux, the provider versions and the daemon. It exits with an error when it finds no provider or when the daemon is not running, which is normal before the first start.
+Leave the daemon running. In a second terminal, run `codepiper doctor` to check Bun, tmux, the provider versions and the daemon. It exits with an error if it finds no provider or the daemon is not running.
 
 With the daemon running, `codepiper providers` lists the providers it supports.
 
@@ -80,4 +79,4 @@ Stop the daemon and back up `~/.codepiper`. Then install the new npm version, or
 
 Releases up to 0.2.1 delete stopped and crashed sessions after 24 hours each time they start.
 
-Next, [start the dashboard and open a session](/codepiper/docs/getting-started/quick-start/#start-the-daemon).
+Next, [sign in and open a session](/codepiper/docs/getting-started/quick-start/#sign-in).

@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 test("keyboard search opens the built provider guide under the site base path", async ({
@@ -135,5 +136,59 @@ test("the three local SVGs lead from the first screen to the provider comparison
   }
   await compare.click();
   await expect(table).toBeInViewport();
+  for (const logo of await table.locator("thead img").all()) {
+    await expect(logo).toBeInViewport({ ratio: 1 });
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("the menu includes every built guide once and adjacent guides follow the same order", async ({
+  page,
+}) => {
+  const files = readdirSync("dist/docs", { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith("/index.html"))
+    .map((file) => `/codepiper/docs/${file.slice(0, -"index.html".length)}`)
+    .sort();
+  await page.goto("docs/guides/parallel-sessions/");
+  const nav = page.getByRole("navigation", { name: "Documentation", exact: true });
+  const links = await nav
+    .getByRole("link")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("href")));
+  expect([...links].sort()).toEqual(files);
+  const selected = nav.locator('[aria-current="page"]');
+  await expect(selected).toHaveText("Parallel sessions");
+  const position = links.indexOf(await selected.getAttribute("href"));
+  const nearby = page.getByRole("navigation", { name: "Adjacent guides" });
+  await expect(nearby.locator('[rel="prev"]')).toHaveAttribute("href", links[position - 1] ?? "");
+  await expect(nearby.locator('[rel="next"]')).toHaveAttribute("href", links[position + 1] ?? "");
+  await page.setViewportSize({ width: 320, height: 568 });
+  const open = page.getByRole("button", { name: "Toggle docs navigation" });
+  await open.click();
+  await expect(page.getByRole("button", { name: "Close navigation" })).toBeFocused();
+  await expect(selected).toHaveText("Parallel sessions");
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+});
+
+test.describe("static landing page", () => {
+  test.use({ javaScriptEnabled: false, viewport: { width: 320, height: 568 } });
+
+  test("a phone can follow the marks to the full comparison without scripts", async ({ page }) => {
+    await page.goto("./");
+    const compare = page.getByRole("link", { name: /Compare Claude Code/ });
+    await expect(compare).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.getByRole("link", { name: "Get Started", exact: true }).first()
+    ).toBeInViewport({ ratio: 1 });
+    await compare.click();
+    await expect(page.locator("#providers")).toHaveCSS("opacity", "1");
+    const table = page.getByRole("table", { name: /Provider capabilities/ });
+    const marks = table.locator("thead img");
+    await expect(marks).toHaveCount(3);
+    for (const mark of await marks.all()) await expect(mark).toBeInViewport({ ratio: 1 });
+    expect(await table.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.getByText("Attach over SSH", { exact: true }).click();
+    await expect(page.getByText("codepiper attach a1b2c3d4", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(Allow|Deny)$/ })).toHaveCount(0);
+  });
 });

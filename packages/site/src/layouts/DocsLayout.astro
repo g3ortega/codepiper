@@ -1,4 +1,5 @@
 ---
+import { getCollection } from "astro:content";
 import SearchModal from "@/components/docs/SearchModal.astro";
 import SidebarNav from "@/components/docs/SidebarNav.astro";
 import NavBar from "@/components/shared/NavBar.astro";
@@ -13,31 +14,21 @@ interface Props {
 }
 
 const { title, description, headings = [] } = Astro.props;
-const currentPath = Astro.url.pathname;
-
-// Build BreadcrumbList JSON-LD from URL path
-const siteBase = "https://g3ortega.github.io";
-const segments = currentPath
-  .replace(/^\/codepiper\//, "")
-  .replace(/\/$/, "")
-  .split("/")
-  .filter(Boolean);
-const breadcrumbItems = [
-  { "@type": "ListItem", position: 1, name: "Home", item: `${siteBase}/codepiper/` },
-  ...segments.map((seg, i) => ({
-    "@type": "ListItem" as const,
-    position: i + 2,
-    name: seg
-      .split("-")
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(" "),
-    item: `${siteBase}/codepiper/${segments.slice(0, i + 1).join("/")}/`,
-  })),
-];
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const currentPath = Astro.url.pathname.replace(/\/?$/, "/");
 const breadcrumbData = {
   "@context": "https://schema.org",
   "@type": "BreadcrumbList",
-  itemListElement: breadcrumbItems,
+  itemListElement: [
+    { name: "CodePiper", path: `${base}/` },
+    { name: "Documentation", path: `${base}/docs/` },
+    { name: title, path: currentPath },
+  ].map(({ name, path }, index) => ({
+    "@type": "ListItem",
+    position: index + 1,
+    name,
+    item: new URL(path, Astro.site).href,
+  })),
 };
 
 // HowTo JSON-LD for the quick-start page
@@ -78,78 +69,24 @@ const howToData = isQuickStart
     }
   : null;
 
-// Sidebar navigation — links with `href: "#"` show as "soon" until content exists
-const sidebar = [
-  {
-    section: "Getting Started",
-    links: [
-      { href: "/codepiper/docs/getting-started/quick-start/", label: "Quick Start" },
-      { href: "/codepiper/docs/getting-started/installation/", label: "Installation" },
-      { href: "/codepiper/docs/getting-started/first-session/", label: "Your First Session" },
-      { href: "/codepiper/docs/getting-started/dashboard/", label: "Web Dashboard" },
-    ],
-  },
-  {
-    section: "Concepts",
-    links: [
-      { href: "/codepiper/docs/concepts/architecture/", label: "Architecture Overview" },
-      { href: "/codepiper/docs/concepts/sessions/", label: "Sessions & Providers" },
-      { href: "/codepiper/docs/concepts/policies/", label: "Permission Policies" },
-      { href: "/codepiper/docs/concepts/workflows/", label: "Workflows" },
-      { href: "/codepiper/docs/concepts/analytics/", label: "Analytics & Tokens" },
-      { href: "/codepiper/docs/concepts/security/", label: "Security Model" },
-    ],
-  },
-  {
-    section: "Guides",
-    links: [
-      { href: "/codepiper/docs/guides/multi-device/", label: "Multi-Device Setup" },
-      { href: "/codepiper/docs/guides/policy-config/", label: "Policy Configuration" },
-      { href: "/codepiper/docs/guides/workflow-authoring/", label: "Workflow Authoring" },
-      { href: "/codepiper/docs/guides/pwa-install/", label: "Install as App (PWA)" },
-      { href: "/codepiper/docs/guides/troubleshooting/", label: "Troubleshooting" },
-    ],
-  },
-  {
-    section: "Remote Access",
-    links: [
-      { href: "/codepiper/docs/guides/remote-access/overview/", label: "Overview" },
-      { href: "/codepiper/docs/guides/remote-access/ssh-tunnel/", label: "SSH Tunnel" },
-      { href: "/codepiper/docs/guides/remote-access/tailscale/", label: "Tailscale" },
-      { href: "/codepiper/docs/guides/remote-access/ngrok/", label: "ngrok" },
-      {
-        href: "/codepiper/docs/guides/remote-access/cloudflare-tunnel/",
-        label: "Cloudflare Tunnel",
-      },
-      {
-        href: "/codepiper/docs/guides/remote-access/cloudflare-zero-trust/",
-        label: "Cloudflare Zero Trust",
-      },
-      { href: "/codepiper/docs/guides/remote-access/nginx/", label: "Nginx" },
-      { href: "/codepiper/docs/guides/remote-access/caddy/", label: "Caddy" },
-    ],
-  },
-  {
-    section: "API Reference",
-    links: [
-      { href: "/codepiper/docs/api/rest/", label: "REST API" },
-      { href: "/codepiper/docs/api/websocket/", label: "WebSocket Protocol" },
-      { href: "/codepiper/docs/api/cli/", label: "CLI Commands" },
-    ],
-  },
-  {
-    section: "Contributing",
-    links: [
-      { href: "/codepiper/docs/contributing/development/", label: "Development Setup" },
-      { href: "/codepiper/docs/contributing/adding-provider/", label: "Adding a Provider" },
-      { href: "/codepiper/docs/contributing/testing/", label: "Testing Guide" },
-    ],
-  },
-];
+const docs = await getCollection("docs", ({ data }) => !data.draft);
+const groups = [
+  ["getting-started", "Getting started"],
+  ["concepts", "Concepts"],
+  ["guides", "Guides"],
+  ["remote-access", "Remote access"],
+  ["api", "API reference"],
+  ["contributing", "Contributing"],
+] as const;
 
-// Build flat list of active pages for prev/next navigation
-const activePages = sidebar.flatMap((group) => group.links).filter((link) => link.href !== "#");
-
+const sidebar = groups.map(([key, section]) => ({
+  section,
+  links: docs
+    .filter(({ id, data }) => (id.startsWith("guides/remote-access/") ? "remote-access" : data.section) === key)
+    .sort((a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id))
+    .map(({ id, data }) => ({ href: `${base}/docs/${id}/`, label: data.title })),
+})).filter(({ links }) => links.length);
+const activePages = sidebar.flatMap(({ links }) => links);
 const currentIndex = activePages.findIndex((link) => currentPath === link.href);
 const prevPage = currentIndex > 0 ? activePages[currentIndex - 1] : null;
 const nextPage =
@@ -167,23 +104,25 @@ const nextPage =
       id="docs-sidebar-toggle"
       class="lg:hidden fixed bottom-6 right-6 z-40 w-12 h-12 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg hover:bg-primary/90 transition-colors"
       aria-label="Toggle docs navigation"
+      aria-haspopup="dialog"
+      aria-controls="docs-sidebar-overlay"
     >
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
         <path d="M4 6h16M4 12h16M4 18h16" />
       </svg>
     </button>
 
-    <!-- Mobile sidebar overlay -->
-    <div
+    <dialog
       id="docs-sidebar-overlay"
-      class="lg:hidden fixed inset-0 z-40 bg-background/80 backdrop-blur-sm hidden"
+      aria-label="Documentation menu"
+      class="m-0 h-dvh max-h-none w-72 max-w-[92vw] bg-background text-foreground backdrop:bg-background/80 backdrop:backdrop-blur-sm"
     >
-      <aside class="w-72 h-full bg-background border-r border-border overflow-y-auto py-6 px-4">
+      <aside class="min-h-full border-r border-border py-6 px-4">
         <div class="flex items-center justify-between mb-6">
           <span class="text-sm font-medium text-foreground">Documentation</span>
           <button
             id="docs-sidebar-close"
-            class="p-1.5 rounded-md text-muted hover:text-foreground"
+            class="grid size-11 place-items-center rounded-md text-muted hover:text-foreground"
             aria-label="Close navigation"
           >
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -205,7 +144,7 @@ const nextPage =
         </button>
         <SidebarNav sidebar={sidebar} currentPath={currentPath} />
       </aside>
-    </div>
+    </dialog>
 
     <!-- Search modal -->
     <SearchModal />
@@ -257,9 +196,9 @@ const nextPage =
 
         <!-- Previous / Next navigation -->
         {(prevPage || nextPage) && (
-          <nav data-pagefind-ignore class="mt-16 pt-8 border-t border-border flex items-center justify-between gap-4">
+          <nav aria-label="Adjacent guides" data-pagefind-ignore class="mt-16 pt-8 border-t border-border flex items-center justify-between gap-4">
             {prevPage ? (
-              <a href={prevPage.href} class="group flex items-center gap-2 text-sm text-muted hover:text-foreground transition-colors">
+              <a rel="prev" href={prevPage.href} class="group flex items-center gap-2 text-sm text-muted hover:text-foreground transition-colors">
                 <svg class="w-4 h-4 transition-transform group-hover:-translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                   <path d="M19 12H5M12 19l-7-7 7-7" />
                 </svg>
@@ -267,7 +206,7 @@ const nextPage =
               </a>
             ) : <span />}
             {nextPage ? (
-              <a href={nextPage.href} class="group flex items-center gap-2 text-sm text-muted hover:text-foreground transition-colors">
+              <a rel="next" href={nextPage.href} class="group flex items-center gap-2 text-sm text-muted hover:text-foreground transition-colors">
                 {nextPage.label}
                 <svg class="w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                   <path d="M5 12h14M12 5l7 7-7 7" />
@@ -309,31 +248,26 @@ const nextPage =
   </div>
 </BaseLayout>
 
-<script is:inline>
-  // Mobile sidebar toggle
-  const toggle = document.getElementById("docs-sidebar-toggle");
-  const overlay = document.getElementById("docs-sidebar-overlay");
-  const close = document.getElementById("docs-sidebar-close");
-
-  function openSidebar() {
-    overlay?.classList.remove("hidden");
-    document.body.style.overflow = "hidden";
+<script>
+  const menu = document.querySelector<HTMLDialogElement>("#docs-sidebar-overlay");
+  if (menu) {
+    const close = () => menu.close();
+    document.getElementById("docs-sidebar-toggle")?.addEventListener("click", () => menu.showModal());
+    document.getElementById("docs-sidebar-close")?.addEventListener("click", close);
+    document.getElementById("docs-mobile-search")?.addEventListener("click", close);
+    menu.addEventListener("click", (event) => {
+      if (event.target === menu && event.clientX > menu.getBoundingClientRect().right) close();
+    });
+    window.matchMedia("(min-width: 64rem)").addEventListener("change", ({ matches }) => {
+      if (matches && menu.open) close();
+    });
   }
-  function closeSidebar() {
-    overlay?.classList.add("hidden");
-    document.body.style.overflow = "";
-  }
-
-  toggle?.addEventListener("click", openSidebar);
-  close?.addEventListener("click", closeSidebar);
-  document.getElementById("docs-mobile-search")?.addEventListener("click", closeSidebar);
-  overlay?.addEventListener("click", (e) => {
-    if (e.target === overlay) closeSidebar();
-  });
 </script>
 
 <style>
-  /* ─── Docs Prose Overrides ─── */
+  :global(body:has(#docs-sidebar-overlay[open])) {
+    overflow: hidden;
+  }
 
   /* Headings */
   .docs-prose :where(h2) {
