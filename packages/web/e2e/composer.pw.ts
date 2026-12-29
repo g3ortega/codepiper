@@ -649,6 +649,23 @@ test("scrolling the terminal keeps the message and its photos", async ({ page })
   await expect(button("Remove one.png")).toBeVisible();
 });
 
+test("text at 200 percent leaves room for the terminal and covers no control", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const { button } = await fixture(page);
+  await page.addStyleTag({ content: "html { font-size: 200% !important }" });
+  const terminal = page.locator(".xterm");
+  await expect.poll(async () => (await terminal.boundingBox())?.height).toBeGreaterThan(100);
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 0.9 });
+  await page.getByRole("button", { name: "Attach", exact: true }).click({ trial: true });
+  await page.getByTitle("Search history (/)").click({ trial: true });
+  await page.getByTitle("Hide actions").click({ trial: true });
+  await page.getByTitle("Ctrl+C", { exact: true }).click({ trial: true });
+  await button("Attach images").click({ trial: true });
+  await button("Send").scrollIntoViewIfNeeded();
+  await expect(button("Send")).toBeInViewport({ ratio: 1 });
+});
+
 test("a hardware keyboard keeps writing in the message while a tablet scrolls", async ({
   page,
 }) => {
