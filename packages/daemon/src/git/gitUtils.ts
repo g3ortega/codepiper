@@ -23,7 +23,7 @@ export interface GitStatusEntry {
   /** Blob IDs in the last commit and in the index, with "+x" for an executable file. */
   headHash?: string;
   indexHash?: string;
-  /** Moves when the file on disk is written. The hash says if its content changed. */
+  /** Moves when the file on disk is written, or the submodule is on another commit. */
   stamp?: string;
   /** Null when nothing is on disk. Only for the paths that the caller asked for. */
   workTreeHash?: string | null;
@@ -617,10 +617,11 @@ export const GitUtils = {
     const entries = parseStatus(output);
     await Promise.all(
       entries.map(async (entry) => {
-        const info = await lstat(path.join(dirPath, entry.path), { bigint: true }).catch(
-          () => undefined
-        );
-        if (info) entry.stamp = `${info.ctimeNs}.${info.size}.${info.ino}`;
+        const location = path.join(dirPath, entry.path);
+        const info = await lstat(location, { bigint: true }).catch(() => undefined);
+        // A commit in a submodule does not touch the folder that holds it.
+        if (info?.isDirectory()) entry.stamp = await submoduleHead(location);
+        else if (info) entry.stamp = `${info.ctimeNs}.${info.size}.${info.ino}`;
       })
     );
     if (!hashed.length) return entries;

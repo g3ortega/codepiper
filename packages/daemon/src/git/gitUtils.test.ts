@@ -419,6 +419,17 @@ describe("reviewing a checkout", () => {
     expect(git("status", "--porcelain")).toBe("M  a.txt\nA  nested\n");
   });
 
+  test("a new commit in a submodule moves its stamp", async () => {
+    git("init", "-q", "nested");
+    const stamp = async () => {
+      git("-C", "nested", "commit", "--allow-empty", "-qm", "next");
+      return (await GitUtils.getStatus(dir))[0]?.stamp;
+    };
+    const before = await stamp();
+    expect(before).toBeDefined();
+    expect(await stamp()).not.toBe(before);
+  });
+
   test("a folder can have another letter case or Unicode form on disk than in Git", async () => {
     commit({ "Src/a.txt": "1\n" });
     fs.renameSync(at("Src"), at("moved"));
