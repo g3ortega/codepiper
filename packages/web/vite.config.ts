@@ -66,6 +66,7 @@ export default defineConfig({
             },
             { name: "chart-vendor", test: /node_modules\/recharts\// },
             { name: "terminal-vendor", test: /node_modules\/@xterm\// },
+            { name: "icons", test: /node_modules\/(?:lucide-react|@lucide)\// },
           ],
         },
       },

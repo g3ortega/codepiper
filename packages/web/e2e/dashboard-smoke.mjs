@@ -56,6 +56,20 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await choose.click();
   const dialog = page.getByRole("dialog");
+  step = "load the three provider logos from the installed dashboard";
+  for (const [name, asset] of [
+    ["Claude Code", "claude"],
+    ["Codex", "codex"],
+    ["OpenCode", "opencode"],
+  ]) {
+    const logo = dialog.getByRole("button", { name, exact: true }).locator("img");
+    await expect(logo).toBeVisible();
+    await expect(logo).toHaveAttribute("src", new RegExp(`^/assets/${asset}-[\\w-]+\\.svg$`));
+    await logo.evaluate((image) => image.decode());
+    const response = await context.request.get(await logo.getAttribute("src"));
+    assert.equal(response.status(), 200);
+    assert.match(response.headers()["content-type"], /^image\/svg\+xml\b/);
+  }
   await expect(dialog.getByRole("button", { name: "OpenCode" })).toHaveAttribute(
     "aria-pressed",
     "true"

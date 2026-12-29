@@ -48,6 +48,7 @@ const FORBIDDEN_PATTERNS = [
   { regex: /^\.github\//, reason: "CI metadata should not ship in runtime package" },
   { regex: /^\.vscode\//, reason: "editor metadata should not ship in runtime package" },
   { regex: /^assets\//, reason: "design-source assets should not ship in runtime package" },
+  { regex: /^packages\/web\/dist\/originals\//, reason: "duplicate dashboard icons" },
   { regex: /^logo\.png$/, reason: "design-source assets should not ship in runtime package" },
   { regex: /\.test\.[cm]?[jt]sx?$/, reason: "test files should not ship in runtime package" },
   {
@@ -167,6 +168,15 @@ function assertRequiredPaths(filePaths) {
   for (const requiredPath of REQUIRED_PATHS) {
     if (!filePaths.includes(requiredPath)) {
       fail(`required runtime path missing from package: ${requiredPath}`);
+    }
+  }
+  for (const name of ["claude", "codex", "opencode"]) {
+    const assets = filePaths.filter(
+      (path) => path.startsWith(`packages/web/dist/assets/${name}-`) && path.endsWith(".svg")
+    );
+    const source = readFileSync(join(ROOT_DIR, "assets/providers", `${name}.svg`));
+    if (assets.length !== 1 || !readFileSync(join(ROOT_DIR, assets[0])).equals(source)) {
+      fail(`Expected one current SVG for ${name} in the dashboard. Run bun run build:web.`);
     }
   }
 }
