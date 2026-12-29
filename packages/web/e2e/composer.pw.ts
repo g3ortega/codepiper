@@ -196,6 +196,30 @@ test("Return adds a line and Escape can be undone before an explicit send", asyn
   expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
+test("Undo clear brings back the cleared text, not a message that arrived later", async ({
+  page,
+}) => {
+  const arrived = Promise.withResolvers<void>();
+  const { message, button, requests } = await fixture(page);
+  await page.route("**/sessions/*/send", async (route) => {
+    await arrived.promise;
+    await route.fallback();
+  });
+  await message.fill("first");
+  await button("Send").click();
+  await expect(button("Sending…")).toBeVisible();
+  await message.fill("second");
+  await message.press("Escape");
+  arrived.resolve();
+  await expect.poll(() => requests).toEqual([{ text: "first", newline: true }]);
+  await expect(button("Sending…")).toBeHidden();
+  await button("Undo clear").click();
+  await expect(message).toHaveValue("second");
+  await expect(message).toBeFocused();
+  await message.press("ArrowUp");
+  await expect(message).toHaveValue("first");
+});
+
 test("Enter is optional on a hardware keyboard and never submits an IME candidate", async ({
   page,
 }) => {

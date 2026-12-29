@@ -85,7 +85,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   const voice = useVoiceInput(sessionId);
   const [enterSends, setEnterSends] = useState(enterSendsByDefault);
   const [composing, setComposing] = useState(false);
-  const [cleared, setCleared] = useState(false);
+  const [cleared, setCleared] = useState("");
   const barRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyIndexRef = useRef(-1);
@@ -114,7 +114,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   function editDraft(value: string) {
     if (value === text) return;
     setInputText(sessionId, value);
-    setCleared(false);
+    setCleared("");
     historyIndexRef.current = -1;
   }
 
@@ -125,7 +125,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     )
       return;
     historyIndexRef.current = -1;
-    setCleared(false);
+    setCleared("");
     inputRef.current?.focus();
     void sendInput(sessionId);
   }
@@ -147,7 +147,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
         ? draftRef.current
         : history[history.length - 1 - historyIndexRef.current]
     );
-    setCleared(false);
+    setCleared("");
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -166,7 +166,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
       rememberInput(sessionId, text);
       historyIndexRef.current = -1;
       setInputText(sessionId, "");
-      setCleared(true);
+      setCleared(text);
       return;
     }
     const { selectionStart, selectionEnd } = event.currentTarget;
@@ -332,7 +332,8 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             type="button"
             className="min-h-11 text-sm text-primary underline"
             onClick={() => {
-              recall("older");
+              setInputText(sessionId, cleared);
+              setCleared("");
               inputRef.current?.focus();
             }}
           >
