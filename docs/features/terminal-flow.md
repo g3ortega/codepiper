@@ -10,6 +10,8 @@ An acknowledgment means that tmux accepted the input. The program in the termina
 
 The dashboard holds later keys until a paste is confirmed. If the paste fails, or nothing confirms it in 30 seconds, it drops those keys and asks you to look at the terminal.
 
+A message from the composer takes its place in the same line, together with the upload of its images. During that upload, Ctrl+C and Escape do not wait. If the input before a message fails, the message is not sent and stays in the composer.
+
 ### Limits for each connection
 
 | What          | Limit                                                                                            |
