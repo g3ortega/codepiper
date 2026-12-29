@@ -104,7 +104,7 @@ export function setInputError(sessionId: string, error: string | null) {
 
 export function rememberInput(sessionId: string, text: string) {
   const { history } = getInputDraft(sessionId);
-  if (!text || history.at(-1) === text) return;
+  if (!text || history[history.length - 1] === text) return;
   const next = [...history, text].slice(-MAX_HISTORY);
   write(`${sessionId}:history`, JSON.stringify(next));
   update(sessionId, { history: next });
