@@ -1,42 +1,29 @@
 ---
 title: Tailscale
-description: Reach a loopback-only CodePiper dashboard from your other devices with Tailscale Serve.
+description: Open the dashboard from your own devices with Tailscale Serve.
 section: guides
 order: 4.2
 ---
 
-## Choose a private connection
+The daemon listens only on `127.0.0.1`, so other devices in your tailnet cannot reach it directly. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) gives it a private HTTPS address.
 
-The daemon listens on `127.0.0.1:3000` by default. Joining a tailnet alone does not make that loopback address accessible to another device. You can use an [SSH tunnel](/codepiper/docs/guides/remote-access/ssh-tunnel/) to the host over Tailscale, or use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) for a private HTTPS address.
-
-## Set up Tailscale Serve
-
-1. [Install Tailscale](https://tailscale.com/download) on the daemon host and the client. Sign in to the same tailnet and check which users and devices your tailnet policy allows to connect to this host.
-2. On the host, start the dashboard locally with `codepiper daemon --web`, complete password and MFA setup and verify that a terminal loads.
-3. From a second terminal on the host, forward the local dashboard through Serve.
+1. [Install Tailscale](https://tailscale.com/download) on the daemon host and on the other device, in the same tailnet.
+2. On the host, forward the dashboard.
 
 ```bash
 tailscale serve --bg http://127.0.0.1:3000
 tailscale serve status
 ```
 
-Follow any prompts to configure HTTPS on your tailnet. Copy the origin that Serve reports, including the scheme and any non-default port. The [Serve command reference](https://tailscale.com/docs/reference/tailscale-cli/serve) covers configuration and how to stop sharing.
-
-## Configure the dashboard origin
-
-Stop the local test daemon when you are ready to restart it. Substitute your actual HTTPS origin below. These settings assume the local proxy controls the forwarded headers.
+3. Start the daemon with the address that `status` shows.
 
 ```bash
-CODEPIPER_TRUST_PROXY_HEADERS=1 \
-CODEPIPER_FORCE_SECURE_COOKIES=1 \
 CODEPIPER_ALLOWED_ORIGINS=https://my-server.tailnet-name.ts.net \
+CODEPIPER_FORCE_SECURE_COOKIES=1 \
+CODEPIPER_TRUST_PROXY_HEADERS=1 \
 codepiper daemon --web
 ```
 
-Open that HTTPS address on the other device and sign in to CodePiper. The browser uses `/ws` on the same host for live terminal updates. Verify that you can open a running session and see its output. You can then [install the dashboard as an app](/codepiper/docs/guides/pwa-install/).
+4. Open that address on the other device and sign in.
 
-## Troubleshoot
-
-- **The page does not load.** Check the tailnet connection, access policy and `tailscale serve status`. Confirm that the local port in Serve matches the daemon port.
-- **The dashboard loads but the terminal does not update.** Check that the browser's origin matches `CODEPIPER_ALLOWED_ORIGINS` and that the [WebSocket connection](/codepiper/docs/api/websocket/) upgrades successfully.
-- **You need access without a tailnet client.** Review the [other remote access methods](/codepiper/docs/guides/remote-access/overview/) before exposing a dashboard to additional users.
+Every device that your tailnet policy allows can open the sign-in page. If the page does not load, check `tailscale serve status` and that policy.

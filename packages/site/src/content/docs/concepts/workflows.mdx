@@ -5,63 +5,63 @@ section: concepts
 order: 4
 ---
 
-## Definitions and runs
-
-A workflow definition has a `name` and an ordered `steps` list. Running it creates an execution with its own ID, input variables and step results. A second run keeps the same workflow ID and gets a new execution ID.
-
-In the development checkout, the dashboard editor **saves changes as a copy**. The copy gets a new workflow ID. Previous runs stay with the original definition. Saving a definition does not start a run.
+A workflow definition has a `name` and an ordered list of `steps`. Each run gets its own execution ID, input variables and results. To write one, start with [workflow authoring](/codepiper/docs/guides/workflow-authoring/).
 
 ## Step types
 
 | Type | What it does |
 | --- | --- |
-| `session` | Starts a provider in `cwd` and optionally sends a `prompt`, waits and extracts values. |
-| `if` | Evaluates a `condition` and runs the `then` or optional `else` list. |
-| `parallel` | Starts the nested `steps` concurrently. |
-| `foreach` | Repeats a single `step` for each entry in `items`. |
-| `log` | Records the substituted `message` as a step result. |
+| `session` | Starts a `provider` in `cwd`. Can send a `prompt`, `wait` and `extract` values. |
+| `if` | Evaluates `condition` and runs the `then` list or the optional `else` list. |
+| `parallel` | Runs the nested `steps` at the same time. |
+| `foreach` | Runs one `step` for each entry in `items`. |
+| `log` | Records `message`. |
 
-Give steps distinct names. Put independent work in `parallel` and choose `waitFor`. With `all` the runner waits for all branches. With `any` it continues after the first successful branch. With `none` it continues immediately. Other branches may still be running when later steps begin.
+Give every step a different name.
 
-A `foreach` can use a comma-separated string, a JSON array encoded as text or a variable that resolves to an array. In its body, `${item}` is the value and `${index}` is the zero-based position.
+`waitFor` in a `parallel` step is `all` (the default), `any` for the first branch that succeeds, or `none` to continue at once. With `any` and `none`, the other branches keep running.
 
-## Provider capabilities
+`items` is a comma-separated string, a JSON array as text, or a variable that holds an array. Inside the step, `${item}` is the value and `${index}` its position from 0.
 
-| Provider | Session steps | Event waits | Transcript extraction |
+## Providers
+
+| Provider | Session steps | Waits | Extraction |
 | --- | --- | --- | --- |
-| Claude Code | Yes, use API billing for automation | Yes | Yes |
+| Claude Code | Yes, with an API key | Yes | Yes |
 | Codex CLI | Yes | No | No |
-| OpenCode (source checkout) | No, interactive terminals only | No | No |
+| OpenCode | No | No | No |
 
-Provide an existing absolute directory on the daemon host in each session step. An omitted `wait` lets the runner advance after launch and prompt delivery. A completed step by itself does not establish that the agent finished the requested task.
+Claude Code steps use API billing and need `ANTHROPIC_API_KEY` in the daemon's environment. Leave `wait` out of Codex steps. The runner continues as soon as it has sent the prompt, so a completed step does not mean that Codex finished.
+
+## Variables
+
+`${project}` reads a variable from `--var project=...`. `${steps.review.count}` reads the value `count` that the step `review` extracted. A variable without a value fails the step. To write a literal `${name}`, put a backslash before it: `\${name}`.
 
 ## Wait conditions
 
-`wait` is a **list** on a session step. The first matching event releases the wait. Times are in milliseconds. The shortest configured timeout bounds the whole list.
+`wait` is a list. The first condition that matches ends the wait.
 
-| Type | Signal |
+| Type | Matches |
 | --- | --- |
-| `idle_prompt` | An idle notification |
-| `permission_prompt` | A request for permission, which may still need an answer |
-| `stop` | A Claude Code Stop event |
-| `event` | An event matching the supplied `eventType` |
-| `timeout` | A deadline that fails the wait when it expires |
+| `stop` | Claude Code finished its turn |
+| `idle_prompt` | Claude Code waits for input |
+| `permission_prompt` | Claude Code asks for permission |
+| `event` | An event with the given `eventType` |
+| `timeout` | Nothing. Use it to set a deadline for the list |
 
-A timeout by itself never signals success. Codex can use a deadline, but it cannot supply a hook event. Omit the wait when you only need to launch a Codex session. The validator rejects hook waits and transcript extraction for Codex and rejects OpenCode session steps entirely.
+Every condition can have a `timeout` in milliseconds. The shortest one applies to the whole list, and the step fails when it passes. The step also fails if the session ends or Claude Code stops with an API error.
 
 ## Result extraction
 
-`extract` maps names to extraction rules. A `regex` rule uses `pattern` and returns a captured value, several captures or the full match. A `jsonpath` rule uses `path` and requires valid JSON in the collected transcript content. An absent match can produce `null`. Check extracted data before relying on it.
-
-Reference the result as `${steps.review.count}` for an extraction named `count` on a step named `review`. Use `${project}` for a variable supplied by `--var project=...`. See the [working examples](/codepiper/docs/guides/workflow-authoring/#use-a-claude-code-result).
+`extract` maps names to rules. A `regex` rule has a `pattern` and returns the captured text, or the whole match without a capture. A `jsonpath` rule has a `path` and reads JSON from the reply. If nothing matches, the value can be `null`.
 
 ## Error handling
 
-The default `onError: fail` stops execution on failure. Choose `continue` only when later steps can run without the result. For `retry`, set `retry.maxAttempts` to the total number of attempts and `retry.delay` to the delay in milliseconds. A retry can start a new session and repeat side effects.
+`onError` is `fail` (the default), `continue` or `retry`. For `retry`, set `retry.maxAttempts` to the total number of attempts and `retry.delay` to milliseconds between them. A retry stops the session of the previous attempt and starts a new one. It does not undo what that attempt did.
 
 ## Execution lifecycle
 
-Executions can be `pending`, `running`, `completed`, `failed` or `cancelled`. Use the **execution ID** to inspect a run or request cancellation.
+An execution is `pending`, `running`, `completed`, `failed` or `cancelled`.
 
 ```bash
 codepiper workflow status <execution-id>
@@ -69,6 +69,4 @@ codepiper workflow logs <execution-id> --follow
 codepiper workflow cancel <execution-id>
 ```
 
-The active runner attempts to stop running sessions on cancellation. Check `codepiper sessions` for remaining work. Cancellation cannot undo file edits or actions already taken.
-
-Continue with [Workflow Authoring](/codepiper/docs/guides/workflow-authoring/) or compare [session providers](/codepiper/docs/concepts/sessions/#providers).
+Cancelling stops the sessions of unfinished steps. It does not undo file changes. If the daemon stops during a run, the run is marked as failed at the next start.

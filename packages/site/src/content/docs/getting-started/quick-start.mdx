@@ -1,57 +1,49 @@
 ---
-title: Quick Start
+title: Quick start
 description: Start the dashboard, sign in and open a coding session on your machine.
 section: getting-started
 order: 1
 ---
 
-## Prerequisites
-
-Use macOS or Linux with [tmux](https://github.com/tmux/tmux) 3.0 or later. The published release requires [Bun](https://bun.sh) 1.3.5 or later. The development checkout requires Bun 1.5.0 or later. Install and sign in to a provider CLI on the machine that will run the daemon.
-
 ## Install
 
-The published **npm release 0.2.1** supports Claude Code and Codex CLI.
+You need macOS or Linux, [Bun](https://bun.sh), [tmux](https://github.com/tmux/tmux) and a provider CLI that is signed in. [Installation](/codepiper/docs/getting-started/installation/) lists the versions.
 
 ```bash
 npm i -g codepiper@0.2.1
 codepiper doctor
 ```
 
-For OpenCode, [model selection](/codepiper/docs/concepts/sessions/#choose-a-model), parallel runs, [workflow editing](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy) or history controls, follow [installation from source](/codepiper/docs/getting-started/installation/#from-source). It includes the cleanup preview. If you started the dashboard there, skip to onboarding.
+Release 0.2.1 supports Claude Code and Codex CLI. For OpenCode, parallel runs, workflow editing or history search, [install from source](/codepiper/docs/getting-started/installation/#from-source).
 
 ## Start the daemon
-
-Run the following command in a terminal you can leave open.
 
 ```bash
 codepiper daemon --web
 ```
 
-The daemon runs provider sessions, keeps their records in SQLite and serves the dashboard. On first web startup in an interactive terminal, it prints a bootstrap password. Keep that password private.
+Leave this terminal open, or add `--detach` to run the daemon in the background. The first start in an interactive terminal prints a password for the dashboard.
 
-## Complete onboarding
+## Sign in
 
-1. Open `http://127.0.0.1:3000` on the daemon host and sign in with the bootstrap password.
-2. Scan the QR code with an authenticator app and enter a six-digit code. Save your recovery codes in a safe place.
-3. Change your password in the dashboard settings.
+1. Open `http://127.0.0.1:3000` on the same machine and sign in with that password.
+2. Scan the QR code with an authenticator app and enter the six-digit code. Save the recovery codes.
+3. Change the password in **Settings**.
 
-If the host runs without an interactive terminal, run `codepiper auth reset-password --generate` on that host to generate a new password.
+If you did not see a password, run `codepiper auth reset-password --generate` on the daemon host.
 
 ## Create your first session
 
-In **Sessions**, create a session with your provider and the absolute path of an existing project on the daemon host. Or open a second terminal in that project and run one of these commands.
+In **Sessions**, create a session with a provider and the absolute path of a project. Or open a second terminal in the project and run one of these commands.
 
 ```bash
 codepiper start -p claude-code -d "$PWD"
 codepiper start -p codex -d "$PWD"
 ```
 
-For OpenCode, use `codepiper start -p opencode -d "$PWD"` with the development checkout. It opens an interactive terminal only. See [provider capabilities](/codepiper/docs/concepts/sessions/#providers) before choosing a provider for automation.
-
 ## Interact with your session
 
-Open the session in the dashboard and type a prompt in its terminal. From the CLI, use the ID returned by `start` in place of `<session-id>`.
+Open the session in the dashboard and type in its terminal. From the CLI, use the ID that `start` printed.
 
 ```bash
 codepiper sessions
@@ -61,10 +53,6 @@ codepiper attach <session-id>
 
 ## Stop or reconnect
 
-Closing the browser leaves the session running if the daemon host stays awake. Reopen the dashboard or attach again. To end the session, run `codepiper stop <session-id>`. A reboot ends the tmux process. Whether you can resume an earlier conversation depends on the provider.
+Closing the browser does not stop the session. Open the dashboard or attach again to continue. To end the session, run `codepiper stop <session-id>`.
 
-## What's next
-
-- [Your First Session](/codepiper/docs/getting-started/first-session/) covers terminal controls, Git and the CLI.
-- [Web Dashboard](/codepiper/docs/getting-started/dashboard/) explains session search, analytics and workflows.
-- [Multi-Device Setup](/codepiper/docs/guides/multi-device/) explains how to connect from a second device.
+A reboot ends every session on that machine. See [recovery and resume](/codepiper/docs/concepts/sessions/#recovery-and-resume).

@@ -1,26 +1,24 @@
 ---
 title: Installation
-description: Choose the published CLI or the development checkout, then verify your runtime and provider.
+description: Install the published CLI or build the source checkout, then check tmux and your provider.
 section: getting-started
 order: 2
 ---
 
 ## System requirements
 
-CodePiper runs on macOS and Linux on x64 and arm64. On Windows, use a Linux environment under WSL2. Run the daemon, tmux and the provider CLI in the same environment.
+CodePiper runs on macOS and Linux, on x64 and arm64. On Windows, use WSL2. Run the daemon, tmux and the provider CLI in the same environment.
 
-| Component | npm 0.2.1 | Development checkout |
+| Component | npm 0.2.1 | Source checkout |
 | --- | --- | --- |
-| [Bun](https://bun.sh) | 1.3.5 or later | 1.5.0 or later for the CLI, daemon and workspace |
-| [tmux](https://github.com/tmux/tmux/wiki/Installing) | 3.0 or later recommended | 3.0 or later recommended |
-| Node.js | npm for installation | Use 24.22.1 for web and documentation builds |
-| Provider | Claude Code or Codex CLI | Claude Code, Codex CLI or interactive OpenCode |
+| [Bun](https://bun.sh) | 1.3.5 or later | 1.5.0 or later |
+| [tmux](https://github.com/tmux/tmux/wiki/Installing) | 3.0 or later | 3.0 or later |
+| Node.js | Only for `npm` | 24.22.1, to build the dashboard and this site |
+| Provider | Claude Code or Codex CLI | Claude Code 2.1.78 or later, Codex CLI, or OpenCode |
 
-Bun runs CodePiper even when you install the CLI through npm. Check it with `bun --version`.
+Bun runs CodePiper even when you install it with npm.
 
 ## Install tmux
-
-Use the package manager on the daemon host.
 
 ```bash
 # macOS
@@ -33,25 +31,21 @@ sudo apt update && sudo apt install tmux
 sudo dnf install tmux
 ```
 
-Run `tmux -V` to check the installed version.
-
 ## Install a provider
 
-Choose at least one provider. Follow its installation and sign-in instructions, then confirm the command works in the shell that starts the daemon.
+Install at least one provider and sign in to it. Then check that its command works in the shell that starts the daemon.
 
 | Provider | Check | CodePiper ID |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/overview) | `claude --version` | `claude-code` |
 | [Codex CLI](https://developers.openai.com/codex/cli/) | `codex --version` | `codex` |
-| [OpenCode](https://opencode.ai/docs/) (source only) | `opencode --version` | `opencode` |
+| [OpenCode](https://opencode.ai/docs/) (source checkout) | `opencode --version` | `opencode` |
 
-OpenCode must support `opencode --standalone`. CodePiper launches that interactive terminal without additional provider arguments. It does not collect OpenCode hooks, transcripts or token usage.
+Claude Code before 2.1.78 ignores the hooks that CodePiper installs, so policies and alerts do not work. OpenCode must support `opencode --standalone`.
 
 ## Install CodePiper
 
 ### From npm
-
-Install the published release for Claude Code or Codex CLI.
 
 ```bash
 npm i -g codepiper@0.2.1
@@ -60,34 +54,30 @@ codepiper doctor
 
 ### From source
 
-Use a checkout containing the development changes. Inspect the version in its root `package.json` before building. The default branch and the npm release can differ from the checkout described here.
-
-If you have existing sessions, stop the daemon and back up `~/.codepiper`. From the repository root, build the dashboard and [preview automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup) before the first start.
+If you already have sessions, stop the daemon and back up `~/.codepiper` first. Then run these commands from the repository root.
 
 ```bash
 bun install --frozen-lockfile
 bun run build:web
 bun run cli doctor
 bun run cli retention
-CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
+bun run cli daemon --web
 ```
 
-The preview opens the database read-only. Setting the cutoff to zero keeps all history for this launch. Without the override, stopped and crashed sessions older than 24 hours may be removed at startup.
+`retention` opens the database read-only and shows what the next start would delete. The source checkout keeps all history unless you [set a limit](/codepiper/docs/concepts/sessions/#cleanup).
 
-Open another terminal in the same checkout to list the daemon’s providers.
-
-```bash
-bun run cli providers --format json
-```
-
-The examples in this documentation use `codepiper`. From source, substitute `bun run cli` or use `bun link` if you want the global command to point at your checkout.
+The examples in this documentation use `codepiper`. From source, write `bun run cli` instead, or run `bun link` to point the global command at your checkout.
 
 ## Verify installation
 
-Run `codepiper doctor` on the host. Check that tmux and your chosen provider are on the daemon's `PATH`. A stopped daemon is expected before the first launch. After startup, `codepiper providers --format json` reports the integrations the running daemon supports.
+`codepiper doctor` checks Bun, tmux, the provider versions and the daemon. It exits with an error when it finds no provider or when the daemon is not running, which is normal before the first start.
+
+With the daemon running, `codepiper providers` lists the providers it supports.
 
 ## Updating
 
-For an npm installation, check the available version with `npm view codepiper version` before updating. For a source installation, rebuild the dashboard after updating the checkout and installing its locked dependencies. Restart the daemon when you are ready. A running tmux session may be adopted again, but a previous process cannot survive a host reboot.
+Stop the daemon and back up `~/.codepiper`. Then install the new npm version, or update the checkout and repeat the steps in [From source](#from-source). The daemon finds terminals that are still running in tmux when it starts again.
 
-Continue with [Quick Start](/codepiper/docs/getting-started/quick-start/#start-the-daemon) to sign in and open a session.
+Releases up to 0.2.1 delete stopped and crashed sessions after 24 hours each time they start.
+
+Next, [start the dashboard and open a session](/codepiper/docs/getting-started/quick-start/#start-the-daemon).

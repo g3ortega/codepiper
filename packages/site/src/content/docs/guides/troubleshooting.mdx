@@ -1,52 +1,59 @@
 ---
 title: Troubleshooting
-description: Diagnose a missing provider, an uncertain launch, an empty terminal and gaps in saved history.
+description: Fix a missing provider, an uncertain launch, an empty terminal and gaps in history.
 section: guides
 order: 5
 ---
 
-## Check the daemon host
-
-Run the following commands in the same shell environment you use to start CodePiper. From a [source checkout](/codepiper/docs/getting-started/installation/#from-source), use `bun run cli` in place of `codepiper`.
+Start with these commands, in the shell that starts the daemon.
 
 ```bash
-bun --version
 codepiper doctor
 codepiper daemon status
 ```
 
-A stopped daemon is expected before the first start. If a command is missing, check [installation](/codepiper/docs/getting-started/installation/). If the CLI reports an occupied socket, check `CODEPIPER_SOCKET` and the `--socket` argument first. Point the CLI at the existing daemon. Deleting a live socket can disconnect its clients.
+## The CLI cannot reach the daemon
 
-## Dashboard fails to load
+Check that it is running and that both use the same socket. `CODEPIPER_SOCKET` and `--socket` must match. Do not delete the socket file of a running daemon.
 
-Try `http://127.0.0.1:3000` on the host. Confirm the daemon started with `--web`. If you passed `--port`, use that port instead. For a source checkout, run `bun run build:web` in the repository root after changing versions. The build must produce `packages/web/dist/index.html`.
+## The dashboard does not load
 
-If the dashboard works on the host but fails on a second device, check [remote access](/codepiper/docs/guides/remote-access/overview/). If the page loads but a running terminal is blank, look for a successful upgrade on `/ws` in the browser’s network panel. A reverse proxy must forward the [WebSocket](/codepiper/docs/api/websocket/) upgrade and the daemon must accept your dashboard origin.
+- Start the daemon with `--web`, and open the port you gave with `--port`.
+- In a source checkout, run `bun run build:web` after you change versions.
+- If it works on the host but not on another device, check [remote access](/codepiper/docs/guides/remote-access/overview/).
+- If the page loads but the terminal is empty, your proxy may not forward WebSocket connections on `/ws`, or `CODEPIPER_ALLOWED_ORIGINS` does not have the address you use.
 
-## Provider or model is missing
+## A provider or model is missing
 
-Run `codepiper providers --format json` against the running daemon. The integration can be present even if the provider CLI is absent from the daemon's `PATH` or has not been signed in on that host.
+The provider must be on the daemon's `PATH`. Restart the daemon after you install one.
 
-- **OpenCode** needs the development checkout and an `opencode` binary with `--standalone` support. Remove extra provider arguments and dangerous mode.
-- **Codex** lists the models bundled with its CLI. A model can appear there and still be unavailable to your account.
-- **Claude Code** can start with a requested alias. [The model shown in history](/codepiper/docs/concepts/sessions/#choose-a-model) comes from a transcript and may appear later.
+- **OpenCode** needs the source checkout and a version that supports `--standalone`.
+- **Codex** can list a model that your account cannot use.
 
-## Launch reply disappeared
+## Policies or alerts do nothing in Claude Code
 
-Open **Find launch** on the dashboard. Check the [launch reference](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before submitting another request. If an existing session is stuck starting or has crashed, use `codepiper sessions` and `tmux list-sessions` on the daemon host. Check that the working directory exists there and that the chosen provider launches from that directory.
+- Claude Code before 2.1.78 ignores the hooks. Run `codepiper doctor`.
+- Alerts are off until you turn on **Enable notifications** in **Settings → Daemon**.
+- In auto mode, Claude Code runs many tools without asking, and those calls [never reach a policy](/codepiper/docs/concepts/policies/#what-a-policy-can-see).
 
-After a restart, use [recovery or resume](/codepiper/docs/concepts/sessions/#session-persistence) to reconnect to existing work.
+A **Turn failed** alert means that Claude Code stopped with an API error. Open the session to read it.
 
-## Message failed to send
+## You do not know if a session started
 
-Read the terminal first. If a permission question is waiting, answer it there. The message text can already be in the prompt when CodePiper stops before pressing Enter. If a [mobile upload](/codepiper/docs/guides/multi-device/#compose-on-a-phone) fails, keep the composer open and retry once the connection recovers.
+[Check the launch](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before you start another one.
 
-## History or cost is missing
+## A message did not arrive
 
-Search **Logs** for Claude Code messages or **Events** for recorded payloads. **Search earlier** can find matches beyond the current page. Check the [cleanup policy](/codepiper/docs/concepts/sessions/#cleanup) on the host before restarting with older sessions.
+Read the terminal first. If the provider asks for a permission, answer it there. The text can already be in the prompt, without Enter.
 
-An **Unknown** cost can mean a model has no matching price. See [usage and cost reports](/codepiper/docs/concepts/analytics/) for the difference between an estimated subtotal and the complete cost.
+## History is missing
 
-## Report a reproducible issue
+Releases up to 0.2.1 delete stopped sessions after 24 hours. The source checkout keeps them unless [`CODEPIPER_RETENTION_HOURS`](/codepiper/docs/concepts/sessions/#cleanup) is set. Only Claude Code sessions have messages to search.
 
-Include the CodePiper version, installation method, OS, provider version, steps and exact error in a [GitHub issue](https://github.com/g3ortega/codepiper/issues). Remove personal paths, credentials, private prompts and terminal content from any diagnostic output you share.
+## The cost is unknown
+
+A model has [no known rate](/codepiper/docs/concepts/analytics/#cost-estimation).
+
+## Report an issue
+
+Open a [GitHub issue](https://github.com/g3ortega/codepiper/issues) with the CodePiper version, how you installed it, your OS, the provider version, the steps and the exact error. Remove paths, keys and private text first.

@@ -1,42 +1,38 @@
 ---
-title: Multi-Device Setup
-description: Reconnect to a live terminal from another machine and compose a message on a phone.
+title: Other devices
+description: Open a session from another computer and write a message on a phone.
 section: guides
 order: 1
 ---
 
-## Connect to the same host
+## Connect to the host
 
-Start the daemon and sign in on its host first. The default address, `http://127.0.0.1:3000`, points to the device opening it. To use a second computer with SSH access, replace `your-server` with the daemon host and run this command on the second computer.
+From another computer with SSH access, run this and open `http://127.0.0.1:3000` there. Replace `your-server` with the daemon host.
 
 ```bash
 ssh -N -L 3000:127.0.0.1:3000 your-server
 ```
 
-Keep that shell open. Visit `http://127.0.0.1:3000` on the second computer and sign in. Choose the same session ID under **Sessions**. Closing the tunnel disconnects the browser. The terminal keeps running on the host.
-
-For a phone or tablet, use the reachable dashboard address from your [remote access setup](/codepiper/docs/guides/remote-access/overview/). You can [add it to the home screen](/codepiper/docs/guides/pwa-install/).
+For a phone, choose a [remote access](/codepiper/docs/guides/remote-access/overview/) method that gives you an HTTPS address. You can [add the dashboard to the home screen](/codepiper/docs/guides/pwa-install/).
 
 ## Compose on a phone
 
-The [development checkout](/codepiper/docs/getting-started/installation/#from-source) lets you prepare one message with several images.
+This needs the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
-1. Open a running session. Check the current terminal prompt before typing.
-2. Enter a message. Return adds a line on a touch keyboard. For a hardware keyboard, turn on **Enter sends** and use Shift+Enter for a new line.
-3. Choose **Attach images** or paste a screenshot. The composer accepts up to five PNG, JPEG, GIF or WebP images, each up to 10 MiB. Tap the × on a thumbnail to remove it.
-4. Tap **Send**. CodePiper uploads the images to the host and includes their paths in a single message.
+1. Open a running session and read the prompt.
+2. Write the message. On a touch keyboard, Return adds a line. With a hardware keyboard, you can turn on **Enter sends**.
+3. Choose **Attach images**, or paste a screenshot. You can add five PNG, JPEG, GIF or WebP images of up to 10 MiB each.
+4. Choose **Send**. CodePiper copies the images to the host and puts their paths in the message.
 
-If an upload fails, **Retry** reuses any paths already received. After a permission request, read the terminal before sending again. The text may have reached the prompt even if Enter was blocked. If the reply was lost, check whether the message arrived before choosing **Send again**. This [warning](/codepiper/docs/api/rest/#send-text) can persist alongside text in the same tab after a reload.
+If an upload fails, choose **Retry**. If the connection breaks while sending, check whether the message arrived before you choose **Send again**.
 
-Keep the composer open while you work with images. Images stay in memory until you send, remove them or leave the composer. Unsent text can survive a reload in the same browser tab. Your draft does not move to another device.
+Images are lost when you leave the composer. Unsent text stays in this browser tab.
 
 ## Attach from a shell
 
-After connecting to the host over SSH, list sessions and follow a terminal without typing into it.
+With SSH access to the host, you can also use the terminal directly.
 
 ```bash
 codepiper sessions
-codepiper attach <session-id> --follow
+codepiper attach <session-id>
 ```
-
-To interact, omit `--follow`. If a launch reply disappeared when you changed devices, [look up the launch reference](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before creating a second session.

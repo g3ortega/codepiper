@@ -1,22 +1,54 @@
 # Daemon settings
 
-Open **Settings → Daemon** or read `GET /settings/daemon`. The response wraps the saved values in `settings`. Send a partial object to `PUT /settings/daemon`. For example, `{"preserveSessions":true}` tells the daemon to leave running terminals in tmux during a graceful shutdown.
+## Saved settings
 
-## What survives a restart
+Change these in **Settings → Daemon**, or send some of them to `PUT /settings/daemon`, for example `{"preserveSessions":true}`. `forwardSshAuthSock` and `codexHostAccessProfileEnabled` apply to sessions that you start afterwards. The others apply at once.
 
-| Setting                         | Default | Effect                                                                                                                                                                          |
-| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preserveSessions`              | `false` | Leave running tmux processes for [recovery](session-launch.md#recover-or-resume) on the next start.                                                                             |
-| `defaultPolicyAction`           | `"ask"` | Claude asks the operator when no rule matches. The other accepted value is `"deny"`. [Input checks](provider-capability-matrix.md#policy-and-workflow-limits) work differently. |
-| `forwardSshAuthSock`            | `true`  | Pass the SSH agent socket and PID to new sessions. Programs that can use that socket can ask the agent to sign.                                                                 |
-| `codexHostAccessProfileEnabled` | `false` | Start new Codex sessions with `--sandbox danger-full-access -a on-request`. Explicit dangerous mode takes precedence.                                                           |
+| Setting                                    | Default | Effect                                                                             |
+| ------------------------------------------ | ------- | ---------------------------------------------------------------------------------- |
+| `preserveSessions`                         | `false` | Leave terminals running in tmux when the daemon stops                              |
+| `defaultPolicyAction`                      | `"ask"` | What happens to a Claude Code request that no rule matches: `"ask"` or `"deny"`    |
+| `forwardSshAuthSock`                       | `true`  | Give sessions your SSH agent. Programs in the session can then sign with your keys |
+| `codexHostAccessProfileEnabled`            | `false` | Start Codex with `--sandbox danger-full-access -a on-request`                      |
+| `terminalFeatures.wsPtyPasteEnabled`       | `true`  | Send pastes over the WebSocket                                                     |
+| `terminalFeatures.latencyProbesEnabled`    | `true`  | Measure terminal latency                                                           |
+| `terminalFeatures.diagnosticsPanelEnabled` | `false` | Let Ctrl+Shift+D open the diagnostics panel in a terminal                          |
+| `notificationsEnabled`                     | `false` | Create alerts at all                                                               |
+| `systemNotificationsEnabled`               | `false` | Show browser notifications                                                         |
+| `notificationSoundsEnabled`                | `true`  | Play a sound with an alert                                                         |
+| `notificationEventDefaults`                | `{}`    | Turn alerts on or off by event name, such as `{"session.turn_completed":false}`    |
+| `notificationSoundMap`                     | `{}`    | Choose a sound for each event                                                      |
 
-Changing the launch settings leaves existing processes alone. `POST /settings/daemon/restart` returns `202` when the daemon accepts the request. Wait for `GET /health` to succeed on the new process and inspect the sessions.
+`POST /settings/daemon/restart` returns `202`. Wait until `GET /health` answers again.
 
-**Keep history** [excludes one session from expiration](session-library.md#keep-history). To change the age cutoff for the whole daemon, [set the environment before startup](../api/metrics-and-maintenance.md#schedule-cleanup).
+## Environment variables
 
-## Terminal and notifications
+Set these before you start the daemon. [`.env.example`](../../.env.example) lists the common ones.
 
-The `terminalFeatures` object controls WebSocket paste (`wsPtyPasteEnabled`, on), latency measurements (`latencyProbesEnabled`, on) and the diagnostics panel (`diagnosticsPanelEnabled`, off). Older clients can send rollout percentages. The dashboard uses the switches. The retired `codexAppServerSpikeEnabled` field stays false. All three providers run in tmux.
+| Variable                                                  | Default                     | Use                                                                                                                                                       |
+| --------------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CODEPIPER_SOCKET`                                        | `/tmp/codepiper.sock`       | Local control socket. Set the same value for the CLI                                                                                                      |
+| `CODEPIPER_DB_PATH`                                       | `~/.codepiper/codepiper.db` | SQLite file                                                                                                                                               |
+| `CODEPIPER_HTTP_PORT`                                     | `3000`                      | Dashboard port. `--port` overrides it, and `--port 0` turns it off                                                                                        |
+| `CODEPIPER_WS_PORT`                                       | `9999`                      | Separate WebSocket port for local clients. The dashboard does not need it                                                                                 |
+| `CODEPIPER_SECRET`                                        | Generated                   | Secret that hooks use to call the daemon                                                                                                                  |
+| `CODEPIPER_ALLOWED_ORIGINS`                               | Localhost only              | Addresses that may use the dashboard, separated by commas                                                                                                 |
+| `CODEPIPER_FORCE_SECURE_COOKIES`                          | Off                         | `1` sends the sign-in cookie only over HTTPS                                                                                                              |
+| `CODEPIPER_TRUST_PROXY_HEADERS`                           | Off                         | `1` reads the client address from the proxy. [Read this first](../../packages/site/src/content/docs/guides/remote-access/overview.mdx#daemon-environment) |
+| `CODEPIPER_RETENTION_HOURS`                               | `0`                         | Age in hours at which stopped sessions are deleted. `0` keeps them                                                                                        |
+| `CODEPIPER_CLEANUP_INTERVAL_MINUTES`                      | Off                         | Also check while the daemon runs, every 1 to 1440 minutes                                                                                                 |
+| `CODEPIPER_API_RATE_LIMIT_MAX`                            | `300`                       | HTTP requests allowed for each client and window                                                                                                          |
+| `CODEPIPER_API_RATE_LIMIT_WINDOW_MS`                      | `10000`                     | Length of that window                                                                                                                                     |
+| `CODEPIPER_MFA_QR_TIMEOUT_MS`                             | `8000`                      | Time to draw the QR code before the page offers only the setup key                                                                                        |
+| `CODEPIPER_STT_COMMAND_JSON`                              | None                        | [Speech-to-text command](../../packages/site/src/content/docs/api/rest.mdx#transcribe-audio) as a JSON array                                              |
+| `CODEPIPER_STT_COMMAND`                                   | None                        | The same command as text, split at spaces                                                                                                                 |
+| `CODEPIPER_STT_TIMEOUT_MS`                                | `45000`                     | Time limit for that command                                                                                                                               |
+| `CODEPIPER_PUSH_ENABLED`                                  | Off                         | `1` turns on [Web Push](../operations/production-deployment.md#enable-web-push)                                                                           |
+| `CODEPIPER_PUSH_PUBLIC_KEY`, `CODEPIPER_PUSH_PRIVATE_KEY` | None                        | VAPID key pair                                                                                                                                            |
+| `CODEPIPER_PUSH_SUBJECT`                                  | `mailto:push@codepiper.dev` | VAPID contact. Use your own `mailto:` or `https:` address                                                                                                 |
+| `CODEPIPER_WS_PTY_PASTE`                                  | On                          | `0` turns off WebSocket paste, whatever the saved setting says                                                                                            |
+| `CODEPIPER_WS_PTY_PATCH`                                  | Off                         | `1` offers [screen patches](../../packages/daemon/src/api/WEBSOCKET.md#terminal-screens-and-replay) to clients                                            |
 
-Use `systemNotificationsEnabled` and `notificationSoundsEnabled` for global preferences. `notificationEventDefaults` maps event names to booleans. `notificationSoundMap` maps events to sound IDs. A session can [override the defaults](../api/README.md#notifications).
+The CLI also reads `CODEPIPER_WORKFLOW_LOG_POLL_MS`, the time between checks in `codepiper workflow logs --follow` (default `1000`).
+
+`VITE_PUSH_PUBLIC_KEY` is read when you build the dashboard and overrides the push key that the daemon sends. Leave it unset.

@@ -1,52 +1,40 @@
-# Terminal input and slow WebSocket clients
+# Terminal input order and slow clients
 
-A pasted prompt followed by Enter should reach one pane in that order, even if the first policy check takes longer than the next one. A different session can keep working during that wait.
+This page is for people who write a WebSocket client or change the terminal code. [WEBSOCKET.md](../../packages/daemon/src/api/WEBSOCKET.md) has the messages.
 
 ## Input
 
-The dashboard holds later keys for the same session until a paste receives a matching acknowledgement or its HTTP request succeeds. On rejection, disconnect or an unconfirmed paste after 30 seconds, it drops the waiting keys and asks you to check the pane. A failed acknowledgement never triggers an automatic resend. The dashboard uses HTTP when WebSocket dispatch is unavailable before sending. A local queue admits up to 256 waiting operations per session and 4 MiB including the operation in progress. Exceeding either limit discards the waiting batch and displays a warning. Other terminals can continue to accept input.
+The daemon runs the operations of one session one at a time, in the order they arrive, from all WebSocket connections. HTTP requests are not part of that order. A paste takes its place when its last chunk arrives. Each operation passes its policy check when its turn comes. If one fails, the next still runs, so wait for the acknowledgment before you send an Enter that depends on it.
 
-The daemon queues complete WebSocket operations by session, in the order it receives them across tabs. A paste joins the queue when its last chunk arrives. Send all chunks before sending a key that depends on the paste. Incomplete pastes never reach tmux.
+An acknowledgment means that tmux accepted the input. The program in the terminal may not have read it yet. The daemon does not recognize repeated request IDs, so sending again can type the text twice.
 
-Each operation runs the provider's existing policy checks when it reaches the front. Codex and OpenCode retain their input checks and audit records. A failed operation returns the existing error response and releases the next operation. For a command that depends on success, wait for its matching acknowledgement before sending Enter.
+The dashboard holds later keys until a paste is confirmed. If the paste fails, or nothing confirms it in 30 seconds, it drops those keys and asks you to look at the terminal.
 
-A successful `*_ack` with your `requestId` means the daemon finished dispatching the operation. For tmux that includes waiting for the tmux command to complete. An application inside the pane may still be processing the input. The daemon does not deduplicate request IDs or order WebSocket requests against separate HTTP clients.
+### Limits for each connection
 
-### Limits per connection
+| What          | Limit                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------ |
+| Message       | 64 KiB. A larger one closes the connection with `1009`                                           |
+| Paste         | 2 MiB in 512 chunks. Eight unfinished pastes, for 30 seconds each                                |
+| Waiting input | At 32 operations or 256 KiB the daemon stops reading from the connection until the queue shrinks |
+| Hard stop     | Closes with `1013` at 2,048 operations or 4 MiB, or after a pause of 30 seconds                  |
 
-| Resource                 | Behavior                                                                                                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Incoming message         | Bun rejects messages over 64 KiB with close code 1009. The JSON parser checks the same bound.                                                                                                 |
-| Logical paste            | Up to 2 MiB of UTF-8 in 512 ordered chunks. A surrogate pair split across chunks counts as one character. The existing limit of eight concurrent assemblies and 30-second expiry still apply. |
-| Queued and running input | Pause socket reads at 32 operations or 256 KiB. Resume at eight or fewer operations and 64 KiB or less. Counts include input and the session and request IDs.                                 |
-| Already decoded input    | Close with 1013 if another operation would exceed 2,048 pending operations or 4 MiB. A pause lasting 30 seconds also closes with 1013.                                                        |
-
-Bun can finish delivering messages it already read. That is why the queue has hard limits as well as a pause threshold. Pausing affects reads on the entire connection, including new messages for other sessions on that tab. Already accepted work for independent sessions can keep running. Other connections keep reading and writing. The [per-operation rate limits](../../packages/daemon/src/api/WEBSOCKET.md#inbound-rate-limits) still apply.
-
-On disconnect the daemon drops queued operations and partial pastes from that connection. Ending or detaching a session clears its pending work before another session reuses the ID. An operation already in progress can finish. If the socket closes before an acknowledgement, check the terminal before retrying.
-
-## Delivery to tmux
-
-Short literal writes use `tmux send-keys -l`. A following key waits for buffered writes, including a flush already in progress. Large input and strings containing a NUL or ending in a semicolon travel over standard input to `tmux load-buffer`. The same tmux command sequence pastes a uniquely named buffer into the exact target and deletes it. If the pane disappears, cleanup attempts to delete only that buffer. This avoids platform argument size limits. The buffer is briefly visible to clients with access to the same tmux server.
+[Rate limits](../../packages/daemon/src/api/WEBSOCKET.md#inbound-rate-limits) also apply. When a connection closes, its waiting input is dropped, but an operation that already started can finish.
 
 ## Slow readers and reconnects
 
-Bun accepts a frame when `send()` returns `-1`. The daemon queues subsequent frames for that client until `drain`. Adjacent live screens for the same terminal can collapse into the newest full snapshot. Its sequence may jump. The daemon sends a patch only when it has already sent or queued the matching base on that subscription. A new subscription with no replay starts with a full screen on the next update. Acknowledgements, errors, status changes, other topics and requested replay frames keep their positions. The existing outbound limits of 256 queued messages and 2 MiB still apply.
+When a client reads slowly, the daemon skips old screens of a terminal and sends the newest, so `seq` can jump. Acknowledgments, errors, status changes and other topics are not skipped. A client with 256 messages or 2 MiB waiting is disconnected.
 
-Reconnect and subscribe with `sinceSeq` set to the last applied sequence. Replay returns available newer full JSON snapshots. Each session retains up to 64 frames and 2 MiB of UTF-8 screen content, keeping at least the latest snapshot even when it exceeds that budget. Use `GET /sessions/:id/output` to refresh after a restart, a replay miss or an unusable patch. The dashboard already refreshes when it reconnects. The tmux process remains independent of the WebSocket.
+After you reconnect, subscribe with the last `seq` you applied. The daemon keeps the last screen of each session and sends it if it is newer. If nothing comes, or the daemon restarted, read `GET /sessions/:id/output`.
 
-The dashboard retries a lost connection indefinitely, with a delay capped at 30 seconds. Returning to the tab or going online triggers an immediate attempt. Use **Retry now** to try sooner. A confirmed sign-out closes the socket and stops retries. An unreachable server leaves the workspace intact. Reconnecting refreshes the session list and restores subscriptions. Unconfirmed input stays unconfirmed until you inspect the pane.
+## How text reaches tmux
 
-## Verification
+Short text goes through `tmux send-keys -l`. Long text, and text that has a NUL or ends in a semicolon, goes through a named `tmux load-buffer`, which is pasted and deleted in one tmux command. This avoids the size limit for command arguments. Other clients of the same tmux server can see the buffer for that moment.
 
-Run the following from the checkout with Bun 1.5 and tmux available.
+## Tests
 
 ```sh
 bun test packages/daemon/src/api/ws.test.ts packages/daemon/src/api/ws.flow.test.ts
 bun test packages/web/src/lib/websocket.test.ts packages/web/src/components/terminal/orderedInput.test.ts
 bun test packages/daemon/src/sessions/tmuxSession.test.ts -t 'WebSocket text'
 ```
-
-The tests exercise native socket pause and resume, policy changes while queued, multiple tabs, teardown, replay, and an exact-limit paste into a raw tmux pane. They use temporary storage and synthetic input without invoking a model.
-
-Bun describes [WebSocket read flow control in 1.5](https://bun.com/blog/bun-v1.5), the [server socket methods](https://bun.com/reference/bun/ServerWebSocket), [send status and drain](https://bun.com/docs/runtime/http/websockets#backpressure) and [subprocess standard input](https://bun.com/docs/runtime/child-process). The [tmux manual](https://man.openbsd.org/tmux.1#BUFFERS) documents named buffers and paste options.

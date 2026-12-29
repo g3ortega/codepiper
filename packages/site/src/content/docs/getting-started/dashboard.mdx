@@ -1,52 +1,51 @@
 ---
-title: Web Dashboard
-description: Find a running terminal, search a saved conversation and review changes without losing a draft.
+title: Web dashboard
+description: Find a session, search a saved conversation and review changes.
 section: getting-started
 order: 4
 ---
 
-Start [the daemon and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon). Open `http://127.0.0.1:3000` on the daemon host. The walkthrough below uses the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
+[Start the daemon and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon), then open `http://127.0.0.1:3000`. This page describes the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
 ## Return to a session
 
-Open **Sessions** to search by display name, ID, working directory, provider or tag. To switch from another page, press Ctrl+K or ⌘+K with focus outside the terminal. If a launch reply disappeared, use [Find launch](/codepiper/docs/getting-started/first-session/#if-the-reply-disappears) before starting another terminal.
+Open **Sessions** to see and search all of them. From another page, press Ctrl+K or ⌘+K, except when the terminal has the focus.
 
-Open a session and check its status. **Recover** reconnects to a surviving tmux process. **Resume** starts a new Claude Code or Codex process from a known conversation. For a stopped OpenCode terminal, start another in the project and type `/sessions`.
+The **More actions** menu has [**Recover** and **Resume**](/codepiper/docs/concepts/sessions/#recovery-and-resume) for a session that stopped.
 
 ## Find a message or event
 
-Session-list search looks at metadata. To find a decision inside a Claude Code conversation, open the session and choose **Logs**. To inspect recorded payloads, choose **Events**.
+This works for Claude Code sessions. Open the session and choose **Logs** for messages or **Events** for hooks and other events.
 
-1. Enter a phrase such as `retry budget` and press Enter. Search ignores case and treats punctuation literally. Narrow the results by message role or event source.
-2. Choose **Show in context** to read nearby entries without filters. Press Escape or choose **Back to results** to return to the match.
-3. Choose **Search earlier** to keep looking. A page with no matches can still have earlier records.
-
-Results appear newest first. Long entries show an excerpt near the match. To see tool calls and results in conversation order, open **Terminal → Conversation** or **Chat** on a phone. Use [history commands](/codepiper/docs/api/cli/#history) for a script. For private searches, the dashboard keeps queries out of the URL and browser storage.
+1. Enter a phrase and press Enter. Filter by role or source if you want.
+2. Choose **Show in context** to read the entries around a result, then **Back to results**.
+3. Choose **Search earlier** to continue. A page without results can still have older matches behind it.
 
 ### Keep a session
 
-In **Sessions**, open the session’s **More actions** menu and choose **Keep history**. A **Kept** label confirms the session is excluded from automatic cleanup. To reverse it, choose **Stop keeping history…** and confirm with **Allow cleanup**. Older records can expire at the next check.
+To protect a session from [automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup), choose **More actions → Keep history**. It then shows **Kept**. To undo it, choose **Stop keeping history…**.
 
-The CLI equivalents are `codepiper keep <session-id>` and `codepiper keep <session-id> --off`. Review [cleanup settings](/codepiper/docs/concepts/sessions/#cleanup) before restarting with old sessions.
+To remove a stopped session, choose **Delete history…**.
 
 ## Review changed files
 
-Open **Git** in a session. A file can have both staged and unstaged changes. Choose the entry whose version you want to review. The index is the new side of a staged change and the old side of an unstaged change.
+Open **Git** in a session and choose a file. A file with staged and unstaged changes has one entry for each.
 
-- The left and right arrows switch files. **Previous change** and **Next change** move within the current file.
-- Choose **Unified** for one column or **Split** for two. **Show spaces and tabs** makes indentation visible.
-- Select lines and press Ctrl+Enter or ⌘+Enter to write a note. If the editor fails to load, choose **Old file** or **New file**, select text and choose **Note selection**.
-- In **Notes**, choose **Preview prompt**. Check the included versions and line ranges before copying the feedback. Paste it into the terminal when you’re ready.
+- **Previous change** and **Next change** move inside the file. The left and right arrow keys change files.
+- **Unified** shows one column and **Split** two. **Show spaces and tabs** makes indentation visible.
+- Select lines and press Ctrl+Enter or ⌘+Enter to write a note. If the editor does not load, choose **Old file** or **New file**, select text and choose **Note selection**.
+- In **Notes**, choose **Preview prompt** to read all notes as one message. Copy it and paste it into the terminal.
 
-The review editor is read-only. Notes stay in memory in this signed-in tab. Reloading, closing the tab or signing out clears them. See [parallel sessions](/codepiper/docs/guides/parallel-sessions/) to compare independent checkouts.
+Notes stay in this browser tab. Reloading, closing the tab or signing out deletes them.
 
 ## Other tasks
 
-| Goal | Where to go |
+| Goal | Page |
 | --- | --- |
-| Change a workflow without replacing its runs | [Edit as copy and preview the steps](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy) |
-| Compare costs and unpriced requests | [Analytics and CSV export](/codepiper/docs/concepts/analytics/) |
-| Check why a permission request was blocked | [Policies and audit log](/codepiper/docs/concepts/policies/) |
-| Send several screenshots with one prompt | [Compose on a phone](/codepiper/docs/guides/multi-device/#compose-on-a-phone) |
+| Edit a workflow | [Save an edited copy](/codepiper/docs/guides/workflow-authoring/#save-an-edited-copy) |
+| Compare several attempts | [Parallel sessions](/codepiper/docs/guides/parallel-sessions/) |
+| Read usage and cost | [Analytics](/codepiper/docs/concepts/analytics/) |
+| See why a request was denied | [Audit log](/codepiper/docs/concepts/policies/#audit-log) |
+| Send screenshots with a prompt | [Compose on a phone](/codepiper/docs/guides/multi-device/#compose-on-a-phone) |
 | Connect from another device | [Remote access](/codepiper/docs/guides/remote-access/overview/) |
-| Install a home-screen shortcut | [Install the dashboard](/codepiper/docs/guides/pwa-install/) |
+| Add it to a home screen | [Install the dashboard](/codepiper/docs/guides/pwa-install/) |

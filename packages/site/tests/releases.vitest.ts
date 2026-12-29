@@ -24,7 +24,7 @@ test("static references distinguish the checkout from the npm install command", 
   }
 });
 
-test("source install examples preview retention before starting with deletion disabled", () => {
+test("source install examples preview deletion before the first start", () => {
   for (const path of [
     "src/content/docs/getting-started/installation.mdx",
     "public/llms-full.txt",
@@ -32,8 +32,6 @@ test("source install examples preview retention before starting with deletion di
     const source = text(path);
     const preview = source.indexOf("bun run cli retention");
     expect(preview).toBeGreaterThan(0);
-    expect(source.indexOf("CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web")).toBeGreaterThan(
-      preview
-    );
+    expect(source.indexOf("bun run cli daemon --web")).toBeGreaterThan(preview);
   }
 });

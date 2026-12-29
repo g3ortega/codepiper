@@ -1,145 +1,52 @@
 ---
-title: Architecture Overview
-description: Trace a terminal, a message and a session record from the client to the host.
+title: Architecture overview
+description: How the CLI, the dashboard, the daemon, tmux and the provider work together.
 section: concepts
 order: 1
 ---
 
-## System Topology
-
-The dashboard and CLI can control the same session because the daemon manages the terminal on the host.
-
 ```
-┌──────────┐     unix socket     ┌────────────┐     tmux      ┌──────────────┐
-│   CLI    │ ──────────────────▶ │            │ ────────────▶ │  Claude Code │
-└──────────┘                     │   Daemon   │               └──────────────┘
-                                 │            │     tmux      ┌──────────────┐
-┌──────────┐    HTTP / WS        │  (Bun +    │ ────────────▶ │   Codex CLI  │
-│  Web UI  │ ──────────────────▶ │   SQLite)  │               └──────────────┘
-└──────────┘                     │            │     tmux      ┌──────────────┐
-                                 │            │ ────────────▶ │   OpenCode   │
-                                 └─────┬──────┘               └──────────────┘
+┌──────────┐     Unix socket     ┌────────────┐     tmux      ┌──────────────┐
+│   CLI    │ ──────────────────▶ │            │ ────────────▶ │ Claude Code  │
+└──────────┘                     │   Daemon   │ ────────────▶ │ Codex CLI    │
+┌──────────┐     HTTP and /ws    │            │ ────────────▶ │ OpenCode     │
+│ Dashboard│ ──────────────────▶ │            │               └──────────────┘
+└──────────┘                     └─────┬──────┘
                                        │
-                                  ┌────▼────┐
-                                  │ SQLite  │
-                                  └─────────┘
+                                 ┌─────▼──────┐
+                                 │   SQLite   │
+                                 └────────────┘
 ```
 
-The **CLI** connects over a Unix socket, by default `/tmp/codepiper.sock`.
+The daemon starts each provider in its own tmux session, `codepiper-<session-id>`. The CLI and the dashboard are clients of the daemon, so both can use the same session.
 
-The **web dashboard** connects over HTTP (configurable port) and WebSocket (`/ws` on the same host and port). The daemon serves the pre-built React SPA and API endpoints under `/api`.
+## Where things live
 
-**Providers** (Claude Code, Codex CLI and, in the source checkout, OpenCode) run inside tmux sessions. The daemon spawns, monitors, and controls them.
+| Part | Place | Survives a reboot |
+| --- | --- | --- |
+| Running terminal | tmux | No |
+| Sessions, events, policies, workflow runs, settings | `~/.codepiper/codepiper.db` | Yes |
+| Conversation | The provider's own files | Yes |
+| Review notes and paused workflow drafts | The browser tab | No |
 
-**SQLite** holds the session library and recorded events. A running terminal lives in tmux. The provider manages its own conversation files. Review notes and paused workflow drafts stay in the signed-in browser tab.
+## Session states
 
-## The Daemon
+A session is `STARTING`, `RUNNING`, `NEEDS_INPUT`, `NEEDS_PERMISSION`, `STOPPED` or `CRASHED`.
 
-`codepiper daemon` opens the local database and CLI socket. At startup it checks for surviving terminals and applies the [session retention policy](/codepiper/docs/concepts/sessions/#cleanup). Add `--web` to serve the dashboard, HTTP API and WebSocket on the same port.
+When the daemon starts, it looks for terminals that still run in tmux and connects to them again. See [recovery and resume](/codepiper/docs/concepts/sessions/#recovery-and-resume).
 
-### Key Services
+## What the daemon receives
 
-| Service | Responsibility |
-|---------|---------------|
-| **SessionManager** | Spawn, stop, resume, and track provider sessions via tmux |
-| **PolicyEngine** | Evaluate permission requests against rules, auto-handle decisions |
-| **WorkflowRunner** | Run multi-step YAML/JSON workflows across sessions |
-| **AuthService** | Password + TOTP authentication, session tokens, rate limiting |
-| **TranscriptTailer** | Parse Claude Code JSONL transcripts for token/tool analytics |
-| **EventBus** | Route events from hooks, transcripts, and PTY to subscribers |
+| Source | Data | Providers |
+| --- | --- | --- |
+| tmux | The screen | All |
+| Hooks | Session start, notifications, permission requests, end of a turn and API errors | Claude Code |
+| Transcript | Messages, tool calls, tokens and the model | Claude Code |
 
-## Session Lifecycle
+## Permission requests
 
-The main session states are shown below. A running session may also need input (`NEEDS_INPUT`) or a permission decision (`NEEDS_PERMISSION`).
+1. Claude Code asks for a permission and calls its hook.
+2. The daemon checks your [policies](/codepiper/docs/concepts/policies/) and saves the decision.
+3. The hook returns `allow` or `deny` to Claude Code. For `ask` it returns nothing, and Claude Code shows the question in the terminal. The session changes to `NEEDS_PERMISSION`.
 
-```
-                    ┌──────────┐
-         create ──▶ │ STARTING │
-                    └────┬─────┘
-                         │ tmux session ready
-                    ┌────▼─────┐
-                    │ RUNNING  │◀──── resume
-                    └────┬─────┘
-                    ╱         ╲
-               stop╱           ╲crash
-            ┌─────▼──┐    ┌────▼────┐
-            │ STOPPED │    │ CRASHED │
-            └─────────┘    └─────────┘
-```
-
-When a session is created:
-
-1. The daemon generates a UUID session ID
-2. Environment is prepared (billing mode applied, API keys scrubbed or preserved)
-3. Claude Code receives a per-session settings overlay for hooks
-4. A tmux session is spawned: `tmux new-session -d -s codepiper-<uuid>`
-5. The session is persisted to SQLite
-6. Terminal capture starts. For Claude Code, the daemon also listens for hooks and reads available transcripts.
-
-The daemon can re-adopt a surviving tmux session. Provider resume after exit depends on available provider history and is unavailable for OpenCode.
-
-## Why tmux?
-
-CodePiper uses tmux as the PTY runtime for all providers. This is a deliberate architectural choice:
-
-- **Process isolation.** Each session runs in its own tmux session, independent of the daemon process
-- **Persistence.** Closing a terminal or disconnecting SSH leaves tmux running. Daemon shutdown behavior depends on [session preservation](/codepiper/docs/concepts/sessions/#session-persistence).
-- **Input.** `tmux send-keys` sends literal text or named keys to the provider terminal.
-- **Output capture.** `tmux capture-pane` provides reliable terminal state snapshots for the web dashboard
-- **Provider support.** Each supported CLI has a [registry entry](/codepiper/docs/contributing/adding-provider/) with a launch command and capabilities.
-
-> **Note:** CodePiper recommends tmux 3.0 or later. Run `codepiper doctor` to verify your version.
-
-## Data Flow
-
-### Event Ingestion
-
-Events flow into the daemon from multiple sources:
-
-```
-Claude Code hooks ──▶ SessionStart, Notification,
-                      PermissionRequest, Stop
-
-Transcript tailer ──▶ JSONL parsing → token counts,
-                      tool usage, model info
-
-PTY capture ────────▶ Terminal output snapshots
-                      (for web dashboard)
-
-Statusline ─────────▶ Session state heartbeat
-                      (optional)
-```
-
-The daemon records events in SQLite and tracks the transcript byte offset for replay after a restart.
-
-### Permission Auto-Handling
-
-When Claude Code sends a permission request (via hooks):
-
-1. The **PolicyEngine** evaluates the request against matching rules
-2. The decision is stored in the database with an audit trail
-3. If **allow**: daemon sends `1` + Enter to tmux (approves in Claude Code's UI)
-4. If **deny**: daemon sends `2` + Enter to tmux (rejects)
-5. If **ask**: the request is surfaced to the user via web dashboard or CLI
-
-Codex and OpenCode use terminal input preflight. Only Claude Code sends permission hooks and supplies transcript usage.
-
-## Storage
-
-The daemon uses `bun:sqlite` for persistent records. Running terminal processes and provider files live outside the database.
-
-| Category | What's Stored |
-|----------|--------------|
-| **Sessions** | ID, provider, working directory, status and timestamps. The checkout also stores tags, launch settings and the keep flag. |
-| **Events** | Hook events, transcript entries, PTY snapshots (all timestamped) |
-| **Policies** | Rules, sets, session assignments, decision audit log |
-| **Analytics** | Token usage per request, model distribution, tool usage |
-| **Workflows** | Definitions, execution state, step results |
-| **Auth** | Password hash (Argon2), TOTP secret, session tokens |
-| **Settings** | Workspaces, encrypted environment sets, daemon config |
-
-The database file is created automatically on first run. No external database server is required.
-
-## Browser state
-
-The daemon serves the built React dashboard and its assets. The browser loads Monaco when you open a workflow definition or a text diff. Git review reads repository snapshots. Saving a workflow sends a parsed definition to the daemon. [Review notes](/codepiper/docs/getting-started/dashboard/#review-changed-files) and [workflow drafts](/codepiper/docs/guides/workflow-authoring/#pause-or-change-format) disappear on reload or sign-out.
+Tools that Claude Code runs without asking, such as most calls in auto mode, do not go through this.

@@ -1,750 +1,308 @@
 ---
 title: REST API
-description: Session filters and tags, provider capabilities, workflows, dashboard authentication and daemon metrics.
+description: Routes for sessions, policies, workflows, history, Git, authentication and settings.
 section: api
 order: 1
 ---
 
 ## Overview
 
-The CodePiper API is served over two transports:
+The daemon serves one API in two places.
 
-- **Unix socket** (`/tmp/codepiper.sock`) for CLI communication. No authentication required (the OS enforces access control via file permissions).
-- **HTTP** (default port 3000, when started with `--web`) for the web dashboard. For REST paths such as `/sessions`, add the `/api` prefix once. Protected routes require a valid dashboard session. WebSocket upgrades use `/ws` directly.
+- **Unix socket.** `/tmp/codepiper.sock` by default. File permissions control access, so requests need no sign-in.
+- **HTTP.** Port 3000 with `--web`. Put `/api` before each path, such as `/api/sessions`. Requests need a dashboard session.
 
-Request and response bodies generally use JSON. Metrics return Prometheus text. The CLI-only authentication routes are unavailable over HTTP.
+```bash
+curl --unix-socket /tmp/codepiper.sock http://localhost/sessions
+```
+
+Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an `error` field. `:id` is a full session ID. Items marked **source** need the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
 ## Sessions
 
-### List Sessions
-
-```
-GET /sessions
-```
-
-Returns a `sessions` array. In the development checkout, each list item includes `tags`. You can combine the following filters, each at most once.
-
-| Query parameter | Match |
+| Route | Use |
 | --- | --- |
-| `q` | Case-insensitive substring of display name, ID, working directory, provider or a tag |
-| `tag` | Exact normalized tag |
-| `kept` | Use `1` to include only records protected from automatic cleanup |
-| `provider` | Provider ID, for example `opencode` |
-| `status` | Session status, for example `RUNNING` |
+| `GET /sessions` | [List sessions](#list-sessions) |
+| `POST /sessions` | [Create a session](#create-session) |
+| `POST /sessions/validate` | Check that the folder exists and read its Git state |
+| `POST /sessions/validate-git` | Check a repository before you ask for a worktree |
+| `GET /sessions/:id` | Read one session |
+| `DELETE /sessions/:id` | [Delete its history](#delete-a-session) (**source**) |
+| `PUT /sessions/:id/name` | Send `{"name":"Review"}`, or `null` to remove the name |
+| `PUT /sessions/:id/tags` | Send `{"tags":["review"]}`. Replaces the whole list (**source**) |
+| `PUT /sessions/:id/keep` | Send `{"kept":true}` to protect it from [cleanup](/codepiper/docs/concepts/sessions/#cleanup) (**source**) |
+| `POST /sessions/:id/stop` | Interrupt the provider, then end the terminal |
+| `POST /sessions/:id/kill` | End the terminal at once |
+| `POST /sessions/:id/recover` | Reconnect to a terminal that still runs in tmux |
+| `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation |
 
-For example, `GET /api/sessions?q=frontend&tag=review&status=RUNNING` returns matching running sessions. Query values can contain up to 256 characters. The `tag` filter must also be a valid tag. Duplicate filters, values over the length limit and invalid tags return `400`. An unmatched provider or status returns an empty list.
+`stop` and `kill` return `503` when tmux cannot confirm that the terminal ended. The session stays in the list.
 
-### Replace session tags
+### List sessions
 
-```http
-PUT /api/sessions/:id/tags
-Content-Type: application/json
+`GET /sessions` returns `{"sessions":[…]}`. Combine these filters (**source**). Each can appear once and hold up to 256 characters.
 
-{"tags":["frontend","review"]}
-```
-
-In the development checkout, send the **entire** tag list. Send `{"tags":[]}` to clear it. A successful response contains the normalized `tags` array. Invalid tags return `400` and a missing session returns `404`. See [tag limits and normalization](/codepiper/docs/concepts/sessions/#tags-and-search).
-
-### Keep session history
-
-```http
-PUT /api/sessions/:id/keep
-Content-Type: application/json
-
-{"kept":true}
-```
-
-The development daemon excludes kept sessions from [automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup). Pass `false` to restore eligibility. A successful response confirms `kept`. Supply just that boolean field. An invalid request returns `400` and a missing session returns `404`. The worktree setting is separate.
-
-### Search session history
-
-```http
-POST /api/sessions/:id/history
-Content-Type: application/json
-
-{"view":"logs","q":"retry","role":"assistant","limit":25}
-```
-
-This read-only query searches stored Claude Code history in the development checkout. Use `logs` for messages and `events` for recorded events. Search text is literal and case-insensitive. Pass up to 256 characters in `q`. The default page size is 25 and `limit` accepts 1 through 50.
-
-| Filter | Values |
+| Parameter | Match |
 | --- | --- |
-| `role` in `logs` | `user`, `assistant`, `system` |
-| `source` in `events` | `hook`, `pty`, `transcript`, `statusline` |
+| `q` | Part of the name, ID, folder, provider, requested model or a tag |
+| `tag` | An exact tag |
+| `provider` | A provider ID |
+| `status` | A status, such as `RUNNING` |
+| `kept` | `1` for protected sessions |
 
-The response includes `entries`, `scanned`, `head` and the cursors `older` and `newer`. Use one cursor per request. Pass `older` as `before` to continue searching earlier entries, even if the current page is empty. Pass `newer` as `after` to read forward. To see nearby entries, send a view and `around` with the entry ID and omit filters. Invalid queries return `400`, missing sessions or entries return `404`, and providers without the requested history return `422`.
+### Create session
 
-### Create Session
+`POST /sessions`
 
-```
-POST /sessions
-```
+| Field | Type | Description |
+|-------|------|-------------|
+| `provider` | string | Required. `claude-code`, `codex` or `opencode` (**source**) |
+| `cwd` | string | Required. Absolute path |
+| `billingMode` | string | `subscription` (default) or `api` |
+| `model`, `effort` | string | [Model settings](/codepiper/docs/concepts/sessions/#choose-a-model) (**source**) |
+| `dangerousMode` | boolean | Skip permission prompts and CodePiper's policies |
+| `envSetIds` | string[] | Environment sets to apply |
+| `env` | object | More environment variables |
+| `args` | string[] | Provider arguments |
+| `worktree` | object | `branch`, `createBranch`, and optionally `startPoint` and `keep` |
+| `providerResume` | object | `providerSessionId`, and `mode`: `resume` or `fork` |
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `provider` | string | Yes | `claude-code`, `codex` or `opencode` (source only) |
-| `cwd` | string | Yes | Absolute path to working directory |
-| `model` | string | No | Claude Code alias or Claude Code or Codex model ID (source only) |
-| `effort` | string | No | One of the provider’s advertised effort levels (source only) |
-| `billingMode` | string | No | `subscription` (default) or `api` |
-| `dangerousMode` | boolean | No | Bypass CodePiper policy checks for supported providers |
-| `worktree` | object | No | Pass `branch` and a boolean `createBranch`. Optional `startPoint` for a new branch and `keep` to retain the checkout. |
-| `providerResume` | object | No | Pass `providerSessionId` and a `mode` of `resume` or `fork` for Claude Code or Codex. |
-| `envSetIds` | string[] | No | Encrypted environment set IDs |
-| `workspaceId` | string | No | Workspace scope |
-| `args` | string[] | No | Provider arguments for Claude Code or Codex |
-
-OpenCode starts a fresh interactive terminal. It rejects extra arguments, launch model, effort, `dangerousMode: true` and `providerResume`. For Claude Code and Codex, avoid conflicting model overrides in `args`. The daemon saves structured choices under `session.metadata.launch`.
+OpenCode rejects `model`, `effort`, `args`, `providerResume` and `dangerousMode: true`.
 
 ### Look up a session launch
 
-In the development checkout, send a fresh lowercase UUID v4 as `X-CodePiper-Launch-ID` on `POST /sessions`. Save it before submitting. Passing a reference in the JSON body has no effect.
+**Source.** If you can lose the reply to a create request, send a new lowercase UUID v4 in the `X-CodePiper-Launch-ID` header. Then read `GET /session-launches/:launchId` before you try again.
 
-```
-GET /session-launches/:launchId
-```
+The reply has a `state`: `starting`, `registered` (with `sessionId`), `failed` or `interrupted`. Using the same ID again returns `409` with the first launch. A `404` does not prove that nothing started, so check your sessions too.
 
-A successful lookup returns a `launch` object with `launchId` and `state`. Only `registered` includes `sessionId`. Fetch that session to see its current status. Check again for `starting`. For `failed` or `interrupted`, inspect any remaining terminals and worktrees. The lookup never starts a session.
+### Delete a session
 
-A repeated reference gets HTTP 409 with the existing launch while its record is retained, even after restart. Invalid references get HTTP 400. HTTP 404 on lookup can mean recovery is unavailable, the reference has expired or the server has yet to record it. Check before deciding to start again.
+**Source.** `DELETE /sessions/:id` removes the session's record, messages, events and usage, and returns `{"deleted":true}`. Worktrees and the provider's own files stay.
 
-### Get Session
-
-```
-GET /sessions/:id
-```
-
-### Stop Session
-
-```
-POST /sessions/:id/stop
-```
-
-For tmux, request an interrupt before shutdown. If tmux cannot confirm termination, both stop and kill can return HTTP 503. The daemon retains the session and managed checkout until termination is confirmed.
-
-### Kill Session
-
-```
-POST /sessions/:id/kill
-```
-
-Request immediate termination of the tmux session without the interrupt grace period.
-
-### Resume Session
-
-```
-POST /sessions/:id/resume
-```
-
-Start a new Claude Code or Codex session from an available provider conversation. OpenCode cannot resume a stopped terminal through this route.
-
-### Recover a live terminal
-
-```
-POST /sessions/:id/recover
-```
-
-Re-adopt an existing tmux runtime. This can also recover a live OpenCode terminal.
-
-### Send Text
-
-```
-POST /sessions/:id/send
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `text` | string | Yes | Text to send |
-| `newline` | boolean | No | Press Enter after writing the text. Defaults to `false`. |
-
-In the source checkout, pass `{"text":"Show the failing test","newline":true}` to submit a message. A string such as `"true"` returns `400`. A permission question can interrupt the request before submission.
-
-| `409` with `code: "waiting_for_permission"` | Next action |
+| Status | Reason |
 | --- | --- |
-| `textDelivered: false` | Answer the question, then retry the message. |
-| `textDelivered: true` | The text reached the prompt. Check the terminal before pressing Enter or sending anything else. |
+| `404` | No such session |
+| `409` | It is running, kept, or used by an unfinished workflow |
+| `503` | tmux did not answer, so CodePiper cannot tell if the terminal is running |
 
-If the reply disappears, inspect the terminal before retrying. Sending twice can start the same work twice.
+## Input and output
 
-### Send Keys
+### Send text
 
-```
-POST /sessions/:id/keys
-```
+`POST /sessions/:id/send`
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `keys` | string[] | Yes | Key sequences (e.g. `["ctrl+c"]`, `["enter"]`) |
+| Field | Type | Description |
+|-------|------|-------------|
+| `text` | string | Required |
+| `newline` | boolean | Press Enter after the text. Defaults to `false` |
+| `raw` | boolean | Send live keys, even while the provider asks a question. Not with `newline: true` (**source**) |
 
-### Get Output
+If Claude Code is asking for permission, the reply is `409` with `code: "waiting_for_permission"`. When `textDelivered` is `false`, answer the question and send again. When it is `true`, the text is already in the prompt, so look at the terminal first.
 
-```
-GET /sessions/:id/output
-```
+If you lose the reply, look at the terminal before you send again.
 
-Returns the current terminal capture (tmux pane content).
+### Other routes
 
-### Resize Terminal
+| Route | Body |
+| --- | --- |
+| `POST /sessions/:id/keys` | `{"keys":["ctrl+c"]}` |
+| `GET /sessions/:id/output` | Returns the current screen |
+| `POST /sessions/:id/resize` | `{"cols":120,"rows":40}` |
+| `POST /sessions/:id/upload-image` | Multipart field `image`: PNG, JPEG, GIF or WebP, up to 10 MiB. Put the returned `path` in your prompt |
+| `GET /sessions/:id/terminal/info` | Returns the mode, scroll position and history size |
+| `POST /sessions/:id/terminal/mode` | `{"mode":"scroll"}` or `{"mode":"interactive"}` |
+| `POST /sessions/:id/terminal/scroll` | `{"direction":"up","lines":20}`, `{"direction":"up","page":true}` or `{"edge":"top"}` |
+| `POST /sessions/:id/terminal/search` | `{"query":"error"}`, then `{"action":"next"}`, `"previous"` or `"cancel"` |
+| `POST /sessions/:id/terminal/transcribe` | Multipart field `audio`, up to 10 MB. See below |
 
-```
-POST /sessions/:id/resize
-```
+### Transcribe audio
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `cols` | number | Yes | Column count |
-| `rows` | number | Yes | Row count |
+Speech to text runs a command that you choose. Set it on the daemon. Without it the route returns `503`.
 
-### Upload Image
+| Variable | Use |
+| --- | --- |
+| `CODEPIPER_STT_COMMAND_JSON` | The command as a JSON array, such as `["whisper-wrapper","{input}"]` |
+| `CODEPIPER_STT_COMMAND` | The command as text, split at spaces |
+| `CODEPIPER_STT_TIMEOUT_MS` | Time limit. Defaults to `45000` |
 
-```
-POST /sessions/:id/upload-image
-```
+`{input}` becomes the path of the audio file and `{mime}` its type. Without `{input}`, the path is added at the end.
 
-Send one PNG, JPEG, GIF or WebP file of up to 10 MiB in the `image` field of a multipart form. The response includes `path` and `filename`. To refer to the image, include the returned path in [one message](#send-text). Uploading an image leaves the prompt untouched.
+## Providers and models
 
-### Validate Session
+| Route | Returns |
+| --- | --- |
+| `GET /providers` | Supported providers, their capabilities and launch options |
+| `GET /providers/codex/models` | Models that the installed Codex CLI knows. `503` if it cannot be read (**source**) |
+| `GET /sessions/:id/model` | The requested settings in `launch` and the last model in the transcript in `model` (**source**) |
 
-```
-POST /sessions/validate
-```
+`model` is `unknown` until a Claude Code reply reports one. You cannot change the model through the API.
 
-Dry-run session creation. Returns validation errors without creating a session.
+## Events and history
 
-### Validate Git
+`GET /sessions/:id/events` returns `{"events":[…],"hasMore":false}`. Parameters: `source`, `type`, `since` and `before` (event IDs), `order` (`asc` or `desc`) and `limit`. To read the next page, pass the last ID in `since`, or in `before` with `order=desc`.
 
-```
-POST /sessions/validate-git
-```
+### Search session history
 
-Validate git repository state for worktree creation.
-
-## Providers
-
-### List Providers
-
-```
-GET /providers
-```
-
-Returns provider runtime info and capability metadata for each registered provider.
-
-## Model selection
-
-In the source checkout, check `GET /providers` for `launchHints.model` before sending a model or effort. Older daemons may ignore unknown fields. The hint lists supported efforts. Codex also advertises `bundled: true`.
-
-```http
-GET /providers/codex/models
-```
-
-Returns `models` from the installed CLI. Each entry has `id`, `efforts` and optionally `defaultEffort`. A failed probe returns `503`. Manual IDs and provider defaults remain available. The list does not check account access.
-
-```http
-GET /sessions/:id/model
-```
-
-For example, a session started with an alias but no recorded assistant reply can return the following.
+**Source.** `POST /sessions/:id/history` searches the saved messages and events of a Claude Code session.
 
 ```json
-{
-  "provider": "claude-code",
-  "launch": {"model":"sonnet","effort":"high"},
-  "model": "unknown",
-  "source": "unknown",
-  "supportsModelSwitch": false
-}
+{"view":"logs","q":"retry","role":"assistant","limit":25}
 ```
 
-An observed model comes with `source: "transcript"` and an ISO timestamp in `observedAt`. The field `launch` is absent if there were no structured settings. To switch, use the provider’s own picker. The development daemon returns `409` for `PUT /sessions/:id/model` and sends no terminal input. Both model routes return `404` for a missing session.
+| Field | Values |
+| --- | --- |
+| `view` | `logs` for messages, `events` for events |
+| `q` | Text to find, up to 256 characters. Case does not matter |
+| `role` | With `logs`: `user`, `assistant` or `system` |
+| `source` | With `events`: `hook`, `pty`, `transcript` or `statusline` |
+| `limit` | 1 to 50. Defaults to 25 |
+| `before`, `after`, `around` | An entry ID. Use one per request, and `around` without filters |
+
+The reply has `entries` and the cursors `older` and `newer`. Pass `older` as `before` to continue, even when a page is empty. Stop when it is `null`.
 
 ## Policies
 
-### List Policies
-
-```
-GET /policies
-```
-
-### Create Policy
-
-```
-POST /policies
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `name` | string | Yes | Policy name |
-| `enabled` | boolean | No | Default: true |
-| `priority` | number | No | Higher evaluates first (default: 0) |
-| `rules` | Rule[] | Yes | Array of policy rules |
-
-### Get Policy
-
-```
-GET /policies/:id
-```
-
-### Update Policy
-
-```
-PUT /policies/:id
-```
-
-### Delete Policy
-
-```
-DELETE /policies/:id
-```
-
-## Policy Sets
-
-### CRUD
-
-```
-GET    /policy-sets
-POST   /policy-sets
-GET    /policy-sets/:id
-PUT    /policy-sets/:id
-DELETE /policy-sets/:id
-```
-
-### Manage Members
-
-```
-POST   /policy-sets/:id/policies          # Add policy to set
-DELETE /policy-sets/:id/policies/:policyId # Remove policy from set
-```
-
-### Audit Log
-
-```
-GET /policy-decisions
-```
-
-Query parameters: `sessionId`, `limit`, `offset`.
-
-## Session Policy Sets
-
-### List Assigned Sets
-
-```
-GET /sessions/:id/policy-sets
-```
-
-### Assign Policy Set
-
-```
-POST /sessions/:id/policy-sets
-```
-
-### Remove Policy Set
-
-```
-DELETE /sessions/:id/policy-sets/:setId
-```
-
-### Get Effective Policies
-
-```
-GET /sessions/:id/effective-policies
-```
-
-Returns the merged, priority-ordered list of all rules that apply to this session.
-
-## Session Policies
-
-### Get Session Policy
-
-```
-GET /sessions/:id/policy
-```
-
-### Update Session Policy
-
-```
-PUT /sessions/:id/policy
-```
-
-## Events
-
-### List Events
-
-```
-GET /sessions/:id/events
-```
-
-Query parameters: `source` (filter by event source), `limit`, `offset`.
-
-### Hook Ingestion
-
-```
-POST /hooks/claude
-```
-
-Internal endpoint used by `codepiper hook-forward`. Claude Code hook delivery requires the per-session `X-CodePiper-Secret` header.
-
-## Analytics
-
-### Overview
-
-```
-GET /analytics/overview?range=7d
-```
-
-Range values: `today`, `7d`, `30d`, `all`.
-
-Returns: session count, active sessions, total tokens, input/output/cache tokens, messages, cache hit rate, cost estimate.
-
-### Activity Timeline
-
-```
-GET /analytics/activity-timeline?range=7d
-```
-
-Daily message counts (user and assistant).
-
-### Token Usage
-
-```
-GET /analytics/token-usage?range=7d
-```
-
-Daily token breakdown (prompt, completion, cache creation, cache read).
-
-### Tokens by Model
-
-```
-GET /analytics/tokens-by-model?range=7d
-```
-
-Per-model token counts and cost estimates. In the source checkout, `costEstimate` is `null` when a complete estimate is unavailable. The report can include `pricedRequests`, `unpricedRequests` and `pricedSubtotal`. Never treat a missing rate as a zero price. See [how to read the estimate](/codepiper/docs/concepts/analytics/#cost-estimation).
-
-### Sessions by Provider
-
-```
-GET /analytics/sessions-by-provider?range=7d
-```
-
-### Tool Usage
-
-```
-GET /analytics/tool-usage?range=7d
-```
-
-Top 15 tools by usage count.
-
-### Policy Decisions
-
-```
-GET /analytics/policy-decisions?range=7d
-```
-
-## Find retained worktrees
-
-```
-POST /git/retained-worktrees
-```
-
-In the development checkout, send a JSON object with `cwd` set to the absolute source directory. This read-only check uses Git registrations. It can find older paths in the CodePiper layout after history expires. A verified match indicates repository membership. Check for live terminals and unsaved work before removing any path.
-
-## Git (per session)
-
-### Status
-
-```
-GET /sessions/:id/git/status
-```
-
-### Branches
-
-```
-GET /sessions/:id/git/branches
-```
-
-### Log
-
-```
-GET /sessions/:id/git/log
-```
-
-### Diff
-
-```
-GET /sessions/:id/git/diff
-```
-
-### File Content
-
-```
-GET /sessions/:id/git/file?path=<relative-path>
-```
-
-### Raw File
-
-```
-GET /sessions/:id/git/file-raw?path=<relative-path>
-```
-
-### Diff Stats
-
-```
-GET /sessions/:id/git/diff-stat
-```
-
-### Stage Files
-
-```
-POST /sessions/:id/git/stage
-```
-
-### Unstage Files
-
-```
-POST /sessions/:id/git/unstage
-```
-
-## Terminal (per session)
-
-### Terminal Info
-
-```
-GET /sessions/:id/terminal/info
-```
-
-Returns pane mode, scroll position, and history size.
-
-### Enter/Exit Copy Mode
-
-```
-POST /sessions/:id/terminal/mode
-```
-
-### Scroll
-
-```
-POST /sessions/:id/terminal/scroll
-```
-
-### Search
-
-```
-POST /sessions/:id/terminal/search
-```
-
-### Transcribe Audio
-
-```
-POST /sessions/:id/terminal/transcribe
-```
-
-Speech-to-text transcription for uploaded audio files.
+[Permission policies](/codepiper/docs/concepts/policies/) describes the rules.
+
+| Route | Use |
+| --- | --- |
+| `GET /policies` | List. Filter with `enabled` and `sessionId` (`null` for global policies) |
+| `POST /policies` | Create |
+| `GET`, `PUT`, `DELETE /policies/:policyId` | Read, change or delete one. `PUT` changes only the fields you send |
+| `GET /policy-decisions` | Audit log. Filter with `sessionId`, `decision` and `limit` (1 to 1000, default 100) |
+
+### Create policy
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Required |
+| `rules` | Rule[] | Required. An unknown field or a bad pattern returns `400` |
+| `description` | string | |
+| `enabled` | boolean | Defaults to `true` |
+| `priority` | integer | Higher runs first. Defaults to `0` |
+| `sessionId` | string | Limits the policy to one session. Defaults to `null`, which is global |
+| `id` | string | Defaults to a new UUID |
+
+### Policy sets
+
+| Route | Use |
+| --- | --- |
+| `GET /policy-sets` | List |
+| `POST /policy-sets` | Create. Needs `id` and `name`. Optional `description`, `isDefault` and `policyIds` |
+| `GET`, `PUT`, `DELETE /policy-sets/:setId` | Read, change or delete one |
+| `POST /policy-sets/:setId/policies` | Add a policy: `{"policyId":"…"}` |
+| `DELETE /policy-sets/:setId/policies/:policyId` | Remove a policy |
+
+### Session policy sets
+
+| Route | Use |
+| --- | --- |
+| `GET /sessions/:id/policy-sets` | List the sets of a session |
+| `POST /sessions/:id/policy-sets` | Add a set: `{"policySetId":"…"}` |
+| `DELETE /sessions/:id/policy-sets/:setId` | Remove a set |
+| `GET /sessions/:id/effective-policies` | Every policy that applies, in order |
+| `GET /sessions/:id/policy` | Read the session's own policy |
+| `PUT /sessions/:id/policy` | Create or replace it: `{"policy":{"name":"…","rules":[…]}}` |
+
+## Git
+
+These routes work in the session's folder.
+
+| Route | Parameters |
+| --- | --- |
+| `GET /sessions/:id/git/status` | |
+| `GET /sessions/:id/git/branches` | |
+| `GET /sessions/:id/git/log` | `limit`, default 50 |
+| `GET /sessions/:id/git/diff` | `staged=true`, or `commit`, or `commitA` and `commitB`. Optional `path` |
+| `GET /sessions/:id/git/diff-stat` | `ref`, `base` or both |
+| `GET /sessions/:id/git/file` | `ref` and `path`. `ref=WORKING_TREE` reads the file on disk |
+| `GET /sessions/:id/git/file-raw` | `ref` and `path`. Returns the bytes |
+| `POST /sessions/:id/git/stage` | Body `{"paths":["src/app.ts"]}` |
+| `POST /sessions/:id/git/unstage` | Body `{"paths":["src/app.ts"]}` |
+
+`POST /git/retained-worktrees` with `{"cwd":"/path/to/repo"}` lists worktrees that CodePiper left on disk (**source**).
 
 ## Workflows
 
-### CRUD
+| Route | Use |
+| --- | --- |
+| `GET /workflows` | List |
+| `POST /workflows` | Create. Needs `id`, `name` and `definition` as JSON. An invalid definition returns `422` |
+| `GET`, `DELETE /workflows/:workflowId` | Read or delete one |
+| `POST /workflows/:workflowId/execute` | Start a run: `{"variables":{"project":"/path"}}`. Returns `202` |
+| `GET /workflows/:workflowId/executions` | List its runs |
+| `GET /workflows/executions/:executionId` | Read a run and its steps |
+| `POST /workflows/executions/:executionId/cancel` | Cancel a run |
 
-```
-GET    /workflows
-POST   /workflows
-GET    /workflows/:id
-DELETE /workflows/:id
-```
+## Analytics
 
-The development dashboard saves edits by creating a copy with `POST /workflows`. The original definition and history keep their original ID.
+Every route takes `range`: `today`, `7d` (default), `30d` or `all`.
 
-### Execute
+| Route | Returns |
+| --- | --- |
+| `GET /analytics/overview` | Sessions, messages, tokens and the cost estimate |
+| `GET /analytics/activity-timeline` | Messages per day |
+| `GET /analytics/token-usage` | Tokens per day |
+| `GET /analytics/tokens-by-model` | Tokens and cost estimate per model |
+| `GET /analytics/sessions-by-provider` | Sessions per provider |
+| `GET /analytics/tool-usage` | Tool calls |
+| `GET /analytics/policy-decisions` | Policy decisions |
 
-```
-POST /workflows/:id/execute
-```
+`costEstimate` is `null` when a rate is missing. Do not read it as zero. See [cost estimation](/codepiper/docs/concepts/analytics/#cost-estimation).
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `variables` | object | No | Key-value pairs for variable substitution |
+## Notifications
 
-Returns `202 Accepted` with the execution ID.
-
-### List Executions
-
-```
-GET /workflows/:id/executions
-```
-
-Query parameters: `status`, `limit`.
-
-### Get Execution
-
-```
-GET /workflows/:id/executions/:execId
-GET /workflows/executions/:execId
-```
-
-### Cancel Execution
-
-```
-POST /workflows/:id/executions/:execId/cancel
-POST /workflows/executions/:execId/cancel
-```
+| Route | Use |
+| --- | --- |
+| `GET /notifications` | List. Filter with `sessionId`, `eventType`, `unreadOnly`, `before` and `limit` (1 to 200) |
+| `GET /notifications/counts` | Unread counts |
+| `POST /notifications/:notificationId/read` | Mark one as read |
+| `POST /notifications/read` | Mark all, or those of one `sessionId` |
+| `GET`, `PUT /sessions/:id/notifications/prefs` | Read or set `{"enabled":false}` for one session |
+| `GET /notifications/push/status` | Whether push is configured |
+| `GET`, `PUT`, `DELETE /notifications/push/subscriptions` | Manage push subscriptions |
+| `POST /notifications/push/test` | Send a test |
 
 ## Auth
 
-### Status
-
-```
-GET /auth/status
-```
-
-Returns setup state, MFA status, and authentication state. No auth required.
-
-### Setup (first-time)
-
-```
-POST /auth/setup
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `password` | string | Yes | New admin password (min 8 chars) |
-| `bootstrapPassword` | string | Yes | One-time password from daemon startup |
-
-### Login
-
-```
-POST /auth/login
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `password` | string | Yes | Admin password |
-| `totpCode` | string | No | 6-digit TOTP code (required if MFA enabled) |
-
-### Logout
-
-```
-POST /auth/logout
-```
-
-### MFA Setup
-
-```
-POST /auth/mfa/setup
-```
-
-Returns a TOTP secret and QR code URI.
-
-### MFA Verify
-
-```
-POST /auth/mfa/verify
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `code` | string | Yes | 6-digit TOTP verification code |
-
-Returns recovery codes on success.
-
-### Change Password
-
-```
-POST /auth/password
-```
-
-### List Auth Sessions
-
-```
-GET /auth/sessions
-```
-
-### Revoke All Sessions
-
-```
-POST /auth/sessions/revoke-all
-```
-
-### CLI-Only: Reset Password
-
-```
-POST /auth/cli/reset-password
-```
-
-Unix socket only. Cannot be called via HTTP.
-
-### CLI-Only: Reset MFA
-
-```
-POST /auth/cli/reset-mfa
-```
-
-Unix socket only. Revokes all active sessions.
+| Route | Body |
+| --- | --- |
+| `GET /auth/status` | Works without signing in |
+| `POST /auth/login` | `password`, and `totpCode` once two-factor is on |
+| `POST /auth/logout` | |
+| `POST /auth/mfa/setup` | Returns a QR code and secret |
+| `POST /auth/mfa/verify` | `totpCode`. Returns the recovery codes |
+| `POST /auth/password` | `currentPassword` and `newPassword`, 8 characters or more |
+| `GET /auth/sessions` | |
+| `POST /auth/sessions/revoke-all` | Ends every other sign-in |
+| `POST /auth/setup` | `password`. Only when no password exists yet. If the daemon printed one, use it with `/auth/login` |
+| `POST /auth/cli/reset-password` | Unix socket only |
+| `POST /auth/cli/reset-mfa` | Unix socket only |
 
 ## Settings
 
-### Daemon Settings
+| Route | Use |
+| --- | --- |
+| `GET`, `PUT /settings/daemon` | Daemon settings |
+| `POST /settings/daemon/restart` | Restart the daemon |
+| `GET`, `POST /workspaces` | List or create. Needs `name` and an absolute `path` |
+| `GET`, `PUT`, `DELETE /workspaces/:workspaceId` | One workspace |
+| `GET`, `POST /env-sets` | List or create. Needs `name` and `vars` |
+| `GET`, `PUT`, `DELETE /env-sets/:envSetId` | One environment set. `PUT` takes `vars` to replace every variable, or `set` and `unset` to change some (**source**) |
 
-```
-GET /settings/daemon
-PUT /settings/daemon
-POST /settings/daemon/restart
-```
+## Health and metrics
 
-### Workspaces
-
-```
-GET    /workspaces
-POST   /workspaces
-GET    /workspaces/:id
-PUT    /workspaces/:id
-DELETE /workspaces/:id
-```
-
-### Environment Sets
-
-```
-GET    /env-sets
-POST   /env-sets
-GET    /env-sets/:id
-PUT    /env-sets/:id
-DELETE /env-sets/:id
-```
-
-## Infrastructure
-
-### Health Check
-
-```
-GET /health
-```
-
-### Daemon metrics
-
-The development checkout exposes **authenticated** `GET /api/metrics` on the web dashboard. Use a valid session cookie or bearer session token. An unauthenticated HTTP request receives `401`. On the host, `GET /metrics` uses the existing local Unix socket permissions.
-
-```bash
-curl --unix-socket /tmp/codepiper.sock http://localhost/metrics
-```
-
-The response uses Prometheus text format 0.0.4 and `Cache-Control: no-store`. The following gauges describe the daemon and its database.
+| Route | Returns |
+| --- | --- |
+| `GET /health` | Daemon state |
+| `GET /version` | Version of CodePiper and Bun |
+| `GET /metrics` | Prometheus text (**source**) |
 
 | Metric | Meaning |
 | --- | --- |
-| `codepiper_process_uptime_seconds` | Seconds since the daemon process started |
-| `codepiper_process_resident_memory_bytes` | Resident memory of the daemon process in bytes |
-| `codepiper_sessions` | Stored sessions grouped by `status` |
-| `codepiper_workflow_executions` | Stored workflow executions grouped by `status` |
+| `codepiper_process_uptime_seconds` | Seconds since the daemon started |
+| `codepiper_process_resident_memory_bytes` | Memory of the daemon |
+| `codepiper_sessions` | Stored sessions by `status` |
+| `codepiper_workflow_executions` | Stored workflow runs by `status` |
 
-The response omits session IDs, paths, names and tags. For token usage, see [Analytics](/codepiper/docs/concepts/analytics/).
-
-### Version
-
-```
-GET /version
-```
-
-### WebSocket Upgrade
-
-```
-GET /ws
-```
-
-See [WebSocket Protocol](/codepiper/docs/api/websocket/) for details.
+For live output, use the [WebSocket](/codepiper/docs/api/websocket/) at `/ws`.

@@ -1,31 +1,23 @@
 ---
-title: Install as App (PWA)
-description: Add a shortcut to the dashboard and keep your work when an update arrives.
+title: Install as an app
+description: Add the dashboard to your home screen or dock.
 section: guides
 order: 6
 ---
 
-The dashboard is a progressive web app. Installation gives you a shortcut to the dashboard. The daemon, tmux and provider CLI still run on the original host, which must be awake and reachable.
-
-## Add a shortcut
-
-1. Open the dashboard in your browser. On another device, use the HTTPS address from your [remote access setup](/codepiper/docs/guides/remote-access/overview/).
-2. Sign in and open **Sessions** to confirm you can reach the right host.
-3. Look for an install option in the browser menu, address bar or share sheet. The label varies by platform.
+You can install the dashboard as an app. It is a shortcut: the daemon and the sessions stay on the host, which must be awake and reachable. From another device, use the HTTPS address of your [remote access](/codepiper/docs/guides/remote-access/overview/) setup.
 
 | Platform | Look for |
 | --- | --- |
 | iPhone or iPad | **Share → Add to Home Screen** |
 | Android | **Install app** or **Add to Home screen** |
 | Mac with Safari | **File → Add to Dock** |
-| Desktop Chrome or Edge | An install icon in the address bar or **Install** in the browser menu |
-
-Open the shortcut. If the app asks you to sign in again, use your dashboard password and authenticator. When installation is unavailable, bookmark the dashboard URL.
+| Desktop Chrome or Edge | An install icon in the address bar |
 
 ## Dashboard updates
 
-Choose **Later** if a dashboard update arrives while you are editing. Save workflow drafts, copy review notes and finish sending any attached images before choosing **Reload dashboard**. Reloading clears the in-memory editor and review state in that tab. It leaves live tmux processes on the host.
+When an update arrives, choose **Later** if you have unsaved work. **Reload dashboard** deletes workflow drafts, review notes and attached images in that tab. Sessions keep running.
 
-## If the shortcut stops connecting
+## If it stops connecting
 
-Try opening the same address in a regular browser tab. If that also fails, check the host and your network route. If the dashboard loads but the terminal does not update, check the WebSocket connection at `/ws`. See [troubleshooting](/codepiper/docs/guides/troubleshooting/).
+Open the same address in a normal browser tab. If that fails too, check the host and your network. See [troubleshooting](/codepiper/docs/guides/troubleshooting/).

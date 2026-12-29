@@ -1,29 +1,23 @@
 # Release CodePiper
 
-A GitHub release and an npm publication are separate actions. The [Release workflow](../../.github/workflows/release.yml) packages a new archive on **each run**. Record the source commit, run URL and archive digest together.
+The [Release workflow](../../.github/workflows/release.yml) builds a new archive on each run. A GitHub release and an npm release are separate.
 
-| Trigger                                           | Result after successful checks                                                                                                   |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Manual run, `publish_to_npm=false` (default)      | Downloads available in the `npm-package` artifact.                                                                               |
-| Push a `v*` tag matching the root package version | A GitHub release with the archive and its SHA-256 file.                                                                          |
-| Manual run, `publish_to_npm=true`                 | Publication to the public npm registry using `npm_dist_tag`. The default is `latest`. Select `next` explicitly for a prerelease. |
+| Trigger                                               | Result                                                                                         |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Manual run with `publish_to_npm=false` (default)      | The archive as the `npm-package` artifact                                                      |
+| A `v*` tag that matches the version in `package.json` | A GitHub release with the archive and its SHA-256 file                                         |
+| Manual run with `publish_to_npm=true`                 | A release on npm under `npm_dist_tag`, which defaults to `latest`. Use `next` for a prerelease |
 
-## Prepare the candidate
+## Prepare
 
-- [ ] Update the version in the root [package.json](../../package.json) and describe changes in the [changelog](../../CHANGELOG.md). Keep the documented npm install version at the last verified release until publication succeeds.
-- [ ] Include [backup and upgrade instructions](production-deployment.md#back-up-before-an-upgrade) for changes to SQLite or history cleanup. For this migration, call out removal of the obsolete `event_bus_*` delivery tables and the difference between disabling automatic cleanup and preventing schema changes.
-- [ ] Check that the package repository URL matches the publishing repository. Confirm access to the `npm-publish` environment and a valid `NPM_TOKEN` with publish rights for `codepiper`. Never print its value.
-- [ ] Check the candidate commit on `main`. Run the following in that checkout and resolve unexpected local changes before relying on test results.
+- [ ] Change the version in [`package.json`](../../package.json) and complete the [changelog](../../CHANGELOG.md). Leave the npm version in the install instructions until the release is on npm.
+- [ ] If the database or history cleanup changed, link the [backup steps](production-deployment.md#back-up-before-an-upgrade) from the release notes. The next release also drops the unused `event_bus_messages`, `event_bus_pending` and `event_bus_consumers` tables, whatever the cleanup settings are.
+- [ ] Check that the `npm-publish` environment has an `NPM_TOKEN` that can publish `codepiper`.
+- [ ] Check that `main` requires a pull request with one approval, an up-to-date branch and the `quality` check, and does not allow force pushes.
 
-```sh
-git status --short
-git rev-parse HEAD
-node -p "require('./package.json').version"
-```
+## Test locally
 
-## Rehearse locally
-
-Use the [development prerequisites](../../README.md#prerequisites), npm registry access and the Chromium version paired with Playwright. The release workflow uses Node 24.22.1 and Bun 1.5.0. Run in an isolated checkout with disposable runtime state.
+Use a clean checkout with Node 24.22.1 and Bun 1.5.0.
 
 ```sh
 bun run release:smoke
@@ -33,9 +27,7 @@ bun run test:integration
 bun run --cwd packages/web test:e2e
 ```
 
-[Release smoke](../../scripts/release-smoke.sh) installs the locked dependencies, checks formatting, lint and types, runs Bun tests and the secret scan, builds the dashboard and checks the package and CLI. Its standalone onboarding step is opt-in. The [integration command](../../scripts/README.md) includes onboarding, restart, retention, model, dashboard and parallel scenarios.
-
-Keep the tested archive in a new directory. `pack:smoke:full` uses the dashboard already built above. Rebuild it after any web changes.
+Then test the archive itself and keep it.
 
 ```sh
 (
@@ -46,20 +38,20 @@ Keep the tested archive in a new directory. `pack:smoke:full` uses the dashboard
 )
 ```
 
-The [package check](../../scripts/pack-runtime-smoke.mjs) compares an offline npm publish dry run with the archive name, version and SHA-512 integrity. It installs the same archive under two temporary prefixes, first normally and then with scripts disabled. The second installation runs the retention, parallel, terminal recovery and dashboard fixtures. A successful dry run cannot verify registry permissions or hosted provenance.
+[Check CodePiper](../../scripts/README.md) explains what each command covers.
 
-## Check the hosted runs
+## Release
 
-- [ ] Verify [CI](../../.github/workflows/ci.yml) on the candidate SHA. Review the quality and security jobs and all compatibility jobs (`ubuntu-latest`, `ubuntu-24.04-arm` and `macos-14`). The compatibility jobs run the shorter installation checks. The Linux quality job includes the full installed-package test and browser checks for the dashboard and docs.
-- [ ] For a rehearsal under **Actions → Release**, leave `publish_to_npm` off. Confirm `preflight` and `package` pass and download `npm-package`. Inspect the archive and its `.sha256` file.
-- [ ] When creating a GitHub release, use the exact tag `v` followed by the root package version. Check that the tag points to the approved commit before pushing it. The tag run validates the version and starts `github-release` after the package job.
-- [ ] For npm, manually run **Release** on the approved ref. Confirm the checkout SHA, version and intended dist-tag. Select `publish_to_npm=true` only for an authorized publication. Review any `npm-publish` environment approval.
+- [ ] Wait for [CI](../../.github/workflows/ci.yml) on the commit: `quality`, `security`, and the compatibility jobs for Linux x64, Linux arm64 and Apple Silicon.
+- [ ] Run **Actions → Release** without publishing. Download `npm-package` and check it.
+- [ ] For a GitHub release, push the tag `v` plus the version.
+- [ ] For npm, run **Release** again with `publish_to_npm=true` and the dist-tag you want.
 
-The `publish-npm` job verifies the filename and SHA-256 from the **same run's** package job before authenticating. It runs `npm whoami` and publishes the verified tarball with scripts disabled and provenance enabled. The environment token authenticates to npm. The job's `id-token: write` permission supports provenance.
+The publish job checks the archive's SHA-256 against the package job of the same run. It publishes with provenance and without running install scripts.
 
-## Verify what npm received
+## Check npm
 
-Download and unpack the `npm-package` workflow artifact from the **manual publish run**. Keep the `.tgz` intact. In the folder containing it and its checksum, replace `X.Y.Z` with the exact version, including any prerelease suffix.
+Download the `npm-package` artifact of the run that published. In its folder, replace `X.Y.Z` and run:
 
 ```sh
 (
@@ -79,13 +71,11 @@ Download and unpack the `npm-package` workflow artifact from the **manual publis
 )
 ```
 
-- [ ] Confirm the expected dist-tag points to the published version. Check a fresh install of that exact version in a disposable account. Verify `codepiper --version` and `codepiper doctor`, then test the [first sign-in](production-deployment.md#first-sign-in) on an empty host.
-- [ ] Update [the site's npm version](../../packages/site/src/release.ts), install examples, release notes and feature labels after confirming the release. Check the [site tests](../../packages/site/tests/releases.vitest.ts). The [site deployment](../../.github/workflows/deploy-site.yml) runs separately on relevant changes to `main` or manual dispatch.
+- [ ] Install that version as a new user. Run `codepiper --version` and `codepiper doctor`, and [sign in](production-deployment.md#first-sign-in).
+- [ ] Change the npm version in [`release.ts`](../../packages/site/src/release.ts) and in the install instructions. Remove the "source checkout" notes for features that are now on npm.
 
 ## If a step fails
 
-**Authentication failed.** Check the repository, `npm-publish` environment, token scope and expiration. Confirm the workflow targets `https://registry.npmjs.org`.
-
-**Publication status is unclear.** Look up the exact version and compare its integrity with the archived publish input before considering a retry. If the bytes differ, preserve both records and investigate. A later package run can produce different bytes from the same commit.
-
-**A published version is faulty.** Document the affected version, a verified alternative and any database compatibility limits. Prepare a corrected release with a new version. Coordinate any deprecation or dist-tag change with the maintainers. Follow the [restore procedure](production-deployment.md#restore-a-snapshot) before pairing an older daemon with existing data.
+- **npm rejects the sign-in.** Check the environment, and the scope and expiry of the token.
+- **You do not know if it was published.** Compare the integrity as above before you try again. A new run can build different bytes from the same commit.
+- **The published version is broken.** Release a fix under a new version. Say which version is affected and whether its database can go back to an older one.

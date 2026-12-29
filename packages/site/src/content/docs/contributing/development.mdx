@@ -1,18 +1,11 @@
 ---
-title: Development Setup
-description: Set up a local development environment for contributing to CodePiper.
+title: Development setup
+description: Build CodePiper and run it from a checkout.
 section: contributing
 order: 1
 ---
 
-## Prerequisites
-
-- **Bun** 1.5.0 for the checkout and CI
-- **tmux** 3.0+
-- **Node.js** 24.22.1 for the dashboard and documentation toolchain
-- **Git**
-
-## Clone and Install
+You need Bun 1.5.0, Node.js 24.22.1, tmux 3.0 or later and Git.
 
 ```bash
 git clone https://github.com/g3ortega/codepiper.git
@@ -20,111 +13,51 @@ cd codepiper
 bun install --frozen-lockfile
 ```
 
-This installs the versions recorded in `bun.lock`. The source version in the root `package.json` can differ from the [published npm package](/codepiper/docs/getting-started/installation/#from-npm).
-
-## Project Structure
+## Project structure
 
 ```
 packages/
-├── core/              # Shared types, event bus, config, errors
-├── daemon/            # API server, DB, sessions, workflows, auth
-├── cli/               # CLI client (user-facing + hook-forward)
+├── core/              # Shared types and helpers
+├── daemon/            # API, database, sessions, workflows, sign-in
+├── cli/               # Command line and the hook forwarder
 ├── providers/
-│   └── claude-code/   # Claude Code settings overlay provider
-├── web/               # React dashboard (Vite + Tailwind + shadcn/ui)
-└── site/              # Landing page and docs (Astro 7)
+│   └── claude-code/   # Settings file with the hooks for each session
+├── web/               # Dashboard (React and Vite)
+└── site/              # Landing page and this documentation (Astro)
 ```
 
-## Running Locally
-
-### Daemon only (CLI mode)
+## Run it
 
 ```bash
-bun run daemon
-```
-
-Listens on Unix socket at `/tmp/codepiper.sock`.
-
-### Daemon with web dashboard
-
-```bash
+bun run daemon         # Without the dashboard
 bun run build:web
-bun run daemon:web
+bun run daemon:web     # With the dashboard on port 3000
 ```
 
-Open `http://127.0.0.1:3000`. The dashboard connects to `/ws` on the same host and port.
+A development daemon uses the same database, socket and ports as an installed one. To keep them apart, set `CODEPIPER_DB_PATH`, `CODEPIPER_SOCKET` and `CODEPIPER_WS_PORT`, and pass `--port`.
 
-### Custom port
+To work on the dashboard with hot reload, run these in two terminals. The development server expects the daemon on port 3456.
 
 ```bash
-bun run daemon -- --web --port 3456
+bun run daemon:web --port 3456
+bun run dev:web
 ```
 
-### Web dashboard development
-
-The web dashboard uses Vite for hot module replacement:
+To work on this site, run `bun run dev:site`. Search works only in the built site.
 
 ```bash
-cd packages/web
-bun run dev
-```
-
-This starts a Vite dev server with HMR. The dashboard proxies API requests to the daemon.
-
-### Site development
-
-```bash
-bun run dev:site
-```
-
-This starts Astro 7 under `/codepiper/`. The site uses TypeScript 6.0.3 with Astro's checker. Before sharing a change, build the site and test the generated Pagefind index.
-
-```bash
-bun run check:site
-bun run --cwd packages/site test
-bun test packages/site
 bun run build:site
 bun run preview:site
 ```
 
-Open the preview URL under `/codepiper/docs/`. Use **Ctrl+K** or **⌘K** to search the built pages. See the [testing guide](/codepiper/docs/contributing/testing/) for details.
-
-## Code Quality
-
-CodePiper uses [Biome](https://biomejs.dev/) for linting and formatting.
-
-```bash
-bun run lint          # Check for issues
-bun run lint:fix      # Auto-fix issues
-bun run format        # Format all files
-```
-
-**Biome config**: double quotes, semicolons, 2-space indent, 100 character line width, ES5 trailing commas.
-
-### Pre-commit Check
-
-Run the full quality check before committing:
+## Check your change
 
 ```bash
 bun run pre-commit
 ```
 
-This runs: `lint:fix` + `typecheck` + strict typecheck + tests.
+This fixes lint and format with [Biome](https://biomejs.dev/), then runs three type checks (`typecheck`, `typecheck:strict` and `typecheck:native`) and the tests. See [testing](/codepiper/docs/contributing/testing/).
 
 ## Database
 
-SQLite via `bun:sqlite`. The database is created automatically on first daemon start at `~/.codepiper/codepiper.db`.
-
-Schema is defined in `packages/daemon/src/db/schema.sql`. The daemon applies migrations to existing databases.
-
-## Key Architecture Decisions
-
-- **SQLite storage.** Session records and workflow executions persist across daemon restarts. A record can outlive the process it describes.
-- **tmux as PTY runtime.** `tmux send-keys` provides real keyboard input fidelity. See [Architecture](/codepiper/docs/concepts/architecture/) for the full rationale.
-- **Provider registry.** The daemon selects a launch command and supported features from the provider definition.
-- **Settings overlay.** Claude Code sessions get a per-session JSON settings file that configures hooks to forward events back to the daemon.
-
-## What's next
-
-- **[Adding a Provider](/codepiper/docs/contributing/adding-provider/)**: Extend CodePiper with new AI coding tools
-- **[Testing Guide](/codepiper/docs/contributing/testing/)**: Running and writing tests
+The schema is in `packages/daemon/src/db/schema.sql`, and changes to existing databases are in `migrations.ts` beside it.

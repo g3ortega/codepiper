@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "packages/site/**"
+      - "package.json"
       - ".github/workflows/deploy-site.yml"
   workflow_dispatch:
 

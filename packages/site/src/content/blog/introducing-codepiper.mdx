@@ -6,13 +6,13 @@ publishDate: 2026-02-23
 tags: ["announcement", "open-source"]
 ---
 
-> This announcement describes the original Claude Code and Codex integrations. The [current provider guide](/codepiper/docs/concepts/sessions/#providers) also covers the interactive OpenCode terminal in the development checkout.
+> This post describes the first release. The [provider guide](/codepiper/docs/concepts/sessions/#providers) is current.
 
 ## Leave the terminal running
 
-If a test suite takes twenty minutes, you should be able to close the tab and come back to the same prompt. CodePiper starts a provider CLI inside tmux on a machine you control. The dashboard and command line connect to that process. Closing either client leaves the process running while the host stays awake.
+If a test suite takes twenty minutes, you should be able to close the tab and come back to the same prompt. CodePiper starts a provider CLI inside tmux on a machine you control. The dashboard and the command line connect to that process. Closing either one leaves it running while the host stays awake.
 
-Start with one project. Install Bun, tmux and a provider CLI on the host. Sign in to the provider there, then start the published release.
+Install Bun, tmux and a provider CLI on the host, sign in to the provider, then start CodePiper.
 
 ```bash
 npm i -g codepiper@0.2.1
@@ -20,14 +20,14 @@ codepiper doctor
 codepiper daemon --web
 ```
 
-Open `http://127.0.0.1:3000`. Use the password printed by the daemon, finish authenticator setup and change the password. In another terminal, switch to your project and start Claude Code.
+Open `http://127.0.0.1:3000`, sign in with the password that the daemon printed and set up your authenticator. In another terminal, go to your project and start Claude Code.
 
 ```bash
 codepiper start -p claude-code -d "$PWD"
 codepiper sessions
 ```
 
-Open that session in the dashboard. Close the tab, then reconnect from a shell using the same ID.
+Open that session in the dashboard. Close the tab, then reconnect from a shell with the same ID.
 
 ```bash
 codepiper attach <session-id>
@@ -35,8 +35,8 @@ codepiper attach <session-id>
 
 ## What the daemon can see
 
-Claude Code sends permission requests through hooks. Its local transcripts let CodePiper show messages, token counts and usage estimates. Codex runs in the same kind of terminal, but CodePiper can check only the input it forwards. Tool permissions stay with Codex.
+Claude Code sends permission requests through hooks. CodePiper also reads its local transcripts to show messages, token counts and cost estimates. Codex runs in the same kind of terminal, but CodePiper checks only the input it forwards. Codex decides its own tool permissions.
 
-A browser disconnect and a host reboot have different outcomes. A browser can reconnect to a live terminal. A reboot ends tmux. To continue afterward you need a conversation the provider can reopen.
+A reboot ends tmux. To continue after one, you need a conversation that the provider can reopen.
 
-The [first-session guide](/codepiper/docs/getting-started/first-session/) walks through reconnection. For a project where multiple agents need to edit the same files, the development checkout adds [parallel sessions in separate worktrees](/codepiper/docs/guides/parallel-sessions/).
+The [first session guide](/codepiper/docs/getting-started/first-session/) shows how to reconnect.

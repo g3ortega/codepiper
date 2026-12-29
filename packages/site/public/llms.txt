@@ -1,35 +1,34 @@
 # CodePiper
 
-> Run coding-agent terminals on a host you control. Use the CLI or the web dashboard to follow a session, send input and reconnect while the host stays awake.
+> Run Claude Code, Codex and OpenCode in terminals on your own machine, and use them from the command line or a web dashboard.
 
-The published npm package is CodePiper 0.2.1. Install it with `npm i -g codepiper@0.2.1` for Claude Code or Codex CLI. The source checkout documented here is 0.3.0-dev.0. Use the development checkout for OpenCode, launch model settings, parallel worktrees, history search, per-session retention, CSV export and workflow editing.
+The npm release is 0.2.1, for Claude Code and Codex CLI: `npm i -g codepiper@0.2.1`. These pages describe the source checkout, 0.3.0-dev.0, which adds OpenCode, model settings, parallel runs, history search, deletion of single sessions, CSV export and workflow editing.
 
-## Start here
+## Start
 
-- [Quick start](https://g3ortega.github.io/codepiper/docs/getting-started/quick-start/) covers the dashboard and first sign-in.
-- [Installation](https://g3ortega.github.io/codepiper/docs/getting-started/installation/) distinguishes npm and source dependencies.
-- [Dashboard](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/) covers session controls, workspaces, analytics and workflows.
-- [Sessions and providers](https://g3ortega.github.io/codepiper/docs/concepts/sessions/) explains provider capabilities, model and effort settings, recovery and cleanup.
+- [Quick start](https://g3ortega.github.io/codepiper/docs/getting-started/quick-start/): start the daemon, sign in and open a session.
+- [Installation](https://g3ortega.github.io/codepiper/docs/getting-started/installation/): npm, source and requirements.
+- [Dashboard](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/): search history and review changes.
+- [Troubleshooting](https://g3ortega.github.io/codepiper/docs/guides/troubleshooting/)
 
-## Use CodePiper
+## Use
 
-- [History search](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) finds a past decision.
-- [Keep a session](https://g3ortega.github.io/codepiper/docs/concepts/sessions/#cleanup) describes automatic cleanup and the read-only preview.
-- [Parallel sessions](https://g3ortega.github.io/codepiper/docs/guides/parallel-sessions/) compares attempts in separate worktrees.
-- [Git review](https://g3ortega.github.io/codepiper/docs/getting-started/dashboard/#review-changed-files) covers hunk navigation and line notes.
-- [Workflows](https://g3ortega.github.io/codepiper/docs/concepts/workflows/) explains session steps, waits, conditions and loops.
-- [Workflow authoring](https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/) includes a provider-free example and how to save a copy.
-- [Analytics](https://g3ortega.github.io/codepiper/docs/concepts/analytics/) explains transcript data and CSV export.
-- [Permission policies](https://g3ortega.github.io/codepiper/docs/concepts/policies/) distinguishes Claude Code hooks from terminal input preflight.
-- [Remote access](https://g3ortega.github.io/codepiper/docs/guides/remote-access/overview/) covers connecting other devices to your own daemon.
+- [Sessions and providers](https://g3ortega.github.io/codepiper/docs/concepts/sessions/): provider differences, models, recovery and cleanup.
+- [Policies](https://g3ortega.github.io/codepiper/docs/concepts/policies/): rules that answer Claude Code permission requests, and their limits.
+- [Policy examples](https://g3ortega.github.io/codepiper/docs/guides/policy-config/)
+- [Workflows](https://g3ortega.github.io/codepiper/docs/concepts/workflows/): step types, waits and errors.
+- [Workflow authoring](https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/): examples to run.
+- [Parallel sessions](https://g3ortega.github.io/codepiper/docs/guides/parallel-sessions/): several attempts from one commit.
+- [Analytics](https://g3ortega.github.io/codepiper/docs/concepts/analytics/): tokens and cost estimates.
+- [Remote access](https://g3ortega.github.io/codepiper/docs/guides/remote-access/overview/)
 
 ## Reference
 
 - [CLI](https://g3ortega.github.io/codepiper/docs/api/cli/)
-- [REST API and authenticated metrics](https://g3ortega.github.io/codepiper/docs/api/rest/)
-- [WebSocket protocol](https://g3ortega.github.io/codepiper/docs/api/websocket/)
+- [REST API](https://g3ortega.github.io/codepiper/docs/api/rest/)
+- [WebSocket](https://g3ortega.github.io/codepiper/docs/api/websocket/)
 - [Architecture](https://g3ortega.github.io/codepiper/docs/concepts/architecture/)
 - [Security](https://g3ortega.github.io/codepiper/docs/concepts/security/)
-- [Development setup](https://g3ortega.github.io/codepiper/docs/contributing/development/)
-- [Full text reference](https://g3ortega.github.io/codepiper/llms-full.txt)
+- [Development](https://g3ortega.github.io/codepiper/docs/contributing/development/)
+- [Full text](https://g3ortega.github.io/codepiper/llms-full.txt)
 - [Repository](https://github.com/g3ortega/codepiper)

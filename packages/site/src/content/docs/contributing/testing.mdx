@@ -1,27 +1,21 @@
 ---
-title: Testing Guide
-description: Run CodePiper's Bun tests, the site's Vitest suite and checks against the built documentation.
+title: Testing
+description: Run the tests for the code and for this site.
 section: contributing
 order: 3
 ---
 
-## Run the Bun tests
-
-Run commands from the repository root with Bun 1.5.0. Use a path to run a subset.
+## Code
 
 ```bash
 bun test
-bun test packages/core
-bun test packages/daemon
-bun test packages/cli
 bun test packages/daemon/src/sessions/policyEngine.test.ts
+bun run check
 ```
 
-Use `bun test --watch` during development or `bun test --coverage` to collect coverage. For a change to a workflow, test the parser, validator and runner together. Include the failure path, such as a missing required field, a wait deadline or an unsupported provider.
+`bun run check` runs the format check, lint, type checks and tests. For dashboard changes, also run `bun run build:web`.
 
-## Test the documentation
-
-The site uses Node.js 24.22.1. Its tests cover different parts of the build.
+## Site
 
 ```bash
 bun test packages/site
@@ -30,16 +24,8 @@ bun run check:site
 bun run build:site
 ```
 
-- **Bun** reads the workflow examples from the guide and landing page and validates them with the daemon. It runs the provider-free examples using an in-memory database.
-- **Vitest** uses jsdom to test search during slow loading, retries and changes to the query. Use `bun run --cwd packages/site test:watch` while editing.
-- **Astro** typechecks the site and builds the static HTML. Pagefind indexes the built pages.
+- `bun test packages/site` checks the workflow examples in the guide and on the landing page.
+- The `test` script checks search and the install commands.
+- `check:site` checks types.
 
-With Playwright Chromium installed, run `bun run --cwd packages/site test:e2e` after the build. The suite starts its own preview and tests keyboard search, mobile navigation and a missing index. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing local Chrome binary.
-
-For a manual check, run `bun run preview:site`. Open the printed URL under `/codepiper/docs/`, use **Ctrl+K** or **⌘K**, and search for `OpenCode`. Follow a result and check that it opens under `/codepiper/`. Also test the search button in the mobile documentation menu.
-
-## Before submitting
-
-Run `bun run check` for formatting, lint, type checks and Bun tests. Run the site checks above for documentation changes. For dashboard changes, also run `bun run build:web`.
-
-See [Development Setup](/codepiper/docs/contributing/development/) for the local environment and [Adding a Provider](/codepiper/docs/contributing/adding-provider/) for provider-specific checks.
+After the build, `bun run --cwd packages/site test:e2e` checks the pages in a browser. It needs Chromium for Playwright. To use a Chrome that you have, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.

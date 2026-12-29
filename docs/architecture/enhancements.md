@@ -1,17 +1,11 @@
-# Open engineering questions
+# Open questions
 
-## How much tmux polling is useful?
+Each of these needs a measurement or a decision before code.
 
-A browser may subscribe to one pane while many others sit idle. Measure capture calls and CPU for one visible pane and for a grid, with and without background activity. Include the time to get a fresh screen after switching tabs. Any lower polling rate must still detect a completed process and keep the local screen current.
-
-## Can a provider prove a fork’s identity?
-
-An original conversation ID can reopen the wrong session after a fork. Require a provider signal tied to the launched process. Test simultaneous forks in the same directory, stale transcript files and an operator opening a different conversation. Keep [manual resume](../features/session-launch.md#recover-or-resume) available until the signals are reliable.
-
-## Can the dashboard identify every unanswered tool request?
-
-A Claude transcript can interleave results from several tools. Record the actual event sequence in an isolated fixture before treating a generic tool result as proof that the visible prompt is gone. Include interrupted turns, stale events and multiple outstanding tools. A delayed status must never submit a second answer.
-
-## What belongs in a durable draft?
-
-The current [editor](../features/editing.md) keeps reviews and workflow drafts in the signed-in tab. Saving them across devices would put source excerpts and prompts in another store. Decide who can read them, how they expire and what to do when the file changes before introducing that store.
+- **How often should the daemon read a screen?** Measure captures and CPU for one watched terminal and for many idle ones. A slower rate must still notice that a process ended.
+- **How can CodePiper confirm the ID of a Codex fork?** It needs a signal from the process that was started. Text on the screen and the newest file in a folder are not enough. Until then, people paste the ID.
+- **Can the dashboard show which tool requests still wait for an answer?** Claude Code can mix the results of several tools. Record real sequences first. A late status must never answer a question twice.
+- **Should review notes and drafts survive a reload?** They would then be stored somewhere, with prompts and code in them. Decide who can read them, and when they are deleted.
+- **Can a large transcript slow down other sessions at startup?** If so, read it in parts, with one writer for each session.
+- **What would a deeper OpenCode integration use?** It needs stable conversation IDs and tests against its real server.
+- **Can several people share a daemon?** Today it assumes one operating system user, and nothing isolates sessions from each other.

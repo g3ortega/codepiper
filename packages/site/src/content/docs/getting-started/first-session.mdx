@@ -1,59 +1,49 @@
 ---
-title: Your First Session
-description: Start one terminal in a project, close the browser and reconnect to the same process.
+title: Your first session
+description: Start a terminal in a project, close the browser and reconnect to the same process.
 section: getting-started
 order: 3
 ---
 
-## Before you start
-
-[Start the dashboard and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon). Choose a project directory on the daemon host. This walkthrough uses Claude Code. You can use Codex instead or try interactive OpenCode in the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
+[Start the dashboard and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon) first.
 
 ## Create a session
 
-In **Sessions**, select **New Session**, choose your provider and enter the project’s absolute path. Check billing and working directory in the summary. Choose **Create Session**. The provider may still ask you to sign in or trust the directory.
+In **Sessions**, choose **New Session**, a provider and the absolute path of a project. Then choose **Create Session**. The provider may ask you to sign in or to trust the folder.
 
-To do the same from the CLI, open a shell in the project and choose one command.
+Or run this in the project folder.
 
 ```bash
 codepiper start -p claude-code -d "$PWD"
-codepiper start -p codex -d "$PWD"
 ```
-
-Save the session ID from the response. Use that ID in place of `<session-id>` below. The [provider guide](/codepiper/docs/concepts/sessions/#choose-a-model) covers model and effort requests.
 
 ### If the reply disappears
 
-Choose **Check Sessions**. The dashboard looks up a random reference saved in this tab before launch. **Open matched session** opens the original terminal, even if another session uses the same directory. If the check is inconclusive, recheck the session list and local terminals before trying another launch. **Forget reference** removes the reminder and cannot cancel the first request.
+If the connection breaks while you create a session, it may have started anyway. In the source checkout, choose **Check Sessions**, then **Open matched session**.
 
-After a reload in the same tab, a pending reference can still be checked unless tab storage was unavailable. If the browser warns about storage, copy the reference before reloading. You can also [check from the CLI](/codepiper/docs/api/cli/#sessions).
+To check from another tab or device, choose **Copy reference**. There, open **Sessions → Find launch**, paste it and choose **Check reference**. From the CLI, use [`codepiper sessions --launch-id`](/codepiper/docs/api/cli/#start).
 
-To change tabs or devices, select **Copy reference** or copy the UUID by hand. Sign in to the same daemon. In **Sessions → Find launch**, paste the reference and select **Check reference**. Choose **Open session** for the matching single session or **Review run** for a parallel comparison. Closing the lookup clears the pasted value. It never starts another terminal.
+If nothing is found, look at your sessions and at `tmux list-sessions` before you start another one.
 
 ## Leave and reconnect
 
-Open **Terminal**. Check the prompt and project directory. Enter `Which file defines the test command? Read only.` and wait for a reply. A real prompt can incur a provider charge.
+1. Open **Terminal** and ask something, such as `Which file defines the test command? Read only.`
+2. Close the browser tab. The host must stay awake.
+3. Open **Sessions** again and choose the same session. The reply is there.
 
-Close the browser tab while leaving the host awake. Reopen **Sessions**. Choose the same session ID and check for the previous reply. To follow the output without typing into the terminal, use the CLI.
+To watch it from a shell:
 
 ```bash
 codepiper sessions
 codepiper attach <session-id> --follow
 ```
 
-Press Ctrl+C to leave the viewer. If the daemon restarted, see [recovery and resume](/codepiper/docs/concepts/sessions/#session-persistence) before launching a replacement.
-
-## Find the answer later
-
-On the development dashboard, open **Logs** in a Claude Code session and search for `test command`. [Show in context](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) displays nearby messages. For a session you want to preserve through automatic cleanup, run `codepiper keep <session-id>` with the development CLI.
+Press Ctrl+C to leave. Without `--follow` you can also type.
 
 ## Stop the session
 
-When you have finished, end the process explicitly.
-
 ```bash
 codepiper stop <session-id>
-codepiper sessions
 ```
 
-Check that the session now shows `STOPPED`. If you want to keep working later in the same terminal, detach or close the browser instead.
+You can still [search its messages](/codepiper/docs/getting-started/dashboard/#find-a-message-or-event) if it was a Claude Code session, or [delete its history](/codepiper/docs/concepts/sessions/#delete-one-session).

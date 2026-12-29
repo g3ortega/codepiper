@@ -1,57 +1,42 @@
 ---
-title: Remote Access
-description: Choose the right method to expose CodePiper securely over the network.
+title: Remote access
+description: Choose how to reach the dashboard from another device, and set up the daemon for it.
 section: guides
 order: 4
 ---
 
-## Overview
+The dashboard listens on `127.0.0.1:3000`. To use it from another device, forward that one port. It serves the pages, `/api` and the WebSocket at `/ws`.
 
-By default, the CodePiper dashboard listens on `127.0.0.1:3000`. Forward this one listener. It serves the dashboard, `/api` and [WebSocket connections](/codepiper/docs/api/websocket/) at `/ws`. The separate WebSocket listener can stay private.
+Anyone who signs in can run commands on your machine. Prefer a method that keeps the sign-in page private.
 
-Choose the approach that fits your situation:
+| Method | Who can open the sign-in page | You need |
+|--------|------------------------------|----------|
+| [SSH tunnel](/codepiper/docs/guides/remote-access/ssh-tunnel/) | You, through SSH | SSH access |
+| [Tailscale](/codepiper/docs/guides/remote-access/tailscale/) | Devices in your tailnet | Tailscale on both devices |
+| [Cloudflare Zero Trust](/codepiper/docs/guides/remote-access/cloudflare-zero-trust/) | People who pass Cloudflare's check | A domain on Cloudflare |
+| [Cloudflare Tunnel](/codepiper/docs/guides/remote-access/cloudflare-tunnel/) | Everyone | A domain on Cloudflare |
+| [Caddy](/codepiper/docs/guides/remote-access/caddy/) | Everyone, unless you limit it | A domain and a public server |
+| [Nginx](/codepiper/docs/guides/remote-access/nginx/) | Everyone, unless you limit it | A domain, a certificate and a public server |
+| [ngrok](/codepiper/docs/guides/remote-access/ngrok/) | Everyone with the address | An ngrok account |
 
-| Method | Best for | TLS | Persistent URL | Auth layer |
-|--------|----------|-----|----------------|------------|
-| [SSH Tunnel](/codepiper/docs/guides/remote-access/ssh-tunnel/) | Quick access, no setup | Encrypted | No | SSH key |
-| [Tailscale](/codepiper/docs/guides/remote-access/tailscale/) | Private tailnet | WireGuard | MagicDNS | Tailnet ACL |
-| [ngrok](/codepiper/docs/guides/remote-access/ngrok/) | Quick demo, sharing | Automatic | Depends on plan | Optional |
-| [Cloudflare Tunnel](/codepiper/docs/guides/remote-access/cloudflare-tunnel/) | Managed tunnel | Automatic | Yes | None (add Access) |
-| [Cloudflare Zero Trust](/codepiper/docs/guides/remote-access/cloudflare-zero-trust/) | Production, recommended | Automatic | Yes | Identity-aware |
-| [Nginx](/codepiper/docs/guides/remote-access/nginx/) | Self-hosted, full control | Let's Encrypt | Yes | None (add your own) |
-| [Caddy](/codepiper/docs/guides/remote-access/caddy/) | Self-hosted, automatic TLS | Automatic | Yes | None (add your own) |
+## Daemon environment
 
-## Daemon Environment
-
-For a trusted HTTPS reverse proxy, replace the example origin with the exact dashboard origin. Enable forwarded headers only when that proxy controls the headers reaching the daemon.
+An SSH tunnel to `localhost` needs no settings. For an HTTPS address, start the daemon with your own address in place of the example.
 
 ```bash
-CODEPIPER_TRUST_PROXY_HEADERS=1 \
+CODEPIPER_ALLOWED_ORIGINS=https://codepiper.example.com \
 CODEPIPER_FORCE_SECURE_COOKIES=1 \
-CODEPIPER_ALLOWED_ORIGINS=https://codepiper.yourdomain.com \
 codepiper daemon --web
 ```
 
-- `CODEPIPER_TRUST_PROXY_HEADERS`: Read `X-Forwarded-*` headers for client IP and protocol detection
-- `CODEPIPER_FORCE_SECURE_COOKIES`: Set `Secure` flag on session cookies (required for HTTPS)
-- `CODEPIPER_ALLOWED_ORIGINS`: Restrict WebSocket and CSRF origin checks to your domain
+| Variable | Use |
+| --- | --- |
+| `CODEPIPER_ALLOWED_ORIGINS` | Addresses that may use the dashboard, separated by commas |
+| `CODEPIPER_FORCE_SECURE_COOKIES` | `1` sends the sign-in cookie only over HTTPS |
+| `CODEPIPER_TRUST_PROXY_HEADERS` | `1` reads the client's address from `X-Forwarded-For` |
 
-> **Note:** A local SSH tunnel to `localhost:3000` does not need HTTPS proxy settings.
+Failed sign-ins lock the client's address. Without `CODEPIPER_TRUST_PROXY_HEADERS`, all clients of a proxy share one address, so one person's mistakes can lock everyone out for a while.
 
-## Security Considerations
+Set it to `1` only when your proxy **replaces** the header that a client sends. Caddy, Tailscale Serve and the [Nginx example](/codepiper/docs/guides/remote-access/nginx/) do. Cloudflare and ngrok add to it, so there a client could send a false address and avoid the lock.
 
-When exposing CodePiper to the internet:
-
-- **Always use TLS.** Never expose the HTTP port directly. The dashboard transmits session cookies and terminal data.
-- **Set `CODEPIPER_ALLOWED_ORIGINS`.** This prevents cross-site WebSocket hijacking.
-- **Use strong passwords and MFA.** Both are enforced by default, but choosing a long password matters more when the login page is internet-facing.
-- **Consider IP restrictions.** Use firewall rules, Nginx `allow`/`deny` directives, or Cloudflare Access policies to limit access.
-- **Review the audit log.** Check `codepiper audit` regularly for unexpected activity.
-- **Prefer Cloudflare Zero Trust or Tailscale** for internet-facing deployments. Both add a second authentication layer before traffic reaches your origin.
-
-## What's next
-
-- **[Install as App (PWA)](/codepiper/docs/guides/pwa-install/)**: Install CodePiper on your phone, tablet, or desktop
-- **[Multi-Device Setup](/codepiper/docs/guides/multi-device/)**: Access from phone, tablet, and other devices
-- **[Security Model](/codepiper/docs/concepts/security/)**: Full security architecture
-- **[Troubleshooting](/codepiper/docs/guides/troubleshooting/)**: Common issues and fixes
+If the page loads but the terminal stays empty, see [troubleshooting](/codepiper/docs/guides/troubleshooting/#the-dashboard-does-not-load).

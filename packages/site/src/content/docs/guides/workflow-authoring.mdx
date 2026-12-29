@@ -1,5 +1,5 @@
 ---
-title: Workflow Authoring
+title: Workflow authoring
 description: Try a workflow without starting an agent, save an edited copy and use a Claude Code result in a later step.
 section: guides
 order: 3
@@ -7,7 +7,7 @@ order: 3
 
 ## Try a workflow without a provider
 
-Start the daemon, then save the following as `checklist.yaml`. This example only records messages. It runs without a provider login or an API key.
+With the daemon running, save this as `checklist.yaml`. It only records messages, so it needs no provider.
 
 ```yaml
 name: Review checklist
@@ -24,7 +24,7 @@ steps:
       message: "Check ${item}"
 ```
 
-Create the definition, then use its ID to run it. Replace the placeholders with the IDs printed by the preceding commands.
+Create it, then run it. Replace each placeholder with the ID that the command before it printed.
 
 ```bash
 codepiper workflow create checklist.yaml
@@ -33,28 +33,26 @@ codepiper workflow status <execution-id>
 codepiper workflow logs <execution-id>
 ```
 
-The execution should complete with a message for each topic. The workflow ID can be reused for another run.
+The run completes with one message for each topic.
 
 ## Save an edited copy
 
-In the [source checkout](/codepiper/docs/getting-started/installation/#from-source), open **Workflows** and select the checklist.
+This needs the [source checkout](/codepiper/docs/getting-started/installation/#from-source). Open **Workflows** and select the checklist.
 
-1. Choose **Edit as copy** and set the workflow ID to `review-navigation`. It must differ from the original ID.
-2. Add `navigation` to `items` so the value is `"installation,search,navigation"`.
-3. Select **Preview steps**. You should see `announce` followed by the `topics` loop and its `topic` step. The preview checks the definition in your browser. It runs no commands and omits log messages and prompts.
-4. Choose **Save as new copy**. The daemon validates and stores the definition. Select the copy to run it. The original keeps its existing runs.
+1. Choose **Edit as copy** and set a new workflow ID, such as `review-navigation`.
+2. Change `items` to `"installation,search,navigation"`.
+3. Choose **Preview steps** to check the structure. This runs nothing.
+4. Choose **Save as new copy**, then select the copy to run it.
 
-### Pause or change format
+The original and its runs stay as they were. The saved copy has no YAML comments.
 
-Choose **Pause** or press Escape after an edit. Return to **Workflows → Resume draft** to continue. Each signed-in tab holds one draft in memory. Reloading, closing the tab or signing out clears it. If the workflow list fails to load, you can still edit and preview. Pause the draft and choose **Try again** before saving.
-
-**Convert to JSON** keeps the original YAML in the draft. Convert back before editing to recover comments and spacing. After a JSON edit, **Restore original YAML** discards those changes, while **Convert to YAML** carries the edits forward and replaces the original. Saving stores the parsed definition without comments. Use **Plain text** if you prefer a textarea.
+**Pause** closes the editor and keeps one draft in this tab. Choose **Resume draft** to continue. Reloading, closing the tab or signing out loses the draft.
 
 ## Use a Claude Code result
 
-For automated Claude Code steps, configure API billing and make `ANTHROPIC_API_KEY` available to the daemon. Keep credentials out of the definition. Running the next example can incur provider charges.
+This example calls a provider and can cost money. Start the daemon with `ANTHROPIC_API_KEY` in its environment. Do not put keys in the definition.
 
-Save this as `review.yaml`. The caller supplies an absolute project path through `--var`. The wait list looks for a Stop event and fails after two minutes if none arrives.
+Save this as `review.yaml`.
 
 ```yaml
 name: Review TODOs
@@ -76,7 +74,7 @@ steps:
     message: "Reported TODO count: ${steps.review.count}"
 ```
 
-Run the workflow from the project you want to review.
+Run it from the project you want to review.
 
 ```bash
 codepiper workflow create review.yaml
@@ -84,11 +82,11 @@ codepiper workflow run <workflow-id> --var project="$PWD"
 codepiper workflow logs <execution-id> --follow
 ```
 
-Check the transcript if the count is missing. The model may have returned a different format. A Stop event signals the end of a turn and cannot establish the correctness of the answer.
+The first step fails if Claude Code does not finish in two minutes. If the count is missing, read the transcript: the model may have answered in another format.
 
 ## Branch and run independent steps
 
-This example uses a variable to choose between two paths. Set `--var scope=full` when starting the run to exercise both parallel steps. Set `--var scope=quick` for the shorter path.
+Run this with `--var scope=full` for both parallel steps, or `--var scope=quick` for the short path.
 
 ```yaml
 name: Choose review scope
@@ -113,14 +111,13 @@ steps:
         message: "Check the summary"
 ```
 
-When running multiple agents in parallel, prepare separate working directories or Git worktrees and set each session's `cwd` accordingly. A session step's `args` go to the provider CLI.
+If agents change files in parallel, give each session step its own directory or Git worktree in `cwd`.
 
 ## Troubleshooting
 
-- **The workflow will not save.** Check that each session has `name`, `type`, `provider` and `cwd`. Write `wait` as a list and `extract` as a mapping.
-- **The next step starts too early.** Without a wait, the runner continues after prompt delivery. Only Claude Code supports event waits and extraction.
-- **The only wait timed out.** A timeout is a failure deadline. It cannot confirm that Codex finished a task.
-- **The provider is interactive only.** Start OpenCode from [Sessions](/codepiper/docs/concepts/sessions/#opencode) instead of adding it to the workflow.
-- **The original did not change.** The editor preserves it. Look for the new workflow ID in `codepiper workflow list`.
+- **The workflow does not save.** Each session step needs `name`, `type`, `provider` and `cwd`. `wait` is a list and `extract` is a mapping.
+- **A step fails with "Unresolved variable".** Pass the variable with `--var`. To send a literal `${name}`, write `\${name}`.
+- **The next step starts too early.** Add a `wait`. Only Claude Code supports it.
+- **A step times out.** A `timeout` is a deadline, not a signal that the provider finished.
 
-See [Workflows](/codepiper/docs/concepts/workflows/) for wait conditions, retries and cancellation.
+[Workflows](/codepiper/docs/concepts/workflows/) describes every step type, wait condition and error option.

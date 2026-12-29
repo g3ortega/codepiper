@@ -1,6 +1,6 @@
-# What happens to a session
+# How CodePiper works
 
-A CodePiper session has a database record and, while running, a provider process in tmux. Closing a browser tab leaves the process alone. A stopped process can still have searchable history. A surviving process can keep working during a daemon restart.
+The daemon starts each provider in tmux and saves history in SQLite. The browser only shows copies that it can fetch again. That is why a terminal survives a closed tab, and a restart of the daemon when you ask for it.
 
 ```text
 CLI ── Unix socket ──┐
@@ -10,48 +10,69 @@ browser ─ HTTP /api ─┘      │                              │
                           SQLite ◀── Claude hooks and transcript
 ```
 
-## Launch
+```mermaid
+sequenceDiagram
+    participant U as CLI or dashboard
+    participant D as Daemon
+    participant T as tmux
+    participant S as SQLite
+    U->>D: Create session
+    D->>D: Check provider, options and folder
+    D->>T: Open a placeholder, then run the provider once
+    D->>S: Save the session
+    D-->>U: Session ID
+    loop While someone watches
+        T-->>D: Screen and exit state
+        D-->>U: Screen with a sequence number
+    end
+    opt Claude Code
+        D->>S: Save events, usage and read position together
+        D-->>U: Notify subscribers
+    end
+    U->>D: Reconnect after a daemon restart
+    D->>T: Find terminals that still run
+    D-->>U: State and history
+```
 
-[Session routes](../../packages/daemon/src/api/routes.ts) check the provider, absolute working directory and requested options. The [registry](../../packages/daemon/src/providers/registry.ts) describes what each provider can do. The daemon checks model and effort together before creating a terminal. A provider alias can resolve differently across installations. Only an observed transcript reply establishes what a provider used.
+## Four identifiers
 
-| Identifier               | What it identifies                              | What to do with it                                        |
-| ------------------------ | ----------------------------------------------- | --------------------------------------------------------- |
-| Launch reference         | One request to create a session or parallel run | Look up the outcome after losing the reply.               |
-| CodePiper session ID     | A record on this daemon                         | Attach, stop, recover, query history or change retention. |
-| Provider conversation ID | A conversation known to Claude Code or Codex    | Resume it or fork a new one.                              |
-| Git branch and commit    | The files the provider sees                     | Verify the checkout before resuming or removing it.       |
+| Identifier        | Names                                                            |
+| ----------------- | ---------------------------------------------------------------- |
+| Launch reference  | One request to start something. Use it to look up a lost reply   |
+| Session ID        | A record on this daemon                                          |
+| Conversation ID   | A conversation in Claude Code or Codex. Use it to resume or fork |
+| Branch and commit | The files that the provider sees                                 |
 
-A [launch reference](../api/session-launches.md) is recorded before slow work begins. The [session manager](../../packages/daemon/src/sessions/sessionManager.ts) reserves the ID and coordinates managed worktrees. [TmuxSession](../../packages/daemon/src/sessions/tmuxSession.ts) creates a short-lived placeholder before it runs the provider. When the last tmux server exits, a client can lose the reply. Retrying a placeholder is safe. Running an agent command twice could duplicate work or charges.
+They live for different lengths of time, so do not use one in place of another.
 
-A [parallel run](../api/parallel.md) resolves the base commit once and creates each slot separately. Some terminals may succeed when others fail. Keep the per-slot result, including the model request and actual checkout.
+## Where things are
 
-## Input and output
+| Part                            | Code                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| HTTP routes and the route table | [`server.ts`](../../packages/daemon/src/api/server.ts), [`routes.ts`](../../packages/daemon/src/api/routes.ts)     |
+| Sessions, billing and worktrees | [`sessionManager.ts`](../../packages/daemon/src/sessions/sessionManager.ts)                                        |
+| Terminals                       | [`tmuxSession.ts`](../../packages/daemon/src/sessions/tmuxSession.ts)                                              |
+| Startup recovery                | [`sessionRecovery.ts`](../../packages/daemon/src/sessions/sessionRecovery.ts)                                      |
+| Providers                       | [`registry.ts`](../../packages/daemon/src/providers/registry.ts)                                                   |
+| Claude Code hooks               | [`hooks.ts`](../../packages/daemon/src/api/hooks.ts), [forwarder](../../packages/cli/src/commands/hook-forward.md) |
+| Policies                        | [POLICY_ENGINE.md](../../packages/daemon/src/sessions/POLICY_ENGINE.md)                                            |
+| Transcripts                     | [TRANSCRIPT_TAILING.md](../../packages/daemon/src/sessions/TRANSCRIPT_TAILING.md)                                  |
+| Workflows                       | [Workflow engine](../../packages/daemon/src/workflows/README.md)                                                   |
+| Database                        | [Database](../../packages/daemon/src/db/README.md)                                                                 |
+| WebSocket                       | [WEBSOCKET.md](../../packages/daemon/src/api/WEBSOCKET.md), [input order and limits](../features/terminal-flow.md) |
 
-The browser subscribes on [WebSocket](../../packages/daemon/src/api/WEBSOCKET.md). Captures include the pane and cursor. Slow readers can skip intermediate screens. Reconnecting clients request replay from the last applied sequence. [Delivery rules](../features/terminal-flow.md) bound paused input and incomplete pastes.
+## What can fail, and what the code does
 
-Composed prompts and keys share a per-session queue. A multiline prompt uses bracketed paste when the program enables it. Before pressing Enter, the daemon rechecks whether the session closed or a permission question arrived. A client that lost the reply cannot assume the text is safe to resend.
+| What happens                                             | What the code does                                                                        | What it cannot do                                          |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| The tmux server exits while a session starts             | Retries only the empty placeholder. The provider command runs once                        | Save tmux and SQLite in one step, so startup compares both |
+| tmux does not answer at startup                          | Keeps the saved state and shows **Recheck terminals**                                     | Know whether the terminal is alive                         |
+| A browser misses screens                                 | Sends the latest screens again by sequence number                                         | Bring back output that was never on a sent screen          |
+| The transcript ends in the middle of a line              | Keeps the bytes until the line is complete, and saves events, usage and position together | Notice a file that was rewritten and also grew             |
+| A permission question opens while a prompt is being sent | Holds back Enter and says whether the text was typed                                      | Take back text that is already in the terminal             |
+| A fork gets a new conversation                           | Accepts the new ID only from its own `SessionStart` hook                                  | Find the ID of a Codex fork                                |
+| A workflow is canceled                                   | Stops the waits and the sessions of unfinished steps                                      | Undo what a provider already did                           |
 
-A detached tmux pane cannot grow beyond its window. Resize the window and defer the last requested size during scrollback. Recovery reads the live window. `output.log` holds the latest visible frame. For prior decisions use [history](../features/history.md).
+An event listener in the daemon cannot take an event away from another one. SQLite has the copy that survives a restart.
 
-## Events and policies
-
-Claude sends hooks through a generated script on the host. The [hook route](../../packages/daemon/src/api/hooks.ts) authenticates the call. A permission request carries a tool and its input. A notification indicates whether the user is being asked for permission or for another instruction. These events have different jobs.
-
-The daemon saves accepted events in SQLite. The [in-process event bus](../../packages/core/src/eventBus.ts) notifies subscribers, including the browser and push delivery. A listener cannot consume another listener's notification. The database holds the record needed after a restart.
-
-Claude’s hooks cover requests it actually makes. For Codex and OpenCode, [policies](../../packages/daemon/src/sessions/POLICY_ENGINE.md) check input through the daemon. Direct tmux input and native decisions inside the CLI bypass those input checks.
-
-## History
-
-The [tailer](../../packages/daemon/src/sessions/TRANSCRIPT_TAILING.md) reads complete JSONL records. A checkpoint belongs to the accepted records. The [history reader](../api/history.md) limits how much it scans per request and returns cursors. A sparse filter can therefore yield an empty page with more history available.
-
-[SQLite](../../packages/daemon/src/db/README.md) uses WAL on file-backed databases when available. The daemon sets a busy timeout and keeps foreign keys enabled. Earlier databases gain the missing settings and usage columns in a transaction. A reply that produced multiple tool blocks remains visible as separate events. The [usage view](../../packages/daemon/src/db/usageRequests.ts) accounts for the reply once.
-
-## Recovery and shutdown
-
-1. Check for the original terminal. If tmux cannot answer, leave the saved state alone and report the uncertainty.
-2. If the terminal is live, adopt the existing pane. Read the record again after the probe. A permission request may have arrived in the meantime.
-3. If it is gone, [resume](../features/session-launch.md#recover-or-resume) only with a known provider ID. Never assume the parent ID belongs to its fork. An automatically removed clean checkout also requires a matching repository, branch and commit before restoration.
-4. On graceful shutdown, `preserveSessions` controls the running processes. [Kept history](../features/session-library.md#keep-history) protects individual records from expiry. [Worktree retention](../features/parallel-sessions.md#recovery-and-cleanup) controls files separately.
-
-The [development review](refresh.md) describes failure cases. [Run the recovery fixtures](../../scripts/README.md#terminal-recovery) before changing the order of these steps.
+Before you change recovery, run the [terminal tests](../../scripts/README.md#terminal-recovery).

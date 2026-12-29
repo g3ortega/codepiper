@@ -1,101 +1,67 @@
 # CodePiper
 
-Run Claude Code, Codex or OpenCode in a tmux session and reconnect from a browser or terminal. To compare two fixes, start both agents at the same Git commit in separate worktrees. Review the changes before you choose one.
+CodePiper runs Claude Code, Codex and OpenCode in tmux on your machine. You can close the browser or lose the connection, and open the same terminal again from the dashboard, the CLI or tmux. Sessions, history and settings stay on that machine. The providers still receive what they normally do.
 
-This branch contains the unreleased 0.3 development build. The [published 0.2.1 package](https://www.npmjs.com/package/codepiper/v/0.2.1) runs Claude Code and Codex. Use the checkout below for OpenCode, parallel runs, the history preview and the editor.
+Version 0.2.1 on npm runs Claude Code and Codex. This checkout is 0.3 in development. It adds OpenCode, parallel sessions, history search, model selection and a workflow editor.
 
 ## Try a session
 
 ### Prerequisites
 
-Use Linux, macOS or WSL. Install [Bun 1.5 or later](https://bun.com), [tmux 3 or later](https://github.com/tmux/tmux/wiki/Installing) and Node 24 for the web build. Git is required for worktrees and review.
-
-Install and sign in to at least one provider **on the machine running the daemon**.
-
-| CLI                                                     | Session behavior                                                                     |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| [Claude Code](https://code.claude.com/docs/en/overview) | Native hooks, permission requests, transcripts and token usage.                      |
-| [Codex](https://developers.openai.com/codex/)           | Interactive terminal with input checks. The local CLI supplies model suggestions.    |
-| [OpenCode](https://opencode.ai/docs/cli/)               | Requires `opencode --standalone`. Use `/models` and `/sessions` inside the terminal. |
-
-Codex and OpenCode checks cover input sent through CodePiper. They cannot approve or block individual tools inside those CLIs. See [provider limits](docs/features/provider-capability-matrix.md).
+- Linux, macOS or WSL2
+- [Bun 1.5 or later](https://bun.sh), and Node 24 to build the dashboard
+- [tmux 3 or later](https://github.com/tmux/tmux/wiki/Installing)
+- Git, for worktrees and reviews
+- One of these, signed in on the same machine: [Claude Code](https://code.claude.com/docs/en/overview) 2.1.78 or later, [Codex](https://developers.openai.com/codex/), or [OpenCode](https://opencode.ai/docs/cli/) with `--standalone`
 
 ### Install from source (development checkout)
 
-If you have used CodePiper before, back up `~/.codepiper` while the daemon is stopped. Run these commands in the checkout.
+If you already use CodePiper, stop the daemon and [back up `~/.codepiper`](docs/operations/production-deployment.md#back-up-before-an-upgrade) first.
 
 ```sh
 bun install --frozen-lockfile
 bun run build:web
 bun run cli retention
-CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
+bun run cli daemon --web
 ```
 
-The preview opens SQLite read-only. The last command keeps old sessions for this launch. Without the override, cleanup removes stopped and crashed sessions last updated more than 24 hours ago. See [which records survive](docs/api/metrics-and-maintenance.md).
+`retention` shows what the start would delete and changes nothing. This version keeps all history [unless you set a limit](docs/api/metrics-and-maintenance.md#history-cleanup). Releases up to 0.2.1 delete stopped sessions after 24 hours.
 
-Open [the dashboard](http://127.0.0.1:3000). On first use, sign in with the password printed in the daemon terminal, scan the QR code and enter the code from your authenticator. A background service won't print a bootstrap password. Use `bun run cli auth reset-password --generate` on that host if you need a new one.
-
-Choose **New Session**, select your CLI and enter an absolute project path. Or open another shell in the checkout and run one of these examples with your own directory.
+Open `http://127.0.0.1:3000`, sign in with the password that the daemon printed, and set up two-factor. Then choose **New Session**, or use another shell in the checkout:
 
 ```sh
 bun run cli doctor
-bun run cli providers
-bun run cli start -p claude-code -d /path/to/project --model sonnet --effort high
-bun run cli start -p codex -d /path/to/project
-bun run cli start -p opencode -d /path/to/project
+bun run cli start -p claude-code -d /path/to/project
 bun run cli sessions
+bun run cli attach SESSION_ID
 ```
 
-Use `bun run cli providers --models codex` to check the bundled list. A provider can restrict access to a model. [Model selection](docs/features/models.md) explains what CodePiper requests and what the provider reports.
+For the published version, run `npm i -g codepiper@0.2.1` and write `codepiper` for `bun run cli`.
 
 ### Return to a terminal
 
-Close the browser and open **Sessions** to reconnect. Press **⌘ K** or **Ctrl K** outside the terminal to [switch sessions](docs/features/session-switcher.md). To attach directly, run `tmux attach-session -t codepiper-SESSION_ID`. Press **Ctrl B**, then **D** to detach without stopping the process.
+Open it again in the dashboard or with `attach`. Closing the page, or pressing Ctrl+C in `attach`, leaves the session running. You can also use `tmux attach-session -t codepiper-SESSION_ID`, and leave it with Ctrl+B and then D.
 
-- **Lost the launch reply?** Choose **Check Sessions** before starting again. On a different device, sign in to the same daemon and paste the [launch reference](docs/features/session-launch.md) into **Sessions → Find launch**.
-- **Daemon restarted?** **Recover** reconnects to a surviving tmux pane. **Resume** starts a new process with the provider's conversation ID. A CodePiper ID alone cannot restore a provider conversation.
-- **Need an old decision?** [Search history](docs/features/history.md) where the provider records it. The [session library](docs/features/session-library.md) searches names, paths and tags.
-
-### Type a draft before pressing Enter
-
-First check that `bun run cli send --help` lists `--draft`. Older clients can ignore the flag and submit the text.
-
-```sh
-bun run cli send SESSION_ID --draft -- "- revisar café --help"
-```
-
-This types one line into the live terminal. Read the line before pressing Enter. To submit from the CLI, use `bun run cli keys SESSION_ID enter` separately. [Terminal input](docs/features/terminal-flow.md) covers paste ordering and disconnections.
+- After a daemon restart, **Recover** reconnects to a terminal that is still running. **Resume** starts a new process with the same Claude Code or Codex conversation.
+- If you lost the reply when you started a session, [check it](docs/features/session-launch.md#if-a-launch-stalls) before you start another.
+- `codepiper delete SESSION_ID` removes a stopped session's record, events and usage. Your files, worktrees and the provider's own conversation files stay.
 
 ## Compare two approaches
 
-From a clean Git project, choose **Parallel sessions** or give the CLI the project path.
+Each terminal gets its own Git worktree from the same commit.
 
 ```sh
 bun run cli parallel start -d /path/to/project -p codex -p claude-code --label "Rounding rules"
-bun run cli parallel list
 ```
 
-Each terminal gets a separate worktree from the same commit. Open each one, confirm the trust prompt and enter the task. Select a changed file to [review lines](docs/features/review.md) or [navigate the diff](docs/features/editing.md). Notes and paused drafts stay in the signed-in tab. Save anything you need before reloading.
+Give each one the task, then compare the changes under **Parallel sessions**. The worktrees stay until you [remove them](docs/features/parallel-sessions.md#recovery-and-cleanup).
 
-If one terminal fails, inspect its checkout before retrying. Stopping a terminal leaves its files in place. **Find checkouts** lists registered worktrees after the session record expires. Read [parallel sessions and cleanup](docs/features/parallel-sessions.md) before removing one.
+## Before you rely on it
 
-## Run on another machine
+- **Policies depend on the provider.** For Claude Code they check the requests where it would ask you, and in auto mode it runs many tools without asking. For Codex and OpenCode they check only the text you send through CodePiper. [Provider capabilities](docs/features/provider-capability-matrix.md)
+- **CodePiper is not a sandbox.** Sessions run as your user. Anyone who can open the socket or sign in to the dashboard can run commands on the machine. Read [remote access](packages/site/src/content/docs/guides/remote-access/overview.mdx) before you open it to other devices.
+- **Billing.** Claude Code sessions use your subscription, without `ANTHROPIC_API_KEY`, unless you add `--billing api`. Workflow steps always need the API key.
 
-Keep the daemon on the host with your projects. Use [SSH forwarding](docs/operations/production-deployment.md) to reach the dashboard. The local Unix socket grants control of the daemon. Keep it private. To select a different socket, use the same `CODEPIPER_SOCKET` for the daemon and CLI.
+## More
 
-Claude subscription sessions drop `ANTHROPIC_API_KEY`. Automated Claude steps require API billing and a nonblank key. [Workflows](packages/daemon/src/workflows/WORKFLOW_DSL.md) describe how to configure each step.
-
-## Development
-
-```sh
-bun run check
-bun run test:models-smoke
-bun run test:web
-bun run test:parallel-smoke
-bun run test:retention-smoke
-bun run pack:smoke:full
-```
-
-`bun run check` covers formatting, lint, TypeScript and Bun tests. The [smoke tests](scripts/README.md) use disposable projects. The full package check needs npm access and Chromium. It installs the same archive with lifecycle scripts enabled and disabled.
-
-[Documentation](docs/README.md) · [API](docs/api/README.md) · [Troubleshooting](docs/operations/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [MIT license](LICENSE)
+[Documentation](docs/README.md) · [CLI](packages/site/src/content/docs/api/cli.mdx) · [API](docs/api/README.md) · [Troubleshooting](packages/site/src/content/docs/guides/troubleshooting.mdx) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [MIT license](LICENSE)

@@ -1,80 +1,51 @@
 ---
-title: WebSocket Protocol
-description: Subscribe to terminal output and session events or send interactive input to a CodePiper session.
+title: WebSocket protocol
+description: Follow terminal output and session events, and send input to a session.
 section: api
 order: 2
 ---
 
 ## Connect
 
-The dashboard connects to `/ws` on its own host and port. For example, if you open `http://127.0.0.1:3000`, the WebSocket URL is `ws://127.0.0.1:3000/ws`. Use `wss://` with HTTPS. A reverse proxy must forward the WebSocket upgrade on `/ws`.
+Connect to `/ws` on the dashboard's address, such as `ws://127.0.0.1:3000/ws`, or `wss://` with HTTPS. You need the dashboard's session cookie, or its token in an `Authorization` header. The daemon rejects browsers from [origins it does not know](/codepiper/docs/guides/remote-access/overview/#daemon-environment).
 
-The dashboard uses its authenticated session cookie. The daemon also checks the request origin. If you use a reverse proxy, configure the public origin in `CODEPIPER_ALLOWED_ORIGINS`. See [remote access](/codepiper/docs/guides/remote-access/overview/).
-
-The daemon also listens for WebSocket connections on a separate port, controlled by `CODEPIPER_WS_PORT` and defaulting to `9999`. The dashboard does not need a second public port.
+Local clients can also use the separate port `9999`, or the one in `CODEPIPER_WS_PORT`.
 
 ## Subscribe
 
-Send JSON messages with an `op` field. Replace `a1b2c3d4` with a session ID from the [session list](/codepiper/docs/api/rest/#list-sessions).
+Send JSON with an `op` field.
 
 ```json
-{
-  "op": "subscribe",
-  "topic": "session:a1b2c3d4:pty"
-}
+{ "op": "subscribe", "topic": "session:a1b2c3d4:pty" }
 ```
 
 | Topic | Content |
 | --- | --- |
-| `session:<id>:pty` | Terminal snapshots for one session |
-| `session:<id>:events` | Session events, including provider hooks when available |
-| `sessions` | Session changes across the daemon |
-| `notifications` | Dashboard notifications |
+| `session:<id>:pty` | The screen of one session |
+| `session:<id>:events` | Events of one session |
+| `sessions` | Sessions that start, change or stop |
+| `notifications` | Alerts |
 
-For workflow progress, use the workflow execution endpoints in the [REST API](/codepiper/docs/api/rest/#workflows).
+Send the same topic with `"op": "unsubscribe"` to stop.
 
-A full terminal frame includes a sequence number and the terminal content. Treat it as a snapshot.
-
-```json
-{
-  "topic": "session:a1b2c3d4:pty",
-  "type": "pty_output",
-  "seq": 42,
-  "data": "Ready"
-}
-```
-
-After reconnecting, include `"sinceSeq": 42` in the subscription to request recent frames. Replay is limited to the daemon's buffer. Clients can negotiate additional formats such as terminal patches using `hello`.
-
-To unsubscribe, send the same topic with `op` set to `unsubscribe`.
+A screen message has the whole screen and a sequence number.
 
 ```json
-{
-  "op": "unsubscribe",
-  "topic": "session:a1b2c3d4:pty"
-}
+{ "topic": "session:a1b2c3d4:pty", "type": "pty_output", "seq": 42, "data": "Ready" }
 ```
 
-## Send terminal input
+After you reconnect, add `"sinceSeq": 42` to the subscription to get the recent messages that you missed. The daemon keeps a limited number.
 
-Use `pty_input` for text. The daemon sends the text to the specified session.
+## Send input
 
 ```json
-{
-  "op": "pty_input",
-  "sessionId": "a1b2c3d4",
-  "data": "Summarize the latest changes"
-}
+{ "op": "pty_input", "sessionId": "a1b2c3d4", "data": "Summarize the latest changes" }
 ```
-
-Send a key separately to submit the prompt.
 
 ```json
-{
-  "op": "pty_key",
-  "sessionId": "a1b2c3d4",
-  "key": "Enter"
-}
+{ "op": "pty_key", "sessionId": "a1b2c3d4", "key": "Enter" }
 ```
 
-The daemon limits input and control messages per connection and caps subscriptions. Avoid resending terminal input automatically when reconnecting. The provider may already have received it.
+`pty_input` does not press Enter. Do not resend input automatically after you reconnect, because the provider may already have it. The daemon limits the messages and subscriptions of each connection.
+
+[WEBSOCKET.md](https://github.com/g3ortega/codepiper/blob/main/packages/daemon/src/api/WEBSOCKET.md) describes acknowledgments, screen patches and the limits.

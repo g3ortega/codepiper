@@ -1,204 +1,53 @@
 ---
-title: Security Model
-description: How CodePiper protects your sessions, credentials, and data. Transport security, authentication, and encryption.
+title: Security model
+description: What protects the daemon, the dashboard sign-in and stored secrets, and what does not.
 section: concepts
 order: 4
 ---
 
-## Design Principles
+CodePiper is for one person on a machine that they control. Anyone who can use the daemon can run commands as you.
 
-CodePiper is designed for a **single-user, self-hosted** deployment model. Security is layered:
+## Access
 
-1. **Transport.** Unix socket or authenticated HTTP
-2. **Authentication.** Password + TOTP MFA
-3. **Encryption.** AES-GCM for stored secrets
-4. **Isolation.** API key scrubbing and separate tmux sessions
-5. **Auditing.** Full decision trail for all policy actions
+**Command line.** The CLI uses a Unix socket, `/tmp/codepiper.sock` by default. File permissions protect it, and there is no sign-in.
 
-The daemon stores its database on your host. Provider CLIs and optional notifications may communicate with external services.
+**Dashboard.** With `--web`, the daemon listens on `127.0.0.1` only. API routes and WebSocket connections need a sign-in, and requests from other origins are rejected. To use it from another device, set up [remote access](/codepiper/docs/guides/remote-access/overview/). Do not expose the port to the internet without TLS.
 
-## Transport Security
+**Hooks.** Claude Code's hooks send a secret with each event, and the daemon rejects events without it.
 
-### Unix Socket (CLI)
+## Sign-in
 
-The CLI communicates with the daemon via a Unix socket at `/tmp/codepiper.sock`.
+The first start prints a password in the terminal. The dashboard then makes you set up an authenticator app.
 
-- File permissions restrict access to the current user (mode `0600`)
-- No network exposure; only processes on the same machine can connect
-- No authentication needed (the OS enforces access control)
+- Passwords have at least 8 characters and are stored as Argon2id hashes.
+- A sign-in lasts 7 days from its last use.
+- Failed sign-ins lock an address: 5 in 15 minutes for 15 minutes, 10 in an hour for an hour, 20 in a day for a day.
 
-### HTTP (Web Dashboard)
-
-When started with `--web`, the daemon listens on an HTTP port (default 3000):
-
-- Protected dashboard requests require a valid session. The sign-in and setup routes have their own requirements.
-- **CSRF protection** via Origin/Referer header validation
-- **WebSocket** connections require the same authentication
-- **Rate limiting** on login attempts (per IP)
-
-> **For remote access**, always use an SSH tunnel or a reverse proxy with TLS. Never expose the HTTP port directly to the internet.
-
-## Authentication
-
-### Bootstrap Flow
-
-On first run, the daemon requires a one-time setup:
-
-```
-1. First web startup     → Prints bootstrap password at an interactive terminal
-2. Open web dashboard    → Enter bootstrap password
-3. Set up MFA            → Scan TOTP QR code, verify 6-digit code
-4. Normal login          → Password + TOTP code
-```
-
-MFA setup is **mandatory**. You cannot skip it during onboarding.
-
-### Password
-
-- Hashed with **Argon2** (memory-hard, timing-safe)
-- Minimum 8 characters
-- Can be reset from CLI only: `codepiper auth reset-password`
-- The `--generate` flag creates a secure random password
-
-### TOTP MFA
-
-- Standard 30-second TOTP codes (compatible with any authenticator app)
-- Setup requires scanning a QR code and verifying a code
-- Can be reset from CLI only: `codepiper auth reset-mfa`
-- Resetting MFA also revokes all active sessions
-
-### Session Tokens
-
-- Cookie-based sessions with 7-day expiry
-- Onboarding sessions (MFA setup) have 24-hour expiry
-- Secure cookie flag is set when served over HTTPS
-- All sessions can be listed and revoked:
+Change the password in **Settings**. If you cannot sign in, reset it on the daemon host.
 
 ```bash
-codepiper auth sessions        # List active sessions
-codepiper auth revoke-all      # Revoke all sessions
-```
-
-### CLI-Only Reset Operations
-
-Password and MFA resets are restricted to the CLI (Unix socket access) for security:
-
-```bash
-# Reset password (interactive)
-codepiper auth reset-password
-
-# Reset password (auto-generate)
 codepiper auth reset-password --generate
-
-# Reset MFA (requires confirmation)
 codepiper auth reset-mfa
+codepiper auth sessions
+codepiper auth revoke-all
 ```
 
-These operations cannot be performed through the web dashboard.
+`reset-mfa` also ends every sign-in.
 
-## Environment Security
+## API keys and environment sets
 
-### API Key Scrubbing
+With subscription billing, CodePiper removes `ANTHROPIC_API_KEY` from Claude Code sessions. With API billing it passes the key on.
 
-For Claude Code sessions in **subscription** mode, the daemon removes the following variables.
+[Environment sets](/codepiper/docs/api/cli/#env-set) are encrypted in the database with AES-256-GCM. The key is in `~/.codepiper/secrets.json`, so protect that folder and its backups. The session itself, and every command the agent runs, can read the variables.
 
-| Variable | Reason |
-|----------|--------|
-| `ANTHROPIC_API_KEY` | Lets the CLI use the account configured in Claude Code |
-| `CLAUDECODE` | Removed in both billing modes to avoid nested-session detection |
+## Agent permissions
 
-In **API** billing mode, `ANTHROPIC_API_KEY` is preserved (required for pay-per-token billing).
+An agent has the permissions of your user account. [Policies](/codepiper/docs/concepts/policies/) answer the questions that Claude Code asks. In auto mode, Claude runs many tools without asking, and those calls never reach a policy. For Codex and OpenCode, policies only check the input that CodePiper sends.
 
-### Encrypted Environment Sets
+- Use the provider's own permission and sandbox settings for real limits.
+- To deny what no rule covers, run `codepiper policy default deny`.
+- `--dangerous` skips permission prompts and policies.
 
-Environment sets store sensitive variables (API keys, tokens) encrypted at rest:
+## Stored history
 
-- **AES-256-GCM** encryption
-- Encrypted in the database, decrypted only at session spawn time
-- Variables are masked in the web dashboard UI
-- Create and manage via CLI:
-
-```bash
-# Create an env set with variables
-codepiper env-set create \
-  --name "Production keys" \
-  --var GITHUB_TOKEN=ghp_xxx \
-  --var DATABASE_URL=postgres://...
-
-# Use it when creating a session
-codepiper start -p claude-code -d ~/project --env-set <env-set-id>
-```
-
-## Hook Authentication
-
-Claude Code hooks forward events to the daemon via `codepiper hook-forward`. Each hook call includes:
-
-- `CODEPIPER_UNIX_SOCK`: socket path
-- `CODEPIPER_SESSION`: session UUID
-- `CODEPIPER_SECRET`: shared secret for authentication
-
-The daemon validates the secret on every hook event to prevent spoofed events.
-
-## WebSocket Security
-
-The dashboard opens [WebSocket connections](/codepiper/docs/api/websocket/) at `/ws` on its own origin. The daemon checks the origin and authenticated session and applies separate rate limits to control operations and terminal input.
-
-## Policy Audit Trail
-
-Review recorded policy decisions in the audit log.
-
-```bash
-codepiper audit --limit 5
-```
-
-Each entry includes:
-- Timestamp
-- Session ID
-- Tool name and arguments
-- Matched policy and rule
-- Decision (allow/deny/ask)
-- Reason
-
-The audit log is stored in SQLite and accessible via the web dashboard or API.
-
-## Recommendations
-
-### Local Development
-
-For local-only use, the default configuration is secure:
-
-- Unix socket restricts access to your user
-- Web dashboard is bound to `127.0.0.1`
-- No additional configuration needed
-
-### Remote Access
-
-If you need to access CodePiper from another machine:
-
-```bash
-# Forward the dashboard and its WebSocket connection over SSH
-ssh -L 3000:localhost:3000 your-server
-
-# Then open http://localhost:3000 on your local machine
-```
-
-For persistent remote access, use a reverse proxy with TLS:
-
-- Nginx or Caddy with SSL certificate
-- Set `CODEPIPER_FORCE_SECURE_COOKIES=1`. Use `CODEPIPER_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that controls the forwarded headers.
-- Configure `CODEPIPER_ALLOWED_ORIGINS` to restrict access
-
-### Production Hardening
-
-- Use **API billing mode** for automated Claude Code steps and keep credentials out of saved workflow definitions.
-- Set the **default policy action** to `deny` instead of `ask`
-- Create explicit **allow rules** for known-safe operations
-- Regularly review the **audit log** for unexpected tool usage
-- Use **env sets** instead of shell environment for sensitive variables
-- Keep the daemon and providers updated
-
-## What's Next
-
-- [Architecture Overview](/codepiper/docs/concepts/architecture/): System topology
-- [Sessions & Providers](/codepiper/docs/concepts/sessions/): Provider abstraction
-- [Permission Policies](/codepiper/docs/concepts/policies/): Policy engine details
+Terminal output, messages and events are stored without encryption in `~/.codepiper`. They can contain anything that appeared in a session. To remove it, [delete the session](/codepiper/docs/concepts/sessions/#cleanup).

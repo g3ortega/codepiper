@@ -1,6 +1,6 @@
-# Recover a session launch
+# Launch references
 
-Use a launch reference when a lost reply could lead to a second terminal or provider fork. Generate a fresh lowercase UUID v4 for each intentional launch and save it before sending `POST /sessions`. The same header works for a new session and for a request with `providerResume.mode` set to `resume` or `fork`.
+If a reply to `POST /sessions` is lost, repeating the request can start a second terminal. To avoid that, send a new lowercase UUID v4 with each launch and keep it.
 
 ```http
 POST /api/sessions HTTP/1.1
@@ -10,11 +10,7 @@ X-CodePiper-Launch-ID: cf61cfe6-cebf-4eeb-8761-1cc8f819b50f
 {"provider":"codex","cwd":"/projects/example"}
 ```
 
-Use the usual [HTTP authentication](README.md#authentication). On the daemon's Unix socket, omit the `/api` prefix. A successful POST still returns `201` with `{ "session": ... }`. Omitting the header preserves the original launch behavior. A reference in the JSON body has no effect.
-
-## Check a lost reply
-
-Call `GET /session-launches/:launchId` with the reference you saved. This read-only lookup returns `200` with `Cache-Control: no-store` and the current record.
+Then read `GET /session-launches/:launchId`.
 
 ```json
 {
@@ -26,21 +22,24 @@ Call `GET /session-launches/:launchId` with the reference you saved. This read-o
 }
 ```
 
-| State         | What to do                                                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `starting`    | The daemon is still working. Check again after a short wait. Disconnecting does not cancel startup.                                               |
-| `registered`  | Use the returned `sessionId` with `GET /sessions/:id` to check the session's current status. Stopped and crashed sessions can also be registered. |
-| `failed`      | Startup failed before the daemon registered a session. Check for any worktree left behind before choosing to start again.                         |
-| `interrupted` | The daemon found an unfinished reservation after restart. Inspect existing terminals and worktrees before deciding whether to launch again.       |
+| State         | What to do                                                                    |
+| ------------- | ----------------------------------------------------------------------------- |
+| `starting`    | Wait and check again. Disconnecting does not cancel a launch                  |
+| `registered`  | Use `sessionId`. The session may have stopped since                           |
+| `failed`      | No session was created. Look for a worktree left on disk before you try again |
+| `interrupted` | The daemon stopped during the launch. Check terminals and worktrees first     |
 
-Only `registered` includes a session ID. The stored session takes precedence even if the daemon crashed or an error occurred immediately after registration. Neither lookup nor restart replays the launch.
+## Statuses
 
-A malformed reference returns `400`. An unknown, deleted or expired reference returns `404` on lookup. Older daemons can ignore the header and return `404` for the entire route. A lookup can also arrive before reservation. If the outcome is unclear, check the session list and local terminals before starting another session. Avoid automatic retries.
+- `400` on lookup: not a lowercase UUID v4.
+- `404` on lookup: unknown, deleted, or not received yet. A release before 0.3 ignores the header, so also check your sessions.
+- `409` on `POST` with a `launch` field: this reference was used before. Nothing new started, even if you changed the options.
+- `500` on `POST`: look up the reference to see whether the session was created.
 
-## Duplicate requests and retention
+A request that fails its first checks, such as a folder that does not exist, leaves the reference unused.
 
-The daemon checks the launch request, available session capacity and working directory before reserving a reference. Invalid requests, a missing environment set (`404`), a full daemon (`409` without a launch) and an inaccessible directory (`422`) leave a fresh reference unused. A blank header is invalid. Once reserved, the reference prevents a second launch while the record exists, including during startup or after restart. A duplicate POST with a valid provider and path format returns `409` with `{ "error": "...", "launch": ... }`, even if launch options changed. If a POST returns `500`, check the reference to determine whether registration succeeded.
+## Lifetime
 
-The daemon chooses the session ID and saves the reference before creating a worktree or terminal. The mapping contains only the two IDs, a failure flag and a timestamp. It stores no paths, prompts, environment variables, provider conversation IDs or diagnostics. Existing session history follows its own storage rules. [Parallel runs](parallel.md#recover-a-launch) have a separate reference namespace. Restarting an existing session with `POST /sessions/:id/resume` also follows its existing rules.
+The daemon stores the two IDs, a failure flag and a time, without paths or prompts. Deleting the session deletes its reference. References of failed launches follow [`CODEPIPER_RETENTION_HOURS`](metrics-and-maintenance.md#history-cleanup). After that, the same reference can start a session again.
 
-Deleting a session removes its reference in the same transaction. [Session cleanup](metrics-and-maintenance.md) protects active launches. Failed attempts age from failure and interrupted attempts from reservation. Each scheduled pass applies its limit separately to those sessionless attempts. Reads do not extend retention. Setting `CODEPIPER_RETENTION_HOURS=0` disables automatic expiry. Once a record disappears, the daemon can accept its reference again.
+[Parallel runs](parallel.md#recover-a-launch) use the same header with their own list of references.

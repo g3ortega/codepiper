@@ -1,54 +1,38 @@
 ---
 title: Analytics & Tokens
-description: Interpret token totals, unpriced requests and the CSV export from a local daemon.
+description: Read token totals, unpriced requests and the CSV export.
 section: concepts
 order: 5
 ---
 
-**Analytics** counts sessions across providers. Usage comes from the Claude Code transcripts available to the daemon. Codex and OpenCode count toward sessions without contributing token data. A missing usage record tells you nothing about the provider’s bill.
+Token and cost data comes from Claude Code transcripts. Codex and OpenCode sessions count as sessions, without tokens or cost.
 
 ## Cost estimation
 
-CodePiper applies its local API rates for each model to recorded input, output, cache writes and cache reads. The result estimates API usage. A subscription charge, provider discount or rate change can produce a different bill.
+CodePiper multiplies the recorded tokens by the API rates it has for each model. It is an estimate of API cost, not your bill, and it says nothing about a subscription.
 
-In the development checkout, **Unknown** means CodePiper lacks a complete estimate. If a model has no price, its requests still count toward usage. The **priced subtotal** covers only the requests with known rates. Check the number of unpriced requests before comparing two reports.
+**Unknown** means that at least one request used a model without a known rate. The **priced subtotal** then covers only the other requests, and the report shows how many have no price. This needs the source checkout.
 
-## Read token counts
+## Token counts
 
-**Tokens used** adds input and output. **Total tokens including cache** also includes cache reads and writes. Cache hit rate is the share of input supplied from cache.
+**Tokens used** is input plus output. **Total tokens including cache** adds cache reads and writes. The cache hit rate is:
 
 ```text
 cache reads / (input + cache writes + cache reads)
 ```
 
-The activity chart counts available user and assistant messages. The tool report counts invocations recorded in assistant replies.
-
 ## Export CSV
 
-In the development checkout, open **Analytics**, choose a time range and select **Export CSV** after the report loads. The browser downloads `analytics-<range>.csv`, for example `analytics-7d.csv`. If loading fails, retry before exporting.
+In the source checkout, open **Analytics**, choose a time range and choose **Export CSV**. Each row has the range, section, UTC date, name, metric and value.
 
-Each CSV row contains the range, section, UTC date, name, metric and value. Active sessions use `now` because they describe the current state. The CSV preserves unknown estimates and reports the priced subtotal separately when some requests have no rate.
-
-For process health and current session counts, see [daemon metrics](/codepiper/docs/api/rest/#daemon-metrics).
-
-## CLI Reports
+## From the CLI
 
 ```bash
-# Overview with cost estimate
 codepiper analytics
-codepiper analytics overview --days 7
-
-# Token breakdown by model
 codepiper analytics tokens --days 30
-
-# Top tools used
-codepiper analytics tools --days 7
-
-# Daily activity timeline
-codepiper analytics activity --days 30
-
-# Sessions by provider
+codepiper analytics tools
+codepiper analytics activity
 codepiper analytics sessions
 ```
 
-The `--days` flag accepts `1` (today), `7`, `30`, or `0` (all time).
+`--days` is `1` (today), `7` (the default), `30` or `0` (all time).

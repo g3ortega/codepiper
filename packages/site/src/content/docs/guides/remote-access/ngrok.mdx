@@ -1,80 +1,25 @@
 ---
 title: ngrok
-description: Create instant HTTPS tunnels to CodePiper for quick sharing and demos.
+description: Give the dashboard a temporary HTTPS address.
 section: guides
 order: 4.3
 ---
 
-## Overview
-
-[ngrok](https://ngrok.com) creates instant HTTPS tunnels to your local services. Good for quick sharing and demos — get a public URL in seconds.
-
-| | |
-|---|---|
-| **Best for** | Quick demos, sharing, temporary access |
-| **TLS** | Automatic |
-| **Persistent URL** | Paid only |
-| **Auth layer** | Paid only |
-
-## Install
-
-**macOS:**
+[Install ngrok](https://ngrok.com/download) on the daemon host and add your token.
 
 ```bash
-brew install ngrok
-```
-
-**Linux (Debian/Ubuntu):**
-
-```bash
-curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc \
-  | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null \
-  && echo "deb https://ngrok-agent.s3.amazonaws.com buster main" \
-  | sudo tee /etc/apt/sources.list.d/ngrok.list \
-  && sudo apt update \
-  && sudo apt install ngrok
-```
-
-## Authenticate
-
-Sign up at [ngrok.com](https://ngrok.com), then:
-
-```bash
-ngrok config add-authtoken YOUR_AUTHTOKEN
-```
-
-## Quick Start (Single Tunnel)
-
-```bash
+ngrok config add-authtoken <your-token>
 ngrok http 3000
 ```
 
-This gives you an HTTPS URL like `https://abcd1234.ngrok-free.app` that proxies to `localhost:3000`. TLS is handled automatically.
-
-## WebSocket support
-
-Use the same HTTPS endpoint for the dashboard and terminal. The browser connects to `wss://abcd1234.ngrok-free.app/ws`, and [ngrok forwards the upgrade](https://ngrok.com/docs/gateway/endpoints/http) to the dashboard port.
-
-Use the actual HTTPS origin in your daemon settings. Update it if your tunnel URL changes. Check your ngrok plan for traffic limits and domain options.
-
-## Daemon Environment
-
-Set the standard proxy environment variables:
+ngrok prints an address such as `https://abcd1234.ngrok-free.app`. Start the daemon with it.
 
 ```bash
-CODEPIPER_TRUST_PROXY_HEADERS=1 \
-CODEPIPER_FORCE_SECURE_COOKIES=1 \
 CODEPIPER_ALLOWED_ORIGINS=https://abcd1234.ngrok-free.app \
+CODEPIPER_FORCE_SECURE_COOKIES=1 \
 codepiper daemon --web
 ```
 
-## When to Use Something Else
+If the address changes, restart the daemon with the new one. Leave out `CODEPIPER_TRUST_PROXY_HEADERS`, because ngrok [adds to the `X-Forwarded-For`](https://ngrok.com/docs/gateway/endpoints/http) that a client sends.
 
-ngrok is great for quick, temporary access. Consider other methods when:
-
-- You need a persistent URL without paying
-- You want fine-grained access control
-- You're running CodePiper as a long-term service
-- Free tier limitations are too restrictive
-
-See the [Remote Access overview](/codepiper/docs/guides/remote-access/overview/) for a comparison of all methods.
+Everyone with the address can open the sign-in page. Stop ngrok when you finish.

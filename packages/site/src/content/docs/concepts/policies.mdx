@@ -1,190 +1,112 @@
 ---
-title: Permission Policies
-description: Match Claude Code permission requests and inspect the terminal input checks available for other providers.
+title: Permission policies
+description: Write rules that answer Claude Code permission requests, and check the input sent to other providers.
 section: concepts
 order: 3
 ---
 
-## How a request is evaluated
+## What a policy can see
 
-CodePiper sees [permission requests](https://code.claude.com/docs/en/hooks#permissionrequest) when Claude would ask you about a tool. A tool that Claude permits on its own, including in [auto mode](https://code.claude.com/docs/en/permission-modes), can run without reaching these rules. Check the active mode in the terminal before relying on a policy.
+With Claude Code, a policy answers a [permission request](https://code.claude.com/docs/en/hooks#permissionrequest): the moment when Claude would ask you about a tool. `allow` and `deny` answer for you. `ask` leaves the question in the terminal.
 
-The daemon checks enabled policies in descending priority order. The first matching rule wins. The forwarder answers `allow` and `deny` through Claude’s hook. With `ask`, Claude displays the question in the terminal. Check the [audit log](#audit-log) for recorded decisions.
+Tools that Claude runs without asking never reach a policy. That includes most calls in [auto mode](https://code.claude.com/docs/en/permission-modes), so a `deny` rule does not make a session read-only. Use Claude Code's own permission settings for that. Hooks need Claude Code 2.1.78 or later.
 
-Codex and OpenCode have [terminal input checks](#terminal-input-preflight).
+With Codex and OpenCode, a policy only checks [the input that CodePiper sends](#terminal-input-preflight).
 
-## Policy Structure
+## Rules
 
-A policy contains one or more **rules**. Each rule specifies conditions and an action:
-
-```json
-{
-  "name": "Allow file reads and review shell commands",
-  "enabled": true,
-  "priority": 100,
-  "rules": [
-    {
-      "action": "allow",
-      "tool": "Read",
-      "reason": "Allow file reads in this project"
-    },
-    {
-      "action": "deny",
-      "tool": "Bash",
-      "args": { "command": "rm *" },
-      "reason": "Deny commands beginning with rm and a space"
-    },
-    {
-      "action": "ask",
-      "tool": "Bash",
-      "reason": "Review other shell commands manually"
-    }
-  ]
-}
-```
-
-### Rule Fields
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `action` | `"allow"` \| `"deny"` \| `"ask"` | What to do when this rule matches |
-| `tool` | glob pattern | Tool name to match (e.g., `"Bash"`, `"Write"`, `"*"`) |
-| `args` | object of patterns | Match against tool arguments |
-| `cwd` | glob pattern | Match against working directory |
-| `session` | glob pattern | Match against session ID |
-| `reason` | string | Explanation logged in audit trail |
-
-### Pattern Matching
-
-Tool and argument patterns support glob syntax:
-
-| Pattern | Matches |
-|---------|---------|
-| `"Bash"` | Exactly "Bash" |
-| `"*"` | Any tool |
-| `"Write"` | Exactly "Write" |
-| `["*", "!Bash"]` | Any tool except "Bash". The first pattern includes tools and the second excludes Bash. |
-| `["Read", "Glob", "Grep"]` | Any of these three tools |
-
-## Creating Policies
-
-### Via CLI
-
-```bash
-# Create a simple policy
-codepiper policy create \
-  --name "Allow reads" \
-  --rules '[{"action":"allow","tool":"Read"}]' \
-  --priority 100
-
-# Create a session-scoped policy
-codepiper policy create \
-  --name "Review session commands" \
-  --session <session-id> \
-  --rules '[{"action":"deny","tool":"Bash","args":{"command":"rm *"}}]'
-```
-
-### Via Web Dashboard
-
-Navigate to **Policies → Create Policy** to build rules with the visual editor.
-
-### Via API
-
-```bash
-curl --unix-socket /tmp/codepiper.sock \
-  -X POST http://localhost/policies \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Production safety",
-    "enabled": true,
-    "priority": 200,
-    "rules": [
-      { "action": "deny", "tool": "Bash", "args": { "command": "git push*" } },
-      { "action": "allow", "tool": "Read" },
-      { "action": "ask", "tool": "*" }
-    ]
-  }'
-```
-
-## Policy Sets
-
-Policy sets group related policies for easy assignment to sessions:
-
-```bash
-# Create a policy set
-codepiper policy-set create --name "Strict development"
-
-# Add policies to it
-codepiper policy-set add-policy <set-id> <policy-id-1>
-codepiper policy-set add-policy <set-id> <policy-id-2>
-```
-
-You can assign policy sets to sessions at creation time or later. A session can have one active policy set.
-
-## Evaluation Order
-
-When a permission request arrives, the policy engine:
-
-1. **Collects** all enabled policies that apply (session-specific + global)
-2. **Sorts** by priority, descending (highest priority evaluates first)
-3. **Evaluates** each rule in order within each policy
-4. **Returns** the first matching rule's action
-5. If no rule matches, falls back to the **default policy action**
-
-The default policy action is configurable via daemon settings:
-
-```bash
-# Set default to "ask" (prompt user for unmatched requests)
-codepiper policy default ask
-
-# Set default to "deny" (block unmatched requests)
-codepiper policy default deny
-```
-
-## Terminal input preflight
-
-Codex and OpenCode (source checkout) use input preflight. The daemon checks `terminal_input` and `terminal_keys` before sending text or keys through CodePiper to tmux.
-
-- An explicit `allow` rule permits the input. A `deny` rule blocks it.
-- An explicit `ask` rule blocks input because these providers cannot show a CodePiper approval prompt.
-- When no rule matches, the `ask` fallback permits input. The `deny` fallback blocks it.
-
-These checks apply to input sent through CodePiper. Direct tmux keystrokes and tool calls inside the provider are outside this channel.
-
-## Audit Log
-
-Every policy decision is logged with:
-
-- Session ID
-- Tool name and arguments
-- Which policy and rule matched
-- The decision (allow/deny/ask)
-- The reason
-- Timestamp
-
-View the audit log:
-
-```bash
-# All recent decisions
-codepiper audit
-
-# Filter by session
-codepiper audit --session <session-id>
-
-# Limit results
-codepiper audit --limit 20
-```
-
-Or in the web dashboard under **Policies → Audit Log**.
-
-## Review shell requests
-
-This rule asks you to review Bash requests sent through the Claude Code hook. Other tools continue through the remaining rules and default action.
+A policy has a name, a priority and a list of rules.
 
 ```json
 [
-  { "action": "ask", "tool": "Bash", "reason": "Review the command before running it" }
+  { "action": "deny", "tool": "Bash", "args": { "command": "git push*" }, "reason": "Push by hand" },
+  { "action": "allow", "tool": ["Read", "Glob", "Grep"] },
+  { "action": "ask", "tool": "*" }
 ]
 ```
 
-A command pattern compares the submitted text. It does not interpret a shell script or restrict filesystem access. Use the provider’s own permission settings as well.
+| Field | Matches |
+|-------|---------|
+| `action` | Required: `allow`, `deny` or `ask` |
+| `tool` | Tool name |
+| `args` | Tool arguments by name, such as `{ "command": "npm *" }` |
+| `cwd` | Working directory |
+| `session` | Session ID |
+| `reason` | Not a condition. Text for the audit log |
+
+A rule matches when all its conditions match. An `allow` rule needs at least one condition: to allow every tool, write `"tool": "*"`. A `deny` or `ask` rule without conditions matches every request. CodePiper rejects unknown fields.
+
+### Patterns
+
+| Pattern | Matches |
+|---------|---------|
+| `"Bash"` | Exactly `Bash` |
+| `"*"` | Anything |
+| `"npm *"` | Text that starts with `npm ` |
+| `["Read", "Glob"]` | Any of these |
+| `["*", "!Bash"]` | Anything except `Bash`. An exclusion alone matches nothing |
+
+An `allow` pattern on `command` does not cover a command with `;`, `&`, `|`, `<`, `>`, a backtick, `$(` or a line break. So `npm *` does not allow `npm test && rm -rf .`. The exact command or `*` does.
+
+A pattern compares text. It does not understand the shell, so a `deny` pattern cannot catch every way to write a command.
+
+## Which rule wins
+
+CodePiper takes the enabled policies of the session, of its policy sets and all global ones. It checks them from the highest priority to the lowest, and the rules of each in order. The first rule that matches wins.
+
+If none matches, the default action applies.
+
+```bash
+codepiper policy default ask
+codepiper policy default deny
+```
+
+## Create a policy
+
+In the dashboard, open **Policies**. From the CLI, pass the rules as JSON.
+
+```bash
+codepiper policy create --name "Allow reads" --priority 100 \
+  --rules '[{"action":"allow","tool":"Read"}]'
+```
+
+Add `--session <session-id>` for one session. Without it, the policy is global. The [API](/codepiper/docs/api/rest/#create-policy) takes the same rules:
+
+```bash
+curl --unix-socket /tmp/codepiper.sock http://localhost/policies \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Allow reads","rules":[{"action":"allow","tool":"Read"}]}'
+```
+
+[Policy examples](/codepiper/docs/guides/policy-config/) has rules to copy.
+
+## Policy sets
+
+A set groups policies. A session can have several sets, and priority orders all their policies together.
+
+```bash
+codepiper policy-set create --name "Strict development" --default
+codepiper policy-set add-policy <set-id> <policy-id>
+```
+
+New sessions get only the set marked as default. To add another set to a session, use the dashboard or the [API](/codepiper/docs/api/rest/#session-policy-sets).
+
+## Terminal input preflight
+
+For Codex and OpenCode, CodePiper checks text and keys before it sends them to the terminal. The tool names are `terminal_input` and `terminal_keys`.
+
+- `allow` sends the input and `deny` blocks it.
+- An `ask` rule also blocks it, because there is no question to show.
+- If no rule matches, the default action `ask` sends the input and `deny` blocks it.
+
+CodePiper does not see what you type directly in tmux.
+
+## Audit log
+
+Each decision is saved with its time, session, tool, arguments, policy and reason. It does not say which rule matched.
+
+```bash
+codepiper audit --session <session-id> --limit 20
+```
+
+In the dashboard, open **Policies → Audit Log**.

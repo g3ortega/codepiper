@@ -1,40 +1,30 @@
-# Choose a model
+# Models
 
-Leave the model and effort blank to use the provider's defaults. To request a specific setup, pass either option or both.
+[Choose a model](../../packages/site/src/content/docs/concepts/sessions.mdx#choose-a-model) shows how to start a session with a model and effort, and how to read the model it used. This page has the rules behind it.
 
-```sh
-codepiper start -p claude-code --model sonnet --effort high
-codepiper providers --models codex
-codepiper start -p codex --effort medium
+## What CodePiper checks
+
+- A model is an ID or alias of up to 128 characters: letters, digits and `._:/+@-`, with an optional `[1m]` at the end.
+- An effort must be in the provider's list, which `GET /providers` returns in `launchHints.model.efforts`.
+- For Codex, the daemon runs `codex debug models --bundled` with an empty home folder. If it lists your model without your effort, the launch fails with `400` before anything starts. If the model is not in the list, or the list cannot be read, Codex decides.
+- You cannot give the same setting twice, as an option and in the provider's own arguments.
+
+A provider can still choose another model than the one you asked for. **Requested at launch** is what CodePiper passed on. **Last transcript model** is what Claude Code reported with its last reply. Codex and OpenCode report nothing, so CodePiper shows `unknown`.
+
+## Changing the model
+
+Type `/model` in Claude Code or Codex, or `/models` in OpenCode. CodePiper does not type it for you, because it could end up inside a prompt you are writing. `PUT /sessions/:id/model` returns `409`.
+
+`codepiper model <session-id>` also lists up to five earlier models with their event numbers. `codepiper history <session-id> --around <event>` shows the messages around the change.
+
+## In a parallel run
+
+Put `--model` and `--effort` after the `-p` they belong to. In the API, send one entry for each provider and `null` for its defaults.
+
+```json
+{
+  "cwd": "/projects/example",
+  "providers": ["codex", "opencode", "codex"],
+  "models": [{ "effort": "medium" }, null, { "effort": "high" }]
+}
 ```
-
-[Claude Code](https://code.claude.com/docs/en/model-config) accepts aliases such as `sonnet` and full model IDs. For [Codex](https://developers.openai.com/codex/cli/reference), use an ID from the installed CLI or supply your own. The bundled list is local. Your account or provider may offer a different set. If you choose both a listed model and an effort, CodePiper checks that they work together before starting any terminal in the run. Use an effort from the list or omit it to let Codex choose. Custom IDs and launches without a local list still go through to Codex.
-
-With [OpenCode](https://opencode.ai/docs/cli/tui/), start the terminal and use `/models`. Its standalone terminal takes no model settings from CodePiper.
-
-## Compare two setups
-
-Each `-p` starts a new candidate. Put its settings right after it. Here both candidates use the same committed files and model, with different effort levels.
-
-```sh
-codepiper parallel start -p claude-code --model sonnet --effort low \
-  -p claude-code --model sonnet --effort high
-```
-
-Attach to each terminal and give it the same task. Use `codepiper parallel show <run-id>` to review [the changes](parallel-sessions.md) and the settings requested for each candidate, including failed starts.
-
-## Check a session
-
-```sh
-codepiper model <session-id>
-```
-
-**Requested at launch** shows what CodePiper passed to the CLI. A provider can resolve an alias or reject a setting. Resuming through CodePiper reuses the saved request.
-
-**Last transcript model** comes from the most recent assistant message with a valid model ID. Claude Code can report it after a reply. Codex and OpenCode sessions currently show `unknown`. Check the terminal for the active selection.
-
-Open **Earlier replies** in model details to see recent changes in the transcript. `codepiper model ID` prints the earlier model IDs with times and event numbers. Read the surrounding messages with `codepiper history ID --around EVENT_NUMBER`. Several consecutive replies using one model appear once.
-
-To switch, finish or save your draft and open `/model` in Claude Code or Codex, or `/models` in OpenCode. CodePiper never types a switch command into an active prompt.
-
-If you previously passed model flags after `--`, those arguments still work on their own. Remove them before using the launch options. See the [models API](../api/models.md) for validation and compatibility.

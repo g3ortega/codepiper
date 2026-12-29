@@ -1,51 +1,40 @@
-# Provider capability matrix
+# Provider capabilities
 
-Use `codepiper providers` to see the daemon's supported providers. Run `codepiper doctor` on the daemon host to check the installed CLIs.
+`codepiper providers` prints this list for your daemon. `codepiper doctor` checks which CLIs are installed.
 
-## Session and runtime capabilities
-
-| Capability                              | Claude Code    | Codex             | OpenCode          |
-| --------------------------------------- | -------------- | ----------------- | ----------------- |
-| Provider ID                             | `claude-code`  | `codex`           | `opencode`        |
-| Terminal                                | tmux           | tmux              | tmux              |
-| Recover a live tmux session             | Yes            | Yes               | Yes               |
-| Native hook events                      | Yes            | No                | No                |
-| Policy channel                          | `native-hooks` | `input-preflight` | `input-preflight` |
-| Dangerous mode                          | Yes            | Yes               | No                |
-| Extra provider arguments                | Yes            | Yes               | No                |
-| Resume or fork by provider session ID   | Yes            | Yes               | No                |
-| Transcript tailing                      | Yes            | No                | No                |
-| [Model and effort at launch](models.md) | Yes            | Yes               | No                |
-| Change model in the running CLI         | `/model`       | `/model`          | `/models`         |
-| Metrics channel                         | `transcript`   | `pty` (partial)   | `none`            |
-| Conversation, logs and events views     | Yes            | No                | No                |
+|                                         | Claude Code              | Codex                       | OpenCode                    |
+| --------------------------------------- | ------------------------ | --------------------------- | --------------------------- |
+| Provider ID                             | `claude-code`            | `codex`                     | `opencode`                  |
+| Reconnect to a running terminal         | Yes                      | Yes                         | Yes                         |
+| Resume or fork by conversation ID       | Yes                      | Yes                         | No                          |
+| [Model and effort at launch](models.md) | Yes                      | Yes                         | No                          |
+| Extra provider arguments                | Yes                      | Yes                         | No                          |
+| Dangerous mode                          | Yes                      | Yes                         | No                          |
+| Hooks                                   | Yes                      | No                          | No                          |
+| Messages, events and token usage        | Yes                      | No                          | No                          |
+| Policies check                          | Tool permission requests | Text sent through CodePiper | Text sent through CodePiper |
 
 ## Run OpenCode
 
-Install the [OpenCode CLI](https://opencode.ai/docs/cli/) on the daemon host. Its `opencode --help` must list `--standalone`. Make sure the daemon can find the executable on its `PATH`.
+CodePiper starts `opencode --standalone` in the project folder, so `opencode --help` must list that option.
 
 ```sh
 codepiper start -p opencode -d /path/to/repo
 codepiper attach <session-id>
 ```
 
-In the dashboard, choose **New Session**, select **OpenCode**, then choose the working directory. CodePiper starts `opencode --standalone` there with a private server for that terminal. OpenCode manages its own configuration, sign-in and permission prompts. CodePiper sends no startup prompt or approval keystroke.
-
-Use [OpenCode's terminal commands](https://opencode.ai/docs/cli/tui/) to select a model with `/models` or return to a conversation with `/sessions`. **Recover** reconnects to a live tmux process after a daemon restart. If the process has exited, start a new OpenCode terminal in the same project and use `/sessions`.
-
-The session API accepts `{"provider":"opencode","cwd":"/absolute/project/path"}`. It returns `400` for nonempty `args`, `providerResume`, or `dangerousMode: true`. A model switch through CodePiper returns `409`. Session counts are available, but CodePiper does not report OpenCode token usage or cost.
+OpenCode handles its own settings, sign-in and permission questions. Choose a model with `/models` and reopen a conversation with `/sessions`. When the process has ended, start a new session in the same folder.
 
 ## Policy and workflow limits
 
-CodePiper evaluates the requests that reach Claude’s [PermissionRequest hook](https://code.claude.com/docs/en/hooks#permissionrequest). In auto mode Claude can run lower-risk commands without asking. Those calls never reach CodePiper’s rules. Choose the appropriate [permission mode](https://code.claude.com/docs/en/permission-modes) before relying on a policy.
+Claude Code asks CodePiper only when it is about to ask you. In [auto mode](https://code.claude.com/docs/en/permission-modes) it runs many tools without asking, and those calls never reach a policy. The hooks need Claude Code 2.1.78 or later.
 
-For Codex and OpenCode, CodePiper checks text, keys and pasted input sent through its HTTP or WebSocket API. An explicit `deny` or `ask` rule blocks dispatch. The default `ask` action allows input when no rule matches. These checks cover terminal input. They do not inspect the provider's tool calls or a direct tmux attachment.
+For Codex and OpenCode, CodePiper checks the text, keys and pastes that you send through its API. A matching `deny` or `ask` rule blocks them. Without a matching rule they pass. It does not see what you type directly in tmux, or the tools that the provider runs.
 
-| Workflow feature                              | Claude Code | Codex | OpenCode |
-| --------------------------------------------- | ----------- | ----- | -------- |
-| Session steps                                 | Yes         | Yes   | No       |
-| Wait for hook events                          | Yes         | No    | No       |
-| Transcript extraction                         | Yes         | No    | No       |
-| Retry, conditional and parallel session steps | Yes         | Yes   | No       |
+| Workflow step                     | Claude Code | Codex | OpenCode |
+| --------------------------------- | ----------- | ----- | -------- |
+| Start a session and send a prompt | Yes         | Yes   | No       |
+| Wait for the end of a turn        | Yes         | No    | No       |
+| Extract a value from the reply    | Yes         | No    | No       |
 
-Use timeout waits for Codex steps. OpenCode is interactive only. The daemon rejects OpenCode workflow steps before launch.
+CodePiper cannot tell when Codex has finished, so leave `wait` out of Codex steps. A `timeout` only sets when the step fails.

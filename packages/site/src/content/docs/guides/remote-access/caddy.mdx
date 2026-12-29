@@ -1,28 +1,11 @@
 ---
-title: Caddy Reverse Proxy
-description: Automatic TLS reverse proxy for CodePiper with a two-line configuration.
+title: Caddy reverse proxy
+description: Serve the dashboard on your own domain with a certificate from Caddy.
 section: guides
 order: 4.7
 ---
 
-## Overview
-
-[Caddy](https://caddyserver.com) handles TLS certificates automatically via Let's Encrypt. The simplest self-hosted reverse proxy option.
-
-| | |
-|---|---|
-| **Best for** | Self-hosted, automatic TLS, minimal config |
-| **TLS** | Automatic (Let's Encrypt) |
-| **Persistent URL** | Yes (your domain) |
-| **Auth layer** | None built-in (add `basicauth` directive or external auth) |
-
-## Prerequisites
-
-- A domain name pointing to your server
-- Caddy installed ([install guide](https://caddyserver.com/docs/install))
-- Ports 80 and 443 open (for Let's Encrypt challenge)
-
-## Caddyfile
+You need a domain that points to your server, [Caddy](https://caddyserver.com/docs/install), and ports 80 and 443 open.
 
 ```
 codepiper.example.com {
@@ -30,19 +13,8 @@ codepiper.example.com {
 }
 ```
 
-That's it. Caddy automatically obtains and renews certificates.
+Caddy gets and renews the certificate, and forwards the WebSocket.
 
-## Daemon Environment
+Start the daemon with the [daemon environment](/codepiper/docs/guides/remote-access/overview/#daemon-environment) and `CODEPIPER_TRUST_PROXY_HEADERS=1`. By default, Caddy [ignores the `X-Forwarded-For`](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) that a client sends. If another proxy is in front of Caddy, leave the variable out.
 
-```bash
-CODEPIPER_TRUST_PROXY_HEADERS=1 \
-CODEPIPER_FORCE_SECURE_COOKIES=1 \
-CODEPIPER_ALLOWED_ORIGINS=https://codepiper.example.com \
-codepiper daemon --web
-```
-
-## When to Use Something Else
-
-Caddy is the easiest self-hosted option, but requires a publicly reachable server. For private access without exposing ports, use [Tailscale](/codepiper/docs/guides/remote-access/tailscale/) or [Cloudflare Tunnel](/codepiper/docs/guides/remote-access/cloudflare-tunnel/).
-
-See the [Remote Access overview](/codepiper/docs/guides/remote-access/overview/) for a comparison of all methods.
+Everyone can open the sign-in page unless you limit access in Caddy or your firewall.

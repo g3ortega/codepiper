@@ -1,10 +1,10 @@
 # CodePiper reference
 
-CodePiper runs supported coding agents in tmux on a host you control. A Bun daemon manages sessions, stores records in SQLite, serves an optional dashboard and provides a local Unix socket for the CLI. The coding agents can still contact their own providers.
+CodePiper runs coding agents in tmux on a machine that you control. A daemon manages the sessions and stores their records in SQLite. The CLI and an optional web dashboard connect to it.
 
-## Choose a version
+## Install
 
-The published npm release is 0.2.1. It supports Claude Code and Codex CLI. Use Bun 1.3.5 or later and tmux 3.0 or later on macOS or Linux. Install the CLI for your chosen provider and sign in on the host.
+The npm release is 0.2.1. It supports Claude Code and Codex CLI on macOS and Linux, and needs Bun 1.3.5 and tmux 3.0 or later.
 
 ```bash
 npm i -g codepiper@0.2.1
@@ -12,26 +12,24 @@ codepiper doctor
 codepiper daemon --web
 ```
 
-The development checkout described here is 0.3.0-dev.0. Use this checkout for OpenCode, launch model settings, parallel worktrees, history search, per-session retention, analytics CSV and workflow editing. Use Bun 1.5.0 and Node.js 24.22.1 for development. From the repository root, run the following commands.
+This text describes the source checkout, 0.3.0-dev.0. It needs Bun 1.5.0 or later, Node.js 24.22.1 to build the dashboard, and Claude Code 2.1.78 or later for hooks. If you already have sessions, stop the daemon and back up ~/.codepiper first.
 
 ```bash
 bun install --frozen-lockfile
 bun run build:web
 bun run cli retention
-CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
+bun run cli daemon --web
 ```
 
-From another terminal in that checkout, run `bun run cli providers --format json`. For the source version, substitute `bun run cli` for `codepiper` in the commands below. Check the capabilities reported by the running daemon before selecting a provider.
+From source, write `bun run cli` in place of `codepiper`.
 
-## Open the dashboard
+## Dashboard
 
-The default address is http://127.0.0.1:3000. On first web startup in an interactive terminal, sign in with the bootstrap password printed by the daemon. Enroll an authenticator app, verify a code, save your recovery codes and change the password in Settings. For a headless host, the local CLI can generate a password with `codepiper auth reset-password --generate`.
+Open http://127.0.0.1:3000. Sign in with the password that the first start printed, set up an authenticator app and change the password in Settings. If you have no password, run `codepiper auth reset-password --generate` on the host.
 
-The dashboard connects to /ws on the same origin. A browser on another device needs a connection to the host. For example, forward the dashboard port with `ssh -L 3000:localhost:3000 user@host`. With an HTTPS reverse proxy, forward WebSocket upgrades on /ws, allow the exact dashboard origin in CODEPIPER_ALLOWED_ORIGINS and use secure cookies. Only trust forwarded headers from a proxy that controls them.
+From another computer, use `ssh -N -L 3000:localhost:3000 user@host`. Behind an HTTPS proxy, set CODEPIPER_ALLOWED_ORIGINS to the dashboard's address and CODEPIPER_FORCE_SECURE_COOKIES=1. Set CODEPIPER_TRUST_PROXY_HEADERS=1 only when the proxy replaces the X-Forwarded-For header of the client. Nginx with $remote_addr, Caddy and Tailscale Serve do. Cloudflare and ngrok do not.
 
-## Start and interact with a session
-
-Run these commands in a project on the daemon host. Choose one provider and substitute the returned session ID in later commands.
+## Sessions
 
 ```bash
 codepiper start -p claude-code -d "$PWD"
@@ -40,52 +38,61 @@ codepiper sessions
 codepiper send <session-id> "Describe this project"
 codepiper attach <session-id>
 codepiper stop <session-id>
+codepiper resume <session-id>
+codepiper sessions --waiting
 ```
 
-Claude Code uses native hooks and JSONL transcripts. It reports transcript-based usage and supports workflow extraction. Use subscription mode for interactive work with a subscription. Automated Claude Code workflows require API billing and ANTHROPIC_API_KEY in the daemon environment.
+A session ID can be its first characters, four or more, or the session's name.
 
-Codex uses tmux with input preflight. It has no CodePiper hook stream or transcript token counts. A workflow may launch Codex, but cannot wait for hook events or extract transcript data.
+- Claude Code sends hooks and has a transcript, so it has policies on tools, messages, token counts, waits and extraction.
+- Codex has neither. CodePiper only checks the input that it sends. A workflow can start Codex and send a prompt, but cannot wait for the end of a turn.
+- OpenCode opens an interactive terminal with `opencode --standalone`. It takes no model settings, arguments, resume or workflow steps.
 
-OpenCode is interactive only in the development checkout. Run `codepiper start -p opencode -d "$PWD"` with an OpenCode CLI that supports `opencode --standalone`. CodePiper checks terminal input and does not receive OpenCode hooks, transcripts or token usage. It cannot switch models, pass extra launch arguments, enable dangerous mode, resume or fork provider conversations, or use OpenCode workflow steps.
+Closing the browser or the CLI leaves the terminal running. A reboot ends it. Recover reconnects to a terminal that still runs in tmux. Resume starts a new process with a saved Claude Code or Codex conversation.
 
-Closing the browser leaves a running terminal on the host. A surviving tmux process can be recovered. Rebooting the host ends that process. Provider conversation resume is a separate operation available for Claude Code and Codex with an appropriate provider session ID.
-
-## Model selection in the development checkout
-
-Leave model and effort unset for provider defaults. A launch request describes what CodePiper passed to the CLI. It can differ from the model a provider reports later.
+## Models
 
 ```bash
 codepiper start -p claude-code --model sonnet --effort high
 codepiper providers --models codex
-codepiper start -p codex --effort medium
 codepiper model <session-id>
 ```
 
-The Codex list comes from the installed CLI, without checking account access. The model command reads launch settings and the last observed Claude Code transcript model. Missing observations are unknown. Use /model inside Claude Code or Codex. For OpenCode use /models and /sessions in the terminal.
+`model` shows what was requested and the last model in the Claude Code transcript, or `unknown`. To change the model of a running session, use /model in Claude Code or Codex, or /models in OpenCode.
 
-## Policies and workspaces
+## Policies
 
-For Claude Code, the daemon evaluates permission requests using enabled policy rules. Actions include allow, deny and ask. Review recorded decisions with `codepiper audit`. For Codex and OpenCode, input preflight checks data sent via CodePiper. It cannot inspect internal tool calls or intercept direct typing into tmux.
+A policy answers a Claude Code permission request with allow, deny or ask. Tools that Claude runs without asking, including most calls in auto mode, never reach a policy, so a deny rule does not make a session read-only.
 
-Workspaces group sessions and settings. Environment sets store encrypted variables for selected sessions. Use separate working directories or Git worktrees for agents changing files in parallel. Keep credentials out of saved workflow definitions, prompts and shared logs.
+```bash
+codepiper policy create --name "Allow reads" --rules '[{"action":"allow","tool":"Read"}]'
+codepiper audit --session <session-id>
+```
 
-## Tags and session search in the development checkout
+- Rule fields: action (required), tool, args, cwd, session and reason. Patterns are globs. Unknown fields are rejected.
+- An allow rule needs a condition. To allow every tool, write "tool":"*".
+- An allow pattern on args.command does not cover a chained command such as `npm test && rm x`.
+- The highest priority comes first and the first matching rule wins. Without a match, the default action applies: `codepiper policy default <ask|deny>`.
+- A session can have several policy sets. New sessions get only the default set.
 
-Use the Sessions page to edit a session's tags. The daemon normalizes whitespace and case and removes duplicates. A session accepts up to 12 tags of up to 32 characters each. Commas and control characters are invalid.
+For Codex and OpenCode, the tool names are terminal_input and terminal_keys. An ask rule blocks the input.
 
-- GET /api/sessions?q=frontend&tag=review&provider=codex&status=RUNNING combines search and filters. Search matches a case-insensitive substring of the display name, session ID, working directory, provider or tags. The tag filter is an exact normalized match.
-- PUT /api/sessions/:id/tags takes a JSON object such as {"tags":["frontend","review"]}. It replaces the list. Use {"tags":[]} to clear it.
+## History
 
-## History and review in the development checkout
+```bash
+codepiper sessions --search frontend --tag review
+codepiper history <session-id> --search "retry budget" --role assistant
+codepiper keep <session-id>
+codepiper delete <session-id>
+```
 
-- `codepiper sessions --search frontend --tag review` searches session metadata. `codepiper sessions --kept` lists records marked for retention.
-- `codepiper history <session-id> --search "retry budget" --role assistant` searches a recorded conversation. In a Claude Code session open Logs or Events, search and choose Show in context to inspect neighboring entries. Use Search earlier to continue through older pages.
-- POST /api/sessions/:id/history accepts {"view":"logs","q":"retry budget","role":"assistant"}. For events, use view "events" and optionally a source. Pass the response’s older cursor as before while it is non-null.
-- In Git, open a changed file. Use Next change and Previous change to move within it. Select lines and press Ctrl+Enter or Cmd+Enter. If the editor fails to load, select text in the old or new version and choose Note selection. Review notes stay in the signed-in tab and clear on reload or sign-out.
+History stays until you delete it. `delete`, "Delete history" in the dashboard and DELETE /api/sessions/:id remove the record, messages, events and usage of a stopped session. Worktrees and the provider's own files stay.
+
+To delete old sessions automatically, set CODEPIPER_RETENTION_HOURS to a whole number of hours. Each start then deletes stopped and crashed sessions older than that, except kept ones and those in an unfinished workflow. CODEPIPER_CLEANUP_INTERVAL_MINUTES (1 to 1440) also checks while the daemon runs. `codepiper retention` shows what would be deleted. Releases up to 0.2.1 delete stopped sessions after 24 hours.
 
 ## Workflows
 
-A YAML or JSON definition needs a name and an ordered steps list. This example runs without starting a provider.
+This example needs no provider.
 
 ```yaml
 name: Review checklist
@@ -102,7 +109,7 @@ steps:
       message: "Check ${item}"
 ```
 
-Save the definition as checklist.yaml and use the IDs printed by each command.
+Save it as checklist.yaml and use the IDs that the commands print.
 
 ```bash
 codepiper workflow create checklist.yaml
@@ -111,43 +118,33 @@ codepiper workflow status <execution-id>
 codepiper workflow logs <execution-id>
 ```
 
-A session step needs a name, type, provider and working directory (cwd). Supply prompts and provider arguments where supported. A wait is a list of conditions. A Claude Code Stop event ends a turn. A timeout is a failure deadline. Without a wait the next step can start as soon as prompt delivery finishes. A completed launch cannot establish that the agent completed the requested work.
+- Step types: session, if, parallel, foreach and log.
+- A session step has name, type, provider and cwd, and optionally prompt, wait and extract. Claude Code steps need ANTHROPIC_API_KEY in the daemon's environment.
+- wait is a list of conditions: stop, idle_prompt, permission_prompt, event and timeout. Only Claude Code supports them. A timeout fails the step.
+- ${name} reads a variable from --var name=value. ${steps.review.count} reads an extracted value. A variable without a value fails the step. \${name} writes a literal.
+- onError is fail, continue or retry. A retry stops the session of the previous attempt.
 
-Use parallel for independent steps, if to select a branch, foreach to process items and log to record a message. Supply workflow inputs with --var KEY=VALUE. Claude Code transcript extraction maps names to regex or jsonpath rules.
+## Parallel runs
 
-In Workflows, use Edit as copy and choose a new ID. Preview steps checks the structure locally. Pause keeps a draft in the signed-in tab until reload, close or sign-out. Converting back without edits preserves YAML comments. Save as new copy stores the parsed definition without comments and leaves the original runs in place. Start runs separately.
+`codepiper parallel start -p claude-code -p codex` starts two to four sessions on the same commit, each in its own Git worktree. Give each terminal its task yourself. `codepiper parallel show <run-id>` compares the changes. Worktrees stay on disk.
 
 ## Analytics
 
-CodePiper reads available Claude Code transcripts for input, output, cache data, model and tool usage. With missing rates, costEstimate is null. Report the priced subtotal and number of unpriced requests separately. Unknown cost must not be counted as zero. Session counts include providers without token data. Missing usage does not imply a free session.
+`codepiper analytics tokens --days 30` reads usage from Claude Code transcripts. --days is 1, 7, 30 or 0 for all time. The cost is an estimate from API rates. It is null in the API when a model has no known rate. Do not read it as zero.
 
-For CSV in the development dashboard, select a time range under Analytics and choose Export CSV. The browser downloads analytics-<range>.csv. Each row records the range, section, UTC date, name, metric and value. Tokens used counts input and output. Total tokens including cache also counts cache reads and writes.
+## API
 
-## Cleanup and metrics in the development checkout
+The CLI uses the Unix socket /tmp/codepiper.sock. The dashboard uses the same routes under /api, with a sign-in, and a WebSocket at /ws.
 
-Back up ~/.codepiper with the daemon stopped before upgrading. `codepiper retention` reads the local database to preview cleanup. By default startup removes stopped or crashed records last updated more than 24 hours ago unless they are kept or used by an unfinished workflow.
+- POST /api/sessions/:id/send takes text, newline (false by default) and raw, which sends live keys while the provider asks a question.
+- GET /api/sessions takes q, tag, provider, status and kept=1.
+- POST /api/sessions/:id/history searches messages and events.
+- GET /api/metrics returns Prometheus text.
+- On the WebSocket, send {"op":"subscribe","topic":"session:<id>:pty"} for the screen, "session:<id>:events" for events and "sessions" for changes to the list.
 
-Use `codepiper keep <session-id>` to exclude a session from automatic cleanup. Use `--off` to remove that protection. The equivalent request is PUT /api/sessions/:id/keep with {"kept":true} or {"kept":false}. Worktree retention is separate.
+## More
 
-Set CODEPIPER_RETENTION_HOURS to a whole number of hours to change the cutoff. Zero or an invalid value disables startup and scheduled history deletion. Periodic cleanup is off by default. To schedule batches of up to 25 sessions, set CODEPIPER_CLEANUP_INTERVAL_MINUTES to an integer from 1 to 1440. Zero, invalid values and an unset interval disable only the timer.
-
-An authenticated GET /api/metrics returns Prometheus text with process uptime, resident memory and stored session and workflow execution counts by status. HTTP requests require a valid session cookie or bearer session token. Unauthenticated requests return 401. On the daemon host, GET /metrics is also available on the Unix socket.
-
-## Interfaces
-
-- CLI commands communicate over the local Unix socket, /tmp/codepiper.sock by default.
-- Dashboard HTTP endpoints use /api. Examples include GET /api/sessions, POST /api/sessions, GET /api/workflows and POST /api/workflows/:id/execute.
-- The dashboard opens an authenticated WebSocket at /ws. Send {"op":"subscribe","topic":"session:<id>:pty"} for terminal output and {"op":"subscribe","topic":"session:<id>:events"} for session events. Use {"op":"subscribe","topic":"sessions"} for lifecycle changes. Replace <id> with a real session ID.
-
-## Develop and verify the site
-
-Use Astro 7 and the workspace TypeScript 6.0.3. From the repository root run `bun run check:site`, `bun test packages/site`, `bun run --cwd packages/site test` and `bun run build:site`. Run `bun run preview:site` to check the Pagefind index. The site and documentation live under /codepiper/.
-
-- Documentation index https://g3ortega.github.io/codepiper/docs/
-- Installation https://g3ortega.github.io/codepiper/docs/getting-started/installation/
-- Provider capabilities https://g3ortega.github.io/codepiper/docs/concepts/sessions/
-- Workflow examples https://g3ortega.github.io/codepiper/docs/guides/workflow-authoring/
-- REST API https://g3ortega.github.io/codepiper/docs/api/rest/
-- WebSocket protocol https://g3ortega.github.io/codepiper/docs/api/websocket/
+- Documentation https://g3ortega.github.io/codepiper/docs/
 - CLI https://g3ortega.github.io/codepiper/docs/api/cli/
+- REST API https://g3ortega.github.io/codepiper/docs/api/rest/
 - Repository https://github.com/g3ortega/codepiper
