@@ -42,7 +42,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - Never send a message into an open question or menu. This covers Claude Code, Codex and OpenCode. Keys you type yourself always pass.
 - Write the next message while one is on its way. A failed message waits beside it. Keep a draft through scrolling, history recall and a lost connection.
-- Follow a Claude conversation after `←` or `/fork`. Keep a subagent's question visible until you answer it.
+- Follow a Claude conversation after `←` or `/fork`, and end its background job with Stop. Keep a subagent's question visible until you answer it.
 - Report a tmux that stops answering instead of waiting for it. Send prompts only to the agent's own pane, also when the window is split.
 - Reject mistyped daemon commands before opening SQLite. Wait for listeners and the PID file before cleanup. Roll back a failed cleanup and usage backfill together.
 - Resume incomplete transcript reads from the last committed record. Store each event, its usage and the next offset together. Credit missing usage to the original event time.
