@@ -13,49 +13,52 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTheme } from "@/contexts/ThemeContext";
-import { api } from "@/lib/api";
+import { ApiError, api, mayHaveArrived } from "@/lib/api";
 import type { Workflow } from "@/types/api";
+import { saveWorkflow, storedWorkflow } from "./saveWorkflow";
 import { useWorkflowDraft, type WorkflowDraft } from "./WorkflowDraftProvider";
 import { StepTree } from "./WorkflowSequence";
 import {
   convertDefinition,
   formatDefinition,
-  inspectDefinition,
+  isWorkflowId,
   type PlannedStep,
+  parseDefinition,
   starterDefinition,
   workflowError,
-  workflowPayload,
+  workflowPlan,
 } from "./workflowDefinition";
 
 interface WorkflowEditorProps {
   original?: Workflow;
-  workflows?: Workflow[];
+  /** Saves the original under another ID. */
+  copy?: boolean;
+  /** Whether the saved workflows are on the page. */
+  loaded: boolean;
   onSaved: (workflow: Workflow) => void;
+  /** Another save got there first. */
+  onChanged: (workflow: Workflow) => void;
 }
 
-function initialDraft(original?: Workflow): WorkflowDraft {
-  const definition = original
-    ? {
-        ...original.definition,
-        name: original.name,
-        description: original.description ?? original.definition.description,
-      }
-    : starterDefinition;
+function initialDraft(original?: Workflow, copy?: boolean): WorkflowDraft {
+  if (!original)
+    return { id: "", format: "yaml", text: formatDefinition(starterDefinition, "yaml") };
+  const { id, name, description, definition, source, revision } = original;
+  const saved = { ...definition, name, description: description ?? definition.description };
   return {
-    id: original ? `${original.id}-copy` : "",
-    originalId: original?.id,
-    format: "yaml",
-    text: formatDefinition(definition, "yaml"),
+    ...(source ?? { format: "yaml", text: formatDefinition(saved, "yaml") }),
+    ...(copy ? { id: `${id}-copy`, originalId: id } : { id, revision }),
   };
 }
 
-export function WorkflowEditor({ original, workflows, onSaved }: WorkflowEditorProps) {
+export function WorkflowEditor(props: WorkflowEditorProps) {
+  const { original, copy, loaded, onSaved } = props;
   const [open, setOpen] = useState(false);
   const { draft, setDraft, saving } = useWorkflowDraft();
-  if (!(workflows || draft)) return null;
+  if (!(loaded || draft)) return null;
   if (original && draft && !open) return null;
-  const source = draft?.originalId ?? original?.id;
-  const Icon = draft ? FilePenLine : original ? CopyPlus : Plus;
+  const Icon = draft || (original && !copy) ? FilePenLine : original ? CopyPlus : Plus;
+  const action = original ? (copy ? "Edit as copy" : "Edit") : "New workflow";
 
   function close() {
     if (!saving) setOpen(false);
@@ -77,26 +80,16 @@ export function WorkflowEditor({ original, workflows, onSaved }: WorkflowEditorP
           disabled={saving}
         >
           <Icon aria-hidden="true" className="h-4 w-4" />
-          {saving ? "Saving…" : draft ? "Resume draft" : original ? "Edit as copy" : "New workflow"}
+          {saving ? "Saving…" : draft ? "Resume draft" : action}
         </Button>
       </DialogTrigger>
       <DialogContent
         className="max-h-[95dvh] !max-w-3xl grid-cols-1 !gap-3 overflow-y-auto !p-4 sm:!p-5"
         onPointerDownOutside={(event) => event.preventDefault()}
       >
-        <DialogHeader>
-          <DialogTitle>{source ? "Edit a copy" : "New workflow"}</DialogTitle>
-          <DialogDescription className="[overflow-wrap:anywhere]">
-            {source
-              ? `A new ID keeps ${source} and its runs unchanged.`
-              : "Saving stores the steps on the daemon. Run them separately."}{" "}
-            Leave out secrets.
-          </DialogDescription>
-        </DialogHeader>
         {open && (
           <DraftForm
-            original={original}
-            workflows={workflows}
+            {...props}
             onPause={close}
             onDiscard={discard}
             onSaved={(workflow) => {
@@ -113,19 +106,27 @@ export function WorkflowEditor({ original, workflows, onSaved }: WorkflowEditorP
 
 function DraftForm({
   original,
-  workflows,
+  copy,
+  loaded,
   onPause,
   onDiscard,
   onSaved,
+  onChanged,
 }: WorkflowEditorProps & { onPause: () => void; onDiscard: () => void }) {
   const { theme } = useTheme();
   const { draft, setDraft, saving, setSaving } = useWorkflowDraft();
-  const [initial] = useState(() => draft ?? initialDraft(original));
+  const [initial] = useState(() => draft ?? initialDraft(original, copy));
   const current = draft ?? initial;
-  const { id, text, format, original: previous } = current;
-  const [plan, setPlan] = useState<PlannedStep[]>();
+  const { id, originalId, revision, text, format, original: previous } = current;
+  const [planned, setPlanned] = useState<{
+    text: string;
+    steps: PlannedStep[];
+    checked: boolean;
+  }>();
+  const plan = planned?.text === text ? planned : undefined;
   const feedback = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
+  const [outdated, setOutdated] = useState(false);
   const [plain, setPlain] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const [Editor, setEditor] = useState<typeof MonacoEditor | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -156,7 +157,7 @@ function DraftForm({
   function edit(value: WorkflowDraft) {
     if (saving) return;
     setError("");
-    if (value.text !== text || value.format !== format) setPlan(undefined);
+    setOutdated(false);
     setDraft(value);
   }
 
@@ -177,32 +178,50 @@ function DraftForm({
       return;
     try {
       const source = restore && previous ? previous : convertDefinition(current);
-      edit({ ...source, id, originalId: current.originalId });
+      edit({ ...current, original: undefined, converted: undefined, ...source });
     } catch (error) {
       setError(workflowError(error, "Could not convert the definition."));
     }
   }
 
-  function preview() {
+  async function preview() {
     setError("");
+    const check = await api.validateWorkflow({ text, format }).catch(() => undefined);
+    if (check?.validationErrors.length) return setError(workflowError({ response: check }, ""));
     try {
-      setPlan(inspectDefinition(text, format).plan);
+      const steps = workflowPlan(parseDefinition(text, format).steps);
+      setPlanned({ text, steps, checked: !!check });
     } catch (error) {
       setError(workflowError(error, "Could not read the steps."));
     }
   }
 
   async function save() {
-    if (saving || !workflows) return;
+    if (saving || !loaded) return;
+    if (!(revision || isWorkflowId(id)))
+      return setError(
+        "Use letters, numbers, underscores and hyphens in the workflow ID. The ID executions is reserved."
+      );
     setSaving(true);
     setError("");
+    setOutdated(false);
+    setDraft({ ...current, sent: text });
     try {
-      const payload = workflowPayload(id.trim(), text, format, workflows);
-      const { workflow } = await api.createWorkflow(payload);
-      onSaved(workflow);
+      onSaved(await saveWorkflow(current));
     } catch (error) {
+      const stored = storedWorkflow(error);
+      if (stored) onChanged(stored);
+      const replaced = !!revision && error instanceof ApiError && [404, 409].includes(error.status);
+      setOutdated(replaced);
       setError(
-        workflowError(error, "Could not save the workflow. Check the definition and try again.")
+        replaced
+          ? "The saved workflow changed or was deleted after you opened it. Nothing was saved. Edit your draft as a copy to keep both."
+          : workflowError(
+              error,
+              mayHaveArrived(error)
+                ? "Could not confirm the save. Your draft is still here. Save again: this never makes a second workflow."
+                : "Could not save the workflow. Check the definition and try again."
+            )
       );
     } finally {
       setSaving(false);
@@ -211,25 +230,40 @@ function DraftForm({
 
   return (
     <>
-      <div className="space-y-1.5">
-        <label htmlFor="workflow-id" className="text-sm font-medium">
-          Workflow ID
-        </label>
-        <Input
-          id="workflow-id"
-          value={id}
-          onChange={(event) => edit({ ...current, id: event.target.value })}
-          className="min-h-11 font-mono !text-base"
-          disabled={saving}
-          autoComplete="off"
-          spellCheck={false}
-          aria-describedby="workflow-id-hint"
-          placeholder="review-changes"
-        />
-        <p id="workflow-id-hint" className="text-sm text-muted-foreground">
-          Use letters, numbers, underscores and hyphens.
-        </p>
-      </div>
+      <DialogHeader>
+        <DialogTitle>
+          {revision ? "Edit workflow" : originalId ? "Edit a copy" : "New workflow"}
+        </DialogTitle>
+        <DialogDescription className="[overflow-wrap:anywhere]">
+          {revision
+            ? `Saving replaces ${id}. Runs that already started keep their own steps.`
+            : originalId
+              ? `A new ID keeps ${originalId} and its runs unchanged.`
+              : "Saving stores the steps on the daemon. Run them separately."}{" "}
+          Leave out secrets.
+        </DialogDescription>
+      </DialogHeader>
+      {!revision && (
+        <div className="space-y-1.5">
+          <label htmlFor="workflow-id" className="text-sm font-medium">
+            Workflow ID
+          </label>
+          <Input
+            id="workflow-id"
+            value={id}
+            onChange={(event) => edit({ ...current, id: event.target.value.trim() })}
+            className="min-h-11 font-mono !text-base"
+            disabled={saving}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby="workflow-id-hint"
+            placeholder="review-changes"
+          />
+          <p id="workflow-id-hint" className="text-sm text-muted-foreground">
+            Use letters, numbers, underscores and hyphens.
+          </p>
+        </div>
+      )}
 
       <div className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-x-3 mb-1">
@@ -269,7 +303,17 @@ function DraftForm({
         )}
         {unavailable && (
           <p role="status" className="mb-2 text-sm">
-            The code editor could not load. You can still edit the text.
+            The code editor could not load. You can still edit the text.{" "}
+            <button
+              type="button"
+              className="min-h-11 text-primary underline"
+              onClick={() => {
+                setPlain(false);
+                setUnavailable(false);
+              }}
+            >
+              Try the editor again
+            </button>
           </p>
         )}
         <div className="h-[clamp(10rem,calc(100dvh_-_25rem),24rem)] overflow-hidden rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
@@ -315,18 +359,43 @@ function DraftForm({
             {error}
           </p>
         )}
+        {outdated && (
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={() =>
+              edit({
+                ...current,
+                id: `${id}-copy`,
+                originalId: id,
+                revision: undefined,
+                sent: undefined,
+              })
+            }
+          >
+            Edit as copy
+          </Button>
+        )}
         {plan && (
           <section
             aria-label="Draft steps"
             className="max-h-48 space-y-2 overflow-auto rounded-md border p-3"
           >
             <p role="status" className="text-muted-foreground">
-              Local preview. The daemon checks the steps when you save.
+              {plan.checked
+                ? "These steps are valid."
+                : "Could not reach the daemon. It checks the steps when you save."}
             </p>
-            <StepTree steps={plan} />
+            <StepTree steps={plan.steps} />
           </section>
         )}
-        {!workflows && (
+        {previous?.format === "yaml" && format === "json" && (
+          <p className="text-muted-foreground">
+            JSON cannot hold comments. Saving this text leaves out the ones in the YAML.
+          </p>
+        )}
+        {!loaded && (
           <p role="status">
             You can still edit and preview. To save, pause this draft and choose Try again on the
             Workflows page.
@@ -334,8 +403,7 @@ function DraftForm({
         )}
         {draft && (
           <p className="text-muted-foreground">
-            Closing pauses this draft in this tab. Reloading or signing out clears it. Saved
-            workflows omit comments.
+            Closing pauses this draft in this tab. Reloading or signing out clears it.
           </p>
         )}
       </div>
@@ -365,13 +433,19 @@ function DraftForm({
           variant="outline"
           className="min-h-11"
           aria-expanded={!!plan}
-          onClick={() => (plan ? setPlan(undefined) : preview())}
+          onClick={() => (plan ? setPlanned(undefined) : preview())}
           disabled={saving}
         >
           {plan ? "Hide steps" : "Preview steps"}
         </Button>
-        <Button type="button" className="min-h-11" onClick={save} disabled={saving || !workflows}>
-          {saving ? "Saving…" : current.originalId ? "Save as new copy" : "Create workflow"}
+        <Button type="button" className="min-h-11" onClick={save} disabled={saving || !loaded}>
+          {saving
+            ? "Saving…"
+            : revision
+              ? "Save changes"
+              : originalId
+                ? "Save as new copy"
+                : "Create workflow"}
         </Button>
       </DialogFooter>
     </>

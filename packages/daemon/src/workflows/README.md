@@ -1,10 +1,10 @@
 # Trace a workflow execution
 
-Start with the [workflow definition](WORKFLOW_DSL.md) and its execution ID. The [HTTP routes](../api/workflowRoutes.ts) store each run and its steps in [SQLite](../db/workflowDb.ts). Read `GET /workflows/:id/executions/:execId` for the recorded state. See the [workflow API](../../../../docs/api/README.md#workflows) for create, run and cancel requests.
+Start with the [workflow definition](WORKFLOW_DSL.md) and its execution ID. The [HTTP routes](../api/workflowRoutes.ts) store each run and its steps in [SQLite](../db/workflowDb.ts). Read `GET /workflows/:id/executions/:execId` for the recorded state and the definition that the run started with. See the [workflow API](../../../../docs/api/README.md#workflows) for create, run and cancel requests.
 
 ## Check a definition without running it
 
-The [parser](workflowParser.ts) accepts JSON through `parseWorkflow` and YAML through `parseWorkflowFromYaml`. A standalone definition needs a name and a steps array. The HTTP create route instead supplies the outer request’s name to the parser. A malformed definition returns `400`. [Validation](workflowValidator.ts) reports invalid steps with their paths and returns `422`.
+`POST /workflows/validate` makes the check that create and update make. [workflowSource.ts](workflowSource.ts) reads the YAML or JSON text and finds the line of each error. The [parser](workflowParser.ts) needs a name and a list of steps, and [validation](workflowValidator.ts) returns the invalid steps with their paths. A run does not repeat the check, so a workflow from an older version still runs.
 
 ```ts
 import { parseWorkflow } from "./workflowParser";

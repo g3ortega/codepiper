@@ -46,7 +46,13 @@ export function StepTree({ steps }: { steps: PlannedStep[] }) {
   );
 }
 
-export function WorkflowSequence({ definition }: { definition: Record<string, unknown> }) {
+export function WorkflowSequence({
+  definition,
+  title = "Planned steps",
+}: {
+  definition: Record<string, unknown>;
+  title?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   let steps: PlannedStep[];
@@ -56,9 +62,9 @@ export function WorkflowSequence({ definition }: { definition: Record<string, un
     return <p className="text-sm text-muted-foreground">The saved step sequence is unavailable.</p>;
   }
   return (
-    <section aria-label="Planned steps" className="min-w-0">
+    <section aria-label={title} className="min-w-0">
       <h3 className="font-semibold">
-        <span className="hidden min-h-11 items-center xl:flex">Planned steps</span>
+        <span className="hidden min-h-11 items-center xl:flex">{title}</span>
         <button
           type="button"
           className="flex min-h-11 w-full items-center justify-between gap-2 rounded-md text-start xl:hidden"
@@ -66,7 +72,7 @@ export function WorkflowSequence({ definition }: { definition: Record<string, un
           aria-controls={id}
           onClick={() => setExpanded(!expanded)}
         >
-          Planned steps ({steps.length})
+          {title} ({steps.length})
           <ChevronDown aria-hidden="true" className={cn("h-4 w-4", expanded && "rotate-180")} />
         </button>
       </h3>

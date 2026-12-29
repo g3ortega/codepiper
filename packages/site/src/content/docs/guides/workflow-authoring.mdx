@@ -1,6 +1,6 @@
 ---
 title: Workflow authoring
-description: Try a workflow without starting an agent, save an edited copy and use a Claude Code result in a later step.
+description: Try a workflow without starting an agent, edit it and use a Claude Code result in a later step.
 section: guides
 order: 3
 ---
@@ -35,16 +35,16 @@ codepiper workflow logs <execution-id>
 
 The run completes with one message for each topic.
 
-## Save an edited copy
+## Edit a workflow
 
 This needs the [source checkout](/codepiper/docs/getting-started/installation/#from-source). Open **Workflows** and select the checklist.
 
-1. Choose **Edit as copy** and set a new workflow ID, such as `review-navigation`.
+1. Choose **Edit**. To keep the original, choose **Edit as copy** and set a new workflow ID.
 2. Change `items` to `"installation,search,navigation"`.
-3. Choose **Preview steps** to check the structure. This runs nothing.
-4. Choose **Save as new copy**, then select the copy to run it.
+3. Choose **Preview steps** to check the definition. This runs nothing, and each error names its line.
+4. Choose **Save changes** or **Save as new copy**, then run it.
 
-The original and its runs stay as they were. The saved copy has no YAML comments.
+Comments stay in the saved text. Earlier runs keep the steps that they started with. If somebody else saved the workflow while you edited it, CodePiper saves nothing and offers a copy of your draft.
 
 **Pause** closes the editor and keeps one draft in this tab. Choose **Resume draft** to continue. Reloading, closing the tab or signing out loses the draft.
 

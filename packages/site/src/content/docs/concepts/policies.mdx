@@ -9,7 +9,7 @@ order: 3
 
 With Claude Code, a policy answers a [permission request](https://code.claude.com/docs/en/hooks#permissionrequest): the moment when Claude would ask you about a tool. `allow` and `deny` answer for you. `ask` leaves the question in the terminal.
 
-Tools that Claude runs without asking never reach a policy. That includes most calls in [auto mode](https://code.claude.com/docs/en/permission-modes), so a `deny` rule does not make a session read-only. Use Claude Code's own permission settings for that. Hooks need Claude Code 2.1.78 or later.
+Tools that Claude runs without asking never reach a policy. That includes most calls in [auto mode](https://code.claude.com/docs/en/permission-modes), so a `deny` rule does not make a session read-only. Use Claude Code's own permission settings for that. Hooks need Claude Code 2.1.101 or later.
 
 With Codex and OpenCode, a policy only checks [the input that CodePiper sends](#terminal-input-preflight).
 
@@ -98,6 +98,8 @@ For Codex and OpenCode, CodePiper checks text and keys before it sends them to t
 - `allow` sends the input and `deny` blocks it.
 - An `ask` rule also blocks it, because there is no question to show.
 - If no rule matches, the default action `ask` sends the input and `deny` blocks it.
+
+The same rules apply to the prompt of a Codex workflow step. If a rule blocks it, the step fails and nothing is typed.
 
 CodePiper does not see what you type directly in tmux.
 

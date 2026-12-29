@@ -1,14 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { Workflow } from "@/types/api";
 import {
   convertDefinition,
   formatDefinition,
-  inspectDefinition,
+  isWorkflowId,
   parseDefinition,
   parseVariables,
-  starterDefinition,
   workflowError,
-  workflowPayload,
   workflowPlan,
 } from "./workflowDefinition";
 
@@ -41,37 +38,17 @@ steps:
             message: Waiting
 `;
 
-const original: Workflow = {
-  id: "review",
-  name: "Review changes",
-  definition: starterDefinition,
-  createdAt: "2026-01-15T00:00:00Z",
-  updatedAt: "2026-01-15T00:00:00Z",
-};
-
 describe("workflow editor", () => {
-  test("creates the daemon payload and leaves the source workflow intact", () => {
-    const copy = workflowPayload("review-v2", yaml, "yaml", [original]);
-    expect(copy.id).toBe("review-v2");
-    expect(copy.name).toBe("Review changes");
-    expect(copy.description).toBe("Check a patch");
-    expect(copy.definition.name).toBe(copy.name);
-    expect(copy.definition.steps).toHaveLength(1);
-    expect(original.definition).toBe(starterDefinition);
-    expect(JSON.stringify(copy.definition)).toContain("${CWD}");
-    expect(JSON.stringify(copy.definition)).toContain("${item}");
-  });
-
   test("round trips the workflow between YAML and JSON while preserving values", () => {
     const source = parseDefinition(yaml, "yaml");
     const json = formatDefinition(source, "json");
     const converted = parseDefinition(json, "json");
     expect(converted).toEqual(source);
     expect(parseDefinition(formatDefinition(converted, "yaml"), "yaml")).toEqual(source);
-    expect(
-      workflowPayload("starter_1", formatDefinition(starterDefinition, "yaml"), "yaml", [])
-        .definition
-    ).toEqual(starterDefinition);
+    expect(JSON.stringify(source)).toContain("${CWD}");
+    // The daemon reads these words as values, so text that looks like one needs its quotes.
+    const words = { yes: "True", none: "~", hex: "0x10", real: true };
+    expect(parseDefinition(formatDefinition(words, "yaml"), "yaml")).toEqual(words);
   });
 
   test("restores exact YAML after an unedited conversion, including comments", () => {
@@ -85,41 +62,24 @@ describe("workflow editor", () => {
     expect(convertDefinition(revised).text).toEqual(changed.text);
   });
 
-  test("previews steps without an ID and reports the same definition problems as save", () => {
-    const plan = inspectDefinition(yaml, "yaml").plan;
-    expect(plan[0].branches[0].steps.map((step) => step.name)).toEqual(["read", "choose"]);
-    for (const [text, reason] of [
-      ["name: Check\nsteps: [{ name: x, type: typo }]", "unknown type"],
-      ["name: Check\nsteps: [{ name: x, type: log }, { name: x, type: log }]", "Step 2 repeats"],
-      ["name: Check\nsteps: [", "line"],
-    ]) {
-      expect(() => inspectDefinition(text, "yaml")).toThrow(reason);
-      expect(() => workflowPayload("valid", text, "yaml", [])).toThrow(reason);
-    }
+  test("refuses IDs that no route can open", () => {
+    expect(isWorkflowId("starter_1-b")).toBe(true);
+    for (const id of ["", "a/b", "work flow", "test?", "a.b", "executions"])
+      expect(isWorkflowId(id)).toBe(false);
   });
 
-  test("rejects duplicate, empty and unroutable IDs before posting", () => {
-    expect(() => workflowPayload("review", yaml, "yaml", [original])).toThrow("already in use");
-    for (const id of ["", "a/b", "work flow", "test?", "a.b", "executions"]) {
-      expect(() => workflowPayload(id, yaml, "yaml", [])).toThrow("workflow ID");
-    }
-  });
-
-  test("stops invalid definitions, syntax errors and recursive aliases", () => {
-    for (const input of [
-      "[]",
-      "name: demo",
-      "name: sample\nsteps: []",
-      "name: demo\nsteps: [null]",
-      "name: demo\nsteps: [{type: log}]",
-      "name: demo\nsteps: &loop [*loop]",
-      "name: demo\nname: duplicate",
-      "name: demo\nsteps: [",
-    ]) {
-      expect(() => workflowPayload("create", input, "yaml", [])).toThrow();
-    }
+  test("names the line of a syntax error, and stops lists, loops and huge aliases", () => {
+    expect(() => parseDefinition("name: Check\nsteps: [", "yaml")).toThrow("line 2");
     expect(() => parseDefinition("not json", "json")).toThrow("JSON syntax");
     expect(() => parseDefinition('{"value":1e999}', "json")).toThrow("finite");
+    expect(parseDefinition("a: &x [1]\nb: *x", "yaml")).toEqual({ a: [1], b: [1] });
+    const bomb = `a: &a [${"x,".repeat(999)}]\nb: [${"*a,".repeat(999)}]`;
+    expect(() => parseDefinition(bomb, "yaml")).toThrow("too large");
+    for (const text of ["[]", "steps: &loop [*loop]", "name: demo\nname: duplicate"])
+      expect(() => parseDefinition(text, "yaml")).toThrow();
+    expect(() => workflowPlan([{ name: "x", type: "typo" }])).toThrow("unknown type");
+    for (const steps of [undefined, [null], [{ type: "log" }]])
+      expect(() => workflowPlan(steps)).toThrow();
   });
 
   test("formats daemon validation paths and duplicate conflicts without logging the body", () => {
@@ -128,12 +88,12 @@ describe("workflow editor", () => {
       response: {
         validationErrors: [
           { path: "steps.review.cwd", message: "Missing working directory" },
-          { message: "Duplicate step name" },
+          { path: "steps", line: 7, message: "Duplicate step name" },
         ],
       },
     };
     expect(workflowError(error, "Save failed")).toBe(
-      "steps.review.cwd — Missing working directory\nDuplicate step name"
+      "steps.review.cwd — Missing working directory\nLine 7 — Duplicate step name"
     );
     expect(workflowError({ status: 409 }, "Save failed")).toContain("already in use");
     expect(workflowError({ status: 500, response: { error: "internal" } }, "Save failed")).toBe(

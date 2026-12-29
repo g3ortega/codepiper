@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { load as parseYAML } from "js-yaml";
 import {
   daemonFetch,
   daemonJson,
@@ -74,6 +73,7 @@ interface WorkflowSummary {
     steps?: unknown[];
     [key: string]: unknown;
   };
+  source?: { text: string };
 }
 
 interface WorkflowListResponse {
@@ -117,6 +117,7 @@ interface WorkflowStatusResponse {
 interface WorkflowValidationError {
   message?: string;
   path?: string;
+  line?: number;
 }
 
 export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOptions {
@@ -262,34 +263,26 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
 }
 
 export async function createWorkflow(options: WorkflowCreateOptions): Promise<void> {
-  const content = readFileSync(options.file, "utf-8");
-  let definition: any;
-
-  if (options.file.endsWith(".yaml") || options.file.endsWith(".yml")) {
-    definition = parseYAML(content);
-  } else if (options.file.endsWith(".json")) {
-    definition = JSON.parse(content);
-  } else {
-    throw new Error("File must be .yaml, .yml, or .json");
-  }
-
+  const format = /\.ya?ml$/.test(options.file)
+    ? "yaml"
+    : options.file.endsWith(".json")
+      ? "json"
+      : undefined;
+  if (!format) throw new Error("File must be .yaml, .yml, or .json");
+  const text = readFileSync(options.file, "utf-8");
   const id = options.id ?? crypto.randomUUID();
-  const name = definition.name ?? "Unnamed Workflow";
-  const description = definition.description;
 
   const response = await daemonFetch("/workflows", {
     socket: options.socket,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      id,
-      name,
-      description,
-      definition,
-    }),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name: "Unnamed Workflow", source: { text, format } }),
     acceptedStatus: 422,
+  }).catch((error) => {
+    if (!error.code) throw error;
+    throw new Error(
+      `The daemon did not answer, so the workflow may be saved already. Run this again with --id ${id} to avoid a second copy.`
+    );
   });
 
   if (!response.ok) {
@@ -300,9 +293,9 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
 
     if (validationErrors.length > 0) {
       const details = validationErrors
-        .map((error) => {
-          const prefix = error.path ? `${error.path}: ` : "";
-          return `- ${prefix}${error.message ?? "Unknown validation error"}`;
+        .map(({ line, path, message }) => {
+          const place = [line && `line ${line}`, path].filter(Boolean).join(", ");
+          return `- ${place && `${place}: `}${message ?? "Unknown validation error"}`;
         })
         .join("\n");
       throw new Error(`Workflow validation failed:\n${details}`);
@@ -355,7 +348,7 @@ export async function showWorkflow(options: WorkflowShowOptions): Promise<void> 
   console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
   console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
   console.log("\nDefinition:");
-  console.log(JSON.stringify(data.workflow.definition, null, 2));
+  console.log(data.workflow.source?.text ?? JSON.stringify(data.workflow.definition, null, 2));
 }
 
 export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {

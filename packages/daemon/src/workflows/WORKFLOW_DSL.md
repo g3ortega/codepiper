@@ -19,6 +19,8 @@ codepiper workflow run check-release --var branch=main
 
 Use the returned execution ID with `codepiper workflow status ID` or `codepiper workflow logs ID`. The first command reports progress. The second includes step results, which can contain excerpts from private files.
 
+**Edit** in the dashboard changes the saved text and keeps its comments. Runs that started before the edit keep their own steps.
+
 ## Pass a reply to the next step
 
 This example starts one Claude Code session. Configure `ANTHROPIC_API_KEY` in the daemon environment before running it. A workflow uses API billing even if you use a subscription in the interactive terminal. Use a checkout you are comfortable letting the provider read. Set the run variable `CWD` to its absolute path.
@@ -49,7 +51,7 @@ steps:
     message: "First finding — ${steps.review.finding}"
 ```
 
-`model` and `effort` are optional [launch settings](../../../../docs/features/models.md). Leave both out for provider defaults. A Codex step can start a terminal and send input. It cannot wait for Claude hooks or extract a transcript. Use OpenCode interactively.
+`model` and `effort` are optional [launch settings](../../../../docs/features/models.md). Leave both out for provider defaults. A Codex step can start a terminal and send input. It cannot wait for Claude hooks or extract a transcript. A [policy](../sessions/POLICY_ENGINE.md) that blocks `terminal_input` fails the step before its prompt is typed. Use OpenCode interactively.
 
 For a session step, put `cwd`, `args` and `env` on the step itself. The working directory and prompt accept variables. Arguments are an array of strings and environment values are strings. Leave credentials out of saved definitions.
 

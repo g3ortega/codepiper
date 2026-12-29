@@ -51,6 +51,8 @@ import type {
   Workflow,
   WorkflowExecution,
   WorkflowExecutionStep,
+  WorkflowSource,
+  WorkflowValidationError,
   Workspace,
 } from "@/types/api";
 
@@ -65,7 +67,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Whether the text of a failed send can be in the terminal already. */
+/** Whether a failed request can have worked, such as a send whose text is in the terminal. */
 export function mayHaveArrived(error: unknown) {
   if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) return true;
   return (error.response as { textDelivered?: boolean } | undefined)?.textDelivered === true;
@@ -565,10 +567,31 @@ export class ApiClient {
     return this.request("/workflows");
   }
 
-  async createWorkflow(workflow: Partial<Workflow>): Promise<{ workflow: Workflow }> {
+  async createWorkflow(id: string, source: WorkflowSource): Promise<{ workflow: Workflow }> {
     return this.request("/workflows", {
       method: "POST",
-      body: JSON.stringify(workflow),
+      body: JSON.stringify({ id, source }),
+    });
+  }
+
+  /** `revision` is the one that the person edited. The daemon refuses to replace another one. */
+  async updateWorkflow(
+    id: string,
+    revision: number,
+    source: WorkflowSource
+  ): Promise<{ workflow: Workflow }> {
+    return this.request(`/workflows/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ revision, source }),
+    });
+  }
+
+  async validateWorkflow(
+    source: WorkflowSource
+  ): Promise<{ validationErrors: WorkflowValidationError[] }> {
+    return this.request("/workflows/validate", {
+      method: "POST",
+      body: JSON.stringify({ source }),
     });
   }
 

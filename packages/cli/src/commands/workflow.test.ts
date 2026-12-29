@@ -413,6 +413,7 @@ steps:
           validationErrors: [
             {
               path: "steps.broken-step.cwd",
+              line: 3,
               message: "Session step requires 'cwd' field",
             },
           ],
@@ -433,8 +434,26 @@ steps:
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       expect(message).toContain("Workflow validation failed");
-      expect(message).toContain("steps.broken-step.cwd");
-      expect(message).toContain("Session step requires 'cwd' field");
+      expect(message).toContain("line 3, steps.broken-step.cwd: Session step requires 'cwd' field");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("sends the file as it is, and names the ID to repeat after a lost reply", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "codepiper-workflow-test-"));
+    const file = path.join(tempDir, "notes.yaml");
+    const text = "# Keep this comment\nname: Notes\nsteps: []\n";
+    writeFileSync(file, text);
+    const bodies: any[] = [];
+    globalThis.fetch = mock(async (_: string, { body }: { body: string }) => {
+      bodies.push(JSON.parse(body));
+      throw Object.assign(new Error("The socket connection was closed"), { code: "ECONNRESET" });
+    }) as any;
+    try {
+      const failed = await createWorkflow({ file, socket: "/tmp/codepiper.sock" }).catch(String);
+      expect(bodies[0].source).toEqual({ text, format: "yaml" });
+      expect(failed).toContain(`--id ${bodies[0].id}`);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

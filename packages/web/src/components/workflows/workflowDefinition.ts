@@ -1,9 +1,7 @@
 import { isRecord } from "@codepiper/core/src/isRecord";
 import { type LaunchModel, launchModelError, modelLabel } from "@codepiper/core/src/launchModel";
-import { dump, JSON_SCHEMA, load, YAMLException } from "js-yaml";
-import type { Workflow } from "@/types/api";
-
-export type WorkflowFormat = "yaml" | "json";
+import { dump, load, YAMLException } from "js-yaml";
+import type { WorkflowSource } from "@/types/api";
 
 export const starterDefinition = {
   name: "First workflow",
@@ -14,19 +12,17 @@ export function isWorkflowId(id: string) {
   return id !== "executions" && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
-export function formatDefinition(definition: Record<string, unknown>, format: WorkflowFormat) {
+export function formatDefinition(
+  definition: Record<string, unknown>,
+  format: WorkflowSource["format"]
+) {
   return format === "json"
     ? JSON.stringify(definition, null, 2)
-    : dump(definition, { schema: JSON_SCHEMA, lineWidth: -1 });
+    : dump(definition, { lineWidth: -1 });
 }
 
-interface SourceText {
-  text: string;
-  format: WorkflowFormat;
-}
-
-export interface DefinitionSource extends SourceText {
-  original?: SourceText;
+export interface DefinitionSource extends WorkflowSource {
+  original?: WorkflowSource;
   converted?: string;
 }
 
@@ -42,10 +38,10 @@ export function convertDefinition({
   return { format: next, text: result, original: { text, format }, converted: result };
 }
 
-export function parseDefinition(text: string, format: WorkflowFormat) {
+export function parseDefinition(text: string, format: WorkflowSource["format"]) {
   let definition: unknown;
   try {
-    definition = format === "json" ? JSON.parse(text) : load(text, { schema: JSON_SCHEMA });
+    definition = format === "json" ? JSON.parse(text) : load(text);
   } catch (error) {
     if (error instanceof YAMLException && error.mark) {
       throw new Error(
@@ -60,58 +56,16 @@ export function parseDefinition(text: string, format: WorkflowFormat) {
 }
 
 function checkSerializable(input: Record<string, unknown>) {
-  // The daemon accepts JSON. Shared or recursive YAML references can expand during conversion.
-  const seen = new WeakSet<object>();
+  // The daemon keeps JSON. A few YAML aliases can stand for a very large definition.
+  let count = 0;
   JSON.stringify(input, (_, value) => {
-    if (value && typeof value === "object") {
-      if (seen.has(value)) throw new Error("Replace YAML aliases with their values.");
-      seen.add(value);
-    }
+    if (++count > 100_000) throw new Error("This definition is too large.");
     if (typeof value === "number" && !Number.isFinite(value)) {
       throw new Error("Use only finite numbers.");
     }
     return value;
   });
   return input;
-}
-
-export function workflowPayload(
-  id: string,
-  text: string,
-  format: WorkflowFormat,
-  workflows: Workflow[]
-) {
-  if (id === "executions")
-    throw new Error("The workflow ID executions is reserved for run history.");
-  if (!isWorkflowId(id)) {
-    throw new Error("Use only letters, numbers, underscores and hyphens in the workflow ID.");
-  }
-  if (workflows.some((workflow) => workflow.id === id)) {
-    throw new Error("This workflow ID is already in use. Choose another ID.");
-  }
-
-  const { definition, name, description } = inspectDefinition(text, format);
-  return { id, name, description, definition };
-}
-
-export function inspectDefinition(text: string, format: WorkflowFormat) {
-  const definition = parseDefinition(text, format);
-  const { name, description, steps } = definition;
-  if (typeof name !== "string" || !name.trim()) throw new Error("Give the workflow a name.");
-  if (description !== undefined && typeof description !== "string") {
-    throw new Error("Use text for the workflow description.");
-  }
-  if (!Array.isArray(steps) || steps.length === 0) {
-    throw new Error("Add at least one step to the steps list.");
-  }
-  const plan = workflowPlan(steps);
-  const names = new Set<string>();
-  for (const [index, step] of plan.entries()) {
-    if (names.has(step.name))
-      throw new Error(`Step ${index + 1} repeats the name “${step.name}”. Choose another name.`);
-    names.add(step.name);
-  }
-  return { definition, name, description, plan };
 }
 
 export function parseVariables(text: string) {
@@ -203,7 +157,9 @@ export function workflowError(error: unknown, fallback: string) {
   if (isRecord(error.response) && Array.isArray(error.response.validationErrors)) {
     const messages = error.response.validationErrors
       .filter((item) => typeof item?.message === "string")
-      .map((item) => (item.path ? `${item.path} — ${item.message}` : item.message));
+      .map(({ line, path, message }) =>
+        line ? `Line ${line} — ${message}` : path ? `${path} — ${message}` : message
+      );
     if (messages.length) return messages.join("\n");
   }
   if (error instanceof Error && !("status" in error)) return error.message;

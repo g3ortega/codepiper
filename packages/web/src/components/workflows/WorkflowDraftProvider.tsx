@@ -4,6 +4,10 @@ import type { DefinitionSource } from "./workflowDefinition";
 export interface WorkflowDraft extends DefinitionSource {
   id: string;
   originalId?: string;
+  /** Set when the draft replaces a saved workflow: the revision that it started from. */
+  revision?: number;
+  /** The text of the last save, whose reply can be lost. */
+  sent?: string;
 }
 
 interface DraftState {

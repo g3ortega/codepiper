@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import type { Workflow, WorkflowExecution } from "@/types/api";
-import { isActiveRun, RunTimeline } from "./WorkflowSequence";
+import { isActiveRun, RunTimeline, WorkflowSequence } from "./WorkflowSequence";
 import { parseVariables, workflowError } from "./workflowDefinition";
 
 type RunDetail = Awaited<ReturnType<typeof api.getWorkflowExecution>>;
@@ -122,12 +122,12 @@ function StartRun({
 }
 
 function SelectedRun({
-  workflowId,
+  workflow,
   runId,
   onStatus,
   onRefresh,
 }: {
-  workflowId: string;
+  workflow: Workflow;
   runId: string;
   onStatus: (run: WorkflowExecution) => void;
   onRefresh: (id: string) => void;
@@ -135,6 +135,7 @@ function SelectedRun({
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const { id: workflowId, definition } = workflow;
 
   useEffect(() => {
     let active = true;
@@ -187,9 +188,13 @@ function SelectedRun({
         Loading steps…
       </p>
     );
+  const own = detail.execution.definition;
   return (
     <>
       <RunTimeline {...detail} />
+      {own && JSON.stringify(own) !== JSON.stringify(definition) && (
+        <WorkflowSequence definition={own} title="Steps when this run started" />
+      )}
       {isActiveRun(detail.execution.status) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">Updating automatically</p>
@@ -284,7 +289,7 @@ export function WorkflowRuns({ workflow }: { workflow: Workflow }) {
           </label>
           <SelectedRun
             key={selected}
-            workflowId={workflow.id}
+            workflow={workflow}
             runId={selected}
             onStatus={updateStatus}
             onRefresh={refresh}

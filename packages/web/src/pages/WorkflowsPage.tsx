@@ -33,11 +33,22 @@ export function WorkflowsPage() {
     };
   }, [workflows]);
 
+  function onChanged(workflow: Workflow) {
+    setWorkflows((current) => {
+      const list = Array.isArray(current) ? current : [];
+      return list.some(({ id }) => id === workflow.id)
+        ? list.map((item) => (item.id === workflow.id ? workflow : item))
+        : [workflow, ...list];
+    });
+  }
+
   function onSaved(workflow: Workflow) {
-    setWorkflows((current) => [workflow, ...(Array.isArray(current) ? current : [])]);
+    onChanged(workflow);
     setSelectedId(workflow.id);
     toast.success(`Saved workflow ${workflow.id}`);
   }
+
+  const editor = { loaded: Array.isArray(workflows), onSaved, onChanged };
 
   return (
     <div className="mx-auto max-w-7xl p-4 md:p-8">
@@ -46,10 +57,7 @@ export function WorkflowsPage() {
           <h1 className="text-2xl font-bold tracking-tight md:text-3xl">Workflows</h1>
           <p className="mt-1 text-sm text-muted-foreground">Define steps and follow each run.</p>
         </div>
-        <WorkflowEditor
-          workflows={Array.isArray(workflows) ? workflows : undefined}
-          onSaved={onSaved}
-        />
+        <WorkflowEditor {...editor} />
       </div>
 
       {workflows === "loading" ? (
@@ -132,7 +140,10 @@ export function WorkflowsPage() {
                   </p>
                 )}
               </div>
-              <WorkflowEditor original={selected} workflows={workflows} onSaved={onSaved} />
+              <div className="flex flex-wrap gap-2">
+                {isWorkflowId(selected.id) && <WorkflowEditor original={selected} {...editor} />}
+                <WorkflowEditor original={selected} copy {...editor} />
+              </div>
             </div>
 
             <div className="grid gap-5 border-t pt-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
