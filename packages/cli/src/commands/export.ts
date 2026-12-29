@@ -33,11 +33,17 @@ export async function runExportCommand(args: string[]) {
   target.once("open", () => {
     created = true;
   });
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stop = () => controller.abort();
+  for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(name, stop);
   try {
-    await pipeline(Readable.fromWeb(body), target);
+    await pipeline(Readable.fromWeb(body), target, { signal });
   } catch (error) {
     if (created) await rm(file, { force: true });
-    throw error;
+    throw signal.aborted ? new Error("The export was stopped. No file was saved.") : error;
+  } finally {
+    for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(name, stop);
   }
   console.log(`Saved the conversation to ${JSON.stringify(file)}. It can contain secrets.`);
 }

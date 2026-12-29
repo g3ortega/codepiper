@@ -10,10 +10,11 @@ let socket: string;
 let server: Bun.Server<undefined>;
 let asked: string[];
 let broken: boolean;
+let halfway: () => Promise<unknown>;
 
 async function* conversation() {
   yield "# Saved\n";
-  await Bun.sleep(5);
+  await halfway();
   if (broken) throw new Error("gone");
   yield "The end\n";
 }
@@ -23,6 +24,7 @@ beforeEach(async () => {
   socket = join(directory, "s");
   asked = [];
   broken = false;
+  halfway = () => Bun.sleep(5);
   server = Bun.serve({
     unix: socket,
     error: () => new Response(null, { status: 500 }),
@@ -62,4 +64,26 @@ test("an export that breaks off leaves no half file", async () => {
   const file = join(directory, "saved.md");
   await expect(runExportCommand([id, "-s", socket, "-o", file])).rejects.toThrow();
   expect(await readdir(directory)).toEqual(["s"]);
+});
+
+test("Ctrl+C during an export leaves no half file", async () => {
+  const file = join(directory, "saved.md");
+  const ignore = () => {};
+  process.on("SIGINT", ignore);
+  halfway = async () => {
+    while (
+      !(await Bun.file(file)
+        .text()
+        .catch(() => ""))
+    )
+      await Bun.sleep(5);
+    process.emit("SIGINT");
+    await Bun.sleep(50);
+  };
+  try {
+    await expect(runExportCommand([id, "-s", socket, "-o", file])).rejects.toThrow("stopped");
+    expect(await readdir(directory)).toEqual(["s"]);
+  } finally {
+    process.off("SIGINT", ignore);
+  }
 });
