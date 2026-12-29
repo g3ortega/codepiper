@@ -418,6 +418,20 @@ describe("reviewing a checkout", () => {
     await GitUtils.stageFiles(dir, paths, { nested: hash });
     expect(git("status", "--porcelain")).toBe("M  a.txt\nA  nested\n");
   });
+
+  test("a folder can have another letter case or Unicode form on disk than in Git", async () => {
+    commit({ "Src/a.txt": "1\n" });
+    fs.renameSync(at("Src"), at("moved"));
+    fs.renameSync(at("moved"), at("src"));
+    write("src/a.txt", "2\n");
+    write("cafe\u0301/b.txt", "3\n");
+    const paths = (await GitUtils.getStatus(dir)).map((entry) => entry.path);
+    for (const entry of await GitUtils.getStatus(dir, paths)) {
+      // Where the file system tells these names apart, Git lists a deletion.
+      if (entry.workTreeStatus === "D") expect(entry.workTreeHash).toBeNull();
+      else expect(entry.workTreeHash).toBe(await hash(entry.path));
+    }
+  });
 });
 
 describe("validateGitRef", () => {

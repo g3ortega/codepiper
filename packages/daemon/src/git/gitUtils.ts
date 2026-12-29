@@ -138,9 +138,13 @@ function diskHasher(link = false) {
 
 // A link stands for the path it points to, as in a Git blob. Nothing is opened through one.
 async function openWorking(cwd: string, file: string) {
-  const absolute = path.join(await realpath(cwd), file);
-  const dir = path.dirname(absolute);
-  if ((await realpath(dir).catch(() => null)) !== dir) return null;
+  let dir = await realpath(cwd);
+  // Look for links one by one: on macOS, realpath can answer in another letter case or Unicode form.
+  for (const part of path.dirname(file).split("/")) {
+    dir = path.join(dir, part);
+    if (!(await lstat(dir).catch(() => null))?.isDirectory()) return null;
+  }
+  const absolute = path.join(dir, path.basename(file));
   const info = await lstat(absolute).catch(() => null);
   if (!info) return null;
   if (info.isSymbolicLink()) return { target: await readlink(absolute, { encoding: "buffer" }) };
