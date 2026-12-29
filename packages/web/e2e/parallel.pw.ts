@@ -308,9 +308,12 @@ test("a missing run cannot redirect requests away from the parallel API", async 
   state.groupFailure = true;
   await page.goto("/parallel?run=unavailable");
   await expect(page.getByText("Choose a run from your history.")).toBeVisible();
+  await expect(page.getByText(/History unavailable/)).toBeVisible();
   state.groupFailure = false;
   await page.getByRole("button", { name: "Retry" }).click();
-  await page.getByLabel("Run history").selectOption(id);
+  const history = page.getByLabel("Run history");
+  await expect(history.locator("option:checked")).toHaveText("Choose another run");
+  await history.selectOption(id);
   await expect(page.getByRole("heading", { name: "Rounding rules" })).toBeVisible();
   expect(state.launches).toEqual([]);
   expect(state.updates).toEqual([]);

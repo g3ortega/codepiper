@@ -33,7 +33,8 @@ export default function ParallelPage() {
   const reference = search.get("launch");
   const launchId = isParallelLaunchId(reference) ? reference : undefined;
   const selected = search.get("run") ?? history?.groups[0]?.id ?? "new";
-  const missing = expired.has(selected);
+  const reviewable = /^[a-f0-9-]{36}$/.test(selected);
+  const missing = selected !== "new" && (!reviewable || expired.has(selected));
   const removeExpired = useCallback((id: string) => {
     setExpired((current) => (current.has(id) ? current : new Set([...current, id])));
     setSnapshot((current) => (current?.group.id === id ? undefined : current));
@@ -178,7 +179,7 @@ export default function ParallelPage() {
             onCheckHistory={checkHistory}
           />
         )
-      ) : /^[a-f0-9-]{36}$/.test(selected) ? (
+      ) : reviewable ? (
         <RunReview
           key={selected}
           id={selected}
