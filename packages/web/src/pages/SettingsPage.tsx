@@ -19,7 +19,7 @@ export function SettingsPage() {
       </div>
 
       <Tabs defaultValue="workspaces">
-        <TabsList className="bg-muted/50 border border-border mb-4 md:mb-6">
+        <TabsList className="mb-4 grid h-auto grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] border border-border bg-muted/50 md:mb-6 md:inline-flex [&>button]:min-h-[44px]">
           <TabsTrigger
             value="workspaces"
             className="data-[state=active]:bg-background data-[state=active]:text-foreground text-xs md:text-sm gap-1.5"

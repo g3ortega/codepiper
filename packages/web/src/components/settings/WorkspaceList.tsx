@@ -50,7 +50,7 @@ export function WorkspaceList() {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm text-muted-foreground">
             Save frequently-used directories for quick session creation.
@@ -84,11 +84,12 @@ export function WorkspaceList() {
                     <p className="text-xs text-muted-foreground font-mono truncate">{ws.path}</p>
                   </div>
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex shrink-0 items-center gap-1">
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
+                    aria-label={`Edit workspace ${ws.name}`}
+                    className="size-[44px] p-0 text-muted-foreground hover:text-foreground"
                     onClick={() => setEditingWorkspace(ws)}
                   >
                     <Edit2 className="h-3.5 w-3.5" />
@@ -96,7 +97,8 @@ export function WorkspaceList() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-8 w-8 p-0 text-muted-foreground hover:text-red-400"
+                    aria-label={`Delete workspace ${ws.name}`}
+                    className="size-[44px] p-0 text-muted-foreground hover:text-red-400"
                     onClick={() => handleDelete(ws)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />

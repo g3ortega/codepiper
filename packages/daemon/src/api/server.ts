@@ -778,6 +778,11 @@ export async function createServer(
 
     // Workspaces
     {
+      method: "POST",
+      pattern: /^\/workspaces\/browse$/,
+      handler: async (req) => workspaceRoutes.handleBrowseFolders(req),
+    },
+    {
       method: "GET",
       pattern: /^\/workspaces$/,
       handler: async (req, ctx) => workspaceRoutes.handleListWorkspaces(req, ctx),

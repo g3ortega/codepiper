@@ -4,6 +4,7 @@ import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel
 import { sessionProjectPath } from "@codepiper/core/src/sessionLibrary";
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FolderPicker, recentFolders } from "@/components/FolderPicker";
 import {
   useInitialLibraryVisit,
   useSessionNavigation,
@@ -82,11 +83,18 @@ export function LaunchForm({
     ),
   ];
   const { data: saved } = useLaunchCheck(loadWorkspaces);
+  const recent = useMemo(() => recentFolders(sessions, sessionProjectPath), [sessions]);
   const paths = new Set([
     ...(saved?.workspaces ?? []).map((item) => item.path),
-    ...sessions.map(sessionProjectPath),
+    ...recent,
     ...(groups ?? []).map((group) => group.repoRoot),
   ]);
+  function changeDirectory(path: string) {
+    if (path === cwd) return;
+    if (cwd) setBase("");
+    setCwd(path);
+    if (!unknown) setError("");
+  }
   const check = useMemo(
     () =>
       cwd.startsWith("/") ? (signal: AbortSignal) => api.validateSession({ cwd }, signal) : null,
@@ -207,27 +215,29 @@ export function LaunchForm({
             <GitBranch size={17} aria-hidden />
             Starting point
           </h2>
-          <label htmlFor="parallel-repo" className="block space-y-2 text-sm font-medium">
-            <span>Repository directory</span>
+          <div className="space-y-2 text-sm font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <label htmlFor="parallel-repo">Repository directory</label>
+              <FolderPicker value={cwd} recent={recent} onSelect={changeDirectory} />
+            </div>
             <Input
               id="parallel-repo"
               autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="/path/to/project"
-              className="font-mono"
+              className="min-h-[44px] font-mono text-base sm:text-sm"
               list="parallel-paths"
               value={cwd}
               required
-              onChange={(event) => {
-                setCwd(event.target.value);
-                if (!unknown) setError("");
-              }}
+              onChange={(event) => changeDirectory(event.target.value)}
             />
             <datalist id="parallel-paths">
               {[...paths].map((dir) => (
                 <option key={dir} value={dir} />
               ))}
             </datalist>
-          </label>
+          </div>
           {cwd && !check && (
             <p className={warningStyle} role="status">
               Use an absolute path on the daemon host.

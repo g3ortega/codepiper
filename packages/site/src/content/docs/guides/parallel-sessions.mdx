@@ -11,7 +11,9 @@ Each terminal gets its own branch and Git worktree, starting from the same commi
 
 ## Start a run
 
-In **Sessions**, choose a project and **New parallel run**. CodePiper fills in the original repository, even when you selected a project with several worktrees. A provider selected in the filters goes in terminal A. Enter a name and an optional branch or commit, then choose two to four terminals. You can use one provider with different models.
+In **Sessions**, choose a project and **New parallel run**. CodePiper fills in the original repository, even when you selected a project with several worktrees. To change it, choose [**Browse**](/codepiper/docs/getting-started/dashboard/#choose-a-folder) beside **Repository directory**. Switching folders clears the old branch or commit.
+
+A provider selected in the filters goes in terminal A. You can name the run and pick a starting branch or commit. Choose two to four terminals. You can use one provider with different models.
 
 ```bash
 codepiper parallel start -d /path/to/project -p codex -p claude-code --label "Receipt totals"
@@ -54,4 +56,4 @@ To give feedback, [review the files](/codepiper/docs/getting-started/dashboard/#
 
 The worktrees stay on disk when you stop or delete the sessions. CodePiper does not merge or delete branches.
 
-To find worktrees whose history is gone, choose **Find checkouts**, enter the original repository and choose **Inspect worktrees**. Or run `git worktree list` there. Save what you need before you run `git worktree remove`.
+To find worktrees whose history is gone, choose **Find checkouts**. Browse to the original repository or enter its path, then choose **Inspect worktrees**. Or run `git worktree list` there. Save what you need before you run `git worktree remove`.

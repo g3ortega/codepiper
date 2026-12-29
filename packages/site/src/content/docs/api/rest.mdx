@@ -305,7 +305,8 @@ Every route takes `range`: `today`, `7d` (default), `30d` or `all`.
 | --- | --- |
 | `GET`, `PUT /settings/daemon` | Daemon settings |
 | `POST /settings/daemon/restart` | Restart the daemon |
-| `GET`, `POST /workspaces` | List or create. Needs `name` and an absolute `path` |
+| `GET`, `POST /workspaces` | List or create. Needs `name` and an absolute directory `path` |
+| `POST /workspaces/browse` | List up to 50 child folders on the daemon host (**source**). Send `{}` for home or supply `path`, `query`, `hidden` and `offset`. Returns `directory`, `folders` and `nextOffset` |
 | `GET`, `PUT`, `DELETE /workspaces/:workspaceId` | One workspace |
 | `GET`, `POST /env-sets` | List or create. Needs `name` and `vars` |
 | `GET`, `PUT`, `DELETE /env-sets/:envSetId` | One environment set. `PUT` takes `vars` to replace every variable, or `set` and `unset` to change some (**source**) |

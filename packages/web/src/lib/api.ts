@@ -636,6 +636,21 @@ export class ApiClient {
   }
 
   // Workspaces
+  async browseFolders(
+    params: { path: string; query: string; hidden: boolean; offset: number },
+    signal: AbortSignal
+  ): Promise<{
+    directory: string;
+    folders: { name: string; linked: boolean }[];
+    nextOffset: number | null;
+  }> {
+    return this.request("/workspaces/browse", {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal,
+    });
+  }
+
   async getWorkspaces(signal?: AbortSignal): Promise<{ workspaces: Workspace[] }> {
     return this.request("/workspaces", { signal });
   }

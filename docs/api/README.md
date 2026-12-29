@@ -21,6 +21,16 @@ Anyone who can open the socket controls the daemon. HTTP needs a dashboard sessi
 
 The daemon checks the origin of browser writes and WebSocket connections against [`CODEPIPER_ALLOWED_ORIGINS`](../features/daemon-settings.md#environment-variables).
 
+## Browse folders
+
+`POST /workspaces/browse` reads one directory on the CodePiper machine. Send `{}` for the daemon user’s home or a body such as `{"path":"~/projects","query":"shop"}`. The path can also be absolute. Use the same path limits as for launching a session, with no `..` segments or line breaks.
+
+The reply contains the absolute `directory`, up to 50 child `folders` with `name` and `linked`, and a `nextOffset`. Pass that value as `offset` with the same options for the next page. A null value ends the list. Search matches names case-insensitively before pagination. Use up to 255 characters without slashes. Set `hidden` to true to include dot folders.
+
+The caller needs the same access as for launching a session. Folder links keep their original names. The daemon skips files and broken links. It returns 400 for invalid inputs, 403 for denied access, 404 for a missing folder or a file and 503 if the listing fails. Browsing leaves workspaces and sessions unchanged.
+
+To bookmark a folder, send its absolute path and a name to `POST /workspaces`. Use `PUT /workspaces/:id` to change either field. Both return 400 if the path you supply points to a file, is missing or fails the directory checks above.
+
 ## Sessions
 
 `GET /sessions` accepts `project`, an absolute path of up to 4,096 characters. The match is exact and case-sensitive, ignoring a trailing slash. A managed worktree belongs to the repository that created it. Other sessions use their launch folder. Combine this filter with `provider`, `status`, `tag`, `kept=1` or a literal search in `q`. For example, `/sessions?project=%2Fwork%2Fshop&status=waiting` finds sessions that need you in `/work/shop`.

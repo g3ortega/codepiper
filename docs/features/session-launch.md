@@ -1,6 +1,14 @@
 # Start, recover and resume a session
 
-[Your first session](../../packages/site/src/content/docs/getting-started/first-session.mdx) shows how to start one. This page is about what to do when something goes wrong.
+[Your first session](../../packages/site/src/content/docs/getting-started/first-session.mdx) covers setup and sign-in.
+
+## Choose a working directory
+
+In **New Session** or **New parallel run**, type an absolute path or choose **Browse**. The picker reads folders on the machine running CodePiper. You can use it from a phone without uploading anything.
+
+Open a folder, check the full path at the bottom, then choose **Use folder** to fill in the form. If an unfinished path fails to open, choose **Find in parent** to see possible matches. Changing repositories clears the previous branch or starting commit. You still decide when to start.
+
+The [dashboard guide](../../packages/site/src/content/docs/getting-started/dashboard.mdx#choose-a-folder) covers shortcuts and saved workspaces.
 
 ## If a launch stalls
 

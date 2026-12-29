@@ -1,6 +1,6 @@
 import { modelLabel } from "@codepiper/core/src/launchModel";
 import { forkSource } from "@codepiper/core/src/providerSession";
-import { ChevronDown, FolderOpen, GitBranch, Plus, X } from "lucide-react";
+import { ChevronDown, GitBranch, Plus, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import { useProviderCatalog } from "../../lib/hooks/useProviderCatalog";
 import { chooseProvider, providerBlocker } from "../../lib/providerAvailability";
 import { cn } from "../../lib/utils";
 import type { ProviderId, Session } from "../../types/api";
+import { FolderPicker, recentFolders } from "../FolderPicker";
 import { useInitialLibraryVisit, useSessionNavigation } from "../layout/SessionNavigation";
 import { sessionPath } from "../layout/sessionOrder";
 import { Button } from "../ui/button";
@@ -182,10 +183,7 @@ function SessionForm({
   const workspace = workspaces.find((item) => item.id === workspaceId);
   const cwd = workspaceId ? (workspace?.path ?? "") : typedPath;
   const pathError = directoryIssue(cwd);
-  const recentPaths = useMemo(
-    () => Array.from(new Set(sessions.map((row) => row.cwd))),
-    [sessions]
-  );
+  const recentPaths = useMemo(() => recentFolders(sessions), [sessions]);
   const readDirectory = useMemo(
     () =>
       cwd && !pathError ? (signal: AbortSignal) => api.validateSession({ cwd }, signal) : null,
@@ -250,6 +248,13 @@ function SessionForm({
 
   function switchWorkspace(id: string) {
     setWorkspaceId(id);
+    edit({ worktree: undefined });
+  }
+
+  function changeDirectory(path: string) {
+    if (path === cwd) return;
+    setWorkspaceId("");
+    setTypedPath(path);
     edit({ worktree: undefined });
   }
 
@@ -335,9 +340,10 @@ function SessionForm({
               />
             )}
           <section className="space-y-2">
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <FolderOpen aria-hidden className="size-4" /> Working directory
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <h3 className="text-sm font-semibold">Working directory</h3>
+              <FolderPicker value={cwd} recent={recentPaths} onSelect={changeDirectory} />
+            </div>
             {!!workspaces.length && (
               <select
                 className={selectStyle}
@@ -378,10 +384,7 @@ function SessionForm({
                   spellCheck={false}
                   value={typedPath}
                   list={pathList}
-                  onChange={(event) => {
-                    setTypedPath(event.target.value);
-                    edit({ worktree: undefined });
-                  }}
+                  onChange={(event) => changeDirectory(event.target.value)}
                   className={cn(inputStyle, "font-mono")}
                 />
                 <datalist id={pathList}>

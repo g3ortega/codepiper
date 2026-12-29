@@ -1,6 +1,7 @@
 import type { RetainedWorktree } from "@codepiper/core/src/retainedWorktrees";
 import { Check, Copy, FolderSearch, GitBranch, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
+import { FolderPicker } from "@/components/FolderPicker";
 import { directoryIssue } from "@/components/sessions/sessionLaunch";
 import { Button } from "@/components/ui/button";
 import {
@@ -103,6 +104,11 @@ function Inspector({ initial, paths }: { initial?: string; paths: string[] }) {
   const inputId = useId();
   const [cwd, setCwd] = useState(initial ?? "");
   const [submitted, setSubmitted] = useState("");
+  function changeSource(path: string) {
+    if (path === cwd) return;
+    setCwd(path);
+    setSubmitted("");
+  }
   const issue = directoryIssue(cwd);
   const read = useMemo(
     () =>
@@ -143,23 +149,23 @@ function Inspector({ initial, paths }: { initial?: string; paths: string[] }) {
             else setSubmitted(cwd);
           }}
         >
-          <label htmlFor={inputId} className="text-sm font-semibold">
-            Source repository
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <label htmlFor={inputId} className="text-sm font-semibold">
+              Source repository
+            </label>
+            <FolderPicker value={cwd} recent={paths} onSelect={changeSource} />
+          </div>
           <div className="flex flex-wrap gap-2">
             <Input
               id={inputId}
               list={`${inputId}-sources`}
-              className="h-11 min-w-0 flex-1 basis-64 font-mono"
+              className="h-11 min-w-0 flex-1 basis-64 font-mono text-base sm:text-sm"
               placeholder="/path/to/project"
               spellCheck={false}
               autoCapitalize="off"
               autoComplete="off"
               value={cwd}
-              onChange={(event) => {
-                setCwd(event.target.value);
-                setSubmitted("");
-              }}
+              onChange={(event) => changeSource(event.target.value)}
             />
             <datalist id={`${inputId}-sources`}>
               {paths.map((path) => (

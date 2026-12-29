@@ -75,8 +75,14 @@ try {
     "true"
   );
   await capture(page, "03-create");
+  step = "select a directory on the CodePiper machine";
+  await dialog.getByRole("button", { name: "Browse folders" }).click();
+  const folders = page.getByRole("dialog", { name: "Choose a folder" });
+  await folders.getByRole("option", { name: "sample project", exact: true }).click();
+  await expect(folders.getByText("No subfolders here.")).toBeVisible();
+  await folders.getByRole("button", { name: "Use folder" }).click();
+  await expect(dialog.getByLabel("Working directory")).toHaveValue(project);
   step = "launch a stand-in through the production session form";
-  await dialog.getByLabel("Working directory").fill(project);
   await dialog.getByText("Directory valid").waitFor();
   await expect(dialog.getByRole("button", { name: "Create Session" })).toBeEnabled();
   await capture(page, "04-ready");

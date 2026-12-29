@@ -27,6 +27,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Run Claude Code, Codex and OpenCode from the dashboard. Check installed commands with `codepiper doctor`. OpenCode runs as an interactive terminal.
 - Pick a model and effort for Claude Code and Codex. Set up to three Claude Code fallback models. Inspect what you requested and what the provider reported with `codepiper model ID`.
 - Filter by project, tag or provider and open **New Session** with the selected folder and provider. Use `codepiper sessions --project .` to include managed worktrees. The switcher shows provider logos, prioritizes waiting sessions and can include past sessions.
+- Browse folders on the CodePiper machine when starting a session or parallel run, or saving a workspace. Workspace paths must point to directories.
 - Search saved Claude Code messages and events, follow a match back to its context and export a conversation as Markdown or JSON. Delete a stopped session’s history with `codepiper delete ID`. Deletion leaves files and worktrees on disk.
 - Review a single line in the terminal with `send --draft`. Use `--` before literal option names. Find a launch by reference when a reply is lost. Opening a saved session does not start another process.
 
