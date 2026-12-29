@@ -113,4 +113,7 @@ export interface WorkflowValidationError {
 
   /** Step name where error occurred */
   stepName?: string;
+
+  /** Line in the text that was sent, starting at 1 */
+  line?: number;
 }

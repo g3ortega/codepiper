@@ -4,6 +4,7 @@
  * Validates workflow structure, dependencies, and configurations
  */
 
+import { isRecord } from "../../../core";
 import { launchModelError } from "../../../core/src/launchModel";
 import {
   getProviderDefinition,
@@ -58,6 +59,8 @@ export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidati
     });
     return errors;
   }
+  const malformed = shapeErrors(workflow.steps, "steps");
+  if (malformed.length) return malformed;
 
   const stepNames = new Set<string>();
   const duplicates = new Set<string>();
@@ -83,6 +86,24 @@ export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidati
 
   errors.push(...findEarlyReferences(workflow.steps));
 
+  return errors;
+}
+
+/** Lists of named steps, at every level. The other checks rely on it. */
+function shapeErrors(steps: unknown, path: string): WorkflowValidationError[] {
+  if (!Array.isArray(steps)) return [{ message: "Use a list of steps.", path }];
+  return steps.flatMap((step, index) => stepShapeErrors(step, `${path}[${index}]`));
+}
+
+function stepShapeErrors(step: unknown, path: string): WorkflowValidationError[] {
+  if (!isRecord(step) || typeof step.name !== "string" || !step.name.trim())
+    return [{ message: "Each step needs a name and a type.", path }];
+  const lists = step.type === "if" ? ["then", "else"] : step.type === "parallel" ? ["steps"] : [];
+  const errors = lists.flatMap((key) =>
+    step[key] === undefined ? [] : shapeErrors(step[key], `${path}.${key}`)
+  );
+  if (step.type === "foreach" && step.step !== undefined)
+    errors.push(...stepShapeErrors(step.step, `${path}.step`));
   return errors;
 }
 
@@ -177,12 +198,14 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
     });
   }
 
-  if (step.wait) {
-    for (let i = 0; i < step.wait.length; i++) {
-      const waitCondition = step.wait[i];
-      if (!waitCondition) {
-        continue;
-      }
+  if (step.wait !== undefined && !(Array.isArray(step.wait) && step.wait.every(isRecord))) {
+    errors.push({
+      message: "Use a list of wait conditions.",
+      path: `${path}.wait`,
+      stepName: step.name,
+    });
+  } else if (step.wait) {
+    for (const [i, waitCondition] of step.wait.entries()) {
       errors.push(...validateWaitCondition(waitCondition, `${path}.wait[${i}]`, step.name));
       if (
         providerCapabilities &&
@@ -347,7 +370,7 @@ function validateExtractConfig(
 function validateConditionalStep(step: ConditionalStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
-  if (!step.condition || step.condition.trim() === "") {
+  if (typeof step.condition !== "string" || !step.condition.trim()) {
     errors.push({
       message: "Conditional step requires non-empty 'condition' field",
       path: `${path}.condition`,
@@ -363,27 +386,7 @@ function validateConditionalStep(step: ConditionalStep, path: string): WorkflowV
     });
   }
 
-  if (step.then) {
-    for (let i = 0; i < step.then.length; i++) {
-      const thenStep = step.then[i];
-      if (!thenStep) {
-        continue;
-      }
-      errors.push(...validateStep(thenStep, `${path}.then[${i}]`));
-    }
-  }
-
-  if (step.else) {
-    for (let i = 0; i < step.else.length; i++) {
-      const elseStep = step.else[i];
-      if (!elseStep) {
-        continue;
-      }
-      errors.push(...validateStep(elseStep, `${path}.else[${i}]`));
-    }
-  }
-
-  return errors;
+  return [...errors, ...validateChildren(step, path)];
 }
 
 function validateParallelStep(step: ParallelStep, path: string): WorkflowValidationError[] {
@@ -397,15 +400,7 @@ function validateParallelStep(step: ParallelStep, path: string): WorkflowValidat
     });
   }
 
-  if (step.steps) {
-    for (let i = 0; i < step.steps.length; i++) {
-      const parallelStep = step.steps[i];
-      if (!parallelStep) {
-        continue;
-      }
-      errors.push(...validateStep(parallelStep, `${path}.steps[${i}]`));
-    }
-  }
+  errors.push(...validateChildren(step, path));
 
   if (step.waitFor && !["all", "any", "none"].includes(step.waitFor)) {
     errors.push({
@@ -421,7 +416,7 @@ function validateParallelStep(step: ParallelStep, path: string): WorkflowValidat
 function validateLoopStep(step: LoopStep, path: string): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
-  if (!step.items || step.items.trim() === "") {
+  if (typeof step.items !== "string" || !step.items.trim()) {
     errors.push({
       message: "Foreach step requires non-empty 'items' field",
       path: `${path}.items`,
@@ -435,11 +430,9 @@ function validateLoopStep(step: LoopStep, path: string): WorkflowValidationError
       path: `${path}.step`,
       stepName: step.name,
     });
-  } else {
-    errors.push(...validateStep(step.step, `${path}.step`));
   }
 
-  return errors;
+  return [...errors, ...validateChildren(step, path)];
 }
 
 function validateLogStep(
@@ -448,7 +441,7 @@ function validateLogStep(
 ): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
-  if (!step.message || step.message.trim() === "") {
+  if (typeof step.message !== "string" || !step.message.trim()) {
     errors.push({
       message: "Log step requires non-empty 'message' field",
       path: `${path}.message`,
@@ -467,34 +460,48 @@ function referencedSteps(step: WorkflowStep): string[] {
     .flatMap((path) => path.match(/^steps\.([^.]+?)(?:\[\d+\])?(?:\.|$)/)?.[1] ?? []);
 }
 
-function childBranches(step: WorkflowStep): WorkflowStep[][] {
-  const list = (steps?: WorkflowStep[]) => (Array.isArray(steps) ? steps.filter(Boolean) : []);
-  if (step.type === "if") return [list(step.then), list(step.else)];
-  if (step.type === "parallel") return list(step.steps).map((child) => [child]);
-  return step.type === "foreach" && step.step ? [[step.step]] : [];
+interface PlacedStep {
+  step: WorkflowStep;
+  path: string;
+}
+
+function childBranches(step: WorkflowStep, path: string): PlacedStep[][] {
+  const list = (key: string, steps: WorkflowStep[] = []) =>
+    steps.map((step, i) => ({ step, path: `${path}.${key}[${i}]` }));
+  if (step.type === "if") return [list("then", step.then), list("else", step.else)];
+  if (step.type === "parallel") return list("steps", step.steps).map((child) => [child]);
+  return step.type === "foreach" && step.step ? [[{ step: step.step, path: `${path}.step` }]] : [];
+}
+
+function validateChildren(step: WorkflowStep, path: string) {
+  return childBranches(step, path)
+    .flat()
+    .flatMap((child) => validateStep(child.step, child.path));
 }
 
 /** Steps run in order, so a step can only read the results of steps before it. */
 function findEarlyReferences(steps: WorkflowStep[]): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
   const names = new Set<string>();
-  const collect = (step: WorkflowStep) => {
+  const collect = ({ step, path }: PlacedStep) => {
     names.add(step.name);
-    childBranches(step).flat().forEach(collect);
+    childBranches(step, path).flat().forEach(collect);
   };
-  steps.forEach(collect);
+  const placed = steps.map((step) => ({ step, path: `steps.${step.name}` }));
+  placed.forEach(collect);
 
-  const visit = (step: WorkflowStep, done: Set<string>) => {
+  const visit = ({ step, path }: PlacedStep, done: Set<string>) => {
     for (const name of referencedSteps(step)) {
       if (!names.has(name) || done.has(name)) continue;
       errors.push({
         message: `Step ${step.name} uses the result of ${name}, which has not run yet.`,
+        path,
         stepName: step.name,
       });
     }
     if (step.type === "foreach" && step.step) done.add(step.step.name);
     // Branches cannot see each other's results, but later steps can see all of them.
-    const finished = childBranches(step).flatMap((branch) => {
+    const finished = childBranches(step, path).flatMap((branch) => {
       const own = new Set(done);
       for (const child of branch) visit(child, own);
       return [...own];
@@ -503,6 +510,6 @@ function findEarlyReferences(steps: WorkflowStep[]): WorkflowValidationError[] {
   };
 
   const done = new Set<string>();
-  for (const step of steps) visit(step, done);
+  for (const step of placed) visit(step, done);
   return errors;
 }

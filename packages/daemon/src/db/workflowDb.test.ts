@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Database } from "./db";
 import { createWorkflowDb } from "./workflowDb";
 
@@ -65,44 +68,45 @@ describe("WorkflowDb", () => {
       expect(retrieved).toBeUndefined();
     });
 
-    test("updateWorkflow - updates workflow fields", () => {
-      const workflow = {
-        id: "wf-3",
-        name: "Original Name",
-        definition: { steps: [] },
-      };
-
-      workflowDb.createWorkflow(workflow);
-
-      workflowDb.updateWorkflow("wf-3", {
-        name: "Updated Name",
-        description: "Added description",
-      });
-
-      const retrieved = workflowDb.getWorkflow("wf-3");
-      expect(retrieved?.name).toBe("Updated Name");
-      expect(retrieved?.description).toBe("Added description");
+    test("updateWorkflow replaces only the revision that was read", () => {
+      const first = { id: "wf-3", name: "Original", definition: { steps: [] } };
+      workflowDb.createWorkflow(first);
+      const source = { text: "# why\nname: Updated\nsteps: []\n", format: "yaml" as const };
+      const edited = { ...first, name: "Updated", description: "Added", source };
+      expect(workflowDb.updateWorkflow(edited, 1)).toBe(true);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject({ ...edited, revision: 2 });
+      expect(workflowDb.updateWorkflow({ ...edited, name: "Too late" }, 1)).toBe(false);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject({ ...edited, revision: 2 });
     });
 
-    test("updateWorkflow - updates definition", () => {
-      const workflow = {
-        id: "wf-4",
-        name: "Test",
-        definition: { steps: [] },
-      };
-
-      workflowDb.createWorkflow(workflow);
-
-      const newDefinition = {
-        steps: [{ name: "new-step", type: "session" }],
-      };
-
-      workflowDb.updateWorkflow("wf-4", {
-        definition: newDefinition,
-      });
-
-      const retrieved = workflowDb.getWorkflow("wf-4");
-      expect(retrieved?.definition).toEqual(newDefinition);
+    test("a database from an older version keeps its workflows and runs", async () => {
+      const definition = { name: "Old", env: { CI: "1" }, steps: [{ name: "a", type: "log" }] };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-db-"));
+      const file = path.join(dir, "old.db");
+      const old = new Database(file);
+      old.db.exec(`
+        CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+          definition_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE workflow_executions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL,
+          status TEXT NOT NULL, started_at INTEGER NOT NULL, completed_at INTEGER,
+          error_message TEXT, context_json TEXT,
+          FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE);
+        INSERT INTO workflows VALUES ('old', 'Old', NULL, '${JSON.stringify(definition)}', 1, 2);
+        INSERT INTO workflow_executions VALUES ('run', 'old', 'completed', 3, 4, NULL, NULL);
+      `);
+      await old.init();
+      const again = new Database(file);
+      try {
+        for (const opened of [createWorkflowDb(old), createWorkflowDb(again)]) {
+          expect(opened.getWorkflow("old")).toMatchObject({ definition, revision: 1 });
+          expect(opened.getWorkflow("old")?.source).toBeUndefined();
+          expect(opened.getExecution("run")).toMatchObject({ status: "completed" });
+        }
+      } finally {
+        old.close();
+        again.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     test("deleteWorkflow - deletes a workflow", () => {

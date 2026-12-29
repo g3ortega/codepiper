@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
+import { AuditLogger } from "../sessions/auditLogger";
+import { PolicyEngine } from "../sessions/policyEngine";
 import type { RouteContext } from "./routes";
 import {
   clearActiveWorkflowRunnersForTests,
@@ -14,6 +17,8 @@ import {
   handleGetWorkflow,
   handleListExecutions,
   handleListWorkflows,
+  handleUpdateWorkflow,
+  handleValidateWorkflow,
   registerActiveWorkflowRunnerForTests,
 } from "./workflowRoutes";
 
@@ -430,6 +435,184 @@ describe("Workflow API Routes", () => {
       const data = await response.json();
       expect(data.error).toContain("not found");
     });
+  });
+
+  describe("editing a workflow", () => {
+    const send = (body: object, method = "POST") =>
+      new Request("http://localhost/workflows", { method, body: JSON.stringify(body) });
+    const yaml = (text: string) => ({ source: { text, format: "yaml" } });
+    const first = `# Runs before each release
+name: Release notes
+steps:
+  - name: greet # keep this one first
+    type: log
+    message: Hello
+`;
+
+    test("keeps the text with its comments, and saves only over the revision that was read", async () => {
+      const created = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      expect(created.status).toBe(201);
+      expect((await created.json()).workflow).toMatchObject({
+        name: "Release notes",
+        revision: 1,
+        definition: { steps: [{ name: "greet", type: "log", message: "Hello" }] },
+        ...yaml(first),
+      });
+      const repeated = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      expect(repeated.status).toBe(409);
+      expect((await repeated.json()).workflow).toMatchObject({ revision: 1, ...yaml(first) });
+
+      const second = first.replace("Hello", "Bye");
+      const put = (body: object) => handleUpdateWorkflow(send(body, "PUT"), ctx, "notes");
+      const updated = await put({ revision: 1, ...yaml(second) });
+      expect((await updated.json()).workflow).toMatchObject({ revision: 2, ...yaml(second) });
+      const late = await put({ revision: 1, ...yaml(first) });
+      expect(late.status).toBe(409);
+      expect((await late.json()).workflow).toMatchObject({ revision: 2, ...yaml(second) });
+      expect((await put(yaml(first))).status).toBe(400);
+      const missing = send({ revision: 1, ...yaml(first) }, "PUT");
+      expect((await handleUpdateWorkflow(missing, ctx, "gone")).status).toBe(404);
+    });
+
+    test("a run keeps the definition that it started with", async () => {
+      await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      const started = await handleExecuteWorkflow(send({}), ctx, "notes");
+      const { executionId } = await started.json();
+      const second = yaml(first.replace("Hello", "Bye"));
+      await handleUpdateWorkflow(send({ revision: 1, ...second }, "PUT"), ctx, "notes");
+      const { execution } = await (
+        await handleGetExecution(send({}), ctx, "notes", executionId)
+      ).json();
+      expect(execution.definition.steps[0].message).toBe("Hello");
+      const { executions } = await (await handleListExecutions(send({}), ctx, "notes")).json();
+      expect(executions[0].id).toBe(executionId);
+      expect(executions[0].definition).toBeUndefined();
+    });
+
+    test("create, update and validate give the same errors, each with its line", async () => {
+      const wrong = yaml(`name: Wrong
+cwd: /tmp
+steps:
+  - name: early
+    type: log
+    message: \${steps.later.status}
+  - name: choice
+    type: if
+    condition: "true"
+    then:
+      - name: later
+        type: session
+        provider: codex
+        cwd: /tmp
+        effort:
+          - high
+      - { name: no folder, type: session, provider: codex }
+`);
+      await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
+      const replies = await Promise.all([
+        handleCreateWorkflow(send({ id: "wrong", ...wrong }), ctx),
+        handleUpdateWorkflow(send({ revision: 1, ...wrong }, "PUT"), ctx, "notes"),
+        handleValidateWorkflow(send(wrong), ctx),
+      ]);
+      expect(replies.map((reply) => reply.status)).toEqual([422, 422, 200]);
+      const [create, update, validate] = await Promise.all(replies.map((reply) => reply.json()));
+      const { validationErrors } = create;
+      expect(update.validationErrors).toEqual(validationErrors);
+      expect(validate).toEqual({ valid: false, validationErrors });
+      const lines = validationErrors.map(({ path, line }: { path: string; line: number }) => [
+        path,
+        line,
+      ]);
+      expect(lines).toEqual([
+        ["cwd", 2],
+        ["steps.choice.then[0]", 11],
+        ["steps.choice.then[1].cwd", 17],
+        ["steps.early", 4],
+      ]);
+      expect(await (await handleValidateWorkflow(send(yaml(first)), ctx)).json()).toEqual({
+        valid: true,
+        validationErrors: [],
+      });
+    });
+
+    test("text that cannot be read names its line and never fails the server", async () => {
+      const check = async (text: string, format: string) => {
+        const reply = await handleValidateWorkflow(send({ source: { text, format } }), ctx);
+        return { status: reply.status, ...(await reply.json()) };
+      };
+      const [yamlError] = (await check("name: a\nsteps:\n  - name: [\n", "yaml")).validationErrors;
+      expect(yamlError).toMatchObject({ message: expect.stringContaining("Check the YAML") });
+      expect(yamlError.line).toBeGreaterThan(2);
+      const [jsonError] = (await check('{\n  "name": "a",\n  "steps": [}\n', "json"))
+        .validationErrors;
+      expect(jsonError).toMatchObject({ line: 3 });
+      const bomb = `a: &a [${"x,".repeat(99)}]\nb: &b [${"*a,".repeat(99)}]\nsteps: [${"*b,".repeat(99)}]\n`;
+      expect((await check(bomb, "yaml")).validationErrors[0].message).toContain("too large");
+      for (const steps of ["[null]", "[{ name: a, type: if, condition: 1, then: [null] }]", "7"])
+        expect(await check(`name: a\nsteps: ${steps}\n`, "yaml")).toMatchObject({
+          status: 200,
+          valid: false,
+          validationErrors: [{ line: 2 }],
+        });
+      expect((await check("", "toml")).status).toBe(400);
+    });
+  });
+
+  test("a deny rule on terminal_input stops a Codex step before its prompt is typed", async () => {
+    const typed: string[] = [];
+    const createSession = mock(async () => {
+      const id = crypto.randomUUID();
+      db.createSession({ id, provider: "codex", cwd: "/tmp", status: "RUNNING" });
+      return db.getSession(id);
+    });
+    ctx = {
+      ...ctx,
+      eventBus: new EventBus(),
+      policyEngine: new PolicyEngine({ defaultAction: "allow" }),
+      auditLogger: new AuditLogger(db),
+      sessionManager: {
+        createSession,
+        getSession: () => undefined,
+        stopSession: async () => {},
+        sendText: async (
+          _: string,
+          text: string,
+          options: { beforeWrite?: () => Promise<void> }
+        ) => {
+          await options.beforeWrite?.();
+          typed.push(text);
+        },
+      } as any,
+    };
+    db.createPolicy({
+      id: "no-input",
+      name: "No terminal input",
+      enabled: true,
+      priority: 1,
+      rules: [{ id: "deny-input", action: "deny", tool: "terminal_input" }],
+    });
+    const step = { type: "session", provider: "codex", cwd: "/tmp", prompt: "Delete the logs" };
+    const definition = {
+      steps: [
+        { name: "blocked", ...step },
+        { name: "next", ...step },
+      ],
+    };
+    createWorkflowDb(db).createWorkflow({ id: "codex-step", name: "Codex step", definition });
+    const run = new Request("http://localhost/", { method: "POST", body: "{}" });
+    const { executionId } = await (await handleExecuteWorkflow(run, ctx, "codex-step")).json();
+    const read = async () => (await handleGetExecution(run, ctx, "codex-step", executionId)).json();
+    let result = await read();
+    for (let i = 0; i < 100 && result.execution.status !== "failed"; i++) {
+      await Bun.sleep(20);
+      result = await read();
+    }
+    expect(result.execution.status).toBe("failed");
+    expect(result.steps).toMatchObject([
+      { stepName: "blocked", status: "failed", errorMessage: expect.stringContaining("policy") },
+    ]);
+    expect(typed).toEqual([]);
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 
   describe("POST /workflows/:id/execute - Execute workflow", () => {

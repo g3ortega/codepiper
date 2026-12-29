@@ -2,6 +2,8 @@
  * Workflow database operations
  */
 
+import type { Database as BunDatabase } from "bun:sqlite";
+import type { WorkflowSource } from "../workflows/workflowSource";
 import type { Database } from "./db";
 
 export type WorkflowExecutionStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -13,6 +15,10 @@ export interface Workflow {
   name: string;
   description?: string;
   definition: any;
+  /** The text it was saved from. Workflows from older versions have none. */
+  source?: WorkflowSource;
+  /** Counts the saves. An update must name the revision that it replaces. */
+  revision: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -25,6 +31,8 @@ export interface WorkflowExecution {
   completedAt?: Date;
   errorMessage?: string;
   context?: any;
+  /** What this run executes, whatever happens to the workflow later. Lists of runs omit it. */
+  definition?: any;
 }
 
 export interface WorkflowStep {
@@ -44,12 +52,7 @@ export interface CreateWorkflowParams {
   name: string;
   description?: string;
   definition: any;
-}
-
-export interface UpdateWorkflowParams {
-  name?: string;
-  description?: string;
-  definition?: any;
+  source?: WorkflowSource;
 }
 
 export interface CreateExecutionParams {
@@ -57,6 +60,7 @@ export interface CreateExecutionParams {
   workflowId: string;
   status: WorkflowExecutionStatus;
   context?: any;
+  definition?: any;
 }
 
 export interface UpdateExecutionParams {
@@ -95,7 +99,8 @@ export interface WorkflowDb {
   // Workflow operations
   createWorkflow(params: CreateWorkflowParams): void;
   getWorkflow(id: string): Workflow | undefined;
-  updateWorkflow(id: string, params: UpdateWorkflowParams): void;
+  /** Replaces the workflow if it still has this revision. Returns whether it did. */
+  updateWorkflow(params: CreateWorkflowParams, revision: number): boolean;
   deleteWorkflow(id: string): void;
   listWorkflows(): Workflow[];
 
@@ -111,17 +116,39 @@ export interface WorkflowDb {
   getSteps(executionId: string, options?: GetStepsOptions): WorkflowStep[];
 }
 
+const extended = new WeakSet<BunDatabase>();
+
+/** Databases from older versions keep their rows and get these columns on first use. */
+function addColumns(db: BunDatabase) {
+  if (extended.has(db)) return;
+  db.transaction(() => {
+    for (const [table, column, type] of [
+      ["workflows", "source_text", "TEXT"],
+      ["workflows", "source_format", "TEXT"],
+      ["workflows", "revision", "INTEGER NOT NULL DEFAULT 1"],
+      ["workflow_executions", "definition_json", "TEXT"],
+    ] as const) {
+      const found = db
+        .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
+        .get(table, column);
+      if (!found) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  }).immediate();
+  extended.add(db);
+}
+
 export function createWorkflowDb(db: Database): WorkflowDb {
   // Get access to underlying Bun database for raw queries
   const bunDb = (db as any).db;
+  addColumns(bunDb);
 
   return {
     createWorkflow(params: CreateWorkflowParams): void {
       const now = Date.now();
       const stmt = bunDb.prepare(`
         INSERT INTO workflows (
-          id, name, description, definition_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          id, name, description, definition_json, source_text, source_format, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
@@ -129,6 +156,8 @@ export function createWorkflowDb(db: Database): WorkflowDb {
         params.name,
         params.description ?? null,
         JSON.stringify(params.definition),
+        params.source?.text ?? null,
+        params.source?.format ?? null,
         now,
         now
       );
@@ -143,31 +172,23 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return mapRowToWorkflow(row);
     },
 
-    updateWorkflow(id: string, params: UpdateWorkflowParams): void {
-      const updates: string[] = [];
-      const values: unknown[] = [];
-
-      if (params.name !== undefined) {
-        updates.push("name = ?");
-        values.push(params.name);
-      }
-      if (params.description !== undefined) {
-        updates.push("description = ?");
-        values.push(params.description);
-      }
-      if (params.definition !== undefined) {
-        updates.push("definition_json = ?");
-        values.push(JSON.stringify(params.definition));
-      }
-
-      updates.push("updated_at = ?");
-      values.push(Date.now());
-
-      values.push(id);
-
-      const sql = `UPDATE workflows SET ${updates.join(", ")} WHERE id = ?`;
-      const stmt = bunDb.prepare(sql);
-      stmt.run(...values);
+    updateWorkflow(params: CreateWorkflowParams, revision: number): boolean {
+      const stmt = bunDb.prepare(`
+        UPDATE workflows SET name = ?, description = ?, definition_json = ?, source_text = ?,
+          source_format = ?, revision = revision + 1, updated_at = ?
+        WHERE id = ? AND revision = ?
+      `);
+      const { changes } = stmt.run(
+        params.name,
+        params.description ?? null,
+        JSON.stringify(params.definition),
+        params.source?.text ?? null,
+        params.source?.format ?? null,
+        Date.now(),
+        params.id,
+        revision
+      );
+      return changes === 1;
     },
 
     deleteWorkflow(id: string): void {
@@ -186,8 +207,8 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       const now = Date.now();
       const stmt = bunDb.prepare(`
         INSERT INTO workflow_executions (
-          id, workflow_id, status, started_at, context_json
-        ) VALUES (?, ?, ?, ?, ?)
+          id, workflow_id, status, started_at, context_json, definition_json
+        ) VALUES (?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
@@ -195,7 +216,8 @@ export function createWorkflowDb(db: Database): WorkflowDb {
         params.workflowId,
         params.status,
         now,
-        params.context ? JSON.stringify(params.context) : null
+        params.context ? JSON.stringify(params.context) : null,
+        params.definition ? JSON.stringify(params.definition) : null
       );
     },
 
@@ -241,7 +263,8 @@ export function createWorkflowDb(db: Database): WorkflowDb {
     },
 
     listExecutions(workflowId: string, options: ListExecutionsOptions = {}): WorkflowExecution[] {
-      let sql = "SELECT * FROM workflow_executions WHERE workflow_id = ?";
+      let sql = `SELECT id, workflow_id, status, started_at, completed_at, error_message, context_json
+        FROM workflow_executions WHERE workflow_id = ?`;
       const values: unknown[] = [workflowId];
 
       if (options.status) {
@@ -340,6 +363,9 @@ function mapRowToWorkflow(row: any): Workflow {
     name: row.name,
     description: row.description ?? undefined,
     definition: JSON.parse(row.definition_json),
+    source:
+      row.source_text === null ? undefined : { text: row.source_text, format: row.source_format },
+    revision: row.revision,
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
   };
@@ -354,6 +380,7 @@ function mapRowToExecution(row: any): WorkflowExecution {
     completedAt: row.completed_at ? new Date(row.completed_at) : undefined,
     errorMessage: row.error_message ?? undefined,
     context: row.context_json ? JSON.parse(row.context_json) : undefined,
+    definition: row.definition_json ? JSON.parse(row.definition_json) : undefined,
   };
 }
 

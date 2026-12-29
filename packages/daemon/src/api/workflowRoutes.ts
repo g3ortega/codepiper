@@ -1,5 +1,6 @@
 import { isRecord } from "../../../core";
 import {
+  type CreateWorkflowParams,
   createWorkflowDb,
   type WorkflowDb,
   type WorkflowExecution,
@@ -7,6 +8,13 @@ import {
 } from "../db/workflowDb";
 import { parseWorkflow } from "../workflows/workflowParser";
 import { WorkflowRunner } from "../workflows/workflowRunner";
+import {
+  readSource,
+  syntaxError,
+  type WorkflowSource,
+  withLines,
+} from "../workflows/workflowSource";
+import type { WorkflowValidationError } from "../workflows/workflowTypes";
 import { validateWorkflow } from "../workflows/workflowValidator";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
 import type { RouteContext } from "./routes";
@@ -144,87 +152,130 @@ async function cancelExecutionById(
   }
 }
 
+type Checked = Omit<CreateWorkflowParams, "id"> | { errors: WorkflowValidationError[] };
+
+/**
+ * Reads `source`, or `name`, `description` and `definition`. The definition always comes from the
+ * text, so the two cannot disagree. Only for new text: a saved workflow runs without this check.
+ */
+function checkWorkflow(body: Record<string, unknown>): Checked | Response {
+  const refuse = (error: string) => Response.json({ error }, { status: 400 });
+  let source: WorkflowSource | undefined;
+  let raw = body.definition;
+  if (body.source !== undefined) {
+    const { text, format } = isRecord(body.source) ? body.source : {};
+    if (typeof text !== "string" || (format !== "yaml" && format !== "json"))
+      return refuse("source needs text, and yaml or json as its format");
+    source = { text, format };
+    try {
+      raw = readSource(source);
+    } catch (error) {
+      return { errors: [syntaxError(source, error)] };
+    }
+    if (!isRecord(raw)) return { errors: [{ message: "Enter one workflow definition." }] };
+  }
+  if (!raw) return refuse("Missing required field: definition");
+  if (!isRecord(raw)) return refuse("Invalid workflow definition: expected object");
+  const name = source ? (raw.name ?? body.name) : body.name;
+  const description = (source ? raw.description : body.description) ?? undefined;
+
+  const definition = parseWorkflow(
+    JSON.stringify({ ...raw, name, description: raw.description ?? description })
+  );
+  if (!(definition || source)) return refuse("Invalid workflow definition format");
+  const errors: WorkflowValidationError[] = ["env", "cwd"]
+    .filter((field) => raw[field] !== undefined)
+    .map((path) => ({ message: `Set ${path} on each session step, not on the workflow.`, path }));
+  if (description !== undefined && typeof description !== "string")
+    errors.push({ message: "Use text for the description.", path: "description" });
+  else if (definition) {
+    errors.push(...validateWorkflow(definition));
+    if (!errors.length) return { name: definition.name, description, definition, source };
+  } else if (Array.isArray(raw.steps))
+    errors.push({ message: "Give the workflow a name.", path: "name" });
+  else errors.push({ message: "Use a list of steps.", path: "steps" });
+  return { errors: source ? withLines(source, definition?.steps ?? [], errors) : errors };
+}
+
+const refuseWorkflow = (validationErrors: WorkflowValidationError[]) =>
+  Response.json(
+    { error: "Workflow definition validation failed", validationErrors },
+    { status: 422 }
+  );
+
 /**
  * POST /workflows - Create a new workflow
  */
 export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
+  const body: unknown = await req.json().catch(() => undefined);
+  if (!isRecord(body))
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  if (!body.id) {
+  const { id } = body;
+  if (typeof id !== "string" || !id)
     return Response.json({ error: "Missing required field: id" }, { status: 400 });
-  }
-  if (!body.name) {
+  if (!(body.name || body.source))
     return Response.json({ error: "Missing required field: name" }, { status: 400 });
-  }
-  if (!body.definition) {
-    return Response.json({ error: "Missing required field: definition" }, { status: 400 });
-  }
+  const checked = checkWorkflow(body);
+  if (checked instanceof Response) return checked;
+  if ("errors" in checked) return refuseWorkflow(checked.errors);
 
-  if (!isRecord(body.definition)) {
-    return Response.json(
-      { error: "Invalid workflow definition: expected object" },
-      { status: 400 }
-    );
-  }
-
+  const workflowDb = createWorkflowDb(ctx.db);
   try {
-    const rawDefinition: Record<string, unknown> = {
-      ...body.definition,
-      name: body.name,
-    };
-    if (body.description !== undefined && rawDefinition.description === undefined) {
-      rawDefinition.description = body.description;
-    }
-
-    const parsedDefinition = parseWorkflow(JSON.stringify(rawDefinition));
-    if (!parsedDefinition) {
-      return Response.json({ error: "Invalid workflow definition format" }, { status: 400 });
-    }
-
-    const validationErrors = [
-      ...["env", "cwd"]
-        .filter((field) => rawDefinition[field] !== undefined)
-        .map((path) => ({
-          message: `Set ${path} on each session step, not on the workflow.`,
-          path,
-        })),
-      ...validateWorkflow(parsedDefinition),
-    ];
-    if (validationErrors.length > 0) {
-      return Response.json(
-        {
-          error: "Workflow definition validation failed",
-          validationErrors,
-        },
-        { status: 422 }
-      );
-    }
-
-    const workflowDb = createWorkflowDb(ctx.db);
-
-    workflowDb.createWorkflow({
-      id: body.id,
-      name: body.name,
-      description: body.description,
-      definition: parsedDefinition,
-    });
-
-    const workflow = workflowDb.getWorkflow(body.id);
-
-    return Response.json({ workflow }, { status: 201 });
+    workflowDb.createWorkflow({ id, ...checked });
+    return Response.json({ workflow: workflowDb.getWorkflow(id) }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     if (message.includes("UNIQUE constraint failed")) {
-      return Response.json({ error: `Workflow already exists: ${body.id}` }, { status: 409 });
+      // After a lost reply, the saved workflow tells the sender that the first request worked.
+      return Response.json(
+        { error: `Workflow already exists: ${id}`, workflow: workflowDb.getWorkflow(id) },
+        { status: 409 }
+      );
     }
-
     return Response.json({ error: message }, { status: 500 });
   }
+}
+
+/**
+ * PUT /workflows/:id - Replace a workflow. `revision` is the one that the person edited.
+ */
+export async function handleUpdateWorkflow(
+  req: Request,
+  ctx: RouteContext,
+  id: string
+): Promise<Response> {
+  const body: unknown = await req.json().catch(() => undefined);
+  if (!isRecord(body))
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  const { revision } = body;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision))
+    return Response.json({ error: "Missing required field: revision" }, { status: 400 });
+  const checked = checkWorkflow(body);
+  if (checked instanceof Response) return checked;
+  if ("errors" in checked) return refuseWorkflow(checked.errors);
+
+  const workflowDb = createWorkflowDb(ctx.db);
+  const updated = workflowDb.updateWorkflow({ id, ...checked }, revision);
+  const workflow = workflowDb.getWorkflow(id);
+  if (!workflow) return Response.json({ error: `Workflow not found: ${id}` }, { status: 404 });
+  if (updated) return Response.json({ workflow });
+  return Response.json(
+    { error: "This workflow changed after you opened it. Nothing was saved.", workflow },
+    { status: 409 }
+  );
+}
+
+/**
+ * POST /workflows/validate - Check a workflow without saving it
+ */
+export async function handleValidateWorkflow(req: Request, _ctx: RouteContext): Promise<Response> {
+  const body: unknown = await req.json().catch(() => undefined);
+  if (!isRecord(body))
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  const checked = checkWorkflow(body);
+  if (checked instanceof Response) return checked;
+  const validationErrors = "errors" in checked ? checked.errors : [];
+  return Response.json({ valid: !validationErrors.length, validationErrors });
 }
 
 /**
@@ -334,6 +385,7 @@ export async function handleExecuteWorkflow(
       workflowId,
       status: "pending",
       context: variables,
+      definition: workflow.definition,
     });
 
     // Start workflow execution in background

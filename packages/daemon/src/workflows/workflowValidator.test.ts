@@ -576,10 +576,19 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow(workflow)).toEqual([
       {
         message: "Step first uses the result of last, which has not run yet.",
+        path: "steps.first",
         stepName: "first",
       },
-      { message: "Step b uses the result of a, which has not run yet.", stepName: "b" },
-      { message: "Step no uses the result of yes, which has not run yet.", stepName: "no" },
+      {
+        message: "Step b uses the result of a, which has not run yet.",
+        path: "steps.both.steps[1]",
+        stepName: "b",
+      },
+      {
+        message: "Step no uses the result of yes, which has not run yet.",
+        path: "steps.maybe.else[0]",
+        stepName: "no",
+      },
     ]);
   });
 

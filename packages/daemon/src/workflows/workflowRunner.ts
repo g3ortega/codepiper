@@ -85,6 +85,7 @@ export class WorkflowRunner {
         workflowId: workflow.name,
         status: "running",
         context: variables,
+        definition: workflow,
       });
     }
 

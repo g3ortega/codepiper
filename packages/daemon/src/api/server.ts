@@ -1007,6 +1007,17 @@ export async function createServer(
         workflowRoutes.handleGetWorkflow(req, ctx, workflowId),
     },
     {
+      method: "POST",
+      pattern: /^\/workflows\/validate$/,
+      handler: async (req, ctx) => workflowRoutes.handleValidateWorkflow(req, ctx),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
+      handler: async (req, ctx, workflowId) =>
+        workflowRoutes.handleUpdateWorkflow(req, ctx, workflowId),
+    },
+    {
       method: "DELETE",
       pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
       handler: async (req, ctx, workflowId) =>
