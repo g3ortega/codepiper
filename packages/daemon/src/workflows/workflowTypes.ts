@@ -78,8 +78,6 @@ export interface WorkflowDefinition {
   name: string;
   description?: string;
   steps: WorkflowStep[];
-  env?: Record<string, string>;
-  cwd?: string;
 }
 
 export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
@@ -104,17 +102,6 @@ export interface WorkflowExecution {
   error?: string;
   context: Record<string, any>;
   stepResults: Map<string, StepResult>;
-}
-
-/**
- * Workflow context - variables passed between steps
- */
-export interface WorkflowContext {
-  /** Step results indexed by step name */
-  steps: Record<string, StepResult>;
-
-  /** Global variables */
-  variables: Record<string, unknown>;
 }
 
 export interface WorkflowValidationError {

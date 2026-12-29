@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Cursor, Direction, Page } from "../components/events/historyWindow";
-import { mergePage } from "../components/events/historyWindow";
 import { api } from "../lib/api";
 import type { Event } from "../types/api";
+import { type Cursor, type Direction, mergePage, type Page } from "./historyWindow";
 
 type Read<T> = (cursor: Cursor, signal: AbortSignal) => Promise<Page<T>>;
 
@@ -103,7 +102,6 @@ export function useConversation(sessionId: string, live: boolean) {
         older: hasMore && !ascending ? entries[entries.length - 1].id : null,
         newer: hasMore && ascending ? head : null,
         head,
-        scanned: entries.length,
       };
     },
     [sessionId]

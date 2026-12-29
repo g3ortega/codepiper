@@ -1,3 +1,4 @@
+import { isRecord } from "../../../core";
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import { getErrorMessage, isSqliteUniqueConstraintError } from "./sqliteErrors";
@@ -36,7 +37,7 @@ export async function handleCreateEnvSet(req: Request, ctx: RouteContext): Promi
   ) {
     return jsonError(400, "Field 'description' must be a string or null");
   }
-  if (!body.vars || typeof body.vars !== "object" || Array.isArray(body.vars)) {
+  if (!isRecord(body.vars)) {
     return jsonError(400, "Missing required field: vars (must be an object)");
   }
 

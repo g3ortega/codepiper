@@ -141,7 +141,6 @@ describe("Workflow Routes Integration", () => {
     const execByIdStatus = await getExecByIdResponse.json();
     expect(execByIdStatus.execution.id).toBe(executionId);
 
-    // 8. Nested route enforces workflow ownership
     const wrongWorkflowResponse = await fetch(
       `http://localhost/workflows/wrong-id/executions/${executionId}`,
       {
@@ -150,7 +149,6 @@ describe("Workflow Routes Integration", () => {
     );
     expect(wrongWorkflowResponse.status).toBe(404);
 
-    // 9. Cancel execution (execution-centric route)
     const cancelResponse = await fetch(
       `http://localhost/workflows/executions/${executionId}/cancel`,
       {
@@ -176,7 +174,6 @@ describe("Workflow Routes Integration", () => {
 
     const verified = await verifyResponse.json();
     expect(verified.execution.status).toBe("cancelled");
-    expect(verified.execution.context.__codepiperMeta.cancellation.mode).toBe("runner");
     expect(verified.steps[0]).toMatchObject({ sessionId, status: "skipped" });
     expect(verified.steps[0].startedAt).toBe(execStatus.steps[0].startedAt);
     expect(verified.steps[0].completedAt).toBe(verified.execution.completedAt);
@@ -234,7 +231,6 @@ describe("Workflow Routes Integration", () => {
       }),
     });
 
-    // Create multiple executions
     const execIds: string[] = [];
 
     for (let i = 0; i < 3; i++) {
@@ -249,7 +245,6 @@ describe("Workflow Routes Integration", () => {
       execIds.push(data.executionId);
     }
 
-    // List all executions
     const listResponse = await fetch("http://localhost/workflows/multi-exec-wf/executions", {
       unix: socketPath,
     });
@@ -257,7 +252,6 @@ describe("Workflow Routes Integration", () => {
     const listed = await listResponse.json();
     expect(listed.executions).toHaveLength(3);
 
-    // Verify all execution IDs are present
     const listedIds = listed.executions.map((e: any) => e.id);
     for (const id of execIds) {
       expect(listedIds).toContain(id);

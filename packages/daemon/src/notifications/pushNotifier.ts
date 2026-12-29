@@ -1,6 +1,6 @@
 import * as webpush from "web-push";
-import type { EventBus } from "../../../core";
-import type { IDatabase, PushSubscriptionRecord } from "../db/db";
+import { type EventBus, isRecord } from "../../../core";
+import type { Database, PushSubscriptionRecord } from "../db/db";
 
 const DEFAULT_PUSH_SUBJECT = "mailto:push@codepiper.dev";
 const PUSH_ENABLED_ENV = "CODEPIPER_PUSH_ENABLED";
@@ -47,7 +47,7 @@ interface WebPushClient {
   ): Promise<unknown>;
 }
 
-type PushNotifierDatabase = Pick<IDatabase, "listPushSubscriptions" | "deletePushSubscription">;
+type PushNotifierDatabase = Pick<Database, "listPushSubscriptions" | "deletePushSubscription">;
 
 export interface PushNotifierOptions {
   enabled?: boolean;
@@ -60,10 +60,6 @@ export interface PushNotifierOptions {
 
 function toTrimmedEnv(value: string | null | undefined): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function isNotificationCreatedEvent(value: unknown): value is NotificationCreatedEvent {

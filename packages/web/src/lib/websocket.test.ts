@@ -80,9 +80,7 @@ describe("WebSocketManager input request lifecycle", () => {
 
     expect(pendingRequestCount(manager)).toBe(0);
     expect(fallback).not.toHaveBeenCalled();
-    const telemetry = manager.getTelemetrySnapshot();
-    expect(telemetry.ptyInputAcksReceived).toBe(1);
-    expect(telemetry.ptyInputAckUnmatched).toBe(0);
+    expect(manager.getTelemetrySnapshot().acks.pty_input).toBe(1);
   });
 
   test("invokes fallback and clears pending request on matched pty_key_error", async () => {
@@ -106,8 +104,8 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(fallback).toHaveBeenCalledTimes(1);
     expect(pendingRequestCount(manager)).toBe(0);
     const telemetry = manager.getTelemetrySnapshot();
-    expect(telemetry.ptyKeyErrorsReceived).toBe(1);
-    expect(telemetry.ptyKeyFallbackTriggered).toBe(1);
+    expect(telemetry.errors.pty_key).toBe(1);
+    expect(telemetry.fallbacks.pty_key).toBe(1);
   });
 
   test("matches compatibility error path without requestId using op+session", async () => {
@@ -131,22 +129,6 @@ describe("WebSocketManager input request lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fallback).toHaveBeenCalledTimes(1);
     expect(pendingRequestCount(manager)).toBe(0);
-  });
-
-  test("increments unmatched ack telemetry for unknown request", () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
-
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
-      op: "pty_input_ack",
-      sessionId: "session-3",
-      requestId: "unknown-request-id",
-    });
-
-    const telemetry = manager.getTelemetrySnapshot();
-    expect(telemetry.ptyInputAcksReceived).toBe(1);
-    expect(telemetry.ptyInputAckUnmatched).toBe(1);
   });
 
   test("streams pty_paste chunks and clears pending request on pty_paste_ack", async () => {
@@ -241,7 +223,6 @@ describe("WebSocketManager input request lifecycle", () => {
         expect(state.reconnectTimeout).toBeNull();
       }
       state.ws.onopen();
-      expect(manager.getTelemetrySnapshot().reconnectSuccesses).toBe(1);
       expect(manager.getTelemetrySnapshot().reconnectAttempts).toBe(0);
       const sent = state.ws.sentMessages.map((m) => JSON.parse(String(m)).op);
       expect(sent).toEqual(["hello", "subscribe"]);

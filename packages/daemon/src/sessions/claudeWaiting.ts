@@ -1,4 +1,4 @@
-import type { EventBus } from "../../../core";
+import { type EventBus, isRecord } from "../../../core";
 import type { Database, EventRecord } from "../db/db";
 import type { SessionManager } from "./sessionManager";
 import { transcriptTime } from "./transcriptUsage";
@@ -10,10 +10,6 @@ export function claudePrompt(payload: unknown): ClaudePrompt | undefined {
   const data = payload as { notification_type?: unknown; type?: unknown } | null;
   const value = data?.notification_type ?? data?.type;
   return value === "permission_prompt" || value === "idle_prompt" ? value : undefined;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 function nonempty(value: unknown): value is string {
@@ -36,17 +32,17 @@ function* recent(db: Database, sessionId: string, source?: "hook" | "transcript"
 
 function reply(payload: unknown) {
   if (
-    !record(payload) ||
+    !isRecord(payload) ||
     payload.isMeta ||
     payload.isSidechain ||
-    !record(payload.message) ||
+    !isRecord(payload.message) ||
     payload.message.role !== "user"
   )
     return;
   const time = transcriptTime(payload.timestamp);
   if (!time) return;
   const { content } = payload.message;
-  const blocks = Array.isArray(content) ? content.filter(record) : [];
+  const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
   const results = blocks.filter((block) => block.type === "tool_result");
   const ids = results.map((block) => block.tool_use_id).filter(nonempty);
   if (results.length && !ids.length) return;
@@ -64,7 +60,7 @@ export function idleDisposition(db: Database, sessionId: string, promptId: unkno
   for (const event of recent(db, sessionId)) {
     const input =
       event.source === "transcript" && event.type === "user" ? reply(event.payload) : undefined;
-    const hook = event.source === "hook" && record(event.payload) ? event.payload : undefined;
+    const hook = event.source === "hook" && isRecord(event.payload) ? event.payload : undefined;
     const turn = hook?.prompt_id ?? (input && !input.ids.length ? input.promptId : undefined);
     if (!nonempty(turn)) continue;
     if (turn === promptId) {
@@ -87,7 +83,7 @@ export function idleDisposition(db: Database, sessionId: string, promptId: unkno
 // PermissionRequest has no tool_use_id. A sibling tool can finish while the
 // approval menu stays open, so account for all calls in the current turn.
 function toolsAnswered(db: Database, asked: EventRecord, before: number, ids: string[]) {
-  const promptId = record(asked.payload) && asked.payload.prompt_id;
+  const promptId = isRecord(asked.payload) && asked.payload.prompt_id;
   const answered = new Set(ids);
   let matched = false;
   for (const event of recent(db, asked.sessionId, "transcript", before)) {
@@ -104,10 +100,10 @@ function toolsAnswered(db: Database, asked: EventRecord, before: number, ids: st
     }
     if (
       event.type !== "assistant" ||
-      !record(data) ||
+      !isRecord(data) ||
       data.isSidechain ||
       data.isMeta ||
-      !record(data.message) ||
+      !isRecord(data.message) ||
       !Array.isArray(data.message.content)
     )
       continue;
@@ -121,10 +117,12 @@ function toolsAnswered(db: Database, asked: EventRecord, before: number, ids: st
 }
 
 function startsWait({ type, payload }: EventRecord) {
-  if (!record(payload)) return false;
+  if (!isRecord(payload)) return false;
   if (type === "Notification") return claudePrompt(payload) !== undefined;
   return (
-    type === "PermissionRequest" && record(payload.decision) && payload.decision.decision === "ask"
+    type === "PermissionRequest" &&
+    isRecord(payload.decision) &&
+    payload.decision.decision === "ask"
   );
 }
 
@@ -150,7 +148,7 @@ export function clearWaitingOnReply({
     for (const asked of recent(db, sessionId, "hook", id)) {
       if (!startsWait(asked)) continue;
       if (answer.time <= asked.timestamp) return;
-      const turn = record(asked.payload) ? asked.payload.prompt_id : undefined;
+      const turn = isRecord(asked.payload) ? asked.payload.prompt_id : undefined;
       if (answer.ids.length) {
         if (
           status !== "NEEDS_PERMISSION" ||

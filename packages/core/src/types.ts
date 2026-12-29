@@ -14,7 +14,6 @@ export interface ProviderCapabilities {
   interactiveOnly?: boolean;
   nativeHooks: boolean;
   supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
   supportsTranscriptTailing: boolean;
   supportsTmuxAdoption: boolean;
   policyChannel: ProviderPolicyChannel;

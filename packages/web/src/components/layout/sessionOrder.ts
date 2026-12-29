@@ -117,3 +117,19 @@ export const statusLabels = {
   STOPPED: "Stopped",
   CRASHED: "Crashed",
 } satisfies Record<Session["status"], string>;
+
+export function statusVariant(status: Session["status"]) {
+  switch (status) {
+    case "RUNNING":
+      return "success";
+    case "STARTING":
+      return "warning";
+    case "CRASHED":
+      return "destructive";
+    case "NEEDS_PERMISSION":
+    case "NEEDS_INPUT":
+      return "default";
+    default:
+      return "secondary";
+  }
+}

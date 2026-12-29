@@ -17,7 +17,6 @@ Use the [checkpoint tests](transcriptCheckpoint.test.ts) or a disposable test se
 
 ```sh
 bun test packages/daemon/src/sessions/transcriptCheckpoint.test.ts
-bun test packages/daemon/src/sessions/transcriptRecovery.test.ts
 bun test packages/daemon/src/sessions/transcriptIntegration.test.ts
 bun run test:terminal-smoke
 ```
@@ -55,5 +54,3 @@ ORDER BY e.id;
 | An upgrade retains an earlier gap           | Moving an offset back to the previous newline can repair a partial current record. It cannot infer older omissions. Preserve the original database and transcript before considering an explicit reconciliation. |
 | Memory rises on an unusually large record   | The read window is bounded but a record may span many windows. Measure line lengths and the number of active readers using synthetic data.                                                                       |
 | An operation appears slow                   | Separate initial prefix verification, time waiting for the next append, transaction latency, event dispatch and rendering. Time the same fixture on an otherwise idle machine.                                   |
-
-The optional [TranscriptManager](transcriptManager.ts) helper and its tests serve consumers of the older asynchronous offset-store interface. Do not use its timer to infer the daemon’s durability window.

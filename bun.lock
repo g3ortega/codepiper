@@ -48,10 +48,6 @@
     "packages/providers/claude-code": {
       "name": "@codepiper/provider-claude-code",
       "version": "0.1.0",
-      "dependencies": {
-        "@codepiper/core": "workspace:*",
-        "@codepiper/daemon": "workspace:*",
-      },
     },
     "packages/site": {
       "name": "@codepiper/site",

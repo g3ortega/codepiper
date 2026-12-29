@@ -1,12 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { SessionHandle, SessionStatus } from "@codepiper/core";
 import { Database } from "./db/db";
+import { sessionRetention } from "./db/retention";
 import { createWorkflowDb } from "./db/workflowDb";
-import {
-  parseSessionRetentionMs,
-  reconcileStartupHistory,
-  startSessionCleanup,
-} from "./maintenance";
+import { reconcileStartupHistory, startSessionCleanup } from "./maintenance";
 
 const DAY_MS = 86_400_000;
 
@@ -41,6 +38,15 @@ describe("session cleanup", () => {
     });
   }
 
+  function usage(sessionId: string) {
+    return db.db
+      .query<{ eventId: number; timestamp: number; totalTokens: number; model: string }, [string]>(
+        `SELECT event_id AS eventId, timestamp, total_tokens AS totalTokens, model
+         FROM token_usage WHERE session_id = ? ORDER BY id`
+      )
+      .all(sessionId);
+  }
+
   test("a restart restores missing usage once at its original event time", () => {
     insert("keep", "STOPPED");
     insert("remove", "CRASHED");
@@ -58,10 +64,12 @@ describe("session cleanup", () => {
     } finally {
       clock.mockRestore();
     }
-    const rows = db.getTokenUsageBySessionId("keep").sort((a, b) => a.id - b.id);
-    expect(rows.map((row) => row.eventId)).toEqual([eventId, laterId]);
-    expect(rows[0]).toMatchObject({ timestamp: then, totalTokens: 14, model: "example" });
-    expect(db.getTokenUsageBySessionId("remove")).toHaveLength(0);
+    const sample = { totalTokens: 14, model: "example" };
+    expect(usage("keep")).toEqual([
+      { eventId, timestamp: then.getTime(), ...sample },
+      { eventId: laterId, timestamp: then.getTime() + 1, ...sample },
+    ]);
+    expect(usage("remove")).toHaveLength(0);
   });
 
   test("an unreadable transcript row does not hide later usage when retention is off", () => {
@@ -70,7 +78,7 @@ describe("session cleanup", () => {
     db.db.run("UPDATE events SET payload_json = ? WHERE id = ?", ["{", bad]);
     const good = assistant("old", new Date(2));
     expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: [], backfilled: 1 });
-    expect(db.getTokenUsageBySessionId("old").map((row) => row.eventId)).toEqual([good]);
+    expect(usage("old").map((row) => row.eventId)).toEqual([good]);
   });
 
   test("a transcript row without its session is skipped, not a reason to stay down", () => {
@@ -82,7 +90,7 @@ describe("session cleanup", () => {
     db.db.run("DELETE FROM sessions WHERE id = 'lost'");
     db.db.run("PRAGMA foreign_keys = ON");
     expect(reconcileStartupHistory(db, 0, [])).toEqual({ cleaned: [], backfilled: 1 });
-    expect(db.getTokenUsageBySessionId("keep").map((row) => row.eventId)).toEqual([good]);
+    expect(usage("keep").map((row) => row.eventId)).toEqual([good]);
     expect(db.getEventsBySessionId("lost")).toHaveLength(1);
   });
 
@@ -96,7 +104,7 @@ describe("session cleanup", () => {
     expect(() => reconcileStartupHistory(db, DAY_MS, [])).toThrow("simulate usage write failure");
     expect(db.getSession("expired")).toBeDefined();
     expect(db.getEventsBySessionId("expired")).toHaveLength(1);
-    expect(db.getTokenUsageBySessionId("keep")).toHaveLength(0);
+    expect(usage("keep")).toHaveLength(0);
     db.db.run("DROP TRIGGER protect_usage");
     expect(reconcileStartupHistory(db, DAY_MS, [])).toEqual({
       cleaned: ["expired"],
@@ -138,12 +146,12 @@ describe("session cleanup", () => {
   test("keeps history unless a cutoff is set and never logs an invalid value", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      expect(parseSessionRetentionMs(undefined)).toBe(0);
-      expect(parseSessionRetentionMs(" 48 ")).toBe(172_800_000);
-      expect(parseSessionRetentionMs("0")).toBe(0);
+      expect(sessionRetention(undefined).ms).toBe(0);
+      expect(sessionRetention(" 48 ").ms).toBe(172_800_000);
+      expect(sessionRetention("0").ms).toBe(0);
       expect(warning).not.toHaveBeenCalled();
       for (const value of ["", "  ", "-1", "12.5", "1e3", "48private", "999999999999"]) {
-        expect(parseSessionRetentionMs(value)).toBe(0);
+        expect(sessionRetention(value).ms).toBe(0);
       }
       expect(warning).toHaveBeenCalledTimes(7);
       expect(JSON.stringify(warning.mock.calls)).not.toContain("private");
@@ -158,7 +166,7 @@ describe("session cleanup", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});
     try {
       for (const hours of [undefined, "0"]) {
-        const retention = parseSessionRetentionMs(hours);
+        const retention = sessionRetention(hours).ms;
         expect(db.cleanupOldSessions(retention)).toHaveLength(0);
         expect(start("5", () => false, retention).schedule).not.toHaveBeenCalled();
       }
@@ -170,7 +178,7 @@ describe("session cleanup", () => {
   });
 
   test("startup and scheduled passes share a custom cutoff and retain the exact boundary", () => {
-    const retention = parseSessionRetentionMs("48");
+    const retention = sessionRetention("48").ms;
     const boundary = now - retention;
     insert("old", "STOPPED", boundary - 1);
     insert("edge", "CRASHED", boundary);

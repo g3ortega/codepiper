@@ -10,7 +10,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useReviewSummaries } from "@/components/git/ReviewDraftProvider";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { sessionPath, statusLabels } from "@/components/layout/sessionOrder";
+import { sessionPath, statusLabels, statusVariant } from "@/components/layout/sessionOrder";
 import { RecentRuns } from "@/components/parallel/RecentRuns";
 import { CreateSessionDialog } from "@/components/sessions/CreateSessionDialog";
 import { FirstSession } from "@/components/sessions/FirstSession";
@@ -20,14 +20,7 @@ import { Button } from "@/components/ui/button";
 import { formatNumber } from "@/lib/formatting";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 import { getProviderPresentation } from "@/lib/providerPresentation";
-import {
-  cn,
-  formatRelativeTime,
-  getStatusColor,
-  isActiveSession,
-  needsAttention,
-} from "@/lib/utils";
-import type { Session } from "@/types/api";
+import { cn, formatRelativeTime, isActiveSession, needsAttention } from "@/lib/utils";
 
 const card = "min-w-0 overflow-hidden rounded-xl border bg-card";
 const header =
@@ -36,12 +29,6 @@ const iconLink =
   "inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring";
 const row =
   "flex min-w-0 flex-wrap items-center gap-3 px-4 py-3 hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-5";
-
-function badge(status: Session["status"]) {
-  if (getStatusColor(status) === "red") return "destructive";
-  if (getStatusColor(status) === "green") return "success";
-  return "secondary";
-}
 
 function SessionOverview() {
   const { sessions, live, names, pins } = useSessionNavigation();
@@ -91,7 +78,9 @@ function SessionOverview() {
                     {label} · <span className="font-mono">{session.id.slice(0, 8)}</span>
                   </p>
                 </div>
-                <Badge variant={needsAttention(session) ? "warning" : badge(session.status)}>
+                <Badge
+                  variant={needsAttention(session) ? "warning" : statusVariant(session.status)}
+                >
                   {statusLabels[session.status]}
                 </Badge>
                 <span className="hidden w-24 text-right text-xs text-muted-foreground lg:inline">

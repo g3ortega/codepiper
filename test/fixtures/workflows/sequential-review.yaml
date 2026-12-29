@@ -1,9 +1,6 @@
 name: "Sequential Code Review"
 description: "Developer → Reviewer → Fixer workflow"
 
-env:
-  GLOBAL_VAR: "test"
-
 steps:
   - name: developer
     type: session

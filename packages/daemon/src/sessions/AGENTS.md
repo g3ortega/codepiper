@@ -45,8 +45,8 @@ Local guidance for `packages/daemon/src/sessions/*`.
   - `bun test packages/daemon/src/sessions/tmuxSession.test.ts`
 - Transcript pipeline changes:
   - `bun test packages/daemon/src/sessions/transcriptTailer.test.ts`
-  - `bun test packages/daemon/src/sessions/transcriptManager.test.ts`
-  - `bun test packages/daemon/src/sessions/transcriptRecovery.test.ts`
+  - `bun test packages/daemon/src/sessions/transcriptCheckpoint.test.ts`
+  - `bun test packages/daemon/src/sessions/transcriptIntegration.test.ts`
 - Policy engine changes:
   - `bun test packages/daemon/src/sessions/policyEngine.test.ts`
   - `bun test packages/daemon/src/sessions/policyMatcher.test.ts`

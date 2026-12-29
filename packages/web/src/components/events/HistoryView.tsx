@@ -18,10 +18,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useHistoryPages, useSkipEmptyPages } from "@/hooks/useInfiniteEvents";
+import type { Cursor } from "@/hooks/historyWindow";
+import { useHistoryPages, useSkipEmptyPages } from "@/hooks/useHistoryPages";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { Cursor } from "./historyWindow";
 
 interface HistoryProps {
   sessionId: string;

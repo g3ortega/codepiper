@@ -350,3 +350,26 @@ test("a pending microphone request blocks submission and a refusal keeps the mes
   await expect(button("Send")).toBeEnabled();
   expect(requests).toEqual([]);
 });
+
+test("leaving scroll mode resizes the terminal and reads the screen once", async ({ page }) => {
+  await fixture(page);
+  const calls: string[] = [];
+  await page.route(/\/sessions\/fixture\/(resize|output|terminal\/\w+)$/, (route) => {
+    calls.push(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    return route.fulfill({
+      json: { output: "Ready", mode: "scroll", scrollPosition: 10, historySize: 50 },
+    });
+  });
+  await page.getByTitle("Scroll up (PageUp)").tap();
+  const exit = page.getByTitle("Exit scroll mode (Esc)");
+  await expect(exit).toBeVisible();
+  await page.waitForTimeout(500);
+  calls.length = 0;
+  await exit.tap();
+  await expect(exit).toBeHidden();
+  await page.waitForTimeout(500);
+  expect(calls.filter((name) => name === "resize" || name === "output").sort()).toEqual([
+    "output",
+    "resize",
+  ]);
+});

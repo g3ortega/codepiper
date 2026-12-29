@@ -16,5 +16,5 @@ if (failure === "before") {
 } else {
   bus.on("session:event", () => process.exit(92));
 }
-await manager.setTranscriptPath("test", `${dir}/events.jsonl`, db, bus);
+await manager.setTranscriptPath("test", `${dir}/events.jsonl`);
 process.exit(1);

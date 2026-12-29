@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { libraryOrder } from "@/components/layout/sessionOrder";
+import { libraryOrder, statusVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";
@@ -17,26 +17,11 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { getProviderPresentation } from "../lib/providerPresentation";
 import { getSessionDisplayName } from "../lib/sessionPresentation";
-import { cn, formatRelativeTime, getStatusColor } from "../lib/utils";
+import { cn, formatRelativeTime } from "../lib/utils";
 
 const PAGE_SIZE = 15;
 const ROW_COLUMNS =
   "lg:grid lg:grid-cols-[minmax(0,1fr)_7rem_8.5rem_3.5rem_6rem_5rem_8rem] gap-x-3 items-center px-4 py-3";
-function getStatusVariant(status: string) {
-  switch (getStatusColor(status)) {
-    case "green":
-      return "success";
-    case "yellow":
-      return "warning";
-    case "red":
-      return "destructive";
-    case "blue":
-    case "cyan":
-      return "default";
-    default:
-      return "secondary";
-  }
-}
 
 export function SessionsPage() {
   const {
@@ -232,7 +217,7 @@ export function SessionsPage() {
                       className="justify-self-start"
                     />
                     <Badge
-                      variant={getStatusVariant(session.status)}
+                      variant={statusVariant(session.status)}
                       className="justify-self-start [overflow-wrap:anywhere]"
                     >
                       {session.status}

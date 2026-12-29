@@ -1,5 +1,4 @@
 import type { Database } from "./db/db";
-import { sessionRetention } from "./db/retention";
 import type { SessionManager } from "./sessions/sessionManager";
 import { transcriptUsage } from "./sessions/transcriptUsage";
 
@@ -17,10 +16,6 @@ function scheduleInterval(tick: () => void, intervalMs: number): () => void {
   const timer = setInterval(tick, intervalMs);
   timer.unref();
   return () => clearInterval(timer);
-}
-
-export function parseSessionRetentionMs(hours: string | undefined): number {
-  return sessionRetention(hours).ms;
 }
 
 interface StoredEvent {

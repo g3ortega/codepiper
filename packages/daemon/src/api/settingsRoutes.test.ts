@@ -61,7 +61,6 @@ describe("Settings Routes", () => {
       expect(data.settings.terminalFeatures.wsPtyPasteEnabled).toBe(true);
       expect(data.settings.terminalFeatures.latencyProbesEnabled).toBe(true);
       expect(data.settings.terminalFeatures.diagnosticsPanelEnabled).toBe(false);
-      expect(data.settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(data.settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(100);
       expect(data.settings.terminalFeatures.latencyProbesCanaryPercent).toBe(100);
       expect(data.settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(0);
@@ -120,14 +119,12 @@ describe("Settings Routes", () => {
     });
 
     test("updates defaultPolicyAction back to ask", async () => {
-      // Set to deny first
       await fetchSocket("/settings/daemon", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ defaultPolicyAction: "deny" }),
       });
 
-      // Set back to ask
       const res = await fetchSocket("/settings/daemon", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -370,7 +367,6 @@ describe("Settings Routes", () => {
             wsPtyPasteEnabled: false,
             latencyProbesEnabled: false,
             diagnosticsPanelEnabled: true,
-            codexAppServerSpikeEnabled: true,
             wsPtyPasteCanaryPercent: 45,
             latencyProbesCanaryPercent: 20,
             diagnosticsPanelCanaryPercent: 10,
@@ -382,7 +378,6 @@ describe("Settings Routes", () => {
       expect(data.settings.terminalFeatures.wsPtyPasteEnabled).toBe(false);
       expect(data.settings.terminalFeatures.latencyProbesEnabled).toBe(false);
       expect(data.settings.terminalFeatures.diagnosticsPanelEnabled).toBe(true);
-      expect(data.settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(data.settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(45);
       expect(data.settings.terminalFeatures.latencyProbesCanaryPercent).toBe(20);
       expect(data.settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(10);

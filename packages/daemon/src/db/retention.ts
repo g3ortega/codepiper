@@ -47,7 +47,6 @@ interface Counts {
   protectedByWorkflow: number;
   sessions: number;
   events: number;
-  transcriptEntries: number;
   singleLaunches: number;
   parallelSlots: number;
 }
@@ -78,7 +77,6 @@ export function previewRetention(db: Database, cutoff: number | null): Counts {
           (SELECT count(*) FROM sessions WHERE ${oldSessions} AND id IN (${workflowSessions})) AS protectedByWorkflow,
           (SELECT count(*) FROM removed) AS sessions,
           (SELECT count(*) FROM events WHERE session_id IN removed) AS events,
-          (SELECT count(*) FROM transcript_content WHERE session_id IN removed) AS transcriptEntries,
           ${launches} AS singleLaunches,
           ${slots} AS parallelSlots`
       )

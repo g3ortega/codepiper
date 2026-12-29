@@ -30,5 +30,3 @@ if (before !== undefined) {
 ```sh
 bun test packages/daemon/src/db
 ```
-
-[MigrationManager](migrations.ts) is a separate utility. It tracks explicitly registered versions in `schema_migrations`. Calling `migrate()` applies newer versions in order. A rollback requires a `down` function for each version it crosses. Registering a migration in the example does not make the daemon run it at startup.

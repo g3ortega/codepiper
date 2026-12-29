@@ -51,13 +51,7 @@ For the public site, run `bun run --cwd packages/site test`, `bun run check:site
 
 ## WebSocket measurements
 
-```sh
-bun run bench:ws-transport -- --json
-bun run bench:ws-transport -- --runtime-telemetry ./tmp/terminal-telemetry.json
-bun run bench:ws-transport:artifact
-```
-
-Compare the same workloads with the same number of samples on an idle machine. The [benchmark](bench/ws-transport-bench.ts) measures transport modes. A recorded browser telemetry snapshot can help explain differences.
+`bun run bench:ws-transport` compares full screens with [patches](bench/ws-transport-bench.ts) on three generated workloads. To measure a recording, pass a JSON file that holds an array of captured screens. Run it on an idle machine.
 
 ## Inspect a tmux server
 

@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "../../../core";
 import { historyMessage } from "../../../core/src/history";
 import { daemonJson, getSocketPath } from "../lib/api";
 import { commandValue } from "../lib/args";
@@ -158,13 +159,8 @@ function formatEvent(event: LogEvent, options: LogsOptions): string | undefined 
       type === "user"
         ? `👤 ${message}`
         : `📝 ${message.length > 200 ? `${message.slice(0, 200)}...` : message}`;
-  } else if (source === "hook" && payload && typeof payload === "object") {
-    const name =
-      "hook_event_name" in payload
-        ? payload.hook_event_name
-        : "event" in payload
-          ? payload.event
-          : undefined;
+  } else if (source === "hook" && isRecord(payload)) {
+    const name = payload.hook_event_name ?? payload.event;
     if (typeof name === "string") detail = `🪝 Event: ${terminalText(name)}`;
   } else if (!isMessage) {
     const raw = JSON.stringify(payload);

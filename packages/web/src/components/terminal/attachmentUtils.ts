@@ -50,11 +50,6 @@ export function hasFilePayload(transfer: DataTransfer | null): boolean {
   return Array.from(transfer.types ?? []).includes("Files");
 }
 
-export function extractImageFileFromDataTransfer(transfer: DataTransfer | null): File | null {
-  const files = extractImageFilesFromDataTransfer(transfer);
-  return files[0] ?? null;
-}
-
 export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null): File[] {
   if (!transfer) {
     return [];

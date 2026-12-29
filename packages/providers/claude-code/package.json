@@ -3,9 +3,5 @@
   "version": "0.1.0",
   "type": "module",
   "main": "./src/index.ts",
-  "types": "./src/index.ts",
-  "dependencies": {
-    "@codepiper/core": "workspace:*",
-    "@codepiper/daemon": "workspace:*"
-  }
+  "types": "./src/index.ts"
 }

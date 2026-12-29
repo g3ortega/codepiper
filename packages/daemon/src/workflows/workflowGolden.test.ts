@@ -46,9 +46,7 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Sequential Code Review");
       expect(workflow.description).toBe("Developer → Reviewer → Fixer workflow");
       expect(workflow.steps).toHaveLength(3);
-      expect(workflow.env?.GLOBAL_VAR).toBe("test");
 
-      // Validate step names
       expect(workflow.steps[0].name).toBe("developer");
       expect(workflow.steps[1].name).toBe("reviewer");
       expect(workflow.steps[2].name).toBe("fixer");
@@ -69,7 +67,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Parallel Research");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check parallel step
       const parallelStep = workflow.steps[0];
       expect(parallelStep.type).toBe("parallel");
 
@@ -94,7 +91,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Test and Fix");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check conditional step
       const conditionalStep = workflow.steps[1];
       expect(conditionalStep.type).toBe("if");
 
@@ -120,7 +116,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Process Files");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check foreach step
       const foreachStep = workflow.steps[0];
       expect(foreachStep.type).toBe("foreach");
 
@@ -145,7 +140,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Retry Strategy");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check retry configuration
       const retryStep = workflow.steps[0];
       expect(retryStep.type).toBe("session");
 
@@ -171,7 +165,6 @@ describe("Golden Workflow Files", () => {
     if (workflow) {
       expect(workflow.name).toBe("Invalid Workflow - Missing CWD");
 
-      // Validation should fail
       const errors = validateWorkflow(workflow);
       expect(errors.length).toBeGreaterThan(0);
       expect(errors.some((e) => e.message.includes("cwd"))).toBe(true);
@@ -228,14 +221,12 @@ steps:
     if (workflow) {
       expect(workflow.steps).toHaveLength(5);
 
-      // Verify each step type
       expect(workflow.steps[0].type).toBe("session");
       expect(workflow.steps[1].type).toBe("parallel");
       expect(workflow.steps[2].type).toBe("if");
       expect(workflow.steps[3].type).toBe("foreach");
       expect(workflow.steps[4].type).toBe("log");
 
-      // Validate
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -315,7 +306,6 @@ steps:
         expect(step.wait?.[3].eventType).toBe("custom-event");
       }
 
-      // Validate
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }

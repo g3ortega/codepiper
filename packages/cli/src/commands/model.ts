@@ -18,7 +18,11 @@ export function parseModelOptions(args: string[]) {
   );
   if (positionals.length > 2) throw new Error("Expected a session ID and an optional model.");
   const [sessionId, model] = positionals;
-  return { sessionId, model, socketPath: socket, action: model === undefined ? "get" : "set" };
+  if (model !== undefined)
+    throw new Error(
+      "Use /model in the Claude or Codex terminal, or /models in OpenCode. For a new session use start --model."
+    );
+  return { sessionId, socketPath: socket };
 }
 
 // Older daemons accept a session request but silently ignore unknown fields.
@@ -41,12 +45,8 @@ export async function checkLaunchModels(
 }
 
 export async function runModelCommand(args: string[]): Promise<void> {
-  const { sessionId, socketPath, action } = parseModelOptions(args);
+  const { sessionId, socketPath } = parseModelOptions(args);
   if (!sessionId) throw new Error("Usage: codepiper model <session-id> [--socket <path>]");
-  if (action === "set")
-    throw new Error(
-      "Use /model in the Claude or Codex terminal, or /models in OpenCode. For a new session use start --model."
-    );
 
   const id = await resolveSessionId(sessionId, socketPath);
   const data = await daemonJson<SessionModelDetails>(`/sessions/${id}/model`, {

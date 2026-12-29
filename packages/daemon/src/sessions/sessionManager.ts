@@ -13,10 +13,11 @@ import type {
   SessionHandle,
   SessionStatus,
 } from "../../../core";
-import { SessionNotFoundError } from "../../../core";
+import { isRecord, SessionNotFoundError } from "../../../core";
 import { type LaunchModel, launchModelFields } from "../../../core/src/launchModel";
 import type { ParallelSlot } from "../../../core/src/parallel";
 import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
+import { withSessionCustomName } from "../../../core/src/sessionLibrary";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { inActiveWorkflow } from "../db/retention";
@@ -24,7 +25,6 @@ import { GitUtils } from "../git/gitUtils";
 import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
-import { PTYProcess } from "./ptyProcess";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "./sessionRecovery";
 import {
   type TerminalCursor,
@@ -81,54 +81,16 @@ interface SessionMetadataShape extends Record<string, unknown> {
   parallel?: ParallelSlot;
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function usesCheckout(cwd: string, root: string): boolean {
   const inside = (directory: string) => directory === root || directory.startsWith(root + path.sep);
   return inside(path.resolve(cwd)) || inside(fs.realpathSync(cwd));
 }
 
-// Union type for session processes (PTY or Tmux)
-type SessionProcess = PTYProcess | TmuxSession;
-
 interface ManagedSession extends SessionHandle {
-  process: SessionProcess;
+  process: TmuxSession;
   /** The current permission question has been on screen. */
   questionSeen?: boolean;
 }
-
-const PTY_SPECIAL_KEY_SEQUENCES: Record<string, string> = {
-  enter: "\r",
-  escape: "\x1b",
-  esc: "\x1b",
-  tab: "\t",
-  "shift+tab": "\x1b[Z",
-  backspace: "\x7f",
-  delete: "\x1b[3~",
-  insert: "\x1b[2~",
-  home: "\x1b[H",
-  end: "\x1b[F",
-  pageup: "\x1b[5~",
-  pagedown: "\x1b[6~",
-  up: "\x1b[A",
-  down: "\x1b[B",
-  right: "\x1b[C",
-  left: "\x1b[D",
-  f1: "\x1bOP",
-  f2: "\x1bOQ",
-  f3: "\x1bOR",
-  f4: "\x1bOS",
-  f5: "\x1b[15~",
-  f6: "\x1b[17~",
-  f7: "\x1b[18~",
-  f8: "\x1b[19~",
-  f9: "\x1b[20~",
-  f10: "\x1b[21~",
-  f11: "\x1b[23~",
-  f12: "\x1b[24~",
-};
 
 const TMUX_SPECIAL_KEY_MAP: Record<string, string> = {
   enter: "Enter",
@@ -160,44 +122,6 @@ const TMUX_SPECIAL_KEY_MAP: Record<string, string> = {
   f11: "F11",
   f12: "F12",
 };
-
-function resolveCtrlSequence(token: string): string | null {
-  if (/^[a-z]$/.test(token)) {
-    return String.fromCharCode(token.charCodeAt(0) - 96);
-  }
-
-  const ctrlSymbolMap: Record<string, string> = {
-    "@": "\x00",
-    space: "\x00",
-    "2": "\x00",
-    "[": "\x1b",
-    "3": "\x1b",
-    "\\": "\x1c",
-    "4": "\x1c",
-    "]": "\x1d",
-    "5": "\x1d",
-    "^": "\x1e",
-    "6": "\x1e",
-    _: "\x1f",
-    "-": "\x1f",
-    "/": "\x1f",
-    "7": "\x1f",
-    "?": "\x7f",
-    "8": "\x7f",
-  };
-
-  return ctrlSymbolMap[token] ?? null;
-}
-
-function resolveAltSequence(token: string): string | null {
-  if (token === "space") {
-    return " ";
-  }
-  if (token.length === 1) {
-    return token;
-  }
-  return null;
-}
 
 /** Maximum number of concurrent active sessions to prevent resource exhaustion */
 const MAX_CONCURRENT_SESSIONS = 50;
@@ -253,16 +177,9 @@ function getHomeDir(): string {
 }
 
 export function isDangerousModeMetadata(metadata: unknown): boolean {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return false;
-  }
-
-  const security = (metadata as Record<string, unknown>).security;
-  if (!security || typeof security !== "object" || Array.isArray(security)) {
-    return false;
-  }
-
-  return (security as Record<string, unknown>).dangerousMode === true;
+  return (
+    isRecord(metadata) && isRecord(metadata.security) && metadata.security.dangerousMode === true
+  );
 }
 
 export class PromptBlockedError extends Error {
@@ -333,11 +250,6 @@ export class SessionManager {
 
   getProviderCapabilities(providerId: ProviderId): ProviderCapabilities {
     return getProviderDefinition(providerId).capabilities;
-  }
-
-  isSessionDangerousMode(sessionId: string): boolean {
-    const session = this.getSession(sessionId);
-    return isDangerousModeMetadata(session?.metadata);
   }
 
   canStart(count: number): boolean {
@@ -512,7 +424,7 @@ export class SessionManager {
     ensurePrivateDirectory(runtimeDir);
     ensurePrivateDirectory(imageDir);
 
-    let sessionProcess: SessionProcess;
+    let sessionProcess: TmuxSession;
     try {
       let settingsPath: string | undefined;
       if (providerDefinition.prepareSession) {
@@ -546,33 +458,24 @@ export class SessionManager {
         codexHostAccessProfileEnabled: daemonSettings.codexHostAccessProfileEnabled,
       });
 
-      if (providerDefinition.runtime === "tmux") {
-        const outputLogPath = `${runtimeDir}/output.log`;
-
-        sessionProcess = new TmuxSession({
-          sessionName: `codepiper-${sessionId}`,
-          command,
-          cwd: effectiveCwd,
-          env: sessionEnv,
-          cols: 120,
-          rows: 30,
-          outputLogPath,
-          onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
-          onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
-          onModeChange: (mode) => this.handleModeChange(sessionId, mode),
-        });
-        await sessionProcess.create();
-      } else {
-        sessionProcess = new PTYProcess({
-          command,
-          cwd: effectiveCwd,
-          env: sessionEnv,
-          cols: 120,
-          rows: 30,
-          onData: (data) => this.handlePtyData(sessionId, data),
-          onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
-        });
+      if (providerDefinition.runtime !== "tmux") {
+        throw new Error(
+          `Provider ${provider} needs the ${providerDefinition.runtime} runtime. Only tmux is supported.`
+        );
       }
+      sessionProcess = new TmuxSession({
+        sessionName: `codepiper-${sessionId}`,
+        command,
+        cwd: effectiveCwd,
+        env: sessionEnv,
+        cols: 120,
+        rows: 30,
+        outputLogPath: `${runtimeDir}/output.log`,
+        onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
+        onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+        onModeChange: (mode) => this.handleModeChange(sessionId, mode),
+      });
+      await sessionProcess.create();
     } catch (error) {
       this.cleanupSessionSecretFiles(sessionId);
       this.cleanupImageDir(sessionId);
@@ -671,7 +574,7 @@ export class SessionManager {
       try {
         await sessionProcess.kill("SIGKILL");
       } catch {
-        if (sessionProcess instanceof TmuxSession) sessionProcess.detach();
+        sessionProcess.detach();
         console.warn(`Failed to stop unregistered session ${sessionId}. Check tmux list-sessions.`);
       }
       this.cleanupSessionSecretFiles(sessionId);
@@ -680,23 +583,8 @@ export class SessionManager {
     }
     this.sessions.set(sessionId, session);
 
-    // Broadcast session state change to WebSocket subscribers
-    const handle = this.toHandle(session);
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange(
-        reuseExistingRecord
-          ? ({
-              type: "session_updated",
-              session: handle,
-            } as any)
-          : ({
-              type: "session_created",
-              session: handle,
-            } as any)
-      );
-    }
-
-    return handle;
+    this.broadcastSession(session, reuseExistingRecord ? "session_updated" : "session_created");
+    return this.toHandle(session);
   }
 
   getSession(sessionId: string): SessionHandle | undefined {
@@ -710,16 +598,8 @@ export class SessionManager {
   /**
    * Register a session for testing or external session management.
    */
-  registerSession(handle: SessionHandle, process: SessionProcess): void {
+  registerSession(handle: SessionHandle, process: TmuxSession): void {
     this.sessions.set(handle.id, { ...handle, process });
-  }
-
-  /**
-   * Re-adopt an orphaned session whose tmux is still alive but not tracked in memory.
-   * Used on daemon restart and via the POST /sessions/:id/recover endpoint.
-   */
-  async recoverSession(sessionId: string): Promise<SessionHandle> {
-    return this.adoptSession(sessionId);
   }
 
   /**
@@ -802,6 +682,10 @@ export class SessionManager {
     return { ...current, status: "STOPPED" };
   }
 
+  /**
+   * Re-adopt an orphaned session whose tmux is still alive but not tracked in memory.
+   * Used on daemon restart and via the POST /sessions/:id/recover endpoint.
+   */
   async adoptSession(sessionId: string): Promise<SessionHandle> {
     // List and detail requests can race to attach the same terminal after an outage.
     const pending = this.pendingAdoptions.get(sessionId);
@@ -890,18 +774,12 @@ export class SessionManager {
       throw error;
     }
 
-    // Broadcast status update
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange({
-        type: "session_updated",
-        session: this.toHandle(session),
-      } as any);
-    }
+    this.broadcastSession(session);
 
     // Resume transcript tailer if path is known
     if (session.transcriptPath) {
       try {
-        await this.startTranscriptTailer(sessionId, session.transcriptPath, this.db, this.eventBus);
+        await this.startTranscriptTailer(sessionId, session.transcriptPath);
       } catch {
         // Transcript resumption is best-effort
       }
@@ -917,18 +795,13 @@ export class SessionManager {
 
   async getSessionOutput(sessionId: string): Promise<string> {
     const session = this.requireSession(sessionId);
-    if (session.process instanceof TmuxSession) {
-      session.process.ensurePolling();
-      return await session.process.captureVisiblePane();
-    }
-    return "";
+    session.process.ensurePolling();
+    return await session.process.captureVisiblePane();
   }
 
   async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {
     const session = this.requireSession(sessionId);
-    if ("resize" in session.process && typeof session.process.resize === "function") {
-      await session.process.resize(cols, rows);
-    }
+    await session.process.resize(cols, rows);
   }
 
   private checkDirectoryAvailable(cwd: string) {
@@ -948,8 +821,7 @@ export class SessionManager {
       if (other.id === ownerId) continue;
       directories.add(other.cwd);
       const source = other.metadata?.worktree;
-      if (isObjectRecord(source) && typeof source.repoRoot === "string")
-        directories.add(source.repoRoot);
+      if (isRecord(source) && typeof source.repoRoot === "string") directories.add(source.repoRoot);
     }
     for (const cwd of directories) {
       if (usesCheckout(cwd, root)) return true;
@@ -959,7 +831,7 @@ export class SessionManager {
 
   private async releaseCleanWorktree(session: ManagedSession): Promise<void> {
     const info = session.metadata?.worktree;
-    if (!isObjectRecord(info) || info.keep || session.metadata?.parallel) return;
+    if (!isRecord(info) || info.keep || session.metadata?.parallel) return;
     if (typeof info.repoRoot !== "string" || typeof info.worktreePath !== "string") return;
     if (info.worktreePath !== GitUtils.getWorktreePath(info.repoRoot, session.id)) return;
     try {
@@ -1103,10 +975,7 @@ export class SessionManager {
       try {
         await this.stopTranscriptTailer(sessionId);
 
-        const session = this.sessions.get(sessionId);
-        if (session?.process instanceof TmuxSession) {
-          session.process.detach();
-        }
+        this.sessions.get(sessionId)?.process.detach();
       } catch {
         // Ignore errors, continue detaching others
       }
@@ -1144,7 +1013,7 @@ export class SessionManager {
     // Do not wait otherwise: inputs must join the queue in the order they arrived.
     if (prompt && target.status === "NEEDS_PERMISSION") await this.checkPermissionAnswered(target);
     check(false);
-    if (prompt?.initial && terminal instanceof TmuxSession) {
+    if (prompt?.initial) {
       const deadline = performance.now() + INPUT_READY_MS;
       let started = target.provider !== "claude-code";
       while (true) {
@@ -1169,19 +1038,15 @@ export class SessionManager {
       await this.autoExitScrollMode(target);
       check(false);
       if (prompt?.beforeWrite) await prompt.beforeWrite();
-      if (
-        prompt?.initial &&
-        terminal instanceof TmuxSession &&
-        (await terminal.readPaneState(target.provider)) !== "input"
-      )
+      if (prompt?.initial && (await terminal.readPaneState(target.provider)) !== "input")
         throw new Error("The input prompt changed. No workflow text was sent.");
       check(false);
       try {
-        if (terminal instanceof TmuxSession && prompt && /[\r\n]/.test(text)) {
+        if (prompt && /[\r\n]/.test(text)) {
           await terminal.pastePrompt(text);
         } else {
           terminal.write(text);
-          if (terminal instanceof TmuxSession) await terminal.flush();
+          await terminal.flush();
         }
         target.updatedAt = new Date();
       } catch (error) {
@@ -1211,7 +1076,7 @@ export class SessionManager {
    */
   private async checkPermissionAnswered(target: ManagedSession) {
     const { id, process: terminal } = target;
-    if (!(terminal instanceof TmuxSession) || terminal.closed) return;
+    if (terminal.closed) return;
     const state = await terminal.readPaneState(target.provider);
     if (this.sessions.get(id) !== target || target.status !== "NEEDS_PERMISSION") return;
     if (state === "question") target.questionSeen = true;
@@ -1234,12 +1099,7 @@ export class SessionManager {
     const terminal = session.process;
     try {
       for (const key of keys) {
-        const normalized = key.trim().toLowerCase();
-        if ("sendKey" in terminal && typeof terminal.sendKey === "function") {
-          await terminal.sendKey(this.mapToTmuxKey(normalized));
-        } else {
-          terminal.write(this.mapToPtyKeySequence(normalized));
-        }
+        await terminal.sendKey(this.mapToTmuxKey(key.trim().toLowerCase()));
       }
       session.updatedAt = new Date();
     } catch (error) {
@@ -1299,61 +1159,28 @@ export class SessionManager {
     return `${prefix}-${rawToken}`;
   }
 
-  private mapToPtyKeySequence(key: string): string {
-    const special = PTY_SPECIAL_KEY_SEQUENCES[key];
-    if (special) {
-      return special;
-    }
-
-    if (key.startsWith("ctrl+")) {
-      const ctrlToken = key.slice(5).trim().toLowerCase();
-      const ctrlSequence = resolveCtrlSequence(ctrlToken);
-      if (ctrlSequence) {
-        return ctrlSequence;
-      }
-    }
-
-    if (key.startsWith("alt+")) {
-      const altToken = key.slice(4).trim().toLowerCase();
-      const altSequence = resolveAltSequence(altToken);
-      if (altSequence) {
-        return `\x1b${altSequence}`;
-      }
-    }
-
-    return key;
-  }
-
   // --- Terminal mode methods (delegated to TmuxSession) ---
 
-  private requireTmuxSession(sessionId: string): TmuxSession {
-    const session = this.requireSession(sessionId);
-    if (!(session.process instanceof TmuxSession)) {
-      throw new Error("Terminal modes are only supported for tmux sessions");
-    }
-    return session.process;
-  }
-
   private async autoExitScrollMode(session: ManagedSession): Promise<void> {
-    if (session.process instanceof TmuxSession && session.process.mode !== "interactive") {
+    if (session.process.mode !== "interactive") {
       await session.process.exitScrollMode();
     }
   }
 
   getTerminalMode(sessionId: string): TerminalMode {
-    return this.requireTmuxSession(sessionId).mode;
+    return this.requireSession(sessionId).process.mode;
   }
 
   async getTerminalInfo(sessionId: string): Promise<TerminalInfo> {
-    return this.requireTmuxSession(sessionId).getTerminalInfo();
+    return this.requireSession(sessionId).process.getTerminalInfo();
   }
 
   async enterScrollMode(sessionId: string): Promise<void> {
-    await this.requireTmuxSession(sessionId).enterScrollMode();
+    await this.requireSession(sessionId).process.enterScrollMode();
   }
 
   async exitScrollMode(sessionId: string): Promise<void> {
-    await this.requireTmuxSession(sessionId).exitScrollMode();
+    await this.requireSession(sessionId).process.exitScrollMode();
   }
 
   async scrollTerminal(
@@ -1361,7 +1188,7 @@ export class SessionManager {
     direction: "up" | "down",
     options?: { lines?: number; page?: boolean }
   ): Promise<void> {
-    const tmux = this.requireTmuxSession(sessionId);
+    const tmux = this.requireSession(sessionId).process;
     if (options?.page) {
       await tmux.scrollPage(direction);
     } else {
@@ -1370,19 +1197,19 @@ export class SessionManager {
   }
 
   async scrollToEdge(sessionId: string, edge: "top" | "bottom"): Promise<void> {
-    await this.requireTmuxSession(sessionId).scrollToEdge(edge);
+    await this.requireSession(sessionId).process.scrollToEdge(edge);
   }
 
   async searchTerminal(sessionId: string, query: string): Promise<void> {
-    await this.requireTmuxSession(sessionId).searchBackward(query);
+    await this.requireSession(sessionId).process.searchBackward(query);
   }
 
   async searchNext(sessionId: string): Promise<void> {
-    await this.requireTmuxSession(sessionId).searchNext();
+    await this.requireSession(sessionId).process.searchNext();
   }
 
   async searchPrevious(sessionId: string): Promise<void> {
-    await this.requireTmuxSession(sessionId).searchPrevious();
+    await this.requireSession(sessionId).process.searchPrevious();
   }
 
   updateSessionStatus(sessionId: string, status: SessionStatus): void {
@@ -1390,60 +1217,15 @@ export class SessionManager {
     if (session.status === status) return;
     session.status = status;
     session.updatedAt = new Date();
-    this.wsManager?.broadcastSessionChange({
-      type: "session_updated",
-      session: this.toHandle(session),
-    });
-  }
-
-  updateSessionMetadata(
-    sessionId: string,
-    updates: { transcriptPath?: string; [key: string]: any }
-  ): void {
-    const session = this.requireSession(sessionId);
-
-    if (updates.transcriptPath !== undefined) {
-      session.transcriptPath = updates.transcriptPath;
-    }
-
-    const { transcriptPath, ...metadataUpdates } = updates;
-    if (Object.keys(metadataUpdates).length > 0) {
-      session.metadata = { ...session.metadata, ...metadataUpdates };
-    }
-
-    session.updatedAt = new Date();
+    this.broadcastSession(session);
   }
 
   setSessionCustomName(sessionId: string, customName: string | null): SessionHandle {
     const session = this.requireSession(sessionId);
-    const currentMetadata = (session.metadata ?? {}) as SessionMetadataShape;
-    const currentUi = isObjectRecord(currentMetadata.ui) ? currentMetadata.ui : {};
-    const nextUi = { ...currentUi };
-
-    if (customName) {
-      nextUi.customName = customName;
-    } else {
-      delete nextUi.customName;
-    }
-
-    const nextMetadata: SessionMetadataShape = { ...currentMetadata };
-    if (Object.keys(nextUi).length > 0) {
-      nextMetadata.ui = nextUi;
-    } else {
-      delete nextMetadata.ui;
-    }
-
-    const persistedMetadata = Object.keys(nextMetadata).length > 0 ? nextMetadata : {};
-    session.metadata = persistedMetadata;
+    session.metadata = withSessionCustomName(session.metadata, customName);
     session.updatedAt = new Date();
-    this.db.updateSession(sessionId, { metadata: persistedMetadata });
-
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange({
-        type: "session_updated",
-        session: this.toHandle(session),
-      } as any);
-    }
+    this.db.updateSession(sessionId, { metadata: session.metadata });
+    this.broadcastSession(session);
 
     return this.toHandle(session);
   }
@@ -1465,21 +1247,12 @@ export class SessionManager {
     this.recordProviderSession(session, { id, mode: "resume", source: "claude-session-start" });
   }
 
-  async setTranscriptPath(
-    sessionId: string,
-    transcriptPath: string,
-    db: Database,
-    eventBus: EventBus
-  ): Promise<void> {
+  async setTranscriptPath(sessionId: string, transcriptPath: string): Promise<void> {
     const session = this.requireSession(sessionId);
 
-    await this.startTranscriptTailer(sessionId, transcriptPath, db, eventBus);
+    await this.startTranscriptTailer(sessionId, transcriptPath);
     session.transcriptPath = transcriptPath;
     session.updatedAt = new Date();
-  }
-
-  hasActiveTailer(sessionId: string): boolean {
-    return this.tailers.has(sessionId);
   }
 
   // --- Private helpers ---
@@ -1497,16 +1270,19 @@ export class SessionManager {
     return handle;
   }
 
+  private broadcastSession(
+    session: ManagedSession,
+    type: "session_created" | "session_updated" = "session_updated"
+  ) {
+    this.wsManager?.broadcastSessionChange({ type, session: this.toHandle(session) });
+  }
+
   drainTranscript(sessionId: string): void {
     this.tailers.get(sessionId)?.drain();
   }
 
-  private async startTranscriptTailer(
-    sessionId: string,
-    transcriptPath: string,
-    db: Database,
-    eventBus: EventBus
-  ): Promise<void> {
+  private async startTranscriptTailer(sessionId: string, transcriptPath: string): Promise<void> {
+    const { db, eventBus } = this;
     const { byteOffset, lastLineHash } = db.getTranscriptOffset(sessionId, transcriptPath);
     const checkpoint = (offset: number, hash: string) =>
       db.updateTranscriptOffset(sessionId, transcriptPath, {
@@ -1517,7 +1293,7 @@ export class SessionManager {
     const ingest = db.db.transaction((lines: readonly string[], offset: number, hash: string) => {
       const events = [];
       for (const line of lines) {
-        const event = this.persistTranscriptLine(sessionId, line, db);
+        const event = this.persistTranscriptLine(sessionId, line);
         if (event) events.push(event);
       }
       checkpoint(offset, hash);
@@ -1554,8 +1330,8 @@ export class SessionManager {
     await tailer?.stop();
   }
 
-  private persistTranscriptLine(sessionId: string, line: string, db: Database) {
-    let parsed: Record<string, unknown>;
+  private persistTranscriptLine(sessionId: string, line: string) {
+    let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
@@ -1563,15 +1339,15 @@ export class SessionManager {
       console.warn(`Skipping malformed transcript record for session ${sessionId}`);
       return;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    if (!isRecord(parsed)) return;
 
     const type = typeof parsed.type === "string" && parsed.type ? parsed.type : "unknown";
     const timestamp = transcriptTime(parsed.timestamp) ?? new Date();
     const record = { sessionId, source: "transcript" as const, type, timestamp, payload: parsed };
-    const id = db.insertEvent(record);
+    const id = this.db.insertEvent(record);
 
     const usage = type === "assistant" ? transcriptUsage(parsed) : undefined;
-    if (usage) db.insertTokenUsage({ sessionId, eventId: id, timestamp, ...usage });
+    if (usage) this.db.insertTokenUsage({ sessionId, eventId: id, timestamp, ...usage });
     return { id, ...record };
   }
 
@@ -1631,13 +1407,7 @@ export class SessionManager {
         }
       }
 
-      // Broadcast status change to WebSocket subscribers
-      if (this.wsManager) {
-        this.wsManager.broadcastSessionChange({
-          type: "session_updated",
-          session: this.toHandle(session),
-        } as any);
-      }
+      this.broadcastSession(session);
     }
 
     this.maybeCaptureCodexProviderSessionIdFromOutput(sessionId, data);
@@ -1681,13 +1451,7 @@ export class SessionManager {
       }
     }
 
-    // Broadcast status change to WebSocket subscribers
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange({
-        type: "session_updated",
-        session: this.toHandle(session),
-      } as any);
-    }
+    this.broadcastSession(session);
 
     // Natural exits can happen outside explicit stop/kill paths.
     // Ensure per-session resources are cleaned up and in-memory state is released.
@@ -1755,11 +1519,6 @@ export class SessionManager {
     }
     session.metadata = metadata;
     session.updatedAt = new Date();
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionChange({
-        type: "session_updated",
-        session: this.toHandle(session),
-      } as any);
-    }
+    this.broadcastSession(session);
   }
 }

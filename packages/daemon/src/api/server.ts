@@ -280,19 +280,6 @@ export async function createServer(
       assertInputPolicyAllowed(policyCheck);
       await sessionManager.sendText(sessionId, data);
     },
-    onPtyPaste: async (sessionId: string, data: string) => {
-      const policyCheck = await enforceInputPolicyPreflight(
-        { sessionManager, db, eventBus, policyEngine, auditLogger },
-        sessionId,
-        {
-          kind: "text",
-          input: data,
-          newline: false,
-        }
-      );
-      assertInputPolicyAllowed(policyCheck);
-      await sessionManager.sendText(sessionId, data);
-    },
     onPtyKey: async (sessionId: string, key: string) => {
       const policyCheck = await enforceInputPolicyPreflight(
         { sessionManager, db, eventBus, policyEngine, auditLogger },
@@ -523,20 +510,7 @@ export async function createServer(
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/events$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetTranscriptEvents(req, ctx, sessionId),
-    },
-
-    // Session transcript events (legacy endpoint - filters to transcript source)
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/transcript\/events$/,
-      handler: async (req, ctx, sessionId) => {
-        // Add source=transcript to the request URL
-        const url = new URL(req.url);
-        url.searchParams.set("source", "transcript");
-        const modifiedReq = new Request(url.toString(), req);
-        return routes.handleGetTranscriptEvents(modifiedReq, ctx, sessionId);
-      },
+      handler: async (req, ctx, sessionId) => routes.handleGetEvents(req, ctx, sessionId),
     },
 
     // Session notification preferences

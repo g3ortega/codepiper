@@ -315,79 +315,38 @@ export class ApiClient {
     });
   }
 
-  async uploadImage(
+  uploadImage(
     sessionId: string,
     file: File,
     opts?: { onProgress?: (progressPercent: number) => void }
   ): Promise<{ path: string; filename: string }> {
-    const url = `${this.baseUrl}/sessions/${sessionId}/upload-image`;
     const formData = new FormData();
     formData.append("image", file);
 
-    if (opts?.onProgress) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", url, true);
-        xhr.responseType = "json";
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${this.baseUrl}/sessions/${sessionId}/upload-image`, true);
+      xhr.responseType = "json";
 
-        xhr.upload.onprogress = (event) => {
-          if (!event.lengthComputable) return;
-          const progressPercent = Math.max(
-            0,
-            Math.min(100, Math.round((event.loaded / event.total) * 100))
-          );
-          opts.onProgress?.(progressPercent);
-        };
+      xhr.upload.onprogress = ({ lengthComputable, loaded, total }) => {
+        if (lengthComputable) opts?.onProgress?.(Math.round((loaded / total) * 100));
+      };
 
-        xhr.onload = () => {
-          if (xhr.status < 200 || xhr.status >= 300) {
-            const responseError =
-              xhr.response && typeof xhr.response === "object" && "error" in xhr.response
-                ? String((xhr.response as Record<string, unknown>).error)
-                : `HTTP ${xhr.status}: ${xhr.statusText}`;
-            reject(new ApiError(responseError, xhr.status));
-            return;
-          }
-          const payload =
-            xhr.response && typeof xhr.response === "object"
-              ? (xhr.response as { path: string; filename: string })
-              : null;
-          if (!payload?.path) {
-            reject(new ApiError("Invalid upload response payload", xhr.status || 500));
-            return;
-          }
-          opts.onProgress?.(100);
-          resolve(payload);
-        };
-
-        xhr.onerror = () => {
-          reject(new ApiError("Network error during upload", xhr.status || 0));
-        };
-
-        xhr.send(formData);
-      });
-    }
-
-    const response = await fetch(url, {
-      method: "POST",
-      body: formData,
-      // Do NOT set Content-Type — browser sets it with multipart boundary
-    });
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData?.error) {
-          errorMessage = String(errorData.error);
+      xhr.onload = () => {
+        const { response, status, statusText } = xhr;
+        if (status < 200 || status >= 300) {
+          reject(new ApiError(String(response?.error ?? `HTTP ${status}: ${statusText}`), status));
+        } else if (response?.path) {
+          resolve(response);
+        } else {
+          reject(new ApiError("No file path was returned.", status));
         }
-      } catch {
-        // Ignore JSON parse errors
-      }
-      throw new ApiError(errorMessage, response.status);
-    }
+      };
 
-    return await response.json();
+      xhr.onerror = () => reject(new ApiError("Network error during upload", 0));
+
+      xhr.send(formData);
+    });
   }
 
   async transcribeAudio(
@@ -584,10 +543,6 @@ export class ApiClient {
   // Workflows
   async getWorkflows(): Promise<{ workflows: Workflow[] }> {
     return this.request("/workflows");
-  }
-
-  async getWorkflow(id: string): Promise<{ workflow: Workflow }> {
-    return this.request(`/workflows/${id}`);
   }
 
   async createWorkflow(workflow: Partial<Workflow>): Promise<{ workflow: Workflow }> {
@@ -834,26 +789,6 @@ export class ApiClient {
 
   async getGitLog(sessionId: string, limit = 50): Promise<{ log: GitLogEntry[] }> {
     return this.request(`/sessions/${sessionId}/git/log?limit=${limit}`);
-  }
-
-  async getGitDiff(
-    sessionId: string,
-    params?: {
-      staged?: boolean;
-      commit?: string;
-      commitA?: string;
-      commitB?: string;
-      path?: string;
-    }
-  ): Promise<{ diff: string }> {
-    const searchParams = new URLSearchParams();
-    if (params?.staged) searchParams.append("staged", "true");
-    if (params?.commit) searchParams.append("commit", params.commit);
-    if (params?.commitA) searchParams.append("commitA", params.commitA);
-    if (params?.commitB) searchParams.append("commitB", params.commitB);
-    if (params?.path) searchParams.append("path", params.path);
-    const qs = searchParams.toString();
-    return this.request(`/sessions/${sessionId}/git/diff${qs ? `?${qs}` : ""}`);
   }
 
   async getGitFile(sessionId: string, ref: string, filePath: string): Promise<{ content: string }> {

@@ -6,9 +6,10 @@
  */
 
 import * as crypto from "node:crypto";
-import * as path from "node:path";
-import type { EventBus, SessionStatus } from "../../../core";
+import { type EventBus, isRecord, type SessionStatus } from "../../../core";
+import { getSessionDisplayName } from "../../../core/src/sessionLibrary";
 import type { Database, UpdateSessionParams } from "../db/db";
+import { getProviderDefinition, isProviderId } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
 import { claudePrompt, idleDisposition } from "../sessions/claudeWaiting";
 import type { PolicyEngine } from "../sessions/policyEngine";
@@ -63,10 +64,6 @@ interface HookSessionNotificationParams {
 
 const textEncoder = new TextEncoder();
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 /**
  * Constant-time string comparison to prevent timing attacks.
  * Returns false for mismatched lengths without leaking which bytes differ.
@@ -94,18 +91,13 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!(rawBody && typeof rawBody === "object" && !Array.isArray(rawBody))) {
+  if (!isRecord(rawBody)) {
     return Response.json({ error: "Request body must be a JSON object" }, { status: 400 });
   }
 
-  const parsedBody = rawBody as Record<string, unknown>;
-  const sessionId = typeof parsedBody.sessionId === "string" ? parsedBody.sessionId : "";
-  const event = typeof parsedBody.event === "string" ? parsedBody.event : "";
-  const rawData = parsedBody.data;
-  const data =
-    rawData && typeof rawData === "object" && !Array.isArray(rawData)
-      ? (rawData as Record<string, any>)
-      : {};
+  const sessionId = typeof rawBody.sessionId === "string" ? rawBody.sessionId : "";
+  const event = typeof rawBody.event === "string" ? rawBody.event : "";
+  const data = isRecord(rawBody.data) ? rawBody.data : {};
 
   const body: HookEventPayload = { sessionId, event, data };
 
@@ -213,12 +205,7 @@ async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): 
 
   if (data.transcript_path && ctx.sessionManager?.getSession(sessionId)) {
     try {
-      await ctx.sessionManager.setTranscriptPath(
-        sessionId,
-        data.transcript_path,
-        ctx.db,
-        ctx.eventBus
-      );
+      await ctx.sessionManager.setTranscriptPath(sessionId, data.transcript_path);
     } catch (error) {
       console.error(`Failed to start transcript tailer for session ${sessionId}:`, error);
     }
@@ -250,7 +237,7 @@ async function handlePermissionRequest(
 ): Promise<Response> {
   const session = ctx.db.getSession(sessionId);
   const tool = typeof data.tool_name === "string" ? data.tool_name : "unknown";
-  const args = isObjectRecord(data.tool_input) ? data.tool_input : {};
+  const args = isRecord(data.tool_input) ? data.tool_input : {};
 
   let policyDecision: PolicyDecision;
   if (isDangerousModeMetadata(session?.metadata)) {
@@ -301,7 +288,7 @@ function handleStopFailure({ sessionId, data }: HookEventPayload, ctx: HookConte
   const sourceEventId = recordAndEmit(ctx, sessionId, "StopFailure", data);
   const session = ctx.db.getSession(sessionId);
   if (session) {
-    const sessionLabel = getSessionLabel(session);
+    const sessionLabel = getSessionDisplayName(session);
     const error = typeof data.error === "string" ? data.error : "unknown";
     maybeCreateSessionNotification(ctx, session, sourceEventId, {
       eventType: FAILURE_NOTIFICATION_EVENT_TYPE,
@@ -330,7 +317,7 @@ function maybeCreateStopNotification(
     return;
   }
 
-  const sessionLabel = getSessionLabel(session);
+  const sessionLabel = getSessionDisplayName(session);
   const body = `${sessionLabel} is ready for your next prompt.`;
 
   const notificationPayload = {
@@ -363,8 +350,10 @@ function maybeCreatePromptNotification(
     return;
   }
 
-  const sessionLabel = getSessionLabel(session);
-  const providerLabel = getProviderLabel(session.provider);
+  const sessionLabel = getSessionDisplayName(session);
+  const providerLabel = isProviderId(session.provider)
+    ? getProviderDefinition(session.provider).label
+    : "this session";
   const notificationPayload = {
     sessionId,
     sessionLabel,
@@ -444,47 +433,6 @@ function maybeCreateSessionNotification(
   });
 
   ctx.eventBus.emit("notification:counts_updated", ctx.db.getSessionNotificationCounts());
-}
-
-function getSessionCustomName(metadata: unknown): string | null {
-  if (!isObjectRecord(metadata)) {
-    return null;
-  }
-
-  const ui = metadata.ui;
-  if (!(isObjectRecord(ui) && typeof ui.customName === "string")) {
-    return null;
-  }
-
-  const trimmed = ui.customName.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function getSessionLabel(session: {
-  id: string;
-  cwd: string;
-  metadata?: Record<string, unknown>;
-}): string {
-  const customName = getSessionCustomName(session.metadata);
-  if (customName) {
-    return customName;
-  }
-
-  const directoryName = path.basename(session.cwd).trim();
-  if (directoryName && directoryName !== "." && directoryName !== "/") {
-    return directoryName;
-  }
-  return `session ${session.id.slice(0, 8)}`;
-}
-
-function getProviderLabel(provider: string): string {
-  if (provider === "claude-code") {
-    return "Claude Code";
-  }
-  if (provider === "codex") {
-    return "Codex";
-  }
-  return "this session";
 }
 
 function toPermissionDecision(

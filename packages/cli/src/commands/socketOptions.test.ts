@@ -4,7 +4,6 @@ import { parseAttachOptions } from "./attach";
 import { parseAuthOptions } from "./auth";
 import { parseDoctorOptions } from "./doctor";
 import { parseKeysOptions } from "./keys";
-import { runKillCommand } from "./kill";
 import { parseLogsOptions } from "./logs";
 import { parseModelOptions } from "./model";
 import { parseProvidersOptions } from "./providers";
@@ -13,7 +12,7 @@ import { parseSendOptions } from "./send";
 import { parseSessionsOptions } from "./sessions";
 import { parseSlashOptions } from "./slash";
 import { parseStartOptions } from "./start";
-import { runStopCommand } from "./stop";
+import { runKillCommand, runStopCommand } from "./stop";
 import {
   parseWorkflowCancelOptions,
   parseWorkflowCreateOptions,
@@ -89,12 +88,11 @@ describe("selected daemon", () => {
     try {
       process.env.CODEPIPER_UNIX_SOCK = "/legacy.sock";
       expect(parseModelOptions(["abc"]).socketPath).toBe(envSocket);
-      expect(parseModelOptions(["-s", override, "abc", "sonnet"])).toEqual({
+      expect(parseModelOptions(["-s", override, "abc"])).toEqual({
         sessionId: "abc",
         socketPath: override,
-        model: "sonnet",
-        action: "set",
       });
+      expect(() => parseModelOptions(["abc", "sonnet"])).toThrow("/model");
       expect(parseModelOptions(["abc", "--socket", override]).socketPath).toBe(override);
       expect(() => parseModelOptions(["abc", "-s"])).toThrow("requires a value");
       delete process.env.CODEPIPER_SOCKET;

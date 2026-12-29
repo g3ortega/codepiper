@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import type { SessionNotificationRecord } from "@/types/api";
 
 const EVENT_LABELS: Record<string, string> = {
@@ -11,10 +12,6 @@ const PROVIDER_LABELS: Record<string, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
 
 function sentenceCase(text: string): string {
   if (!text) {

@@ -9,7 +9,6 @@ import { WaitConditionPoller } from "./waitConditionPoller";
 import { WorkflowRunner } from "./workflowRunner";
 import type { SessionStep, WorkflowDefinition } from "./workflowTypes";
 
-// Mock SessionManager
 class MockSessionManager {
   private sessions = new Map<string, SessionHandle>();
   private callbacks: Array<() => void> = [];
@@ -35,7 +34,6 @@ class MockSessionManager {
 
     this.sessions.set(sessionId, handle);
 
-    // Persist to database for tests
     this.db.createSession({
       id: sessionId,
       provider: options.provider,
@@ -77,7 +75,6 @@ describe("WorkflowRunner", () => {
   let sessionManager: MockSessionManager;
   let runner: WorkflowRunner;
 
-  // Helper to create workflow in database
   function createWorkflowInDb(workflow: WorkflowDefinition): void {
     const workflowDb = createWorkflowDb(db);
     workflowDb.createWorkflow({
@@ -191,7 +188,6 @@ describe("WorkflowRunner", () => {
         });
       }, 200);
 
-      // Wait for execution
       await runner.waitForCompletion(executionId, 5000);
 
       const execution = runner.getExecution(executionId);
@@ -235,7 +231,6 @@ describe("WorkflowRunner", () => {
 
       const executionId = await runner.start(workflow);
 
-      // Check step is running
       const execution = runner.getExecution(executionId);
       const stepResult = execution?.stepResults.get("step1");
       expect(stepResult?.status).toBe("running");
@@ -266,7 +261,6 @@ describe("WorkflowRunner", () => {
       const sessions = db.listSessions();
       const sessionId = sessions[0].id;
 
-      // Simulate idle_prompt
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -366,7 +360,6 @@ describe("WorkflowRunner", () => {
       const sessions = db.listSessions();
       const sessionId = sessions[0].id;
 
-      // Insert transcript with extractable content
       db.insertEvent({
         sessionId,
         source: "transcript",
@@ -1122,6 +1115,7 @@ describe("WorkflowRunner", () => {
       createWorkflowInDb(workflow);
       const first = await runner.start(workflow);
       const second = await runner.start(workflow);
+      await Bun.sleep(0);
       const firstId = runner.getExecution(first)?.stepResults.get("work")?.sessionId;
       const secondId = runner.getExecution(second)?.stepResults.get("work")?.sessionId;
       if (!(firstId && secondId)) throw new Error("Missing test sessions");
@@ -1428,7 +1422,6 @@ describe("WorkflowRunner", () => {
       const execution = runner.getExecution(executionId);
       expect(execution?.stepResults.size).toBe(2);
 
-      // Both steps should have been attempted
       const step1 = execution?.stepResults.get("step1");
       const step2 = execution?.stepResults.get("step2");
       expect(step1).toBeDefined();

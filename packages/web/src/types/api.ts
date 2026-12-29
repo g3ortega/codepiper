@@ -39,7 +39,7 @@ export interface Event {
   id: number;
   sessionId: string;
   timestamp: string;
-  source: "pty" | "hook" | "transcript" | "statusline";
+  source: "pty" | "hook" | "transcript";
   type: string;
   payload: Record<string, unknown>;
 }

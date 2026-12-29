@@ -41,7 +41,6 @@ describe("SessionManager", () => {
 
   afterEach(
     async () => {
-      // Clean up all sessions
       await manager.stopAll();
 
       if (originalPath === undefined) {
@@ -983,7 +982,6 @@ describe("SessionManager", () => {
       const sessions = manager.listSessions();
       expect(sessions).toHaveLength(3);
 
-      // Verify each session is independent
       expect(session1.id).not.toBe(session2.id);
       expect(session2.id).not.toBe(session3.id);
       expect(session1.id).not.toBe(session3.id);
@@ -1021,14 +1019,12 @@ describe("SessionManager", () => {
         cwd: tempDir,
       });
 
-      // Run operations concurrently
       await Promise.all([
         manager.sendText(session1.id, "text to session 1"),
         manager.sendText(session2.id, "text to session 2"),
         manager.sendKeys(session1.id, ["enter"]),
       ]);
 
-      // Both sessions should still be active
       const s1 = manager.getSession(session1.id);
       const s2 = manager.getSession(session2.id);
       expect(s1).toBeDefined();
@@ -1062,22 +1058,6 @@ describe("SessionManager", () => {
       expect(session.pid).toBeGreaterThan(0);
     });
 
-    test("should update session metadata", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      manager.updateSessionMetadata(session.id, {
-        transcriptPath: "/tmp/transcript.jsonl",
-        model: "claude-opus-4-6",
-      });
-
-      const updated = manager.getSession(session.id);
-      expect(updated?.transcriptPath).toBe("/tmp/transcript.jsonl");
-      expect(updated?.metadata?.model).toBe("claude-opus-4-6");
-    });
-
     test("should track session update time", async () => {
       const session = await manager.createSession({
         provider: "claude-code" as ProviderId,
@@ -1086,7 +1066,6 @@ describe("SessionManager", () => {
 
       const initialUpdatedAt = session.updatedAt;
 
-      // Wait a bit to ensure timestamp difference
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       manager.updateSessionStatus(session.id, "RUNNING");

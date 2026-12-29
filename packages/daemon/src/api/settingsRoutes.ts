@@ -1,3 +1,4 @@
+import { isRecord } from "../../../core";
 import type { RouteContext } from "./routes";
 
 const MAX_NOTIFICATION_EVENT_DEFAULT_ENTRIES = 128;
@@ -7,10 +8,6 @@ const MAX_NOTIFICATION_SOUND_KEY_LENGTH = 128;
 const MAX_NOTIFICATION_SOUND_VALUE_BYTES = 700_000;
 const MAX_NOTIFICATION_SOUND_MAP_TOTAL_BYTES = 900_000;
 const utf8Encoder = new TextEncoder();
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function utf8ByteLength(value: string): number {
   return utf8Encoder.encode(value).byteLength;
@@ -38,7 +35,7 @@ function validateRecordKey(key: string, field: string, maxLength: number): strin
 function validateNotificationEventDefaults(
   value: unknown
 ): { ok: true; value: Record<string, boolean> } | { ok: false; error: string } {
-  if (!isPlainObject(value)) {
+  if (!isRecord(value)) {
     return {
       ok: false,
       error: "notificationEventDefaults must be an object with boolean values",
@@ -78,7 +75,7 @@ function validateNotificationEventDefaults(
 function validateNotificationSoundMap(
   value: unknown
 ): { ok: true; value: Record<string, string> } | { ok: false; error: string } {
-  if (!isPlainObject(value)) {
+  if (!isRecord(value)) {
     return {
       ok: false,
       error: "notificationSoundMap must be an object with string values",
@@ -222,17 +219,14 @@ export async function handleUpdateDaemonSettings(
     return Response.json({ error: "notificationSoundsEnabled must be a boolean" }, { status: 400 });
   }
 
-  if (
-    body.notificationEventDefaults !== undefined &&
-    !isPlainObject(body.notificationEventDefaults)
-  ) {
+  if (body.notificationEventDefaults !== undefined && !isRecord(body.notificationEventDefaults)) {
     return Response.json(
       { error: "notificationEventDefaults must be an object with boolean values" },
       { status: 400 }
     );
   }
 
-  if (body.notificationSoundMap !== undefined && !isPlainObject(body.notificationSoundMap)) {
+  if (body.notificationSoundMap !== undefined && !isRecord(body.notificationSoundMap)) {
     return Response.json(
       { error: "notificationSoundMap must be an object with string values" },
       { status: 400 }
@@ -259,22 +253,21 @@ export async function handleUpdateDaemonSettings(
 
   const terminalFeaturesPatch: Record<string, unknown> = {};
   if (body.terminalFeatures !== undefined) {
-    if (!isPlainObject(body.terminalFeatures)) {
+    if (!isRecord(body.terminalFeatures)) {
       return Response.json({ error: "terminalFeatures must be an object" }, { status: 400 });
     }
 
-    const terminalFeatures = body.terminalFeatures as Record<string, unknown>;
+    const { terminalFeatures } = body;
     const booleanFeatureKeys = [
       "wsPtyPasteEnabled",
       "latencyProbesEnabled",
       "diagnosticsPanelEnabled",
-      "codexAppServerSpikeEnabled",
     ] as const;
     for (const key of booleanFeatureKeys) {
       if (terminalFeatures[key] !== undefined && typeof terminalFeatures[key] !== "boolean") {
         return Response.json({ error: `${key} must be a boolean` }, { status: 400 });
       }
-      if (key !== "codexAppServerSpikeEnabled" && terminalFeatures[key] !== undefined) {
+      if (terminalFeatures[key] !== undefined) {
         terminalFeaturesPatch[key] = terminalFeatures[key];
       }
     }
@@ -312,7 +305,6 @@ export async function handleUpdateDaemonSettings(
             wsPtyPasteEnabled?: boolean;
             latencyProbesEnabled?: boolean;
             diagnosticsPanelEnabled?: boolean;
-            codexAppServerSpikeEnabled?: boolean;
             wsPtyPasteCanaryPercent?: number;
             latencyProbesCanaryPercent?: number;
             diagnosticsPanelCanaryPercent?: number;

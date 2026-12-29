@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
 import type { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
@@ -345,11 +346,9 @@ export class WorkflowRunner {
       throw new Error(`Provider ${step.provider} only supports interactive terminals.`);
     }
 
-    if (step.provider === "codex" && step.model && step.effort) {
-      const problem = await bundledEffortError(step.provider, step);
-      signal.throwIfAborted();
-      if (problem) throw new Error(problem);
-    }
+    const problem = await bundledEffortError(step.provider, step);
+    signal.throwIfAborted();
+    if (problem) throw new Error(problem);
     const session = await this.sessionManager.createSession({
       provider: step.provider,
       ...launchModelFields(step),
@@ -666,31 +665,17 @@ export class WorkflowRunner {
     value: unknown
   ): void {
     const steps = contextManager.get("steps");
-    const stepsObj: Record<string, any> =
-      steps && typeof steps === "object" && !Array.isArray(steps) ? steps : {};
-    const stepObj: Record<string, any> =
-      stepsObj[stepName] &&
-      typeof stepsObj[stepName] === "object" &&
-      !Array.isArray(stepsObj[stepName])
-        ? stepsObj[stepName]
-        : {};
+    const stepsObj = isRecord(steps) ? steps : {};
+    const saved = stepsObj[stepName];
+    const stepObj = isRecord(saved) ? saved : {};
 
     stepObj[key] = value;
     stepsObj[stepName] = stepObj;
     contextManager.set("steps", stepsObj);
 
-    const executionSteps: Record<string, any> =
-      execution.context.steps &&
-      typeof execution.context.steps === "object" &&
-      !Array.isArray(execution.context.steps)
-        ? execution.context.steps
-        : {};
-    const executionStepObj: Record<string, any> =
-      executionSteps[stepName] &&
-      typeof executionSteps[stepName] === "object" &&
-      !Array.isArray(executionSteps[stepName])
-        ? executionSteps[stepName]
-        : {};
+    const executionSteps = isRecord(execution.context.steps) ? execution.context.steps : {};
+    const savedExecution = executionSteps[stepName];
+    const executionStepObj = isRecord(savedExecution) ? savedExecution : {};
 
     executionStepObj[key] = value;
     executionSteps[stepName] = executionStepObj;

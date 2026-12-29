@@ -3,7 +3,7 @@
   "compilerOptions": {
     "composite": true
   },
-  "include": ["src/**/*.ts", "../../core/src/**/*.ts", "../../daemon/src/sessions/ptyProcess.ts"],
+  "include": ["src/**/*.ts", "../../core/src/**/*.ts"],
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.spec.ts",

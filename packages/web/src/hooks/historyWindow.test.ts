@@ -5,7 +5,7 @@ type Row = { id: number };
 
 function page(from: number, to: number, options: Partial<Page<Row>> = {}): Page<Row> {
   const entries = Array.from({ length: from - to + 1 }, (_, index) => ({ id: from - index }));
-  return { entries, older: null, newer: null, scanned: entries.length, head: from, ...options };
+  return { entries, older: null, newer: null, head: from, ...options };
 }
 
 describe("history window", () => {
@@ -29,7 +29,7 @@ describe("history window", () => {
 
   test("retains the poll cursor across empty scans and overlapping results", () => {
     const start = page(30, 28, { older: 28 });
-    const empty = mergePage(start, page(0, 1, { head: 41, scanned: 8, newer: 38 }), "poll");
+    const empty = mergePage(start, page(0, 1, { head: 41, newer: 38 }), "poll");
     expect(empty.entries).toBe(start.entries);
     expect(empty.newer).toBe(38);
     expect(empty.older).toBe(28);
@@ -37,7 +37,7 @@ describe("history window", () => {
     expect(latest.entries).toEqual(page(41, 28).entries);
     expect(latest.newer).toBeNull();
     expect(latest.head).toBe(41);
-    const sparse = mergePage(latest, page(0, 1, { older: 12, scanned: 16, head: 47 }), "older");
+    const sparse = mergePage(latest, page(0, 1, { older: 12, head: 47 }), "older");
     expect(sparse.entries).toBe(latest.entries);
     expect(sparse.older).toBe(12);
     expect(sparse.head).toBe(41);

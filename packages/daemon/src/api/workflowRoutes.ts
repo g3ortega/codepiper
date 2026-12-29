@@ -1,3 +1,4 @@
+import { isRecord } from "../../../core";
 import {
   createWorkflowDb,
   type WorkflowDb,
@@ -12,7 +13,6 @@ import type { RouteContext } from "./routes";
 
 const activeWorkflowRunners = new Map<string, WorkflowRunner>();
 const EXECUTION_TRACK_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24 hours
-type CancellationMode = "runner" | "fallback";
 const VALID_WORKFLOW_EXECUTION_STATUSES = new Set<WorkflowExecutionStatus>([
   "pending",
   "running",
@@ -20,67 +20,6 @@ const VALID_WORKFLOW_EXECUTION_STATUSES = new Set<WorkflowExecutionStatus>([
   "failed",
   "cancelled",
 ]);
-
-interface CancellationMetrics {
-  runner: number;
-  fallback: number;
-  runnerErrors: number;
-}
-
-const cancellationMetrics: CancellationMetrics = {
-  runner: 0,
-  fallback: 0,
-  runnerErrors: 0,
-};
-
-function recordCancellation(mode: CancellationMode): void {
-  cancellationMetrics[mode] += 1;
-
-  if (mode !== "fallback") {
-    return;
-  }
-
-  const total = cancellationMetrics.runner + cancellationMetrics.fallback;
-  const fallbackRate = total > 0 ? cancellationMetrics.fallback / total : 0;
-
-  // Emit periodic alert when cancellation relies heavily on DB-only fallback path.
-  if (
-    cancellationMetrics.fallback === 1 ||
-    (fallbackRate >= 0.25 && cancellationMetrics.fallback % 5 === 0)
-  ) {
-    console.warn(
-      `[workflow] cancellation fallback path used ${cancellationMetrics.fallback}/${total} times (${(fallbackRate * 100).toFixed(1)}%). Check runner lifecycle tracking.`
-    );
-  }
-}
-
-function getCancellationMetricsSnapshot(): CancellationMetrics {
-  return { ...cancellationMetrics };
-}
-
-function withCancellationMeta(context: unknown, mode: CancellationMode): Record<string, any> {
-  const base =
-    context && typeof context === "object" && !Array.isArray(context)
-      ? { ...(context as Record<string, any>) }
-      : {};
-
-  const existingMeta =
-    base.__codepiperMeta &&
-    typeof base.__codepiperMeta === "object" &&
-    !Array.isArray(base.__codepiperMeta)
-      ? (base.__codepiperMeta as Record<string, any>)
-      : {};
-
-  base.__codepiperMeta = {
-    ...existingMeta,
-    cancellation: {
-      mode,
-      timestamp: new Date().toISOString(),
-    },
-  };
-
-  return base;
-}
 
 async function trackExecutionLifecycle(executionId: string, runner: WorkflowRunner): Promise<void> {
   try {
@@ -95,9 +34,6 @@ async function trackExecutionLifecycle(executionId: string, runner: WorkflowRunn
 
 export function clearActiveWorkflowRunnersForTests(): void {
   activeWorkflowRunners.clear();
-  cancellationMetrics.runner = 0;
-  cancellationMetrics.fallback = 0;
-  cancellationMetrics.runnerErrors = 0;
 }
 
 export function registerActiveWorkflowRunnerForTests(
@@ -105,10 +41,6 @@ export function registerActiveWorkflowRunnerForTests(
   runner: WorkflowRunner
 ): void {
   activeWorkflowRunners.set(executionId, runner);
-}
-
-export function getWorkflowCancellationMetricsForTests(): CancellationMetrics {
-  return getCancellationMetricsSnapshot();
 }
 
 function resolveExecutionForRoute(
@@ -179,14 +111,12 @@ async function cancelExecutionById(
       );
     }
 
-    let cancelMode: CancellationMode;
     const runner = activeWorkflowRunners.get(executionId);
     if (runner) {
       try {
         await runner.cancel(executionId);
         activeWorkflowRunners.delete(executionId);
       } catch (error) {
-        cancellationMetrics.runnerErrors += 1;
         const message = error instanceof Error ? error.message : String(error);
         console.error(
           `[workflow] failed to cancel execution ${executionId} via runner path: ${message}`
@@ -196,8 +126,6 @@ async function cancelExecutionById(
           { status: 500 }
         );
       }
-      cancelMode = "runner";
-      recordCancellation(cancelMode);
     } else {
       // Fallback for stale/missing in-memory runner references
       // (e.g. daemon restart between execute and cancel).
@@ -205,20 +133,9 @@ async function cancelExecutionById(
         status: "cancelled",
         completedAt: new Date(),
       });
-      cancelMode = "fallback";
-      recordCancellation(cancelMode);
     }
 
-    workflowDb.updateExecution(executionId, {
-      context: withCancellationMeta(execution.context, cancelMode),
-    });
-    const metrics = getCancellationMetricsSnapshot();
-    console.info(
-      `[workflow] cancelled execution ${executionId} via ${cancelMode} path` +
-        ` (runner=${metrics.runner}, fallback=${metrics.fallback}, runnerErrors=${metrics.runnerErrors})`
-    );
-
-    return Response.json({ success: true, cancelMode });
+    return Response.json({ success: true, cancelMode: runner ? "runner" : "fallback" });
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Unknown error" },
@@ -248,11 +165,7 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
     return Response.json({ error: "Missing required field: definition" }, { status: 400 });
   }
 
-  if (
-    typeof body.definition !== "object" ||
-    body.definition === null ||
-    Array.isArray(body.definition)
-  ) {
+  if (!isRecord(body.definition)) {
     return Response.json(
       { error: "Invalid workflow definition: expected object" },
       { status: 400 }
@@ -261,7 +174,7 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
 
   try {
     const rawDefinition: Record<string, unknown> = {
-      ...(body.definition as Record<string, unknown>),
+      ...body.definition,
       name: body.name,
     };
     if (body.description !== undefined && rawDefinition.description === undefined) {
@@ -273,7 +186,15 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
       return Response.json({ error: "Invalid workflow definition format" }, { status: 400 });
     }
 
-    const validationErrors = validateWorkflow(parsedDefinition);
+    const validationErrors = [
+      ...["env", "cwd"]
+        .filter((field) => rawDefinition[field] !== undefined)
+        .map((path) => ({
+          message: `Set ${path} on each session step, not on the workflow.`,
+          path,
+        })),
+      ...validateWorkflow(parsedDefinition),
+    ];
     if (validationErrors.length > 0) {
       return Response.json(
         {
@@ -393,7 +314,7 @@ export async function handleExecuteWorkflow(
 
   try {
     const variables = body.variables ?? {};
-    if (typeof variables !== "object" || variables === null || Array.isArray(variables)) {
+    if (!isRecord(variables)) {
       return Response.json({ error: "Invalid variables: expected object" }, { status: 400 });
     }
 
@@ -435,7 +356,7 @@ export async function handleExecuteWorkflow(
 
       // Run in background - don't await
       runner
-        .start(workflow.definition, executionId, variables as Record<string, any>)
+        .start(workflow.definition, executionId, variables)
         .then(() => {
           void trackExecutionLifecycle(executionId, runner);
         })

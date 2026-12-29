@@ -1,7 +1,7 @@
 import { Database as BunDatabase, type SQLQueryBindings } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import { isRecord, type ProviderId, type SessionHandle, type SessionStatus } from "../../../core";
 import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
 import { ensureColumns } from "./migrations";
 import { ParallelHistory } from "./parallelHistory";
@@ -261,22 +261,6 @@ export interface UpdatePolicySetParams {
   isDefault?: boolean;
 }
 
-export interface TokenUsageRecord {
-  id: number;
-  sessionId: string;
-  eventId?: number;
-  timestamp: Date;
-  model: string;
-  promptTokens: number;
-  completionTokens: number;
-  cacheCreationInputTokens: number;
-  cacheReadInputTokens: number;
-  totalTokens: number;
-  estimatedCostUsd?: number;
-  actualCostUsd?: number;
-  costDifferenceUsd?: number;
-}
-
 export interface InsertTokenUsageParams {
   messageId?: string;
   reportedAt?: Date;
@@ -290,57 +274,6 @@ export interface InsertTokenUsageParams {
   cacheCreationInputTokens?: number;
   cacheReadInputTokens?: number;
   totalTokens: number;
-  estimatedCostUsd?: number;
-  actualCostUsd?: number;
-  costDifferenceUsd?: number;
-}
-
-export interface GetTokenUsageOptions {
-  since?: Date;
-  until?: Date;
-  limit?: number;
-  model?: string;
-}
-
-export interface ModelSwitchRecord {
-  id: number;
-  sessionId: string;
-  timestamp: Date;
-  fromModel?: string;
-  toModel: string;
-  reason?: string;
-}
-
-export interface InsertModelSwitchParams {
-  sessionId: string;
-  timestamp?: Date;
-  fromModel?: string;
-  toModel: string;
-  reason?: string;
-}
-
-export interface TranscriptContentRecord {
-  id: number;
-  sessionId: string;
-  eventId?: number;
-  role: "user" | "assistant" | "system";
-  content: string;
-  timestamp: Date;
-}
-
-export interface InsertTranscriptContentParams {
-  sessionId: string;
-  eventId?: number;
-  role: "user" | "assistant" | "system";
-  content: string;
-  timestamp?: Date;
-}
-
-export interface GetTranscriptContentOptions {
-  since?: Date;
-  until?: Date;
-  limit?: number;
-  role?: "user" | "assistant" | "system";
 }
 
 export interface WorkspaceRecord {
@@ -413,7 +346,6 @@ export interface DaemonTerminalFeatureSettings {
   wsPtyPasteEnabled: boolean;
   latencyProbesEnabled: boolean;
   diagnosticsPanelEnabled: boolean;
-  codexAppServerSpikeEnabled: boolean;
   wsPtyPasteCanaryPercent: number;
   latencyProbesCanaryPercent: number;
   diagnosticsPanelCanaryPercent: number;
@@ -439,173 +371,9 @@ interface SessionCleanupOptions {
 }
 
 /**
- * Database interface for session and event management
- */
-export interface IDatabase {
-  init(): Promise<void>;
-  close(): void;
-
-  // Session operations
-  createSession(params: CreateSessionParams): void;
-  getSession(id: string): SessionHandle | undefined;
-  updateSession(id: string, params: UpdateSessionParams): void;
-  deleteSession(id: string): void;
-  listSessions(options?: ListSessionsOptions): SessionHandle[];
-  listKeptSessionIds(): Set<string>;
-  isSessionKept(id: string): boolean;
-  setSessionKept(id: string, kept: boolean): boolean | undefined;
-  listSessionTags(): Map<string, string[]>;
-  replaceSessionTags(id: string, tags: readonly string[]): string[] | undefined;
-  cleanupOldSessions(olderThanMs: number, options?: SessionCleanupOptions): string[];
-
-  // Event operations
-  insertEvent(params: InsertEventParams): number;
-  getEventsBySessionId(sessionId: string, options?: GetEventsOptions): EventRecord[];
-
-  // Session notification operations
-  insertSessionNotification(params: InsertSessionNotificationParams): number;
-  insertSessionNotificationWithStatus(
-    params: InsertSessionNotificationParams
-  ): InsertSessionNotificationResult;
-  listSessionNotifications(options?: ListSessionNotificationsOptions): SessionNotificationRecord[];
-  getSessionNotificationCounts(): SessionNotificationCounts;
-  markSessionNotificationRead(notificationId: number, readSource?: string, readAt?: Date): boolean;
-  markSessionNotificationsRead(options?: MarkSessionNotificationsReadOptions): number;
-  getSessionNotificationPrefs(sessionId: string): SessionNotificationPrefsRecord;
-  setSessionNotificationPrefs(
-    sessionId: string,
-    enabled: boolean | null
-  ): SessionNotificationPrefsRecord;
-  listPushSubscriptions(): PushSubscriptionRecord[];
-  upsertPushSubscription(params: UpsertPushSubscriptionParams): PushSubscriptionRecord;
-  deletePushSubscription(endpoint: string): boolean;
-
-  // Transcript offset operations
-  getTranscriptOffset(sessionId: string, path: string): TranscriptOffset;
-  updateTranscriptOffset(sessionId: string, path: string, offset: TranscriptOffset): void;
-
-  // Policy operations
-  createPolicy(params: CreatePolicyParams): void;
-  getPolicy(id: string): PolicyRecord | undefined;
-  updatePolicy(id: string, params: UpdatePolicyParams): void;
-  deletePolicy(id: string): void;
-  listPolicies(options?: ListPoliciesOptions): PolicyRecord[];
-
-  // Policy decision operations (audit log)
-  insertPolicyDecision(params: InsertPolicyDecisionParams): number;
-  getPolicyDecisionsBySessionId(
-    sessionId: string,
-    options?: GetPolicyDecisionsOptions
-  ): PolicyDecisionRecord[];
-
-  // Policy set operations
-  createPolicySet(params: CreatePolicySetParams): void;
-  getPolicySet(id: string): PolicySetRecord | undefined;
-  updatePolicySet(id: string, params: UpdatePolicySetParams): void;
-  deletePolicySet(id: string): void;
-  listPolicySets(): PolicySetSummary[];
-  addPolicyToSet(setId: string, policyId: string): void;
-  removePolicyFromSet(setId: string, policyId: string): void;
-  getPolicySetMembers(setId: string): PolicyRecord[];
-  applyPolicySetToSession(sessionId: string, setId: string): void;
-  removePolicySetFromSession(sessionId: string, setId: string): void;
-  getSessionPolicySets(sessionId: string): PolicySetSummary[];
-  getEffectivePolicies(sessionId: string): PolicyRecord[];
-  getDefaultPolicySet(): PolicySetRecord | undefined;
-
-  // Token usage operations
-  insertTokenUsage(params: InsertTokenUsageParams): number;
-  getTokenUsageBySessionId(sessionId: string, options?: GetTokenUsageOptions): TokenUsageRecord[];
-  getTotalTokensBySessionId(sessionId: string): {
-    totalTokens: number;
-    totalCost: number;
-    byModel: Record<string, { tokens: number; cost: number }>;
-  };
-
-  // Model switch operations
-  insertModelSwitch(params: InsertModelSwitchParams): number;
-  getModelSwitchesBySessionId(sessionId: string): ModelSwitchRecord[];
-
-  // Transcript content operations
-  insertTranscriptContent(params: InsertTranscriptContentParams): number;
-  getTranscriptContentBySessionId(
-    sessionId: string,
-    options?: GetTranscriptContentOptions
-  ): TranscriptContentRecord[];
-
-  // Workspace operations
-  createWorkspace(params: CreateWorkspaceParams): void;
-  getWorkspace(id: string): WorkspaceRecord | undefined;
-  updateWorkspace(id: string, params: UpdateWorkspaceParams): void;
-  deleteWorkspace(id: string): void;
-  listWorkspaces(): WorkspaceRecord[];
-
-  // Env set operations
-  createEnvSet(params: CreateEnvSetParams): void;
-  getEnvSet(id: string): EnvSetRecord | undefined;
-  updateEnvSet(id: string, params: UpdateEnvSetParams): void;
-  deleteEnvSet(id: string): void;
-  listEnvSets(): EnvSetRecord[];
-  decryptEnvSetVars(id: string): Record<string, string>;
-
-  // Auth operations
-  hasAuthConfig(): boolean;
-  getAuthConfig(): AuthConfigRecord | null;
-  createAuthConfig(
-    passwordHash: string,
-    options?: {
-      mfaSetupPending?: boolean;
-      onboardingTokenHash?: string | null;
-      onboardingTokenExpiresAt?: number | null;
-    }
-  ): void;
-  updateAuthPassword(passwordHash: string): void;
-  updateAuthTotp(
-    encryptedSecret: string | null,
-    enabled: boolean,
-    recoveryCodes: string | null
-  ): void;
-  updateAuthOnboardingState(
-    mfaSetupPending: boolean,
-    onboardingTokenHash: string | null,
-    onboardingTokenExpiresAt: number | null
-  ): void;
-  createAuthSession(
-    tokenHash: string,
-    ip: string | null,
-    userAgent: string | null,
-    expiresAt: number
-  ): void;
-  getAuthSession(tokenHash: string): AuthSessionRecord | null;
-  touchAuthSession(tokenHash: string, newExpiresAt: number): void;
-  deleteAuthSession(tokenHash: string): void;
-  deleteAllAuthSessions(): void;
-  listAuthSessions(): AuthSessionRecord[];
-  cleanupExpiredAuthSessions(): number;
-
-  // Daemon settings operations
-  getDaemonSettings(): DaemonSettingsRecord;
-  updateDaemonSettings(params: {
-    preserveSessions?: boolean;
-    defaultPolicyAction?: "ask" | "deny";
-    forwardSshAuthSock?: boolean;
-    codexHostAccessProfileEnabled?: boolean;
-    terminalFeatures?: Partial<DaemonTerminalFeatureSettings>;
-    notificationsEnabled?: boolean;
-    systemNotificationsEnabled?: boolean;
-    notificationSoundsEnabled?: boolean;
-    notificationEventDefaults?: Record<string, boolean>;
-    notificationSoundMap?: Record<string, string>;
-  }): void;
-
-  // Utility (for testing)
-  query(sql: string): unknown[];
-}
-
-/**
  * SQLite-backed database implementation
  */
-export class Database implements IDatabase {
+export class Database {
   public readonly db: BunDatabase;
   readonly parallelHistory: ParallelHistory;
   readonly sessionLaunches: SessionLaunches;
@@ -725,10 +493,6 @@ export class Database implements IDatabase {
 
     updates.push("updated_at = ?");
     values.push(Date.now());
-
-    if (updates.length === 1) {
-      // Only updated_at changed, still execute
-    }
 
     values.push(id);
 
@@ -1381,10 +1145,6 @@ export class Database implements IDatabase {
     updates.push("updated_at = ?");
     values.push(Date.now());
 
-    if (updates.length === 1) {
-      // Only updated_at changed, still execute
-    }
-
     values.push(id);
 
     const sql = `UPDATE policies SET ${updates.join(", ")} WHERE id = ?`;
@@ -1722,9 +1482,8 @@ export class Database implements IDatabase {
         session_id, event_id, timestamp, model,
         prompt_tokens, completion_tokens,
         cache_creation_input_tokens, cache_read_input_tokens,
-        total_tokens, estimated_cost_usd, actual_cost_usd, cost_difference_usd,
-        message_id, reported_at, cache_write_hour_tokens
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        total_tokens, message_id, reported_at, cache_write_hour_tokens
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = stmt.run(
@@ -1737,201 +1496,12 @@ export class Database implements IDatabase {
       params.cacheCreationInputTokens ?? 0,
       params.cacheReadInputTokens ?? 0,
       params.totalTokens,
-      params.estimatedCostUsd ?? null,
-      params.actualCostUsd ?? null,
-      params.costDifferenceUsd ?? null,
       params.messageId ?? null,
       params.reportedAt?.getTime() ?? null,
       params.cacheWriteHourTokens ?? null
     );
 
     return Number(result.lastInsertRowid);
-  }
-
-  getTokenUsageBySessionId(
-    sessionId: string,
-    options: GetTokenUsageOptions = {}
-  ): TokenUsageRecord[] {
-    let sql = "SELECT * FROM token_usage WHERE session_id = ?";
-    const values: SQLQueryBindings[] = [sessionId];
-
-    if (options.since) {
-      sql += " AND timestamp >= ?";
-      values.push(options.since.getTime());
-    }
-    if (options.until) {
-      sql += " AND timestamp <= ?";
-      values.push(options.until.getTime());
-    }
-    if (options.model) {
-      sql += " AND model = ?";
-      values.push(options.model);
-    }
-
-    sql += " ORDER BY timestamp ASC";
-
-    if (options.limit) {
-      sql += " LIMIT ?";
-      values.push(options.limit);
-    }
-
-    const stmt = this.db.prepare(sql);
-    const rows = stmt.all(...values) as any[];
-
-    return rows.map((row) => this.mapRowToTokenUsageRecord(row));
-  }
-
-  getTotalTokensBySessionId(sessionId: string): {
-    totalTokens: number;
-    totalCost: number;
-    byModel: Record<string, { tokens: number; cost: number }>;
-  } {
-    const rows = this.db
-      .query<{ model: string; total_tokens: number; total_cost: number }, [string]>(`
-      SELECT u.model, SUM(u.total_tokens) AS total_tokens,
-        SUM(COALESCE(raw.actual_cost_usd, raw.estimated_cost_usd, 0)) AS total_cost
-      FROM usage_requests u JOIN token_usage raw ON raw.id=u.id
-      WHERE u.session_id = ? GROUP BY u.model
-    `)
-      .all(sessionId);
-    const byModel: Record<string, { tokens: number; cost: number }> = Object.create(null);
-    let totalTokens = 0;
-    let totalCost = 0;
-
-    for (const row of rows) {
-      const tokens = row.total_tokens || 0;
-      const cost = row.total_cost || 0;
-
-      byModel[row.model] = { tokens, cost };
-      totalTokens += tokens;
-      totalCost += cost;
-    }
-
-    return { totalTokens, totalCost, byModel };
-  }
-
-  insertModelSwitch(params: InsertModelSwitchParams): number {
-    const timestamp = params.timestamp ?? new Date();
-    const stmt = this.db.prepare(`
-      INSERT INTO model_switches (
-        session_id, timestamp, from_model, to_model, reason
-      ) VALUES (?, ?, ?, ?, ?)
-    `);
-
-    stmt.run(
-      params.sessionId,
-      timestamp.getTime(),
-      params.fromModel ?? null,
-      params.toModel,
-      params.reason ?? null
-    );
-
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return result.id;
-  }
-
-  getModelSwitchesBySessionId(sessionId: string): ModelSwitchRecord[] {
-    const stmt = this.db.prepare(`
-      SELECT * FROM model_switches
-      WHERE session_id = ?
-      ORDER BY timestamp ASC
-    `);
-
-    const rows = stmt.all(sessionId) as any[];
-    return rows.map((row) => this.mapRowToModelSwitchRecord(row));
-  }
-
-  insertTranscriptContent(params: InsertTranscriptContentParams): number {
-    const timestamp = params.timestamp ?? new Date();
-    const stmt = this.db.prepare(`
-      INSERT INTO transcript_content (
-        session_id, event_id, role, content, timestamp
-      ) VALUES (?, ?, ?, ?, ?)
-    `);
-
-    stmt.run(
-      params.sessionId,
-      params.eventId ?? null,
-      params.role,
-      params.content,
-      timestamp.getTime()
-    );
-
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return result.id;
-  }
-
-  getTranscriptContentBySessionId(
-    sessionId: string,
-    options: GetTranscriptContentOptions = {}
-  ): TranscriptContentRecord[] {
-    let sql = "SELECT * FROM transcript_content WHERE session_id = ?";
-    const values: SQLQueryBindings[] = [sessionId];
-
-    if (options.since) {
-      sql += " AND timestamp >= ?";
-      values.push(options.since.getTime());
-    }
-    if (options.until) {
-      sql += " AND timestamp <= ?";
-      values.push(options.until.getTime());
-    }
-    if (options.role) {
-      sql += " AND role = ?";
-      values.push(options.role);
-    }
-
-    sql += " ORDER BY timestamp ASC";
-
-    if (options.limit) {
-      sql += " LIMIT ?";
-      values.push(options.limit);
-    }
-
-    const stmt = this.db.prepare(sql);
-    const rows = stmt.all(...values) as any[];
-
-    return rows.map((row) => this.mapRowToTranscriptContentRecord(row));
-  }
-
-  private mapRowToTokenUsageRecord(row: any): TokenUsageRecord {
-    return {
-      id: row.id,
-      sessionId: row.session_id,
-      eventId: row.event_id ?? undefined,
-      timestamp: new Date(row.timestamp),
-      model: row.model,
-      promptTokens: row.prompt_tokens,
-      completionTokens: row.completion_tokens,
-      cacheCreationInputTokens: row.cache_creation_input_tokens,
-      cacheReadInputTokens: row.cache_read_input_tokens,
-      totalTokens: row.total_tokens,
-      estimatedCostUsd: row.estimated_cost_usd ?? undefined,
-      actualCostUsd: row.actual_cost_usd ?? undefined,
-      costDifferenceUsd: row.cost_difference_usd ?? undefined,
-    };
-  }
-
-  private mapRowToModelSwitchRecord(row: any): ModelSwitchRecord {
-    return {
-      id: row.id,
-      sessionId: row.session_id,
-      timestamp: new Date(row.timestamp),
-      fromModel: row.from_model ?? undefined,
-      toModel: row.to_model,
-      reason: row.reason ?? undefined,
-    };
-  }
-
-  private mapRowToTranscriptContentRecord(row: any): TranscriptContentRecord {
-    return {
-      id: row.id,
-      sessionId: row.session_id,
-      eventId: row.event_id ?? undefined,
-      role: row.role as "user" | "assistant" | "system",
-      content: row.content,
-      timestamp: new Date(row.timestamp),
-    };
   }
 
   // ─── Workspace Operations ──────────────────────────────────────────
@@ -2249,7 +1819,6 @@ export class Database implements IDatabase {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -2271,8 +1840,6 @@ export class Database implements IDatabase {
         wsPtyPasteEnabled: row.terminal_ws_pty_paste_enabled !== 0,
         latencyProbesEnabled: row.terminal_latency_probes_enabled !== 0,
         diagnosticsPanelEnabled: row.terminal_diagnostics_panel_enabled !== 0,
-        // Older dashboards expect this retired field to be present.
-        codexAppServerSpikeEnabled: false,
         wsPtyPasteCanaryPercent: this.normalizeCanaryPercent(
           row.terminal_ws_pty_paste_canary_percent,
           100
@@ -2370,7 +1937,7 @@ export class Database implements IDatabase {
     }
     try {
       const parsed = JSON.parse(value) as unknown;
-      if (!(parsed && typeof parsed === "object" && !Array.isArray(parsed))) {
+      if (!isRecord(parsed)) {
         return {};
       }
       const result: Record<string, boolean> = {};
@@ -2391,7 +1958,7 @@ export class Database implements IDatabase {
     }
     try {
       const parsed = JSON.parse(value) as unknown;
-      if (!(parsed && typeof parsed === "object" && !Array.isArray(parsed))) {
+      if (!isRecord(parsed)) {
         return {};
       }
       const result: Record<string, string> = {};
@@ -2410,7 +1977,7 @@ export class Database implements IDatabase {
     value: Record<string, unknown> | undefined,
     itemType: "boolean" | "string"
   ): string {
-    if (!(value && typeof value === "object" && !Array.isArray(value))) {
+    if (!isRecord(value)) {
       return "{}";
     }
 

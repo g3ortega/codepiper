@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { isRecord } from "../../../core";
 import { launchModelError } from "../../../core/src/launchModel";
 import {
   isParallelLaunchId,
@@ -90,8 +91,7 @@ export async function handleList(_req: Request, ctx: Context) {
 
 async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
   const body = (await req.json().catch(() => null)) as Partial<ParallelRequest> | null;
-  if (!body || typeof body !== "object" || Array.isArray(body))
-    return error("Expected a JSON object.");
+  if (!isRecord(body)) return error("Expected a JSON object.");
   if (
     Object.keys(body).some((key) => !["cwd", "providers", "models", "base", "label"].includes(key))
   ) {
@@ -119,9 +119,7 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
       const choice = models[index];
       if (choice === null) continue;
       if (
-        !choice ||
-        typeof choice !== "object" ||
-        Array.isArray(choice) ||
+        !isRecord(choice) ||
         Object.keys(choice).some((key) => key !== "model" && key !== "effort") ||
         (choice.model === undefined && choice.effort === undefined)
       ) {

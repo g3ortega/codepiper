@@ -1,4 +1,4 @@
-import { readErrorJson, responseErrorMessage } from "../lib/api";
+import { daemonPost } from "../lib/api";
 import { socketPositionals } from "../lib/args";
 import { resolveSessionId } from "../lib/sessionId";
 
@@ -34,31 +34,11 @@ export function parseSlashOptions(args: string[]): SlashOptions {
 }
 
 export async function sendSlashCommand(options: SlashOptions): Promise<void> {
-  const payload = {
-    command: options.command,
-    args: options.args,
-  };
-
-  try {
-    const response = await fetch(`http://localhost/sessions/${options.sessionId}/slash`, {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
+  await daemonPost(
+    `/sessions/${options.sessionId}/slash`,
+    { command: options.command, args: options.args },
+    { socket: options.socket }
+  );
 }
 
 export async function runSlashCommand(args: string[]): Promise<void> {

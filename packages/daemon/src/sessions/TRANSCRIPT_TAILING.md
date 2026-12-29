@@ -49,14 +49,11 @@ The contract assumes one writer appends to a file, or replaces it atomically. Re
 - A second path notification prepares its reader before retiring the first. When rebinding the same file, the new reader takes over from the checkpoint. Draining both readers would replay an append.
 - Normal stop and kill keep the reader attached through process termination. Natural exit and daemon detach also drain complete records before removing their watches. A final partial line remains uncommitted. A persistent error at shutdown requires a later successful reopen.
 
-[TranscriptManager](transcriptManager.ts) is a separate reusable helper for consumers with an asynchronous numeric offset store. Its interval flushes offsets once per second and it also saves on stop. It cannot atomically commit an external consumer's event writes with that offset. The daemon uses the transactional session-manager path described above.
-
 ## Test the contract
 
 ```sh
 bun test packages/daemon/src/sessions/transcriptCheckpoint.test.ts
-bun test packages/daemon/src/sessions/transcriptTailer.test.ts packages/daemon/src/sessions/transcriptRecovery.test.ts
-bun test packages/daemon/src/sessions/transcriptTailer.perf.test.ts packages/daemon/src/sessions/transcriptPerformance.test.ts
+bun test packages/daemon/src/sessions/transcriptTailer.test.ts packages/daemon/src/sessions/transcriptIntegration.test.ts
 ```
 
 The [checkpoint suite](transcriptCheckpoint.test.ts) cuts a multibyte CRLF record at every byte boundary. It checks transactional rollback, legacy offsets, new inodes, recovery during retries, writer shutdown and repeated hook delivery. A [child process](../../../../test/transcriptCrash.fixture.ts) exits just before or just after a SQLite commit. A new connection must see each event exactly once for that append-only fixture and one 11-token usage row. This exercises process interruption. It does not simulate power loss, disk corruption or delivery to every browser.

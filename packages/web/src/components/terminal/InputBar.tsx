@@ -503,8 +503,6 @@ export function InputBar({ sessionId, isEnded }: InputBarProps) {
         if (!path) {
           const uploaded = await api.uploadImage(sessionId, image.file);
           if (attempt.current !== request) return;
-          if (typeof uploaded?.path !== "string" || !uploaded.path.trim())
-            throw new Error("No file path was returned.");
           path = uploaded.path;
           setImages((current) =>
             current.map((item) => (item.id === image.id ? { ...item, path } : item))

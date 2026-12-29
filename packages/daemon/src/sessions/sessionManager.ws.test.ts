@@ -9,8 +9,8 @@ import { EventBus } from "@codepiper/core";
 import { handleHookEvent } from "../api/hooks";
 import type { WebSocketManager } from "../api/ws";
 import { Database } from "../db/db";
-import type { PTYProcess } from "./ptyProcess";
 import { SessionManager } from "./sessionManager";
+import type { TmuxSession } from "./tmuxSession";
 
 describe("SessionManager WebSocket Integration", () => {
   let db: Database;
@@ -24,7 +24,6 @@ describe("SessionManager WebSocket Integration", () => {
     eventBus = new EventBus();
     sessionManager = new SessionManager(db, eventBus);
 
-    // Create mock WebSocketManager
     mockWsManager = {
       broadcastPtyData: mock(() => {}),
       broadcastSessionChange: mock(() => {}),
@@ -46,7 +45,7 @@ describe("SessionManager WebSocket Integration", () => {
       pid: 2,
       closed: false,
       write: () => {},
-    } as unknown as PTYProcess);
+    } as unknown as TmuxSession);
     sessionManager.setWebSocketManager(mockWsManager);
     async function event(event: string, type?: string) {
       const response = await handleHookEvent(
@@ -86,7 +85,6 @@ describe("SessionManager WebSocket Integration", () => {
   });
 
   it("should broadcast PTY data when WebSocketManager is set", async () => {
-    // Given: WebSocketManager is wired to SessionManager
     sessionManager.setWebSocketManager(mockWsManager);
 
     const sessionId = "test-session-123";
@@ -99,7 +97,7 @@ describe("SessionManager WebSocket Integration", () => {
       resize: mock(() => {}),
       kill: mock(() => Promise.resolve()),
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as PTYProcess;
+    } as unknown as TmuxSession;
 
     const session = {
       id: sessionId,
@@ -113,16 +111,13 @@ describe("SessionManager WebSocket Integration", () => {
 
     sessionManager.registerSession(session, mockPty);
 
-    // When: PTY data is received (simulate by calling private method via any cast)
     (sessionManager as any).handlePtyData(sessionId, ptyOutput);
 
-    // Then: WebSocketManager.broadcastPtyData should be called
     expect(mockWsManager.broadcastPtyData).toHaveBeenCalledTimes(1);
     expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
   });
 
   it("should not broadcast PTY data when WebSocketManager is not set", async () => {
-    // Given: No WebSocketManager wired (default state)
     const sessionId = "test-session-456";
     const ptyOutput = "Output without WS\n";
 
@@ -133,7 +128,7 @@ describe("SessionManager WebSocket Integration", () => {
       resize: mock(() => {}),
       kill: mock(() => Promise.resolve()),
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as PTYProcess;
+    } as unknown as TmuxSession;
 
     const session = {
       id: sessionId,
@@ -147,16 +142,12 @@ describe("SessionManager WebSocket Integration", () => {
 
     sessionManager.registerSession(session, mockPty);
 
-    // When: PTY data is received
     (sessionManager as any).handlePtyData(sessionId, ptyOutput);
 
-    // Then: No error should occur (graceful degradation)
-    // And broadcastPtyData should not have been called (since wsManager is undefined)
     expect(mockWsManager.broadcastPtyData).not.toHaveBeenCalled();
   });
 
   it("should update session status to RUNNING on first PTY output", async () => {
-    // Given: WebSocketManager is wired
     sessionManager.setWebSocketManager(mockWsManager);
 
     const sessionId = "test-session-789";
@@ -169,7 +160,7 @@ describe("SessionManager WebSocket Integration", () => {
       resize: mock(() => {}),
       kill: mock(() => Promise.resolve()),
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as PTYProcess;
+    } as unknown as TmuxSession;
 
     const session = {
       id: sessionId,
@@ -183,19 +174,15 @@ describe("SessionManager WebSocket Integration", () => {
 
     sessionManager.registerSession(session, mockPty);
 
-    // When: First PTY data is received
     (sessionManager as any).handlePtyData(sessionId, ptyOutput);
 
-    // Then: Session status should be updated to RUNNING
     const updatedSession = sessionManager.getSession(sessionId);
     expect(updatedSession?.status).toBe("RUNNING");
 
-    // And PTY data should still be broadcast
     expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
   });
 
   it("should broadcast multiple PTY outputs in sequence", async () => {
-    // Given: WebSocketManager is wired and session is RUNNING
     sessionManager.setWebSocketManager(mockWsManager);
 
     const sessionId = "test-session-999";
@@ -208,7 +195,7 @@ describe("SessionManager WebSocket Integration", () => {
       resize: mock(() => {}),
       kill: mock(() => Promise.resolve()),
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as PTYProcess;
+    } as unknown as TmuxSession;
 
     const session = {
       id: sessionId,
@@ -222,12 +209,10 @@ describe("SessionManager WebSocket Integration", () => {
 
     sessionManager.registerSession(session, mockPty);
 
-    // When: Multiple PTY outputs are received
     for (const output of outputs) {
       (sessionManager as any).handlePtyData(sessionId, output);
     }
 
-    // Then: All outputs should be broadcast
     expect(mockWsManager.broadcastPtyData).toHaveBeenCalledTimes(outputs.length);
 
     for (let i = 0; i < outputs.length; i++) {
@@ -236,10 +221,8 @@ describe("SessionManager WebSocket Integration", () => {
   });
 
   it("should allow setting WebSocketManager after SessionManager creation", () => {
-    // Given: SessionManager created without WebSocketManager
     const newSessionManager = new SessionManager(db, eventBus);
 
-    // When: WebSocketManager is set later
     newSessionManager.setWebSocketManager(mockWsManager);
 
     const sessionId = "test-session-late";
@@ -252,7 +235,7 @@ describe("SessionManager WebSocket Integration", () => {
       resize: mock(() => {}),
       kill: mock(() => Promise.resolve()),
       waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as PTYProcess;
+    } as unknown as TmuxSession;
 
     const session = {
       id: sessionId,
@@ -266,7 +249,6 @@ describe("SessionManager WebSocket Integration", () => {
 
     newSessionManager.registerSession(session, mockPty);
 
-    // Then: PTY output should still be broadcast
     (newSessionManager as any).handlePtyData(sessionId, ptyOutput);
     expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
   });

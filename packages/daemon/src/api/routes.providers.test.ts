@@ -42,7 +42,6 @@ describe("provider capability routes", () => {
     expect(Array.isArray(body.providers)).toBe(true);
     expect(response.headers.get("cache-control")).toBe("no-store");
     for (const row of body.providers) {
-      expect(row.capabilities.supportsModelSwitch).toBe(false);
       if (row.id === "opencode") expect(row.launchHints.model).toBeUndefined();
       else {
         expect(row.launchHints.model.efforts).toContain("high");
@@ -96,7 +95,6 @@ describe("provider capability routes", () => {
             interactiveOnly: true,
             nativeHooks: false,
             supportsDangerousMode: false,
-            supportsModelSwitch: false,
             supportsTranscriptTailing: false,
             supportsTmuxAdoption: true,
             policyChannel: "input-preflight",

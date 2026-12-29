@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import type { Event } from "../../types/api";
 
 export interface ToolUseBlock {
@@ -23,12 +24,6 @@ interface ConversationMessage {
   commandStderr?: string;
 }
 
-type RecordValue = Record<string, unknown>;
-
-function record(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function text(value: unknown) {
   return typeof value === "string" ? value : "";
 }
@@ -45,13 +40,13 @@ function decode(payload: unknown) {
       return;
     }
   }
-  return record(payload) ? payload : undefined;
+  return isRecord(payload) ? payload : undefined;
 }
 
 function contentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map(contentText).filter(Boolean).join("\n");
-  if (!record(content)) return "";
+  if (!isRecord(content)) return "";
   if (content.type === "image") return "[Image]";
   return !content.type || content.type === "text" ? text(content.text) : "";
 }
@@ -86,9 +81,9 @@ export function parseTranscriptEvents(events: Event[]): ConversationMessage[] {
     if (role !== "user" && role !== "assistant" && role !== "system") continue;
     if (role === "system" && ["turn_duration", "stop_hook_summary"].includes(text(payload.subtype)))
       continue;
-    const message = record(payload.message) ? payload.message : payload;
+    const message = isRecord(payload.message) ? payload.message : payload;
     const content = message.content ?? payload.content ?? payload.text;
-    const blocks = Array.isArray(content) ? content.filter(record) : [];
+    const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
     const body = visibleText(contentText(content));
     const base = { id: event.id, timestamp: new Date(event.timestamp), toolUses: [] };
     if (role === "assistant") {
@@ -117,7 +112,7 @@ export function parseTranscriptEvents(events: Event[]): ConversationMessage[] {
         content: body,
         toolUses,
         thinkingContent,
-        tokens: record(usage)
+        tokens: isRecord(usage)
           ? {
               input: number(usage.input_tokens) ?? 0,
               output: number(usage.output_tokens) ?? 0,

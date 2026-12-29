@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { load as parseYAML } from "js-yaml";
-import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import {
+  daemonFetch,
+  daemonJson,
+  daemonPost,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
 import { commandValue, socketPositionals } from "../lib/args";
 
 export interface WorkflowCreateOptions {
@@ -29,9 +37,6 @@ export interface WorkflowStatusOptions {
   socket: string;
 }
 
-/**
- * Workflow cancel command options
- */
 export interface WorkflowCancelOptions {
   executionId: string;
   socket: string;
@@ -256,7 +261,6 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
 }
 
 export async function createWorkflow(options: WorkflowCreateOptions): Promise<void> {
-  // Read and parse file
   const content = readFileSync(options.file, "utf-8");
   let definition: any;
 
@@ -268,268 +272,155 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
     throw new Error("File must be .yaml, .yml, or .json");
   }
 
-  // Generate ID if not provided
   const id = options.id ?? crypto.randomUUID();
-
-  // Extract name and description from definition
   const name = definition.name ?? "Unnamed Workflow";
   const description = definition.description;
 
-  try {
-    const response = await fetch("http://localhost/workflows", {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        id,
-        name,
-        description,
-        definition,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      const validationErrors = Array.isArray(errorData.validationErrors)
-        ? (errorData.validationErrors as WorkflowValidationError[])
-        : [];
-
-      if (response.status === 422 && validationErrors.length > 0) {
-        const details = validationErrors
-          .map((error) => {
-            const prefix = error.path ? `${error.path}: ` : "";
-            return `- ${prefix}${error.message ?? "Unknown validation error"}`;
-          })
-          .join("\n");
-        throw new Error(`Workflow validation failed:\n${details}`);
-      }
-
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowCreateResponse>(response);
-    console.log(`Workflow created: ${data.workflow.id}`);
-    console.log(`Name: ${data.workflow.name}`);
-    if (data.workflow.description) {
-      console.log(`Description: ${data.workflow.description}`);
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export async function listWorkflows(options: WorkflowListOptions): Promise<void> {
-  try {
-    const response = await fetch("http://localhost/workflows", {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowListResponse>(response);
-
-    if (data.workflows.length === 0) {
-      console.log("No workflows found");
-      return;
-    }
-
-    console.log(`Found ${data.workflows.length} workflow(s):\n`);
-
-    for (const workflow of data.workflows) {
-      console.log(`ID: ${workflow.id}`);
-      console.log(`Name: ${workflow.name}`);
-      if (workflow.description) {
-        console.log(`Description: ${workflow.description}`);
-      }
-      console.log(`Created: ${new Date(workflow.createdAt).toLocaleString()}`);
-      console.log(`Steps: ${workflow.definition.steps?.length ?? 0}`);
-      console.log("");
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/${options.workflowId}`, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowShowResponse>(response);
-
-    console.log(`ID: ${data.workflow.id}`);
-    console.log(`Name: ${data.workflow.name}`);
-    if (data.workflow.description) {
-      console.log(`Description: ${data.workflow.description}`);
-    }
-    console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
-    console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
-    console.log("\nDefinition:");
-    console.log(JSON.stringify(data.workflow.definition, null, 2));
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/${options.workflowId}/execute`, {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        variables: options.variables,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowRunResponse>(response);
-
-    console.log(`Workflow execution started: ${data.executionId}`);
-    console.log(`Status: ${data.status}`);
-    console.log("\nUse 'codepiper workflow status <executionId>' to check progress");
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/executions/${options.executionId}`, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowStatusResponse>(response);
-
-    console.log(`Execution ID: ${data.execution.id}`);
-    console.log(`Workflow ID: ${data.execution.workflowId}`);
-    console.log(`Status: ${data.execution.status}`);
-    console.log(`Started: ${new Date(data.execution.startedAt).toLocaleString()}`);
-
-    if (data.execution.completedAt) {
-      console.log(`Completed: ${new Date(data.execution.completedAt).toLocaleString()}`);
-    }
-
-    if (data.execution.errorMessage) {
-      console.log(`Error: ${data.execution.errorMessage}`);
-    }
-
-    if (data.steps && data.steps.length > 0) {
-      console.log("\nSteps:");
-      for (const step of data.steps) {
-        console.log(`  - ${step.stepName}: ${step.status}`);
-        if (step.sessionId) {
-          console.log(`    Session: ${step.sessionId}`);
-        }
-        if (step.errorMessage) {
-          console.log(`    Error: ${step.errorMessage}`);
-        }
-      }
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Cancel workflow execution
- */
-export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<void> {
-  try {
-    const response = await fetch(
-      `http://localhost/workflows/executions/${options.executionId}/cancel`,
-      {
-        unix: options.socket,
-        method: "POST",
-      }
-    );
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    console.log(`Workflow execution cancelled: ${options.executionId}`);
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export async function showWorkflowLogs(options: WorkflowLogsOptions): Promise<void> {
-  try {
-    const data = await fetchWorkflowExecution(options.executionId, options.socket);
-    printWorkflowExecution(data);
-
-    if (options.follow && !isTerminalExecutionStatus(data.execution.status)) {
-      console.log("Following execution updates... Press Ctrl+C to stop.\n");
-      await followWorkflowLogs(options, data);
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-async function fetchWorkflowExecution(
-  executionId: string,
-  socket: string
-): Promise<WorkflowExecutionView> {
-  const response = await fetch(`http://localhost/workflows/executions/${executionId}`, {
-    unix: socket,
-    method: "GET",
+  const response = await daemonFetch("/workflows", {
+    socket: options.socket,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      id,
+      name,
+      description,
+      definition,
+    }),
+    acceptedStatus: 422,
   });
 
   if (!response.ok) {
     const errorData = await readErrorJson(response);
+    const validationErrors = Array.isArray(errorData.validationErrors)
+      ? (errorData.validationErrors as WorkflowValidationError[])
+      : [];
+
+    if (validationErrors.length > 0) {
+      const details = validationErrors
+        .map((error) => {
+          const prefix = error.path ? `${error.path}: ` : "";
+          return `- ${prefix}${error.message ?? "Unknown validation error"}`;
+        })
+        .join("\n");
+      throw new Error(`Workflow validation failed:\n${details}`);
+    }
+
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  return await readJson<WorkflowExecutionView>(response);
+  const data = await readJson<WorkflowCreateResponse>(response);
+  console.log(`Workflow created: ${data.workflow.id}`);
+  console.log(`Name: ${data.workflow.name}`);
+  if (data.workflow.description) {
+    console.log(`Description: ${data.workflow.description}`);
+  }
+}
+
+export async function listWorkflows(options: WorkflowListOptions): Promise<void> {
+  const data = await daemonJson<WorkflowListResponse>("/workflows", { socket: options.socket });
+
+  if (data.workflows.length === 0) {
+    console.log("No workflows found");
+    return;
+  }
+
+  console.log(`Found ${data.workflows.length} workflow(s):\n`);
+
+  for (const workflow of data.workflows) {
+    console.log(`ID: ${workflow.id}`);
+    console.log(`Name: ${workflow.name}`);
+    if (workflow.description) {
+      console.log(`Description: ${workflow.description}`);
+    }
+    console.log(`Created: ${new Date(workflow.createdAt).toLocaleString()}`);
+    console.log(`Steps: ${workflow.definition.steps?.length ?? 0}`);
+    console.log("");
+  }
+}
+
+export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
+  const data = await daemonJson<WorkflowShowResponse>(`/workflows/${options.workflowId}`, {
+    socket: options.socket,
+  });
+
+  console.log(`ID: ${data.workflow.id}`);
+  console.log(`Name: ${data.workflow.name}`);
+  if (data.workflow.description) {
+    console.log(`Description: ${data.workflow.description}`);
+  }
+  console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
+  console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
+  console.log("\nDefinition:");
+  console.log(JSON.stringify(data.workflow.definition, null, 2));
+}
+
+export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
+  const data = await daemonPost<WorkflowRunResponse>(
+    `/workflows/${options.workflowId}/execute`,
+    { variables: options.variables },
+    { socket: options.socket }
+  );
+
+  console.log(`Workflow execution started: ${data.executionId}`);
+  console.log(`Status: ${data.status}`);
+  console.log("\nUse 'codepiper workflow status <executionId>' to check progress");
+}
+
+export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
+  const data = await daemonJson<WorkflowStatusResponse>(
+    `/workflows/executions/${options.executionId}`,
+    { socket: options.socket }
+  );
+
+  console.log(`Execution ID: ${data.execution.id}`);
+  console.log(`Workflow ID: ${data.execution.workflowId}`);
+  console.log(`Status: ${data.execution.status}`);
+  console.log(`Started: ${new Date(data.execution.startedAt).toLocaleString()}`);
+
+  if (data.execution.completedAt) {
+    console.log(`Completed: ${new Date(data.execution.completedAt).toLocaleString()}`);
+  }
+
+  if (data.execution.errorMessage) {
+    console.log(`Error: ${data.execution.errorMessage}`);
+  }
+
+  if (data.steps && data.steps.length > 0) {
+    console.log("\nSteps:");
+    for (const step of data.steps) {
+      console.log(`  - ${step.stepName}: ${step.status}`);
+      if (step.sessionId) {
+        console.log(`    Session: ${step.sessionId}`);
+      }
+      if (step.errorMessage) {
+        console.log(`    Error: ${step.errorMessage}`);
+      }
+    }
+  }
+}
+
+export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<void> {
+  await daemonPost(`/workflows/executions/${options.executionId}/cancel`, undefined, {
+    socket: options.socket,
+  });
+
+  console.log(`Workflow execution cancelled: ${options.executionId}`);
+}
+
+export async function showWorkflowLogs(options: WorkflowLogsOptions): Promise<void> {
+  const data = await fetchWorkflowExecution(options.executionId, options.socket);
+  printWorkflowExecution(data);
+
+  if (options.follow && !isTerminalExecutionStatus(data.execution.status)) {
+    console.log("Following execution updates... Press Ctrl+C to stop.\n");
+    await followWorkflowLogs(options, data);
+  }
+}
+
+function fetchWorkflowExecution(executionId: string, socket: string) {
+  return daemonJson<WorkflowExecutionView>(`/workflows/executions/${executionId}`, { socket });
 }
 
 function printWorkflowExecution(data: WorkflowExecutionView): void {
@@ -625,9 +516,6 @@ async function followWorkflowLogs(
   }
 }
 
-/**
- * Main workflow command dispatcher
- */
 export async function runWorkflowCommand(args: string[]): Promise<void> {
   if (args.length === 0) {
     throw new Error("workflow subcommand required (create, list, show, run, status, cancel, logs)");

@@ -1,7 +1,13 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import {
+  daemonPost,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
 import { commandValue } from "../lib/args";
 import { resolveSessionId } from "../lib/sessionId";
 
@@ -121,31 +127,11 @@ export async function downloadUrl(url: string): Promise<string> {
 }
 
 export async function sendText(options: SendOptions): Promise<void> {
-  const payload = {
-    text: options.text,
-    newline: options.newline,
-  };
-
-  try {
-    const response = await fetch(`http://localhost/sessions/${options.sessionId}/send`, {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
+  await daemonPost(
+    `/sessions/${options.sessionId}/send`,
+    { text: options.text, newline: options.newline },
+    { socket: options.socket }
+  );
 }
 
 export async function runSendCommand(args: string[]): Promise<void> {

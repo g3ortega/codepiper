@@ -1,3 +1,5 @@
+import { isRecord } from "./isRecord";
+
 export const HISTORY_PAGE_SIZE = 25;
 export const MAX_HISTORY_PAGE_SIZE = 50;
 export const MAX_HISTORY_QUERY_LENGTH = 256;
@@ -38,14 +40,10 @@ export interface HistoryPage {
   head: number;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 function messageText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map(messageText).filter(Boolean).join("\n");
-  if (!record(content)) return "";
+  if (!isRecord(content)) return "";
   if (content.type === "tool_use" && typeof content.name === "string")
     return `[Tool: ${content.name}]`;
   if (content.type === "tool_result") return messageText(content.content);
@@ -57,8 +55,8 @@ function messageText(content: unknown): string {
 
 export function historyMessage(payload: unknown) {
   if (typeof payload === "string") return payload.trim() ? { text: payload } : undefined;
-  if (!record(payload) || payload.isMeta) return;
-  const message = record(payload.message) ? payload.message : payload;
+  if (!isRecord(payload) || payload.isMeta) return;
+  const message = isRecord(payload.message) ? payload.message : payload;
   const content = message.content ?? payload.content ?? payload.text;
   const text =
     payload.subtype === "compact_boundary" ? "Conversation compacted" : messageText(content);

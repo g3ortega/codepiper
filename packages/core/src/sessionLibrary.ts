@@ -1,3 +1,4 @@
+import { isRecord } from "./isRecord";
 import { requestedModel } from "./launchModel";
 import type { SessionHandle } from "./types";
 
@@ -87,36 +88,42 @@ export function filterSessions<T extends Session>(
   });
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function normalizeLabel(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
 export function getSessionCustomName(session: Pick<Session, "metadata">): string | null {
-  if (!isObjectRecord(session.metadata)) {
+  if (!isRecord(session.metadata)) {
     return null;
   }
 
   const ui = session.metadata.ui;
-  if (!isObjectRecord(ui) || typeof ui.customName !== "string") {
+  if (!isRecord(ui) || typeof ui.customName !== "string") {
     return null;
   }
 
   return normalizeLabel(ui.customName);
 }
 
+/** Metadata with the name set, or removed when it is null. */
+export function withSessionCustomName(
+  metadata: Session["metadata"],
+  customName: string | null
+): Record<string, unknown> {
+  const { ui, ...rest } = metadata ?? {};
+  const { customName: _, ...nextUi } = isRecord(ui) ? ui : {};
+  if (customName) nextUi.customName = customName;
+  return Object.keys(nextUi).length > 0 ? { ...rest, ui: nextUi } : rest;
+}
+
 export function sessionProject(session: Pick<Session, "metadata">) {
   const worktree = session.metadata?.worktree;
   const run = session.metadata?.parallel;
   return {
-    root:
-      isObjectRecord(worktree) && typeof worktree.repoRoot === "string" ? worktree.repoRoot : "",
+    root: isRecord(worktree) && typeof worktree.repoRoot === "string" ? worktree.repoRoot : "",
     run:
-      isObjectRecord(run) &&
+      isRecord(run) &&
       typeof run.id === "string" &&
       run.id &&
       typeof run.label === "string" &&
@@ -133,7 +140,7 @@ export function defaultSessionName(session: Pick<Session, "metadata" | "cwd">) {
     return `${run.label} · ${String.fromCharCode(65 + slot)}`;
   }
   const checkout = session.metadata?.worktree;
-  if (root && isObjectRecord(checkout) && typeof checkout.branch === "string" && checkout.branch)
+  if (root && isRecord(checkout) && typeof checkout.branch === "string" && checkout.branch)
     return `${getSessionDefaultLabel(root)} · ${checkout.branch}`;
   return getSessionDefaultLabel(session.cwd);
 }

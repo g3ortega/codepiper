@@ -700,7 +700,6 @@ function verifyPreview(hours?: string) {
   assert.deepEqual(report.wouldRemove, {
     sessions: removed,
     events: removed,
-    transcriptEntries: 0,
     singleLaunches: 0,
     parallelSlots: 0,
   });

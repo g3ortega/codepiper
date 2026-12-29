@@ -11,11 +11,8 @@ import { daemonDatabasePath, parseDaemonStart } from "../../core/src/daemonOptio
 import { assertRuntime } from "../../core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
-import {
-  parseSessionRetentionMs,
-  reconcileStartupHistory,
-  startSessionCleanup,
-} from "./maintenance";
+import { sessionRetention } from "./db/retention";
+import { reconcileStartupHistory, startSessionCleanup } from "./maintenance";
 import { clearWaitingOnReply } from "./sessions/claudeWaiting";
 import { SessionManager } from "./sessions/sessionManager";
 import { reconcileSessions } from "./sessions/sessionRecovery";
@@ -217,7 +214,7 @@ async function main() {
 
   console.log(`Database initialized: ${dbPath === ":memory:" ? "in-memory" : dbPath}`);
 
-  const retentionMs = parseSessionRetentionMs(process.env.CODEPIPER_RETENTION_HOURS);
+  const { ms: retentionMs } = sessionRetention(process.env.CODEPIPER_RETENTION_HOURS);
 
   const eventBus = new EventBus();
 

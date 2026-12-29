@@ -9,7 +9,6 @@ const empty = {
   protectedByWorkflow: 0,
   sessions: 0,
   events: 0,
-  transcriptEntries: 0,
   singleLaunches: 0,
   parallelSlots: 0,
 };
@@ -109,7 +108,6 @@ export function runRetentionCommand(args: string[]) {
     `Stopped or crashed over ${retentionHours} ${retentionHours === 1 ? "hour" : "hours"} ago (${policy.source})`
   );
   console.log(`  Events                     ${wouldRemove.events}`);
-  console.log(`  Transcript entries         ${wouldRemove.transcriptEntries}`);
   console.log(`  Single launch records      ${wouldRemove.singleLaunches}`);
   console.log(`  Parallel slots             ${wouldRemove.parallelSlots}`);
   console.log(`Older sessions protected by unfinished workflows: ${protectedByWorkflow}`);

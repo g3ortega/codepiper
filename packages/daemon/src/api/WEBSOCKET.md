@@ -57,9 +57,9 @@ If you negotiate `ptyPatch`, apply each `pty_patch` only to the screen identifie
 }
 ```
 
-`CODEPIPER_WS_PTY_PATCH=1` and `CODEPIPER_WS_PTY_BINARY=1` enable the corresponding server features. Clients opt in separately through `supports.ptyPatch` and `supports.ptyBinary`. See the [dashboard decoder](../../../web/src/lib/websocket.ts) for the binary layout.
+`CODEPIPER_WS_PTY_PATCH=1` enables patches on the server. Each client opts in through `supports.ptyPatch`.
 
-`sinceSeq` applies only to PTY subscriptions. Replay sends available full JSON screens with higher sequences, including on binary connections. Each session keeps up to 64 screens and 2 MiB of content, retaining at least its newest screen. After a daemon restart, missing replay or unusable patch, refresh with `GET /sessions/:id/output`. Event IDs and PTY sequences are independent.
+`sinceSeq` applies only to PTY subscriptions. Each session keeps its last full screen, and replay sends it when its sequence is higher. After a daemon restart, missing replay or unusable patch, refresh with `GET /sessions/:id/output`. Event IDs and PTY sequences are independent.
 
 ## Terminal input
 

@@ -22,17 +22,15 @@ function readPrefix(fd: number, end: number): Hash {
   return hash;
 }
 
-export type TranscriptTailerOptions = {
+export interface TranscriptTailerOptions {
   sessionId: string;
   transcriptPath: string;
   initialOffset: number;
   initialHash?: string | null;
   onError?: (error: Error) => void;
   onReset?: (offset: number, hash: string) => void;
-} & (
-  | { onLine: (line: string, offset: number) => void }
-  | { onBatch: (lines: readonly string[], offset: number, hash: string) => void }
-);
+  onBatch: (lines: readonly string[], offset: number, hash: string) => void;
+}
 
 // Older daemons saved the physical read position, even inside a UTF-8 character.
 function previousBoundary(fd: number, end: number): number {
@@ -97,10 +95,6 @@ export class TranscriptTailer {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
     this.rewind();
-  }
-
-  getCurrentOffset(): number {
-    return this.accepted;
   }
 
   // macOS coalesces watch notifications. Poll quickly only during a burst of writes.
@@ -217,7 +211,7 @@ export class TranscriptTailer {
       offset = 0;
       hash = createHash("sha256");
     }
-    if (offset !== this.accepted || (legacy && offset > 0 && "onBatch" in this.options)) {
+    if (offset !== this.accepted || (legacy && offset > 0)) {
       this.options.onReset?.(offset, fingerprint(hash));
     }
     this.hash = hash;
@@ -227,24 +221,17 @@ export class TranscriptTailer {
 
   private consume(bytes: Buffer): void {
     const batch: string[] = [];
-    const hash = "onBatch" in this.options ? this.hash.copy() : this.hash;
+    const hash = this.hash.copy();
     let start = 0;
-    while (this.isRunning) {
-      const end = bytes.indexOf(10, start);
-      if (end < 0) break;
+    for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
       const part = bytes.subarray(start, end);
       const line = this.fragments.length ? Buffer.concat([...this.fragments, part]) : part;
       this.fragments = [];
       start = end + 1;
-      if ("onLine" in this.options) {
-        this.options.onLine(line.toString("utf8"), this.cursor + start);
-        this.accepted = this.cursor + start;
-      } else {
-        batch.push(line.toString("utf8"));
-      }
+      batch.push(line.toString("utf8"));
       hash.update(line).update(LF);
     }
-    if (batch.length && "onBatch" in this.options) {
+    if (batch.length) {
       this.options.onBatch(batch, this.cursor + start, fingerprint(hash));
       this.hash = hash;
       this.accepted = this.cursor + start;

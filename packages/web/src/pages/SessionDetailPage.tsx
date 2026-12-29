@@ -14,12 +14,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { isActiveSession } from "@/lib/utils";
-import { EventsView } from "../components/events/EventsView";
+import { HistoryView } from "../components/events/HistoryView";
 import { GitView } from "../components/git/GitView";
 import { reviewIdentity } from "../components/git/reviewDraft";
 import { useSessionNavigation } from "../components/layout/SessionNavigation";
+import { statusVariant } from "../components/layout/sessionOrder";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
-import { LogsView } from "../components/logs/LogsView";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { SessionModel } from "../components/sessions/SessionModel";
@@ -44,7 +44,7 @@ import {
   getSessionCustomName,
   getSessionDisplayName,
 } from "../lib/sessionPresentation";
-import { cn, formatRelativeTime, getStatusColor, truncate } from "../lib/utils";
+import { cn, formatRelativeTime, truncate } from "../lib/utils";
 import type { ProviderInfo, Session } from "../types/api";
 
 const TAB_LABELS: Record<SessionDetailTab, string> = {
@@ -352,25 +352,6 @@ function SessionDetail() {
     }
   }, [id, nameDraft, refreshSessions, savingName, session]);
 
-  const getStatusVariant = (
-    status: string
-  ): "default" | "secondary" | "destructive" | "outline" | "success" | "warning" => {
-    const color = getStatusColor(status);
-    switch (color) {
-      case "green":
-        return "success";
-      case "yellow":
-        return "warning";
-      case "red":
-        return "destructive";
-      case "blue":
-      case "cyan":
-        return "default";
-      default:
-        return "secondary";
-    }
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -508,7 +489,7 @@ function SessionDetail() {
                 {truncate(session.id, 8)}
               </Badge>
               <SessionModel key={session.id} session={session} />
-              <Badge variant={getStatusVariant(session.status)} className="shrink-0">
+              <Badge variant={statusVariant(session.status)} className="shrink-0">
                 {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
                 {session.status}
               </Badge>
@@ -662,13 +643,13 @@ function SessionDetail() {
 
             {availableTabs.includes("logs") && (
               <TabsContent value="logs" className="h-full m-0">
-                <LogsView sessionId={session.id} />
+                <HistoryView key={session.id} sessionId={session.id} view="logs" />
               </TabsContent>
             )}
 
             {availableTabs.includes("events") && (
               <TabsContent value="events" className="h-full m-0">
-                <EventsView sessionId={session.id} />
+                <HistoryView key={session.id} sessionId={session.id} view="events" />
               </TabsContent>
             )}
           </div>

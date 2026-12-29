@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import { Bell, CheckCheck, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -23,10 +24,6 @@ interface NotificationInboxPanelProps {
 
 const NOTIFICATION_PAGE_SIZE = 5;
 const MOBILE_MEDIA_QUERY = "(max-width: 767px)";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
 
 function isApiStatusCode(error: unknown, expectedStatus: number): boolean {
   return isRecord(error) && typeof error.status === "number" && error.status === expectedStatus;

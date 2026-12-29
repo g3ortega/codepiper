@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { WorkflowDefinition } from "./workflowTypes";
+import type { WorkflowDefinition, WorkflowStep } from "./workflowTypes";
 import { validateWorkflow } from "./workflowValidator";
 
 describe("validateWorkflow", () => {
@@ -544,54 +544,43 @@ describe("validateWorkflow", () => {
     expect(errors[0].message).toContain("message");
   });
 
-  test("should detect circular dependencies in variable references", () => {
+  test("refuses a result of a step that has not run yet, and nothing else", () => {
+    const log = (name: string, message: string): WorkflowStep => ({ name, type: "log", message });
     const workflow: WorkflowDefinition = {
-      name: "Circular Deps",
+      name: "References",
       steps: [
+        log("first", "${steps.last.status}"),
         {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          prompt: "${steps.step2.result}",
+          name: "both",
+          type: "parallel",
+          waitFor: "all",
+          steps: [log("a", "${steps.first.status}"), log("b", "${steps.a.status}")],
         },
         {
-          name: "step2",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          prompt: "${steps.step1.result}",
+          name: "maybe",
+          type: "if",
+          condition: "${steps.b.status}",
+          then: [log("yes", "${steps.a.status}")],
+          else: [log("no", "${steps.yes.status}")],
         },
+        {
+          name: "each",
+          type: "foreach",
+          items: "${steps.yes.list}",
+          step: log("one", "${steps.one[0].status} ${steps.no.status}"),
+        },
+        log("last", "${steps.one[1].status} ${steps.typo.status} \\${steps.last.status}"),
       ],
     };
 
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message.toLowerCase()).toContain("circular");
-  });
-
-  test("should allow forward references in sequential steps", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Forward Refs",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-        {
-          name: "step2",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          prompt: "${steps.step1.result}",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
+    expect(validateWorkflow(workflow)).toEqual([
+      {
+        message: "Step first uses the result of last, which has not run yet.",
+        stepName: "first",
+      },
+      { message: "Step b uses the result of a, which has not run yet.", stepName: "b" },
+      { message: "Step no uses the result of yes, which has not run yet.", stepName: "no" },
+    ]);
   });
 
   test("should validate nested steps in conditionals", () => {
@@ -648,8 +637,6 @@ describe("validateWorkflow", () => {
     const workflow: WorkflowDefinition = {
       name: "Complex Workflow",
       description: "A complex multi-step workflow",
-      env: { GLOBAL: "value" },
-      cwd: "/default",
       steps: [
         {
           name: "init",

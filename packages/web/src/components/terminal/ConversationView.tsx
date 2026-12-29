@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Button } from "@/components/ui/button";
-import { useConversation, useSkipEmptyPages } from "@/hooks/useInfiniteEvents";
+import { useConversation, useSkipEmptyPages } from "@/hooks/useHistoryPages";
 import { parseTranscriptEvents, type ToolUseBlock } from "./conversationHistory";
 
 export function ConversationView({

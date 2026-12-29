@@ -1,6 +1,6 @@
 import type { HistoryEntry, HistoryPage } from "@codepiper/core/src/history";
 
-export type Page<T = HistoryEntry> = Omit<HistoryPage, "entries"> & { entries: T[] };
+export type Page<T = HistoryEntry> = Omit<HistoryPage, "entries" | "scanned"> & { entries: T[] };
 export type Direction = "first" | "older" | "newer" | "poll";
 export type Cursor = { before?: number; after?: number };
 
@@ -32,6 +32,5 @@ export function mergePage<T extends { id: number }>(
     head: older ? current.head : next.head,
     older: older ? next.older : dropped ? entries[entries.length - 1].id : current.older,
     newer: !older ? next.newer : dropped ? entries[0].id : current.newer,
-    scanned: current.scanned + next.scanned,
   };
 }

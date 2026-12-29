@@ -2,12 +2,14 @@
  * Shared helpers for classifying SQLite constraint errors in API routes.
  */
 
+import { isRecord } from "../../../core";
+
 function getSqliteErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || Array.isArray(error)) {
+  if (!isRecord(error)) {
     return undefined;
   }
 
-  const maybeCode = (error as { code?: unknown }).code;
+  const maybeCode = error.code;
   if (typeof maybeCode === "string" && maybeCode.length > 0) {
     return maybeCode;
   }

@@ -6,6 +6,7 @@ import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { reconcileStartupHistory } from "../maintenance";
 import { SessionManager } from "./sessionManager";
+import type { TmuxSession } from "./tmuxSession";
 import { TranscriptTailer } from "./transcriptTailer";
 
 let dir: string;
@@ -27,6 +28,7 @@ const middle = Buffer.from('{"type":"two","text":"café ☕ 🚀"}\r\n');
 test("all interruption points, including partial UTF-8 and CRLF, replay once", async () => {
   for (let cut = 0; cut <= middle.length; ++cut) {
     const seen: string[] = [];
+    let accepted = 0;
     writeFileSync(path, first);
     appendFileSync(path, middle.subarray(0, cut));
     const reader = (initialOffset: number) =>
@@ -34,20 +36,23 @@ test("all interruption points, including partial UTF-8 and CRLF, replay once", a
         sessionId: "cuts",
         transcriptPath: path,
         initialOffset,
-        onLine: (line) => seen.push(line),
+        onBatch: (lines, offset) => {
+          seen.push(...lines);
+          accepted = offset;
+        },
       });
     const initial = reader(0);
     await initial.start();
     await initial.stop();
     const checkpoint = Buffer.byteLength(first) + (cut === middle.length ? cut : 0);
-    expect(initial.getCurrentOffset()).toBe(checkpoint);
+    expect(accepted).toBe(checkpoint);
     appendFileSync(path, middle.subarray(cut));
     appendFileSync(path, last);
     const resumed = reader(checkpoint);
     await resumed.start();
     await resumed.stop();
     expect(seen).toEqual([first.trimEnd(), middle.toString().slice(0, -1), last.trimEnd()]);
-    expect(resumed.getCurrentOffset()).toBe(Buffer.byteLength(first + last) + middle.length);
+    expect(accepted).toBe(Buffer.byteLength(first + last) + middle.length);
   }
 });
 
@@ -60,7 +65,7 @@ test("an old checkpoint inside a long record is repaired at the preceding LF", a
     sessionId: "legacy",
     transcriptPath: path,
     initialOffset: Buffer.byteLength(first) + 220_001,
-    onLine: (value) => seen.push(value),
+    onBatch: (lines) => seen.push(...lines),
     onReset: (offset) => repaired.push(offset),
   });
   await reader.start();
@@ -73,15 +78,19 @@ test("UTF-8 split across two writes survives a live read and a larger replacemen
   const cut = middle.indexOf("🚀") + 1;
   writeFileSync(path, middle.subarray(0, cut));
   const seen: string[] = [];
+  let accepted = 0;
   const reader = new TranscriptTailer({
     sessionId: "rotation",
     transcriptPath: path,
     initialOffset: 0,
-    onLine: (line) => seen.push(line),
+    onBatch: (lines, offset) => {
+      seen.push(...lines);
+      accepted = offset;
+    },
   });
   try {
     await reader.start();
-    expect(reader.getCurrentOffset()).toBe(0);
+    expect(seen).toEqual([]);
     appendFileSync(path, middle.subarray(cut));
     await waitUntil(() => seen.length === 1);
     const replacement = join(dir, "new");
@@ -94,7 +103,7 @@ test("UTF-8 split across two writes survives a live read and a larger replacemen
       last.trimEnd(),
       first.trimEnd(),
     ]);
-    expect(reader.getCurrentOffset()).toBe(Buffer.byteLength(first + last + first));
+    expect(accepted).toBe(Buffer.byteLength(first + last + first));
   } finally {
     await reader.stop();
   }
@@ -106,24 +115,26 @@ async function waitUntil(condition: () => boolean) {
   expect(condition()).toBe(true);
 }
 
-test("a rejected callback retries from the last accepted line", async () => {
+test("a rejected batch is retried from the last accepted line", async () => {
   const events: string[] = [];
   let attempts = 0;
   const reader = new TranscriptTailer({
-    sessionId: "callback",
+    sessionId: "batch",
     transcriptPath: path,
     initialOffset: 0,
-    onLine(line) {
-      if (line.includes("two") && attempts++ === 0) throw new Error("Try again");
-      events.push(JSON.parse(line).type);
+    onBatch(lines) {
+      if (lines.some((line) => line.includes("two")) && attempts++ === 0)
+        throw new Error("Try again");
+      events.push(...lines.map((line) => JSON.parse(line).type));
     },
   });
-  writeFileSync(path, first + middle.toString() + last);
+  writeFileSync(path, first);
   try {
     await reader.start();
-    expect(reader.getCurrentOffset()).toBe(Buffer.byteLength(first));
+    appendFileSync(path, middle.toString() + last);
     await waitUntil(() => events.length === 3);
     expect(events).toEqual(["one", "two", "three"]);
+    expect(attempts).toBe(2);
   } finally {
     await reader.stop();
   }
@@ -144,25 +155,26 @@ async function fixture(create: boolean, beforeExit?: () => void) {
   const manager = new SessionManager(db, bus);
   const session = { id: "test", provider: "claude-code", status: "RUNNING", cwd: dir } as const;
   if (create) db.createSession(session);
-  manager.registerSession(
-    { ...session, createdAt: new Date(), updatedAt: new Date() },
-    {
-      pid: 1,
-      closed: false,
-      write() {},
-      async kill() {
-        beforeExit?.();
-      },
-    }
-  );
+  manager.registerSession({ ...session, createdAt: new Date(), updatedAt: new Date() }, {
+    pid: 1,
+    closed: false,
+    write() {},
+    async kill() {
+      beforeExit?.();
+    },
+  } as unknown as TmuxSession);
   return {
     db,
     bus,
     manager,
     events: () =>
       db.getEventsBySessionId(session.id, { source: "transcript" }).map((event) => event.type),
+    usage: () =>
+      db.db
+        .query<{ id: number; total_tokens: number }, []>("SELECT * FROM token_usage ORDER BY id")
+        .all(),
     offset: () => db.getTranscriptOffset(session.id, path).byteOffset,
-    start: () => manager.setTranscriptPath(session.id, path, db, bus),
+    start: () => manager.setTranscriptPath(session.id, path),
     async close() {
       await manager.stopTranscriptTailer(session.id);
       db.close();
@@ -187,17 +199,17 @@ test("live ingestion and recovery agree on malformed counters and the event time
   const f = await fixture(true);
   try {
     await f.start();
-    const [live] = f.db.getTokenUsageBySessionId("test");
+    const [live] = f.usage();
     if (!live) throw new Error("Expected a token usage record");
     expect(live).toMatchObject({
-      promptTokens: 0,
-      completionTokens: 8,
+      prompt_tokens: 0,
+      completion_tokens: 8,
       model: "unknown",
-      totalTokens: 10,
+      total_tokens: 10,
     });
     f.db.db.run("DELETE FROM token_usage WHERE id = ?", [live.id]);
     expect(reconcileStartupHistory(f.db, 0, []).backfilled).toBe(1);
-    const [rebuilt] = f.db.getTokenUsageBySessionId("test");
+    const [rebuilt] = f.usage();
     expect(rebuilt).toEqual({ ...live, id: rebuilt?.id });
   } finally {
     await f.close();
@@ -215,7 +227,7 @@ test("event, usage and offset commit together before the first notification", as
     await Promise.all([f.start(), f.start()]);
     expect(f.events()).toEqual(["one", "assistant"]);
     expect(observed).toEqual([Buffer.byteLength(bytes), Buffer.byteLength(bytes)]);
-    expect(f.db.getTokenUsageBySessionId("test").map((u) => u.totalTokens)).toEqual([11]);
+    expect(f.usage().map((row) => row.total_tokens)).toEqual([11]);
   } finally {
     await f.close();
   }
@@ -224,7 +236,7 @@ test("event, usage and offset commit together before the first notification", as
   try {
     await reopened.start();
     expect(reopened.events()).toEqual(["one", "assistant", "three"]);
-    expect(reopened.db.getTokenUsageBySessionId("test")).toHaveLength(1);
+    expect(reopened.usage()).toHaveLength(1);
     expect(reopened.offset()).toBe(Buffer.byteLength(bytes + last));
   } finally {
     await reopened.close();
@@ -243,13 +255,13 @@ for (const table of ["token_usage", "transcript_offsets"] as const) {
       await f.start();
       expect(f.events()).toEqual([]);
       expect(f.offset()).toBe(0);
-      expect(f.db.getTokenUsageBySessionId("test")).toHaveLength(0);
+      expect(f.usage()).toHaveLength(0);
       expect(seen).toEqual([]);
       f.db.db.exec("DROP TRIGGER reject_fixture");
       await waitUntil(() => seen.length === 3);
       expect(seen).toEqual(["one", "assistant", "three"]);
       expect(f.events()).toEqual(seen);
-      expect(f.db.getTokenUsageBySessionId("test")).toHaveLength(1);
+      expect(f.usage()).toHaveLength(1);
       expect(f.offset()).toBe(Buffer.byteLength(first + usage + last));
     } finally {
       await f.close();
@@ -292,7 +304,7 @@ for (const failure of ["before", "after"]) {
       expect(f.offset()).toBe(failure === "before" ? 0 : Buffer.byteLength(first + usage));
       await f.start();
       expect(f.events()).toEqual(["one", "assistant", "three"]);
-      expect(f.db.getTokenUsageBySessionId("test").map((u) => u.totalTokens)).toEqual([11]);
+      expect(f.usage().map((row) => row.total_tokens)).toEqual([11]);
       expect(f.offset()).toBe(Buffer.byteLength(first + usage + last));
     } finally {
       await f.close();
@@ -310,8 +322,10 @@ for (const stop of ["stopSession", "killSession", "stopAll"] as const) {
       else await f.manager[stop]("test");
       expect(f.events()).toEqual(["one", "assistant"]);
       expect(f.offset()).toBe(Buffer.byteLength(first + usage));
-      expect(f.db.getTokenUsageBySessionId("test").map((u) => u.totalTokens)).toEqual([11]);
-      expect(f.manager.hasActiveTailer("test")).toBe(false);
+      expect(f.usage().map((row) => row.total_tokens)).toEqual([11]);
+      appendFileSync(path, last.slice(4));
+      await Bun.sleep(150);
+      expect(f.events()).toEqual(["one", "assistant"]);
     } finally {
       await f.close();
     }
@@ -342,7 +356,7 @@ test("a rename retaining the full committed prefix does not charge for it twice"
     renameSync(newPath, path);
     await waitUntil(() => f.events().includes("three"));
     expect(f.events()).toEqual(["one", "assistant", "three"]);
-    expect(f.db.getTokenUsageBySessionId("test").map((u) => u.totalTokens)).toEqual([11]);
+    expect(f.usage().map((row) => row.total_tokens)).toEqual([11]);
     expect(f.db.getTranscriptOffset("test", path).lastLineHash).toMatch(
       /^prefix-sha256-v1:[a-f0-9]{64}$/
     );
@@ -368,7 +382,7 @@ test("replacement while stopped compares all bytes, even if the last accepted li
     await reopened.start();
     expect(reopened.events()).toEqual(["one", "three", "two", "three", "assistant"]);
     expect(reopened.offset()).toBe(Buffer.byteLength(replacement));
-    expect(reopened.db.getTokenUsageBySessionId("test")).toHaveLength(1);
+    expect(reopened.usage()).toHaveLength(1);
   } finally {
     await reopened.close();
   }
@@ -399,9 +413,9 @@ test("failure to load a new checkpoint leaves the previous reader and path intac
     f.db.getTranscriptOffset = () => {
       throw new Error("fixture unavailable");
     };
-    await expect(
-      f.manager.setTranscriptPath("test", join(dir, "other.jsonl"), f.db, f.bus)
-    ).rejects.toThrow("fixture unavailable");
+    await expect(f.manager.setTranscriptPath("test", join(dir, "other.jsonl"))).rejects.toThrow(
+      "fixture unavailable"
+    );
     f.db.getTranscriptOffset = original;
     appendFileSync(path, usage);
     await waitUntil(() => f.events().length === 2);
@@ -435,7 +449,7 @@ test("repeated commit failures back off, report once, and resume without droppin
     await Bun.sleep(375);
     expect(attempts).toBeLessThanOrEqual(4);
     expect(reports).toBe(1);
-    expect(reader.getCurrentOffset()).toBe(0);
+    expect(events).toEqual([]);
     unavailable = false;
     await waitUntil(() => events.length === 2);
     expect(events).toEqual([first.trimEnd(), last.trimEnd()]);
@@ -450,7 +464,7 @@ test("resuming the same tailer validates a file rewritten in place while stopped
     sessionId: "resumed",
     transcriptPath: path,
     initialOffset: 0,
-    onLine: (line) => seen.push(line),
+    onBatch: (lines) => seen.push(...lines),
   });
   writeFileSync(path, first);
   await reader.start();

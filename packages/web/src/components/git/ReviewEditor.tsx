@@ -19,7 +19,6 @@ const EXT_TO_LANG: Record<string, string> = {
   xml: "xml",
   yaml: "yaml",
   yml: "yaml",
-  toml: "toml",
   py: "python",
   rs: "rust",
   go: "go",

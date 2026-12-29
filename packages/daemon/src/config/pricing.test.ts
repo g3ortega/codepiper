@@ -1,46 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { calculateCost, getPricingForModel, MODEL_PRICING } from "./pricing";
-
-describe("MODEL_PRICING", () => {
-  test("has entries for all expected model families", () => {
-    const expected = [
-      "opus-4.6",
-      "opus-4.5",
-      "opus-4.1",
-      "opus-4",
-      "sonnet-4.5",
-      "sonnet-4",
-      "haiku-4.5",
-      "haiku-3.5",
-      "haiku-3",
-    ];
-    for (const key of expected) {
-      expect(MODEL_PRICING[key]).toBeDefined();
-      expect(MODEL_PRICING[key].input).toBeGreaterThan(0);
-      expect(MODEL_PRICING[key].output).toBeGreaterThan(0);
-      expect(MODEL_PRICING[key].cacheWrite).toBeGreaterThan(0);
-      expect(MODEL_PRICING[key].cacheRead).toBeGreaterThan(0);
-    }
-  });
-
-  test("output price is always higher than input price", () => {
-    for (const [, pricing] of Object.entries(MODEL_PRICING)) {
-      expect(pricing.output).toBeGreaterThan(pricing.input);
-    }
-  });
-
-  test("cache write price is higher than input price", () => {
-    for (const [, pricing] of Object.entries(MODEL_PRICING)) {
-      expect(pricing.cacheWrite).toBeGreaterThan(pricing.input);
-    }
-  });
-
-  test("cache read price is lower than input price", () => {
-    for (const [, pricing] of Object.entries(MODEL_PRICING)) {
-      expect(pricing.cacheRead).toBeLessThan(pricing.input);
-    }
-  });
-});
+import { calculateCost, getPricingForModel, MODEL_PRICING, type ModelPricing } from "./pricing";
 
 describe("getPricingForModel", () => {
   test.each([
@@ -78,76 +37,39 @@ describe("getPricingForModel", () => {
     expect(getPricingForModel(model)).toBeUndefined();
   });
 
+  // Columns as published: input, five-minute write, one-hour write, cache read, output.
   test.each([
-    ["claude-fable-5-2", 8, 40, 0.2],
-    ["claude-mythos-5-1", 10, 50, 0.25],
-    ["claude-opus-5-6", 4, 20, 0.2],
-    ["claude-opus-4-8", 5, 25, 0.5],
-    ["claude-sonnet-5", 2, 10, 0.2],
-    ["claude-sonnet-5-6", 2, 10, 0.1],
-    ["claude-sonnet-4-6", 3, 15, 0.3],
-  ] as const)("uses the published rates for %s", (model, input, output, cacheRead) => {
-    expect(getPricingForModel(model)).toEqual({
-      input,
-      output,
-      cacheRead,
-      cacheWrite: input * 1.25,
-    });
+    ["claude-fable-5-2", 8, 10, 16, 0.2, 40],
+    ["claude-mythos-5-2", 8, 10, 16, 0.2, 40],
+    ["claude-fable-5-1", 10, 12.5, 20, 0.25, 50],
+    ["claude-mythos-5-1", 10, 12.5, 20, 0.25, 50],
+    ["claude-fable-5", 10, 12.5, 20, 1, 50],
+    ["claude-mythos-5", 10, 12.5, 20, 1, 50],
+    ["claude-opus-5-6", 4, 5, 8, 0.2, 20],
+    ["claude-opus-5-5", 4, 5, 8, 0.2, 20],
+    ["claude-opus-5", 5, 6.25, 10, 0.5, 25],
+    ["claude-opus-4-8", 5, 6.25, 10, 0.5, 25],
+    ["claude-opus-4-7", 5, 6.25, 10, 0.5, 25],
+    ["claude-opus-4-6", 5, 6.25, 10, 0.5, 25],
+    ["claude-opus-4-5", 5, 6.25, 10, 0.5, 25],
+    ["claude-opus-4-1", 15, 18.75, 30, 1.5, 75],
+    ["claude-opus-4", 15, 18.75, 30, 1.5, 75],
+    ["claude-sonnet-5-6", 2, 2.5, 4, 0.1, 10],
+    ["claude-sonnet-5-5", 2, 2.5, 4, 0.1, 10],
+    ["claude-sonnet-5", 2, 2.5, 4, 0.2, 10],
+    ["claude-sonnet-4-6", 3, 3.75, 6, 0.3, 15],
+    ["claude-sonnet-4-5", 3, 3.75, 6, 0.3, 15],
+    ["claude-sonnet-4", 3, 3.75, 6, 0.3, 15],
+    ["claude-haiku-5-5", 0.1, 0.125, 0.2, 0.01, 0.5],
+    ["claude-haiku-4-5", 1, 1.25, 2, 0.1, 5],
+  ] as const)("uses the published rates for %s", (model, input, write, hour, read, output) => {
+    const pricing = getPricingForModel(model) as ModelPricing;
+    expect(pricing).toEqual({ input, output, cacheWrite: write, cacheRead: read });
+    expect(calculateCost(0, 0, 1_000_000, 0, pricing, 1_000_000)).toBe(hour);
   });
 });
 
-describe("calculateCost", () => {
-  const sonnetPricing = MODEL_PRICING["sonnet-4.5"];
-
-  test("calculates cost for input tokens only", () => {
-    const cost = calculateCost(1_000_000, 0, 0, 0, sonnetPricing);
-    expect(cost).toBe(3);
-  });
-
-  test("calculates cost for output tokens only", () => {
-    const cost = calculateCost(0, 1_000_000, 0, 0, sonnetPricing);
-    expect(cost).toBe(15);
-  });
-
-  test("calculates cost for cache write only", () => {
-    const cost = calculateCost(0, 0, 1_000_000, 0, sonnetPricing);
-    expect(cost).toBe(3.75);
-  });
-
-  test("calculates cost for cache read only", () => {
-    const cost = calculateCost(0, 0, 0, 1_000_000, sonnetPricing);
-    expect(cost).toBe(0.3);
-  });
-
-  test("calculates combined cost correctly", () => {
-    const cost = calculateCost(500_000, 100_000, 200_000, 300_000, sonnetPricing);
-    const expected =
-      (500_000 / 1_000_000) * 3 +
-      (100_000 / 1_000_000) * 15 +
-      (200_000 / 1_000_000) * 3.75 +
-      (300_000 / 1_000_000) * 0.3;
-    expect(cost).toBeCloseTo(expected, 10);
-  });
-
-  test("returns 0 for zero tokens", () => {
-    expect(calculateCost(0, 0, 0, 0, sonnetPricing)).toBe(0);
-  });
-
-  test("handles typical Claude Code session token counts", () => {
-    const cost = calculateCost(50_000, 5_000, 40_000, 30_000, sonnetPricing);
-    expect(cost).toBeGreaterThan(0);
-    expect(cost).toBeLessThan(1);
-  });
-
-  test("uses opus pricing correctly", () => {
-    const opusPricing = MODEL_PRICING["opus-4.6"];
-    const cost = calculateCost(1_000_000, 1_000_000, 0, 0, opusPricing);
-    expect(cost).toBe(30);
-  });
-
-  test("uses haiku pricing correctly", () => {
-    const haikuPricing = MODEL_PRICING["haiku-4.5"];
-    const cost = calculateCost(1_000_000, 1_000_000, 0, 0, haikuPricing);
-    expect(cost).toBe(6);
-  });
+test("adds the cost of each token type, with one-hour writes apart", () => {
+  const sonnet = MODEL_PRICING["sonnet-4.5"] as ModelPricing;
+  expect(calculateCost(500_000, 100_000, 200_000, 300_000, sonnet, 50_000)).toBeCloseTo(3.9525, 10);
 });

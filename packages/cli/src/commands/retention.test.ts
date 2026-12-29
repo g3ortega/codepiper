@@ -22,7 +22,6 @@ describe("codepiper retention", () => {
   const zero = {
     sessions: 0,
     events: 0,
-    transcriptEntries: 0,
     singleLaunches: 0,
     parallelSlots: 0,
   };
@@ -68,10 +67,6 @@ describe("codepiper retention", () => {
       "INSERT INTO events (session_id,ts,source,type,payload_json) VALUES (?,1,'hook','saved','{}')",
       [secret]
     );
-    db.run(
-      "INSERT INTO transcript_content (session_id,role,content,timestamp) VALUES (?, 'user', ?, 1)",
-      [secret, secret]
-    );
     return db;
   }
 
@@ -114,7 +109,7 @@ describe("codepiper retention", () => {
       policySource: "environment",
       totalSessions: 1,
       protectedByWorkflow: 0,
-      wouldRemove: { ...zero, sessions: 1, events: 1, transcriptEntries: 1 },
+      wouldRemove: { ...zero, sessions: 1, events: 1 },
     });
     for (const hours of ["0", "72", secret]) {
       const preview = report({ ...env, CODEPIPER_RETENTION_HOURS: hours });

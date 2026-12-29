@@ -1,4 +1,4 @@
-import { readErrorJson, responseErrorMessage } from "../lib/api";
+import { daemonPost } from "../lib/api";
 import { socketPositionals } from "../lib/args";
 import { resolveSessionId } from "../lib/sessionId";
 
@@ -21,30 +21,11 @@ export function parseKeysOptions(args: string[]): KeysOptions {
 }
 
 export async function sendKeys(options: KeysOptions): Promise<void> {
-  const payload = {
-    keys: options.keys,
-  };
-
-  try {
-    const response = await fetch(`http://localhost/sessions/${options.sessionId}/keys`, {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
+  await daemonPost(
+    `/sessions/${options.sessionId}/keys`,
+    { keys: options.keys },
+    { socket: options.socket }
+  );
 }
 
 export async function runKeysCommand(args: string[]): Promise<void> {

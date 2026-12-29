@@ -38,7 +38,7 @@ describe("session create/resume/recover routes", () => {
         updatedAt: new Date(),
       })),
       getSession: mock(() => undefined),
-      recoverSession: mock(async (_sessionId: string) => ({
+      adoptSession: mock(async (_sessionId: string) => ({
         id: "session-1",
         provider: "codex",
         cwd: process.cwd(),
@@ -166,8 +166,8 @@ describe("session create/resume/recover routes", () => {
     expect(body.error).toContain("providerResume.mode");
   });
 
-  test("recover route uses recoverSession", async () => {
-    const recoverSession = mock(async (_sessionId: string) => ({
+  test("recover route uses adoptSession", async () => {
+    const adoptSession = mock(async (_sessionId: string) => ({
       id: "session-1",
       provider: "claude-code",
       cwd: process.cwd(),
@@ -175,12 +175,12 @@ describe("session create/resume/recover routes", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     }));
-    const ctx = createContext({ recoverSession });
+    const ctx = createContext({ adoptSession });
 
     const res = await handleRecoverSession(new Request("http://localhost"), ctx, "session-1");
 
     expect(res.status).toBe(200);
-    expect(recoverSession).toHaveBeenCalledWith("session-1");
+    expect(adoptSession).toHaveBeenCalledWith("session-1");
   });
 
   test("resume route uses resumeSession", async () => {

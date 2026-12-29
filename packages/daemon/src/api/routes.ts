@@ -2,9 +2,9 @@ import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { version } from "../../../../package.json";
 import type { EventBus, SessionHandle } from "../../../core";
-import { SessionNotFoundError } from "../../../core";
+import { isRecord, SessionNotFoundError } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
-import { filterSessions } from "../../../core/src/sessionLibrary";
+import { filterSessions, withSessionCustomName } from "../../../core/src/sessionLibrary";
 import type { Database, EventSource } from "../db/db";
 import { validateGitRef } from "../git/gitUtils";
 import { CheckoutRestoreError, WorktreeIdentityError } from "../git/worktreeIdentity";
@@ -68,10 +68,6 @@ export interface RouteContext {
 
 const SESSION_CUSTOM_NAME_MAX_LENGTH = 80;
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const codePoint = value.charCodeAt(index);
@@ -80,30 +76,6 @@ function hasControlCharacters(value: string): boolean {
     }
   }
   return false;
-}
-
-function upsertSessionCustomName(
-  metadata: Record<string, unknown> | undefined,
-  customName: string | null
-): Record<string, unknown> {
-  const current = isObjectRecord(metadata) ? metadata : {};
-  const next = { ...current };
-  const currentUi = isObjectRecord(current.ui) ? current.ui : {};
-  const nextUi = { ...currentUi };
-
-  if (customName) {
-    nextUi.customName = customName;
-  } else {
-    delete nextUi.customName;
-  }
-
-  if (Object.keys(nextUi).length > 0) {
-    next.ui = nextUi;
-  } else {
-    delete next.ui;
-  }
-
-  return Object.keys(next).length > 0 ? next : {};
 }
 
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
@@ -383,14 +355,12 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     }
   }
 
-  if (body.provider === "codex" && body.model && body.effort) {
-    const issue = await bundledEffortError(body.provider, body);
-    if (issue)
-      return (
-        (launchId && sessionLaunchConflict(ctx, launchId)) ||
-        Response.json({ error: issue }, { status: 400 })
-      );
-  }
+  const issue = await bundledEffortError(body.provider, body);
+  if (issue)
+    return (
+      (launchId && sessionLaunchConflict(ctx, launchId)) ||
+      Response.json({ error: issue }, { status: 400 })
+    );
 
   const options = {
     provider: body.provider,
@@ -513,7 +483,7 @@ export async function handleRecoverSession(
   }
 
   try {
-    const session = await ctx.sessionManager.recoverSession(sessionId);
+    const session = await ctx.sessionManager.adoptSession(sessionId);
     return sessionSnapshot(ctx, session);
   } catch (error) {
     if (error instanceof TmuxUnavailableError) return errorResponse(error);
@@ -534,7 +504,7 @@ export async function handleUpdateSessionName(
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!(isObjectRecord(body) && "name" in body)) {
+  if (!(isRecord(body) && "name" in body)) {
     return Response.json({ error: "Missing required field: name" }, { status: 400 });
   }
 
@@ -573,7 +543,7 @@ export async function handleUpdateSessionName(
     return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
 
-  const nextMetadata = upsertSessionCustomName(dbSession.metadata, normalizedName);
+  const nextMetadata = withSessionCustomName(dbSession.metadata, normalizedName);
   ctx.db.updateSession(sessionId, { metadata: nextMetadata });
 
   const updatedSession = ctx.db.getSession(sessionId);
@@ -693,7 +663,7 @@ export async function handleClaudeHook(req: Request, ctx: RouteContext): Promise
   });
 }
 
-export async function handleGetTranscriptEvents(
+export async function handleGetEvents(
   req: Request,
   ctx: RouteContext,
   sessionId: string

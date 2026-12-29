@@ -5,6 +5,7 @@
  * scoped to a session's working directory.
  */
 
+import { isRecord } from "../../../core";
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import { inspectRetainedWorktrees } from "../git/retainedWorktrees";
 import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIdentity";
@@ -50,11 +51,9 @@ async function getSessionCwd(
 
 export async function handleRetainedWorktrees(req: Request, _ctx: RouteContext): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
-  const body = (await req.json().catch(() => null)) as { cwd?: unknown } | null;
+  const body: unknown = await req.json().catch(() => null);
   if (
-    !body ||
-    typeof body !== "object" ||
-    Array.isArray(body) ||
+    !isRecord(body) ||
     Object.keys(body).length !== 1 ||
     typeof body.cwd !== "string" ||
     !validateCwd(body.cwd).valid ||
@@ -324,10 +323,8 @@ export async function handleGitFileRaw(
   }
 }
 
-/**
- * POST /sessions/:id/git/stage — body: { paths: string[] }
- */
-export async function handleGitStage(
+async function changeIndex(
+  action: (cwd: string, paths: string[]) => Promise<void>,
   req: Request,
   ctx: RouteContext,
   sessionId: string
@@ -359,7 +356,7 @@ export async function handleGitStage(
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
   try {
-    await GitUtils.stageFiles(result.cwd, body.paths);
+    await action(result.cwd, body.paths);
     return Response.json({ success: true });
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Unknown error";
@@ -368,44 +365,15 @@ export async function handleGitStage(
 }
 
 /**
+ * POST /sessions/:id/git/stage — body: { paths: string[] }
+ */
+export function handleGitStage(req: Request, ctx: RouteContext, sessionId: string) {
+  return changeIndex(GitUtils.stageFiles, req, ctx, sessionId);
+}
+
+/**
  * POST /sessions/:id/git/unstage — body: { paths: string[] }
  */
-export async function handleGitUnstage(
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  if (!Array.isArray(body?.paths) || body.paths.length === 0) {
-    return Response.json(
-      { error: "Missing required field: paths (non-empty array)" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    for (const p of body.paths) {
-      if (typeof p !== "string") throw new Error("Each path must be a string");
-      validateFilePath(p);
-    }
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid input";
-    return Response.json({ error: msg }, { status: 400 });
-  }
-
-  const result = await getSessionCwd(ctx, sessionId);
-  if (result instanceof Response) return result;
-  try {
-    await GitUtils.unstageFiles(result.cwd, body.paths);
-    return Response.json({ success: true });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
-  }
+export function handleGitUnstage(req: Request, ctx: RouteContext, sessionId: string) {
+  return changeIndex(GitUtils.unstageFiles, req, ctx, sessionId);
 }

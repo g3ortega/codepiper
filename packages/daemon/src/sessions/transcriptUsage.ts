@@ -1,6 +1,4 @@
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "../../../core";
 
 function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -17,13 +15,13 @@ export function transcriptTime(value: unknown) {
 }
 
 export function transcriptUsage(payload: unknown) {
-  if (!(object(payload) && object(payload.message) && object(payload.message.usage))) return;
+  if (!(isRecord(payload) && isRecord(payload.message) && isRecord(payload.message.usage))) return;
   const { message } = payload;
   const usage = payload.message.usage;
   const promptTokens = count(usage.input_tokens) ?? 0;
   const completionTokens = count(usage.output_tokens) ?? 0;
   const cacheReadInputTokens = count(usage.cache_read_input_tokens) ?? 0;
-  const split = object(usage.cache_creation) ? usage.cache_creation : {};
+  const split = isRecord(usage.cache_creation) ? usage.cache_creation : {};
   const hour = count(split.ephemeral_1h_input_tokens);
   const minutes = count(split.ephemeral_5m_input_tokens);
   const sum = (hour ?? 0) + (minutes ?? 0);

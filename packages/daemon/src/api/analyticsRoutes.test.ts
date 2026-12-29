@@ -7,12 +7,11 @@ import {
   handleTokensByModel,
   handleTokenUsage,
   handleToolUsage,
-  type RouteContext,
 } from "./analyticsRoutes";
 
 describe("Analytics API Routes", () => {
   let db: Database;
-  let ctx: RouteContext;
+  let ctx: { db: Database };
   let now: number;
 
   const makeRequest = (path: string) => new Request(`http://localhost${path}`);
@@ -155,13 +154,7 @@ describe("Analytics API Routes", () => {
       timestamp: new Date(oldTs),
     });
 
-    ctx = {
-      db,
-      sessionManager: {} as any,
-      eventBus: {} as any,
-      policyEngine: {} as any,
-      auditLogger: {} as any,
-    };
+    ctx = { db };
   });
 
   afterEach(() => {

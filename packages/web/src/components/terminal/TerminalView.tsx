@@ -23,8 +23,8 @@ import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
-import { getTerminalFeatureFlags, type TerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
-import { type WebSocketTransportTelemetrySnapshot, websocketManager } from "@/lib/websocket";
+import { getTerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
+import { websocketManager } from "@/lib/websocket";
 import type { DaemonTerminalFeaturesSettings, TerminalMode } from "@/types/api";
 import type {
   WsPtyFramePayload,
@@ -62,55 +62,6 @@ interface TerminalViewProps extends ReopenActions {
 }
 
 type ViewMode = "terminal" | "conversation" | "attach";
-interface TerminalTransportTelemetrySnapshot {
-  sessionId: string;
-  startedAt: number;
-  updatedAt: number;
-  wsFramesReceived: number;
-  staleFramesDropped: number;
-  seqRegressionResets: number;
-  seqGapEvents: number;
-  reconnectEvents: number;
-  reconnectRefreshFetches: number;
-  initialFetchDrops: number;
-  replayCursorSeq: number;
-  inputDispatches: number;
-  keyDispatches: number;
-  textDispatches: number;
-  pasteDispatches: number;
-  keyToEchoLastMs: number | null;
-  keyToEchoP50Ms: number | null;
-  keyToEchoP95Ms: number | null;
-  keyToEchoSamples: number;
-  scrollToPaintLastMs: number | null;
-  scrollToPaintP50Ms: number | null;
-  scrollToPaintP95Ms: number | null;
-  scrollToPaintSamples: number;
-  reconnectResyncLastMs: number | null;
-  reconnectResyncP50Ms: number | null;
-  reconnectResyncP95Ms: number | null;
-  reconnectResyncSamples: number;
-  featureWsPtyPasteEnabled: boolean;
-  featureLatencyProbesEnabled: boolean;
-  featureDiagnosticsPanelEnabled: boolean;
-  fullFrameRepaints: number;
-  incrementalRepaints: number;
-}
-
-interface TerminalProbeSample {
-  sentAt: number;
-  kind: "key" | "text" | "paste";
-}
-
-interface TerminalDiagnosticsSnapshot {
-  capturedAt: number;
-  terminal: TerminalTransportTelemetrySnapshot;
-  ws: WebSocketTransportTelemetrySnapshot;
-  queueDepth: {
-    pendingInputRequests: number;
-    hasPendingPasteQueue: boolean;
-  };
-}
 
 function reportUndelivered(sessionId: string) {
   toast.error(
@@ -122,76 +73,33 @@ const orderedInput = new OrderedInput(reportUndelivered);
 
 const TERMINAL_LATENCY_SAMPLE_LIMIT = 120;
 
-function createTransportTelemetrySnapshot(
-  sessionId: string,
-  features: TerminalFeatureFlags
-): TerminalTransportTelemetrySnapshot {
+function createTransportTelemetry() {
   return {
-    sessionId,
-    startedAt: Date.now(),
-    updatedAt: Date.now(),
     wsFramesReceived: 0,
     staleFramesDropped: 0,
-    seqRegressionResets: 0,
     seqGapEvents: 0,
-    reconnectEvents: 0,
-    reconnectRefreshFetches: 0,
-    initialFetchDrops: 0,
-    replayCursorSeq: 0,
-    inputDispatches: 0,
-    keyDispatches: 0,
-    textDispatches: 0,
-    pasteDispatches: 0,
-    keyToEchoLastMs: null,
-    keyToEchoP50Ms: null,
-    keyToEchoP95Ms: null,
-    keyToEchoSamples: 0,
-    scrollToPaintLastMs: null,
-    scrollToPaintP50Ms: null,
-    scrollToPaintP95Ms: null,
-    scrollToPaintSamples: 0,
-    reconnectResyncLastMs: null,
-    reconnectResyncP50Ms: null,
-    reconnectResyncP95Ms: null,
-    reconnectResyncSamples: 0,
-    featureWsPtyPasteEnabled: features.wsPtyPaste.enabled,
-    featureLatencyProbesEnabled: features.latencyProbes.enabled,
-    featureDiagnosticsPanelEnabled: features.diagnosticsPanel.enabled,
     fullFrameRepaints: 0,
     incrementalRepaints: 0,
+    dispatches: { key: 0, text: 0, paste: 0 },
+    keyToEchoMs: [] as number[],
+    scrollToPaintMs: [] as number[],
+    reconnectResyncMs: [] as number[],
   };
 }
 
-function percentile(samples: number[], p: number): number | null {
-  if (samples.length === 0) {
-    return null;
-  }
+function recordLatency(samples: number[], startedAt: number) {
+  samples.push(Math.max(0, performance.now() - startedAt));
+  if (samples.length > TERMINAL_LATENCY_SAMPLE_LIMIT) samples.shift();
+}
+
+function lastAndP95(samples: number[]): string {
   const sorted = [...samples].sort((a, b) => a - b);
-  const index = Math.max(
-    0,
-    Math.min(sorted.length - 1, Math.floor((p / 100) * (sorted.length - 1)))
-  );
-  return sorted[index] ?? null;
+  const p95 = sorted[Math.floor(0.95 * (sorted.length - 1))];
+  return `${formatLatency(samples[samples.length - 1])}/${formatLatency(p95)}`;
 }
 
-function updateRollingLatency(
-  samples: number[],
-  value: number
-): { lastMs: number; p50Ms: number | null; p95Ms: number | null; sampleCount: number } {
-  samples.push(value);
-  if (samples.length > TERMINAL_LATENCY_SAMPLE_LIMIT) {
-    samples.shift();
-  }
-  return {
-    lastMs: value,
-    p50Ms: percentile(samples, 50),
-    p95Ms: percentile(samples, 95),
-    sampleCount: samples.length,
-  };
-}
-
-function formatLatency(valueMs: number | null): string {
-  if (valueMs === null) {
+function formatLatency(valueMs: number | undefined): string {
+  if (valueMs === undefined) {
     return "--";
   }
   if (valueMs >= 100) {
@@ -449,13 +357,8 @@ export function TerminalView({
   const failedAttachmentRef = useRef<File | null>(null);
   const dragDepthRef = useRef(0);
   const wsConnectedRef = useRef(websocketManager.isConnected());
-  const transportTelemetryRef = useRef<TerminalTransportTelemetrySnapshot>(
-    createTransportTelemetrySnapshot(sessionId, terminalFeatures)
-  );
-  const pendingEchoProbeQueueRef = useRef<TerminalProbeSample[]>([]);
-  const keyToEchoSamplesRef = useRef<number[]>([]);
-  const scrollToPaintSamplesRef = useRef<number[]>([]);
-  const reconnectResyncSamplesRef = useRef<number[]>([]);
+  const transportTelemetryRef = useRef(createTransportTelemetry());
+  const pendingEchoProbeQueueRef = useRef<number[]>([]);
   const reconnectResyncStartAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -580,66 +483,14 @@ export function TerminalView({
     return () => clearInterval(interval);
   }, [sessionId, terminalMode, isEnded]);
 
-  // Prime known scroll/history bounds for edge guards, even while interactive.
-  useEffect(() => {
-    if (isEnded) {
-      knownScrollInfoRef.current = null;
-      return;
-    }
-
-    let cancelled = false;
-    void api
-      .getTerminalInfo(sessionId)
-      .then((info) => {
-        if (cancelled) {
-          return;
-        }
-        if (isTerminalMode(info.mode)) {
-          // Synchronize local mode with daemon reality on mount/switch.
-          // This prevents stale local "interactive" state when another device
-          // left tmux in copy-mode.
-          if (!(info.mode === "scroll" && Date.now() < suppressScrollModeUntilRef.current)) {
-            terminalModeRef.current = info.mode;
-            setTerminalMode((current) => (current === info.mode ? current : info.mode));
-          }
-        }
-        if (info.scrollPosition !== undefined && info.historySize !== undefined) {
-          knownScrollInfoRef.current = {
-            position: info.scrollPosition,
-            total: info.historySize,
-          };
-        }
-      })
-      .catch(() => {
-        // best-effort cache warmup
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, isEnded]);
-
   const markInputDispatch = useCallback(
-    (kind: TerminalProbeSample["kind"]) => {
-      const telemetry = transportTelemetryRef.current;
-      telemetry.inputDispatches += 1;
-      if (kind === "key") {
-        telemetry.keyDispatches += 1;
-      } else if (kind === "text") {
-        telemetry.textDispatches += 1;
-      } else {
-        telemetry.pasteDispatches += 1;
-      }
-      telemetry.updatedAt = Date.now();
-
+    (kind: "key" | "text" | "paste") => {
+      transportTelemetryRef.current.dispatches[kind] += 1;
       if (!terminalFeatures.latencyProbes.enabled) {
         return;
       }
 
-      pendingEchoProbeQueueRef.current.push({
-        kind,
-        sentAt: performance.now(),
-      });
+      pendingEchoProbeQueueRef.current.push(performance.now());
       if (pendingEchoProbeQueueRef.current.length > TERMINAL_LATENCY_SAMPLE_LIMIT) {
         pendingEchoProbeQueueRef.current.shift();
       }
@@ -651,37 +502,11 @@ export function TerminalView({
     if (!terminalFeatures.latencyProbes.enabled) {
       return;
     }
-    const pending = pendingEchoProbeQueueRef.current.shift();
-    if (!pending) {
-      return;
+    const sentAt = pendingEchoProbeQueueRef.current.shift();
+    if (sentAt !== undefined) {
+      recordLatency(transportTelemetryRef.current.keyToEchoMs, sentAt);
     }
-
-    const elapsedMs = Math.max(0, performance.now() - pending.sentAt);
-    const telemetry = transportTelemetryRef.current;
-    const stats = updateRollingLatency(keyToEchoSamplesRef.current, elapsedMs);
-    telemetry.keyToEchoLastMs = stats.lastMs;
-    telemetry.keyToEchoP50Ms = stats.p50Ms;
-    telemetry.keyToEchoP95Ms = stats.p95Ms;
-    telemetry.keyToEchoSamples = stats.sampleCount;
-    telemetry.updatedAt = Date.now();
   }, [terminalFeatures.latencyProbes.enabled]);
-
-  const recordScrollToPaintLatency = useCallback(
-    (startedAt: number) => {
-      if (!terminalFeatures.latencyProbes.enabled) {
-        return;
-      }
-      const elapsedMs = Math.max(0, performance.now() - startedAt);
-      const telemetry = transportTelemetryRef.current;
-      const stats = updateRollingLatency(scrollToPaintSamplesRef.current, elapsedMs);
-      telemetry.scrollToPaintLastMs = stats.lastMs;
-      telemetry.scrollToPaintP50Ms = stats.p50Ms;
-      telemetry.scrollToPaintP95Ms = stats.p95Ms;
-      telemetry.scrollToPaintSamples = stats.sampleCount;
-      telemetry.updatedAt = Date.now();
-    },
-    [terminalFeatures.latencyProbes.enabled]
-  );
 
   const startReconnectResyncProbe = useCallback(() => {
     if (!terminalFeatures.latencyProbes.enabled) {
@@ -696,14 +521,7 @@ export function TerminalView({
       return;
     }
     reconnectResyncStartAtRef.current = null;
-    const elapsedMs = Math.max(0, performance.now() - startedAt);
-    const telemetry = transportTelemetryRef.current;
-    const stats = updateRollingLatency(reconnectResyncSamplesRef.current, elapsedMs);
-    telemetry.reconnectResyncLastMs = stats.lastMs;
-    telemetry.reconnectResyncP50Ms = stats.p50Ms;
-    telemetry.reconnectResyncP95Ms = stats.p95Ms;
-    telemetry.reconnectResyncSamples = stats.sampleCount;
-    telemetry.updatedAt = Date.now();
+    recordLatency(transportTelemetryRef.current.reconnectResyncMs, startedAt);
   }, [terminalFeatures.latencyProbes.enabled]);
 
   useEffect(() => {
@@ -723,7 +541,7 @@ export function TerminalView({
     setShowDiagnostics(false);
   }, [showDiagnostics, terminalFeatures.diagnosticsPanel.enabled]);
 
-  const terminalDiagnostics = useMemo<TerminalDiagnosticsSnapshot | null>(() => {
+  const terminalDiagnostics = useMemo(() => {
     if (!showDiagnostics) {
       return null;
     }
@@ -731,9 +549,7 @@ export function TerminalView({
 
     return {
       capturedAt: Date.now(),
-      terminal: {
-        ...transportTelemetryRef.current,
-      },
+      terminal: transportTelemetryRef.current,
       ws: websocketManager.getTelemetrySnapshot(),
       queueDepth: websocketManager.getSessionInputQueueDepth(sessionId),
     };
@@ -794,7 +610,6 @@ export function TerminalView({
             } else {
               transportTelemetryRef.current.incrementalRepaints += 1;
             }
-            transportTelemetryRef.current.updatedAt = Date.now();
           } else {
             lastRenderStateRef.current = plan.nextState;
             if (!isSameCursorState(nextCursor, lastCursorRef.current)) {
@@ -872,11 +687,9 @@ export function TerminalView({
     liveWriteVersionRef.current = 0;
     latestOutputRef.current = null;
     resyncInFlightRef.current = false;
-    transportTelemetryRef.current = createTransportTelemetrySnapshot(sessionId, terminalFeatures);
+    knownScrollInfoRef.current = null;
+    transportTelemetryRef.current = createTransportTelemetry();
     pendingEchoProbeQueueRef.current = [];
-    keyToEchoSamplesRef.current = [];
-    scrollToPaintSamplesRef.current = [];
-    reconnectResyncSamplesRef.current = [];
     reconnectResyncStartAtRef.current = null;
     wsConnectedRef.current = websocketManager.isConnected();
 
@@ -935,33 +748,19 @@ export function TerminalView({
       const liveVersionAtFetchStart = liveWriteVersionRef.current;
       try {
         const { output } = await api.getSessionOutput(sessionId);
-        if (!(output && terminalInstanceRef.current)) {
-          if (opts?.completeReconnectProbe) {
-            completeReconnectResyncProbe();
-          }
-          return;
-        }
+        if (!(output && terminalInstanceRef.current)) return;
         if (
           opts?.dropIfLiveOutputAdvanced &&
           liveWriteVersionRef.current !== liveVersionAtFetchStart
         ) {
-          transportTelemetryRef.current.initialFetchDrops += 1;
-          transportTelemetryRef.current.updatedAt = Date.now();
-          if (opts?.completeReconnectProbe) {
-            completeReconnectResyncProbe();
-          }
           return;
         }
         latestOutputRef.current = output;
         writeToTerminal(terminalInstanceRef.current, output);
-        if (opts?.completeReconnectProbe) {
-          completeReconnectResyncProbe();
-        }
       } catch {
-        if (opts?.completeReconnectProbe) {
-          completeReconnectResyncProbe();
-        }
         // Ignore fetch errors during transitions
+      } finally {
+        if (opts?.completeReconnectProbe) completeReconnectResyncProbe();
       }
     };
 
@@ -1064,6 +863,9 @@ export function TerminalView({
         if (terminalInstanceRef.current !== term) {
           return;
         }
+        if (info.scrollPosition !== undefined && info.historySize !== undefined) {
+          knownScrollInfoRef.current = { position: info.scrollPosition, total: info.historySize };
+        }
         const dimsKnown = typeof info.cols === "number" && typeof info.rows === "number";
         const dimsMismatch = dimsKnown && (info.cols !== term.cols || info.rows !== term.rows);
 
@@ -1112,17 +914,11 @@ export function TerminalView({
     setConnected(websocketManager.isConnected());
     const unsubscribeConnection = websocketManager.onConnectionChange((isWsConnected) => {
       setConnected(isWsConnected);
-      if (!wsConnectedRef.current && isWsConnected) {
-        transportTelemetryRef.current.reconnectEvents += 1;
-        transportTelemetryRef.current.updatedAt = Date.now();
-      }
       if (wsConnectedRef.current && !isWsConnected) {
         startReconnectResyncProbe();
       }
       wsConnectedRef.current = isWsConnected;
       if (isWsConnected && terminalModeRef.current === "interactive") {
-        transportTelemetryRef.current.reconnectRefreshFetches += 1;
-        transportTelemetryRef.current.updatedAt = Date.now();
         void fetchAndPaint({
           dropIfLiveOutputAdvanced: true,
           completeReconnectProbe: true,
@@ -1150,20 +946,17 @@ export function TerminalView({
           return;
         }
         transportTelemetryRef.current.wsFramesReceived += 1;
-        transportTelemetryRef.current.updatedAt = Date.now();
 
         const priorSeq = lastPtySeqRef.current;
         if (typeof message.seq === "number") {
           if (message.seq === priorSeq) {
             transportTelemetryRef.current.staleFramesDropped += 1;
-            transportTelemetryRef.current.updatedAt = Date.now();
             return;
           }
 
           // Sequence can reset after daemon restart/reconnect. Accept the new
           // stream baseline instead of permanently dropping all future frames.
           if (message.seq < priorSeq) {
-            transportTelemetryRef.current.seqRegressionResets += 1;
             lastPtySeqRef.current = 0;
           }
           if (priorSeq > 0 && message.seq > priorSeq + 1) {
@@ -1187,7 +980,6 @@ export function TerminalView({
 
           if (priorSeq !== 0 && message.baseSeq !== priorSeq) {
             transportTelemetryRef.current.seqGapEvents += 1;
-            transportTelemetryRef.current.updatedAt = Date.now();
             triggerInteractiveResync();
             return;
           }
@@ -1195,7 +987,6 @@ export function TerminalView({
           const base = latestOutputRef.current;
           if (base === null) {
             transportTelemetryRef.current.seqGapEvents += 1;
-            transportTelemetryRef.current.updatedAt = Date.now();
             triggerInteractiveResync();
             return;
           }
@@ -1207,7 +998,6 @@ export function TerminalView({
           });
           if (patched === null) {
             transportTelemetryRef.current.seqGapEvents += 1;
-            transportTelemetryRef.current.updatedAt = Date.now();
             triggerInteractiveResync();
             return;
           }
@@ -1216,7 +1006,6 @@ export function TerminalView({
 
         if (typeof message.seq === "number") {
           lastPtySeqRef.current = message.seq;
-          transportTelemetryRef.current.replayCursorSeq = message.seq;
         }
         if (nextOutput === null) {
           return;
@@ -1255,18 +1044,6 @@ export function TerminalView({
       unsubscribeConnection();
       unsubscribe();
       setConnected(false);
-      if (typeof window !== "undefined") {
-        const globalWindow = window as Window & {
-          __codepiperTerminalTransportTelemetry?: Record<
-            string,
-            TerminalTransportTelemetrySnapshot
-          >;
-        };
-        globalWindow.__codepiperTerminalTransportTelemetry = {
-          ...(globalWindow.__codepiperTerminalTransportTelemetry ?? {}),
-          [sessionId]: { ...transportTelemetryRef.current, updatedAt: Date.now() },
-        };
-      }
       term.dispose();
       terminalInstanceRef.current = null;
       lastDimsRef.current = null;
@@ -1276,7 +1053,6 @@ export function TerminalView({
     viewMode,
     writeToTerminal,
     isEnded,
-    terminalFeatures,
     startReconnectResyncProbe,
     completeReconnectResyncProbe,
     completeInputEchoProbe,
@@ -1298,12 +1074,7 @@ export function TerminalView({
     }
   }, []);
 
-  // Make history/search feel implicit: typing exits history and resumes live input.
-  const ensureInteractiveForLiveInput = useCallback(async () => {
-    if (terminalModeRef.current === "interactive") {
-      return;
-    }
-
+  const returnToInteractive = useCallback(() => {
     updateMode("interactive");
     setSearchQuery("");
     setScrollInfo(null);
@@ -1311,11 +1082,19 @@ export function TerminalView({
     lastWrittenRef.current = null;
     lastRenderStateRef.current = null;
     resetScrollInputPipeline();
+  }, [updateMode, resetScrollInputPipeline]);
 
+  // Make history/search feel implicit: typing exits history and resumes live input.
+  const ensureInteractiveForLiveInput = useCallback(async () => {
+    if (terminalModeRef.current === "interactive") {
+      return;
+    }
+
+    returnToInteractive();
     await api.setTerminalMode(sessionId, "interactive").catch(() => {
       // Best-effort; daemon input paths also auto-exit copy-mode server-side.
     });
-  }, [sessionId, updateMode, resetScrollInputPipeline]);
+  }, [sessionId, returnToInteractive]);
 
   const sendLiveDispatch = useCallback(
     (dispatch: TerminalKeyboardDispatch | { kind: "paste"; text: string }) => {
@@ -1386,28 +1165,6 @@ export function TerminalView({
     }
   }, [sessionId, writeToTerminal]);
 
-  // Shared cleanup when returning to interactive mode from scroll/search.
-  // Clears dedup cache so live WS content comes through immediately.
-  const returnToInteractive = useCallback(async () => {
-    updateMode("interactive");
-    setSearchQuery("");
-    setScrollInfo(null);
-    activeSearchQueryRef.current = "";
-    lastWrittenRef.current = null;
-    lastRenderStateRef.current = null;
-    resetScrollInputPipeline();
-    syncSizeRef.current?.();
-
-    const term = terminalInstanceRef.current;
-    if (term && !isEnded) {
-      await api.resizeSession(sessionId, term.cols, term.rows).catch(() => {
-        // Ignore resize errors during mode transitions
-      });
-    }
-
-    await refreshTerminal();
-  }, [updateMode, refreshTerminal, sessionId, isEnded, resetScrollInputPipeline]);
-
   // Re-sync tmux dimensions on every terminal mode transition (both directions).
   // This ensures cross-device handoff can recover by simply entering/leaving
   // interactive mode, without requiring a full view switch.
@@ -1419,40 +1176,27 @@ export function TerminalView({
       return;
     }
 
-    const resizeToCurrent = () => {
-      const term = terminalInstanceRef.current;
-      if (!term || isEnded) {
-        return;
-      }
+    syncSizeRef.current?.();
+    if (resizeTimerRef.current) {
+      clearTimeout(resizeTimerRef.current);
+    }
+    const term = terminalInstanceRef.current;
+    if (term) {
       void api.resizeSession(sessionId, term.cols, term.rows).catch(() => {
         // Ignore resize errors during mode transitions
       });
-    };
-
-    syncSizeRef.current?.();
-    resizeToCurrent();
-    requestAnimationFrame(() => {
-      syncSizeRef.current?.();
-      resizeToCurrent();
-    });
-
-    const touchesInteractive = previousMode === "interactive" || terminalMode === "interactive";
-    if (touchesInteractive) {
-      const settleTimer = setTimeout(() => {
-        syncSizeRef.current?.();
-        resizeToCurrent();
-        void refreshTerminal();
-      }, 140);
-      return () => clearTimeout(settleTimer);
     }
 
-    return;
+    if (previousMode === "interactive" || terminalMode === "interactive") {
+      const settleTimer = setTimeout(refreshTerminal, 140);
+      return () => clearTimeout(settleTimer);
+    }
   }, [terminalMode, sessionId, isEnded, viewMode, refreshTerminal]);
 
   const handleExitMode = useCallback(async () => {
     try {
       await api.setTerminalMode(sessionId, "interactive");
-      await returnToInteractive();
+      returnToInteractive();
     } catch (err) {
       console.error("Failed to exit mode:", err);
     }
@@ -1503,8 +1247,7 @@ export function TerminalView({
           await api.scrollTerminal(sessionId, { edge: opts.edge });
           if (opts.edge === "bottom") {
             suppressScrollModeUntilRef.current = Date.now() + 250;
-            await returnToInteractive();
-            recordScrollToPaintLatency(startedAt);
+            returnToInteractive();
             return;
           }
         } else {
@@ -1531,8 +1274,7 @@ export function TerminalView({
           }
           if (info.scrollPosition <= 0) {
             suppressScrollModeUntilRef.current = Date.now() + 250;
-            await returnToInteractive();
-            recordScrollToPaintLatency(startedAt);
+            returnToInteractive();
             return;
           }
           if (info.historySize !== undefined) {
@@ -1541,7 +1283,9 @@ export function TerminalView({
         }
 
         await refreshTerminal();
-        recordScrollToPaintLatency(startedAt);
+        if (terminalFeatures.latencyProbes.enabled) {
+          recordLatency(transportTelemetryRef.current.scrollToPaintMs, startedAt);
+        }
       } catch (err) {
         console.error("Failed to scroll:", err);
       }
@@ -1551,7 +1295,7 @@ export function TerminalView({
       updateMode,
       refreshTerminal,
       returnToInteractive,
-      recordScrollToPaintLatency,
+      terminalFeatures.latencyProbes.enabled,
       resetScrollInputPipeline,
     ]
   );
@@ -1587,7 +1331,7 @@ export function TerminalView({
         await api.searchTerminal(sessionId, { action });
         if (action === "cancel") {
           activeSearchQueryRef.current = "";
-          await returnToInteractive();
+          returnToInteractive();
           return;
         }
         await refreshTerminal();
@@ -2456,8 +2200,8 @@ export function TerminalView({
                   </span>
                   <span>flags</span>
                   <span className="text-right text-foreground/85">
-                    paste:{terminalDiagnostics.terminal.featureWsPtyPasteEnabled ? "on" : "off"}{" "}
-                    probes:{terminalDiagnostics.terminal.featureLatencyProbesEnabled ? "on" : "off"}
+                    paste:{terminalFeatures.wsPtyPaste.enabled ? "on" : "off"} probes:
+                    {terminalFeatures.latencyProbes.enabled ? "on" : "off"}
                   </span>
                   <span>ws state</span>
                   <span className="text-right text-foreground/85">
@@ -2486,24 +2230,21 @@ export function TerminalView({
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1">
                   <span>dispatch key/text/paste</span>
                   <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.keyDispatches}/
-                    {terminalDiagnostics.terminal.textDispatches}/
-                    {terminalDiagnostics.terminal.pasteDispatches}
+                    {terminalDiagnostics.terminal.dispatches.key}/
+                    {terminalDiagnostics.terminal.dispatches.text}/
+                    {terminalDiagnostics.terminal.dispatches.paste}
                   </span>
                   <span>key→echo last/p95</span>
                   <span className="text-right text-foreground/85">
-                    {formatLatency(terminalDiagnostics.terminal.keyToEchoLastMs)}/
-                    {formatLatency(terminalDiagnostics.terminal.keyToEchoP95Ms)}
+                    {lastAndP95(terminalDiagnostics.terminal.keyToEchoMs)}
                   </span>
                   <span>scroll→paint last/p95</span>
                   <span className="text-right text-foreground/85">
-                    {formatLatency(terminalDiagnostics.terminal.scrollToPaintLastMs)}/
-                    {formatLatency(terminalDiagnostics.terminal.scrollToPaintP95Ms)}
+                    {lastAndP95(terminalDiagnostics.terminal.scrollToPaintMs)}
                   </span>
                   <span>reconnect→resync last/p95</span>
                   <span className="text-right text-foreground/85">
-                    {formatLatency(terminalDiagnostics.terminal.reconnectResyncLastMs)}/
-                    {formatLatency(terminalDiagnostics.terminal.reconnectResyncP95Ms)}
+                    {lastAndP95(terminalDiagnostics.terminal.reconnectResyncMs)}
                   </span>
                   <span>ws frames</span>
                   <span className="text-right text-foreground/85">
@@ -2520,9 +2261,7 @@ export function TerminalView({
                     {terminalDiagnostics.terminal.seqGapEvents}
                   </span>
                   <span>replay cursor</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.replayCursorSeq}
-                  </span>
+                  <span className="text-right text-foreground/85">{lastPtySeqRef.current}</span>
                 </div>
 
                 <div className="my-2 h-px bg-border/60" />
@@ -2530,26 +2269,25 @@ export function TerminalView({
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1">
                   <span>pty sent in/keys/paste</span>
                   <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.ptyInputSent}/{terminalDiagnostics.ws.ptyKeySent}/
-                    {terminalDiagnostics.ws.ptyPasteSent}
+                    {terminalDiagnostics.ws.sent.pty_input}/{terminalDiagnostics.ws.sent.pty_key}/
+                    {terminalDiagnostics.ws.sent.pty_paste}
                   </span>
                   <span>pty ack in/keys/paste</span>
                   <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.ptyInputAcksReceived}/
-                    {terminalDiagnostics.ws.ptyKeyAcksReceived}/
-                    {terminalDiagnostics.ws.ptyPasteAcksReceived}
+                    {terminalDiagnostics.ws.acks.pty_input}/{terminalDiagnostics.ws.acks.pty_key}/
+                    {terminalDiagnostics.ws.acks.pty_paste}
                   </span>
                   <span>pty err in/keys/paste</span>
                   <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.ptyInputErrorsReceived}/
-                    {terminalDiagnostics.ws.ptyKeyErrorsReceived}/
-                    {terminalDiagnostics.ws.ptyPasteErrorsReceived}
+                    {terminalDiagnostics.ws.errors.pty_input}/
+                    {terminalDiagnostics.ws.errors.pty_key}/
+                    {terminalDiagnostics.ws.errors.pty_paste}
                   </span>
                   <span>fallback in/keys/paste</span>
                   <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.ptyInputFallbackTriggered}/
-                    {terminalDiagnostics.ws.ptyKeyFallbackTriggered}/
-                    {terminalDiagnostics.ws.ptyPasteFallbackTriggered}
+                    {terminalDiagnostics.ws.fallbacks.pty_input}/
+                    {terminalDiagnostics.ws.fallbacks.pty_key}/
+                    {terminalDiagnostics.ws.fallbacks.pty_paste}
                   </span>
                 </div>
               </div>

@@ -32,7 +32,6 @@ describe("providerCapabilities", () => {
       interactiveOnly: true,
       nativeHooks: false,
       supportsDangerousMode: false,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: false,
       supportsTmuxAdoption: true,
       policyChannel: "input-preflight",
@@ -127,7 +126,6 @@ describe("providerCapabilities", () => {
         capabilities: {
           nativeHooks: true,
           supportsDangerousMode: true,
-          supportsModelSwitch: false,
           supportsTranscriptTailing: false,
           supportsTmuxAdoption: true,
           policyChannel: "native-hooks",

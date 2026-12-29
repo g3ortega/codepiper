@@ -20,7 +20,6 @@ const CORE_SESSION_DETAIL_TABS: readonly SessionDetailTab[] = [
 const UNKNOWN_PROVIDER_CAPABILITIES: ProviderCapabilities = {
   nativeHooks: false,
   supportsDangerousMode: false,
-  supportsModelSwitch: false,
   supportsTranscriptTailing: false,
   supportsTmuxAdoption: false,
   policyChannel: "none",
@@ -35,7 +34,6 @@ export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = [
     capabilities: {
       nativeHooks: true,
       supportsDangerousMode: true,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: true,
       supportsTmuxAdoption: true,
       policyChannel: "native-hooks",
@@ -57,7 +55,6 @@ export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = [
     capabilities: {
       nativeHooks: false,
       supportsDangerousMode: true,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: false,
       supportsTmuxAdoption: true,
       policyChannel: "input-preflight",

@@ -1,3 +1,4 @@
+import { isRecord } from "../../../core";
 import type { ListSessionNotificationsOptions, UpsertPushSubscriptionParams } from "../db/db";
 import type { PushRuntimeStatus } from "../notifications/pushNotifier";
 import type { RouteContext } from "./routes";
@@ -55,10 +56,6 @@ function validateSessionExists(ctx: RouteContext, sessionId: string): Response |
     return jsonError(404, `Session not found: ${sessionId}`);
   }
   return null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function normalizePushEndpoint(

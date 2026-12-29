@@ -10,14 +10,12 @@ import type { EventBus } from "@codepiper/core";
 import type { Database } from "../db/db";
 import { type HookContext, handleHookEvent } from "./hooks";
 
-// Mock dependencies
 let mockDb: Database;
 let mockEventBus: EventBus;
 let ctx: HookContext;
 
 describe("Hooks Ingestion", () => {
   beforeEach(() => {
-    // Create mock database with spy methods
     mockDb = {
       getSession: mock(() => ({
         id: "test-session-123",
@@ -39,7 +37,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -67,12 +64,10 @@ describe("Hooks Ingestion", () => {
       })),
     } as any;
 
-    // Create mock event bus
     mockEventBus = {
       emit: mock(() => {}),
     } as any;
 
-    // Create context
     ctx = { db: mockDb, eventBus: mockEventBus };
   });
 
@@ -213,7 +208,6 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status but not transcript path
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "RUNNING",
       });
@@ -284,7 +278,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -383,10 +376,8 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should NOT update session status for auth_success
       expect(mockDb.updateSession).not.toHaveBeenCalled();
 
-      // Should still insert event and emit
       expect(mockDb.insertEvent).toHaveBeenCalled();
       expect(mockEventBus.emit).toHaveBeenCalled();
     });
@@ -420,9 +411,6 @@ describe("Hooks Ingestion", () => {
       expect(mockDb.insertSessionNotificationWithStatus).not.toHaveBeenCalled();
 
       expect(mockEventBus.emit).toHaveBeenCalled();
-
-      // Could update session metadata to track last turn completion
-      // This is optional for now
     });
 
     test("should create session notification for Stop when notifications are enabled", async () => {
@@ -436,7 +424,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -494,7 +481,10 @@ describe("Hooks Ingestion", () => {
       });
     });
 
-    test("should prefer custom session name in Stop notification copy", async () => {
+    test.each([
+      ["Operator Alpha", { ui: { customName: "Operator Alpha" } }],
+      ["shop · rounding", { worktree: { repoRoot: "/code/shop", branch: "rounding" } }],
+    ])("should name the session %s in Stop notification copy", async (sessionLabel, metadata) => {
       mockDb.insertEvent = mock(() => 42);
       mockDb.getSession = mock(() => ({
         id: "test-session-123",
@@ -503,11 +493,7 @@ describe("Hooks Ingestion", () => {
         status: "RUNNING",
         createdAt: new Date(),
         updatedAt: new Date(),
-        metadata: {
-          ui: {
-            customName: "Operator Alpha",
-          },
-        },
+        metadata,
       }));
       mockDb.getDaemonSettings = mock(() => ({
         preserveSessions: false,
@@ -518,7 +504,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -548,10 +533,8 @@ describe("Hooks Ingestion", () => {
 
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: "Operator Alpha is ready for your next prompt.",
-          payload: expect.objectContaining({
-            sessionLabel: "Operator Alpha",
-          }),
+          body: `${sessionLabel} is ready for your next prompt.`,
+          payload: expect.objectContaining({ sessionLabel }),
         })
       );
     });
@@ -567,7 +550,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -616,7 +598,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -670,7 +651,6 @@ describe("Hooks Ingestion", () => {
 
         await handleHookEvent(req, ctx);
 
-        // Every event should be stored with source = "hook"
         expect(mockDb.insertEvent).toHaveBeenCalledWith(
           expect.objectContaining({
             source: "hook",
@@ -701,7 +681,6 @@ describe("Hooks Ingestion", () => {
 
       await handleHookEvent(req, ctx);
 
-      // Should store full payload
       expect(mockDb.insertEvent).toHaveBeenCalledWith(
         expect.objectContaining({
           payload: payload,

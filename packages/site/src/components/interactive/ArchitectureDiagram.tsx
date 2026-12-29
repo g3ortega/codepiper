@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-/* ─── Node definitions ─── */
-
 interface NodeDef {
   x: number;
   y: number;
@@ -70,8 +68,6 @@ const NODES: Record<string, NodeDef> = {
   },
 };
 
-/* ─── Edge definitions ─── */
-
 interface EdgeDef {
   from: string;
   to: string;
@@ -91,8 +87,6 @@ const EDGES: EdgeDef[] = [
   { from: "tmux", to: "opencode" },
   { from: "daemon", to: "sqlite", label: "persist", labelDx: 32 },
 ];
-
-/* ─── Group colors ─── */
 
 const GROUP_COLORS: Record<string, { bg: string; border: string; text: string; glow: string }> = {
   user: {
@@ -133,8 +127,6 @@ const GROUP_COLORS: Record<string, { bg: string; border: string; text: string; g
   },
 };
 
-/* ─── Node sizes ─── */
-
 const NODE_W = 110;
 const NODE_H = 48;
 const PROVIDER_W = 128;
@@ -146,8 +138,6 @@ function getNodeHalfSize(id: string): { hw: number; hh: number } {
   if (NODES[id]?.group === "provider") return { hw: PROVIDER_W / 2, hh: NODE_H / 2 };
   return { hw: NODE_W / 2, hh: NODE_H / 2 };
 }
-
-/* ─── Rectangle edge intersection ─── */
 
 function rectEdgePoint(
   cx: number,
@@ -168,8 +158,6 @@ function rectEdgePoint(
   return { x: cx + dx * scale, y: cy + dy * scale };
 }
 
-/* ─── Bezier path (edge-to-edge) ─── */
-
 function computeEdgePath(fromId: string, toId: string, from: NodeDef, to: NodeDef): string {
   const fromSize = getNodeHalfSize(fromId);
   const toSize = getNodeHalfSize(toId);
@@ -189,8 +177,6 @@ function computeEdgePath(fromId: string, toId: string, from: NodeDef, to: NodeDe
 function edgeMidpoint(from: NodeDef, to: NodeDef): { x: number; y: number } {
   return { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
 }
-
-/* ─── Component ─── */
 
 export default function ArchitectureDiagram() {
   const [visibleEdges, setVisibleEdges] = useState(0);

@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import {
   createContext,
   type ReactNode,
@@ -51,10 +52,6 @@ interface NotificationState {
 }
 
 const NotificationContext = createContext<NotificationState | null>(null);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
 
 function toNonNegativeInteger(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {

@@ -1464,7 +1464,6 @@ describe("Database", () => {
       expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(true);
       expect(settings.terminalFeatures.latencyProbesEnabled).toBe(true);
       expect(settings.terminalFeatures.diagnosticsPanelEnabled).toBe(false);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(100);
       expect(settings.terminalFeatures.latencyProbesCanaryPercent).toBe(100);
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(0);
@@ -1545,7 +1544,6 @@ describe("Database", () => {
           wsPtyPasteEnabled: false,
           latencyProbesEnabled: false,
           diagnosticsPanelEnabled: true,
-          codexAppServerSpikeEnabled: true,
           wsPtyPasteCanaryPercent: 35,
           latencyProbesCanaryPercent: 15,
           diagnosticsPanelCanaryPercent: 5,
@@ -1555,7 +1553,6 @@ describe("Database", () => {
       expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(false);
       expect(settings.terminalFeatures.latencyProbesEnabled).toBe(false);
       expect(settings.terminalFeatures.diagnosticsPanelEnabled).toBe(true);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(35);
       expect(settings.terminalFeatures.latencyProbesCanaryPercent).toBe(15);
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(5);
@@ -1587,7 +1584,7 @@ describe("Database", () => {
           preserveSessions: true,
           defaultPolicyAction: "ask",
           forwardSshAuthSock: true,
-          terminalFeatures: { wsPtyPasteEnabled: true, codexAppServerSpikeEnabled: false },
+          terminalFeatures: { wsPtyPasteEnabled: true },
           notificationEventDefaults: {},
           notificationSoundsEnabled: true,
         });

@@ -1,11 +1,11 @@
 /**
  * Workflow Parser Tests
  *
- * Tests for parsing YAML/JSON workflow definitions and variable substitution
+ * Tests for parsing YAML/JSON workflow definitions
  */
 
 import { describe, expect, test } from "bun:test";
-import { parseWorkflow, parseWorkflowFromYaml, substituteVariables } from "./workflowParser";
+import { parseWorkflow, parseWorkflowFromYaml } from "./workflowParser";
 
 describe("parseWorkflow", () => {
   test("should parse valid JSON workflow", () => {
@@ -264,28 +264,6 @@ describe("parseWorkflow", () => {
     expect(workflow).toBeNull();
   });
 
-  test("should parse workflow with global env and cwd", () => {
-    const json = JSON.stringify({
-      name: "Global Config",
-      env: { GLOBAL_VAR: "value" },
-      cwd: "/default/path",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    expect(workflow?.env).toEqual({ GLOBAL_VAR: "value" });
-    expect(workflow?.cwd).toBe("/default/path");
-  });
-
   test("should handle multiple steps", () => {
     const json = JSON.stringify({
       name: "Multi-Step",
@@ -447,136 +425,5 @@ steps:
       expect(step.waitFor).toBe("any");
       expect(step.steps).toHaveLength(2);
     }
-  });
-});
-
-describe("substituteVariables", () => {
-  test("should substitute simple variable", () => {
-    const context = {
-      steps: {},
-      variables: { name: "World" },
-    };
-
-    const result = substituteVariables("Hello ${name}!", context);
-    expect(result).toBe("Hello World!");
-  });
-
-  test("should substitute multiple variables", () => {
-    const context = {
-      steps: {},
-      variables: { first: "John", last: "Doe" },
-    };
-
-    const result = substituteVariables("${first} ${last}", context);
-    expect(result).toBe("John Doe");
-  });
-
-  test("should substitute step result", () => {
-    const context = {
-      steps: {
-        previous: {
-          status: "completed",
-          extractedData: { result: "success" },
-        },
-      },
-      variables: {},
-    };
-
-    const result = substituteVariables("Status: ${steps.previous.status}", context);
-    expect(result).toBe("Status: completed");
-  });
-
-  test("should substitute nested step data", () => {
-    const context = {
-      steps: {
-        task1: {
-          status: "completed",
-          extractedData: { code: "ABC123" },
-        },
-      },
-      variables: {},
-    };
-
-    const result = substituteVariables("Code is ${steps.task1.extractedData.code}", context);
-    expect(result).toBe("Code is ABC123");
-  });
-
-  test("should handle missing variable gracefully", () => {
-    const context = {
-      steps: {},
-      variables: {},
-    };
-
-    const result = substituteVariables("Missing ${unknown}", context);
-    expect(result).toBe("Missing ${unknown}");
-  });
-
-  test("should handle multiple substitutions in one string", () => {
-    const context = {
-      steps: {
-        step1: { status: "completed" },
-        step2: { status: "running" },
-      },
-      variables: { count: "2" },
-    };
-
-    const result = substituteVariables(
-      "Step1: ${steps.step1.status}, Step2: ${steps.step2.status}, Total: ${count}",
-      context
-    );
-    expect(result).toBe("Step1: completed, Step2: running, Total: 2");
-  });
-
-  test("should not substitute escaped variables", () => {
-    const context = {
-      steps: {},
-      variables: { name: "test" },
-    };
-
-    const result = substituteVariables("\\${name} is ${name}", context);
-    expect(result).toBe("\\${name} is test");
-  });
-
-  test("should handle non-string values", () => {
-    const context = {
-      steps: {},
-      variables: { count: 42, enabled: true },
-    };
-
-    const result1 = substituteVariables("Count: ${count}", context);
-    expect(result1).toBe("Count: 42");
-
-    const result2 = substituteVariables("Enabled: ${enabled}", context);
-    expect(result2).toBe("Enabled: true");
-  });
-
-  test("should handle objects as JSON", () => {
-    const context = {
-      steps: {},
-      variables: { config: { key: "value", nested: { data: 123 } } },
-    };
-
-    const result = substituteVariables("Config: ${config}", context);
-    expect(result).toBe('Config: {"key":"value","nested":{"data":123}}');
-  });
-
-  test("should return original string if no variables", () => {
-    const context = {
-      steps: {},
-      variables: {},
-    };
-
-    const result = substituteVariables("No variables here", context);
-    expect(result).toBe("No variables here");
-  });
-
-  test("should handle environment variable syntax", () => {
-    const context = {
-      steps: {},
-      variables: { CWD: "/home/user", FEATURE: "login" },
-    };
-
-    const result = substituteVariables("Working in ${CWD} for ${FEATURE}", context);
-    expect(result).toBe("Working in /home/user for login");
   });
 });

@@ -294,8 +294,6 @@ export default function PortabilityShowcase() {
   );
 }
 
-// --- Device Frame Components ---
-
 function LaptopFrame() {
   return (
     <div className="frame-laptop" style={{ fontFamily: '"DM Sans", system-ui, sans-serif' }}>

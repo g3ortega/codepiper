@@ -447,24 +447,6 @@ export const GitUtils = {
   },
 
   /**
-   * Stash changes in a worktree before removal.
-   * Returns true if changes were stashed, false if working tree was clean.
-   */
-  async stashChanges(worktreePath: string, sessionId: string): Promise<boolean> {
-    const hasChanges = await GitUtils.hasUncommittedChanges(worktreePath);
-    if (!hasChanges) {
-      return false;
-    }
-
-    await runGitOrThrow(
-      ["stash", "push", "-m", `codepiper-session-${sessionId}`],
-      worktreePath,
-      "Failed to stash changes"
-    );
-    return true;
-  },
-
-  /**
    * Generate worktree path for a session.
    * Pattern: <repoParentDir>/<repoBasename>-worktrees/<sessionId>/
    */
@@ -578,10 +560,6 @@ export const GitUtils = {
     return data.bytes;
   },
 
-  async getFileFromWorkingTree(dirPath: string, filePath: string): Promise<string> {
-    return GitUtils.getFileAtRef(dirPath, "WORKING_TREE", filePath);
-  },
-
   async stageFiles(dirPath: string, paths: string[]): Promise<void> {
     for (const file of paths) validateFilePath(file);
     await runGitOrThrow(["add", "--", ...paths], dirPath, "Failed to stage files");
@@ -608,18 +586,6 @@ export const GitUtils = {
         : ["diff-tree", "--root", "--no-commit-id", "-r", modifiedRef]
     );
     return { files, originalRef, modifiedRef };
-  },
-
-  async getDiffStat(dirPath: string, ref: string): Promise<GitDiffStatEntry[]> {
-    return (await GitUtils.getComparison(dirPath, ref)).files;
-  },
-
-  async getDiffStatBetweenRefs(
-    dirPath: string,
-    refA: string,
-    refB: string
-  ): Promise<GitDiffStatEntry[]> {
-    return (await GitUtils.getComparison(dirPath, refB, refA)).files;
   },
 
   async hasIndexFile(dirPath: string, filePath: string): Promise<boolean> {

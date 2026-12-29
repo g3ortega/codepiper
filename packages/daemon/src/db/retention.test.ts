@@ -14,10 +14,6 @@ describe("startup preview", () => {
     db.createSession({ id, provider: "codex", status, cwd: "/fixture" });
     db.db.run("UPDATE sessions SET updated_at = ? WHERE id = ?", [updated, id]);
     db.insertEvent({ sessionId: id, type: "saved", source: "hook", payload: {} });
-    db.db.run(
-      "INSERT INTO transcript_content (session_id,role,content,timestamp) VALUES (?, 'user', 'note', ?)",
-      [id, updated]
-    );
   }
 
   beforeEach(async () => {
@@ -96,7 +92,6 @@ describe("startup preview", () => {
       protectedByWorkflow: 2,
       sessions: 2,
       events: 2,
-      transcriptEntries: 2,
       singleLaunches: 2,
       parallelSlots: 2,
     });
@@ -119,7 +114,6 @@ describe("startup preview", () => {
       { session_id: "live" },
     ]);
     expect(db.query("SELECT * FROM events")).toHaveLength(4);
-    expect(db.query("SELECT * FROM transcript_content")).toHaveLength(4);
     expect(db.query("PRAGMA foreign_key_check")).toEqual([]);
     expect(previewRetention(db.db, cutoff)).toMatchObject({
       sessions: 0,
@@ -135,7 +129,6 @@ describe("startup preview", () => {
     expect(previewRetention(db.db, cutoff)).toMatchObject({
       sessions: 0,
       events: 0,
-      transcriptEntries: 0,
       singleLaunches: 1,
       parallelSlots: 1,
     });
@@ -147,12 +140,10 @@ describe("startup preview", () => {
         db.query("SELECT session_id FROM session_launches WHERE session_id = 'crash'")
       ).toHaveLength(1);
       expect(db.query("SELECT * FROM events")).toHaveLength(6);
-      expect(db.query("SELECT * FROM transcript_content")).toHaveLength(6);
       expect(db.setSessionKept("finished", false)).toBe(true);
       expect(previewRetention(db.db, cutoff)).toMatchObject({
         sessions: 1,
         events: 1,
-        transcriptEntries: 1,
         singleLaunches: 0,
         parallelSlots: 1,
       });
@@ -173,7 +164,6 @@ describe("startup preview", () => {
       protectedByWorkflow: 0,
       sessions: 0,
       events: 0,
-      transcriptEntries: 0,
       singleLaunches: 0,
       parallelSlots: 0,
     });

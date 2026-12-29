@@ -4,7 +4,6 @@ import { createWorkflowDb } from "../db/workflowDb";
 import type { RouteContext } from "./routes";
 import {
   clearActiveWorkflowRunnersForTests,
-  getWorkflowCancellationMetricsForTests,
   handleCancelExecution,
   handleCancelExecutionById,
   handleCreateWorkflow,
@@ -28,7 +27,6 @@ describe("Workflow API Routes", () => {
     db = new Database(":memory:");
     await db.init();
 
-    // Create minimal context for routes
     ctx = {
       db,
       sessionManager: {} as any,
@@ -246,6 +244,38 @@ describe("Workflow API Routes", () => {
       expect(data.validationErrors.length).toBeGreaterThan(0);
     });
 
+    test("refuses env and cwd on the workflow, but still reads and runs a saved one", async () => {
+      const definition = {
+        env: { CI: "1" },
+        cwd: "/tmp",
+        steps: [{ name: "note", type: "log", message: "hi" }],
+      };
+      const response = await handleCreateWorkflow(
+        new Request("http://localhost/workflows", {
+          method: "POST",
+          body: JSON.stringify({ id: "wf-new", name: "New", definition }),
+        }),
+        ctx
+      );
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        validationErrors: [
+          { message: "Set env on each session step, not on the workflow.", path: "env" },
+          { message: "Set cwd on each session step, not on the workflow.", path: "cwd" },
+        ],
+      });
+
+      createWorkflowDb(db).createWorkflow({ id: "wf-old", name: "Old", definition });
+      const request = new Request("http://localhost/workflows/wf-old", {
+        method: "POST",
+        body: "{}",
+      });
+      expect(await (await handleGetWorkflow(request, ctx, "wf-old")).json()).toMatchObject({
+        workflow: { definition },
+      });
+      expect((await handleExecuteWorkflow(request, ctx, "wf-old")).status).toBe(202);
+    });
+
     test("normalizes wait_for in submitted workflow definition", async () => {
       const req = new Request("http://localhost/workflows", {
         method: "POST",
@@ -387,7 +417,6 @@ describe("Workflow API Routes", () => {
       const data = await response.json();
       expect(data.success).toBe(true);
 
-      // Verify deletion
       const deleted = workflowDb.getWorkflow("wf-del");
       expect(deleted).toBeUndefined();
     });
@@ -721,16 +750,9 @@ describe("Workflow API Routes", () => {
       expect(data.success).toBe(true);
       expect(data.cancelMode).toBe("fallback");
 
-      // Verify execution was cancelled
       const workflowDb = createWorkflowDb(db);
       const execution = workflowDb.getExecution("exec-cancel");
       expect(execution?.status).toBe("cancelled");
-      expect((execution?.context as any)?.__codepiperMeta?.cancellation?.mode).toBe("fallback");
-      expect(getWorkflowCancellationMetricsForTests()).toEqual({
-        runner: 0,
-        fallback: 1,
-        runnerErrors: 0,
-      });
     });
 
     test("uses active runner cancellation when available", async () => {
@@ -762,15 +784,9 @@ describe("Workflow API Routes", () => {
 
       const execution = workflowDb.getExecution("exec-cancel");
       expect(execution?.status).toBe("cancelled");
-      expect((execution?.context as any)?.__codepiperMeta?.cancellation?.mode).toBe("runner");
-      expect(getWorkflowCancellationMetricsForTests()).toEqual({
-        runner: 1,
-        fallback: 0,
-        runnerErrors: 0,
-      });
     });
 
-    test("returns 500 and increments error metric when runner cancel fails", async () => {
+    test("returns 500 and leaves the run active when runner cancel fails", async () => {
       const cancelMock = mock(async () => {
         throw new Error("runner cancel failed");
       });
@@ -795,11 +811,6 @@ describe("Workflow API Routes", () => {
       const workflowDb = createWorkflowDb(db);
       const execution = workflowDb.getExecution("exec-cancel");
       expect(execution?.status).toBe("running");
-      expect(getWorkflowCancellationMetricsForTests()).toEqual({
-        runner: 0,
-        fallback: 0,
-        runnerErrors: 1,
-      });
     });
 
     test("returns 404 if execution not found", async () => {

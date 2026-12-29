@@ -1,22 +1,12 @@
-import type { EventBus } from "../../../core";
 import {
   calculateCost,
   getPricingForModel,
   LONG_PROMPT_THRESHOLD,
   PRICING_DATE,
 } from "../config/pricing";
-import type { Database } from "../db/db";
-import type { AuditLogger } from "../sessions/auditLogger";
-import type { PolicyEngine } from "../sessions/policyEngine";
-import type { SessionManager } from "../sessions/sessionManager";
+import type { RouteContext } from "./routes";
 
-export interface RouteContext {
-  sessionManager: SessionManager;
-  db: Database;
-  eventBus: EventBus;
-  policyEngine: PolicyEngine;
-  auditLogger: AuditLogger;
-}
+type Context = Pick<RouteContext, "db">;
 
 interface TimeRange {
   start: number;
@@ -56,7 +46,7 @@ interface Usage {
   requests: number;
 }
 
-function byModel(ctx: RouteContext, { start, end }: TimeRange) {
+function byModel(ctx: Context, { start, end }: TimeRange) {
   // Choose the tier per request before summing. A million tokens across short
   // prompts is billed differently from one million-token prompt.
   const rows = ctx.db.db
@@ -115,7 +105,7 @@ const messagesInRange = `source='transcript' AND type IN ('user','assistant') AN
       AND u.total_tokens>0 AND NOT EXISTS (SELECT 1 FROM usage_requests r WHERE r.id=u.id)
   ))`;
 
-export async function handleAnalyticsOverview(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleAnalyticsOverview(req: Request, ctx: Context): Promise<Response> {
   const range = parseTimeRange(new URL(req.url));
   const { start, end } = range;
   const sessions = ctx.db.db
@@ -173,7 +163,7 @@ export async function handleAnalyticsOverview(req: Request, ctx: RouteContext): 
   });
 }
 
-export async function handleActivityTimeline(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleActivityTimeline(req: Request, ctx: Context): Promise<Response> {
   const url = new URL(req.url);
   const { start, end } = parseTimeRange(url);
 
@@ -194,7 +184,7 @@ export async function handleActivityTimeline(req: Request, ctx: RouteContext): P
   return Response.json(data);
 }
 
-export async function handleTokensByModel(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleTokensByModel(req: Request, ctx: Context): Promise<Response> {
   const models = byModel(ctx, parseTimeRange(new URL(req.url)));
   models.sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
   return Response.json(
@@ -205,7 +195,7 @@ export async function handleTokensByModel(req: Request, ctx: RouteContext): Prom
   );
 }
 
-export async function handleTokenUsage(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleTokenUsage(req: Request, ctx: Context): Promise<Response> {
   const url = new URL(req.url);
   const { start, end } = parseTimeRange(url);
 
@@ -227,7 +217,7 @@ export async function handleTokenUsage(req: Request, ctx: RouteContext): Promise
   return Response.json(data);
 }
 
-export async function handleSessionsByProvider(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleSessionsByProvider(req: Request, ctx: Context): Promise<Response> {
   const url = new URL(req.url);
   const { start, end } = parseTimeRange(url);
 
@@ -244,7 +234,7 @@ export async function handleSessionsByProvider(req: Request, ctx: RouteContext):
   return Response.json(data);
 }
 
-export async function handleToolUsage(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleToolUsage(req: Request, ctx: Context): Promise<Response> {
   const url = new URL(req.url);
   const { start, end } = parseTimeRange(url);
 
@@ -273,7 +263,7 @@ export async function handleToolUsage(req: Request, ctx: RouteContext): Promise<
   return Response.json(data);
 }
 
-export async function handlePolicyDecisions(req: Request, ctx: RouteContext): Promise<Response> {
+export async function handlePolicyDecisions(req: Request, ctx: Context): Promise<Response> {
   const url = new URL(req.url);
   const { start, end } = parseTimeRange(url);
 

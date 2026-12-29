@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import { type LaunchModel, launchModelError, modelLabel } from "@codepiper/core/src/launchModel";
 import { dump, JSON_SCHEMA, load, YAMLException } from "js-yaml";
 import type { Workflow } from "@/types/api";
@@ -11,10 +12,6 @@ export const starterDefinition = {
 
 export function isWorkflowId(id: string) {
   return id !== "executions" && /^[a-zA-Z0-9_-]+$/.test(id);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function formatDefinition(definition: Record<string, unknown>, format: WorkflowFormat) {
@@ -57,7 +54,7 @@ export function parseDefinition(text: string, format: WorkflowFormat) {
     }
     throw new Error(`Check the ${format.toUpperCase()} syntax.`);
   }
-  if (!isObject(definition)) throw new Error("Enter one workflow definition as an object.");
+  if (!isRecord(definition)) throw new Error("Enter one workflow definition as an object.");
 
   return checkSerializable(definition);
 }
@@ -124,7 +121,7 @@ export function parseVariables(text: string) {
   } catch {
     throw new Error("Check the JSON syntax in the run variables.");
   }
-  if (!isObject(variables)) throw new Error("Enter run variables as a JSON object.");
+  if (!isRecord(variables)) throw new Error("Enter run variables as a JSON object.");
   return checkSerializable(variables);
 }
 
@@ -138,7 +135,7 @@ export function workflowPlan(steps: unknown): PlannedStep[] {
   if (!Array.isArray(steps)) throw new Error("Each branch needs a list of steps.");
   return steps.map((step, index) => {
     if (
-      !isObject(step) ||
+      !isRecord(step) ||
       typeof step.name !== "string" ||
       !step.name.trim() ||
       typeof step.type !== "string"
@@ -158,9 +155,9 @@ export function workflowPlan(steps: unknown): PlannedStep[] {
           throw new Error(`${step.name} needs a list of text arguments.`);
         const problem = launchModelError(provider, choice, step.args);
         if (problem) throw new Error(`${step.name} — ${problem}`);
-        if (isObject(step.extract)) {
+        if (isRecord(step.extract)) {
           for (const [name, config] of Object.entries(step.extract)) {
-            if (!(isObject(config) && ["regex", "jsonpath"].includes(String(config.type))))
+            if (!(isRecord(config) && ["regex", "jsonpath"].includes(String(config.type))))
               throw new Error(`${step.name} — choose regex or jsonpath for ${name}.`);
           }
         }
@@ -201,9 +198,9 @@ export function workflowPlan(steps: unknown): PlannedStep[] {
 }
 
 export function workflowError(error: unknown, fallback: string) {
-  if (!isObject(error)) return fallback;
+  if (!isRecord(error)) return fallback;
   if (error.status === 409) return "This workflow ID is already in use. Choose another ID.";
-  if (isObject(error.response) && Array.isArray(error.response.validationErrors)) {
+  if (isRecord(error.response) && Array.isArray(error.response.validationErrors)) {
     const messages = error.response.validationErrors
       .filter((item) => typeof item?.message === "string")
       .map((item) => (item.path ? `${item.path} — ${item.message}` : item.message));

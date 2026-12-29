@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
   describeAttachmentUploadError,
-  extractImageFileFromDataTransfer,
   extractImageFilesFromDataTransfer,
   MAX_IMAGE_ATTACHMENT_BYTES,
   MAX_IMAGE_ATTACHMENTS_PER_BATCH,
@@ -71,14 +70,6 @@ describe("attachmentUtils", () => {
       expect(images[0]).toBe(a);
       expect(images[1]).toBe(b);
     }
-  });
-
-  it("keeps single-file helper behavior", () => {
-    const png = new File(["png"], "one.png", { type: "image/png" });
-    const transfer = createTransfer({ files: [png] });
-
-    expect(extractImageFileFromDataTransfer(transfer)?.name).toBe("one.png");
-    expect(extractImageFileFromDataTransfer(null)).toBeNull();
   });
 
   it("plans attachment queue with batch and pending limits", () => {

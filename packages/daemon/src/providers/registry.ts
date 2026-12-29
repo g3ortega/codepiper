@@ -18,7 +18,6 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
     capabilities: {
       nativeHooks: true,
       supportsDangerousMode: true,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: true,
       supportsTmuxAdoption: true,
       policyChannel: "native-hooks",
@@ -77,7 +76,6 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
     capabilities: {
       nativeHooks: false,
       supportsDangerousMode: true,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: false,
       supportsTmuxAdoption: true,
       policyChannel: "input-preflight",
@@ -104,7 +102,6 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       interactiveOnly: true,
       nativeHooks: false,
       supportsDangerousMode: false,
-      supportsModelSwitch: false,
       supportsTranscriptTailing: false,
       supportsTmuxAdoption: true,
       policyChannel: "input-preflight",

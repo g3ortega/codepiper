@@ -305,60 +305,13 @@ CREATE TABLE IF NOT EXISTS token_usage (
   FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL
 );
 
--- Index for querying token usage by session
 CREATE INDEX IF NOT EXISTS idx_token_usage_event ON token_usage(event_id);
-CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(session_id);
-
--- Index for querying token usage by timestamp
-CREATE INDEX IF NOT EXISTS idx_token_usage_timestamp ON token_usage(timestamp);
-
--- Index for querying token usage by model
-CREATE INDEX IF NOT EXISTS idx_token_usage_model ON token_usage(model);
 
 -- Index for aggregate queries (session + timestamp)
 CREATE INDEX IF NOT EXISTS idx_token_usage_session_timestamp ON token_usage(session_id, timestamp);
-
--- model_switches table
--- Tracks model changes for monitoring and debugging
-CREATE TABLE IF NOT EXISTS model_switches (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  timestamp INTEGER NOT NULL,
-  from_model TEXT,
-  to_model TEXT NOT NULL,
-  reason TEXT,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-
--- Index for querying model switches by session
-CREATE INDEX IF NOT EXISTS idx_model_switches_session ON model_switches(session_id);
-
--- Index for querying model switches by timestamp
-CREATE INDEX IF NOT EXISTS idx_model_switches_timestamp ON model_switches(timestamp);
-
--- transcript_content table
--- Stores full transcript text separately from events for efficient storage
--- Optional table for full-text search and content analysis
-CREATE TABLE IF NOT EXISTS transcript_content (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  event_id INTEGER,
-  role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
-  content TEXT NOT NULL,
-  timestamp INTEGER NOT NULL,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-  FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL
-);
-
--- Index for querying transcript content by session
-CREATE INDEX IF NOT EXISTS idx_transcript_content_event ON transcript_content(event_id);
-CREATE INDEX IF NOT EXISTS idx_transcript_content_session ON transcript_content(session_id);
-
--- Index for querying transcript content by timestamp
-CREATE INDEX IF NOT EXISTS idx_transcript_content_timestamp ON transcript_content(timestamp);
-
--- Index for querying transcript content by role
-CREATE INDEX IF NOT EXISTS idx_transcript_content_role ON transcript_content(role);
+DROP INDEX IF EXISTS idx_token_usage_session;
+DROP INDEX IF EXISTS idx_token_usage_timestamp;
+DROP INDEX IF EXISTS idx_token_usage_model;
 
 -- policy_sets table
 -- Named groups of policies that can be applied as a unit to sessions

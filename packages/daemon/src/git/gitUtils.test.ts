@@ -14,12 +14,10 @@ describe("GitUtils", () => {
     repoDir = path.join(tempDir, "test-repo");
     fs.mkdirSync(repoDir, { recursive: true });
 
-    // Initialize git repo
     Bun.spawnSync(["git", "init", "-b", "main"], { cwd: repoDir });
     Bun.spawnSync(["git", "config", "user.email", "test@test.com"], { cwd: repoDir });
     Bun.spawnSync(["git", "config", "user.name", "Test User"], { cwd: repoDir });
 
-    // Create initial commit
     fs.writeFileSync(path.join(repoDir, "README.md"), "# Test Repo\n");
     Bun.spawnSync(["git", "add", "README.md"], { cwd: repoDir });
     Bun.spawnSync(["git", "commit", "-m", "Initial commit"], { cwd: repoDir });
@@ -175,12 +173,9 @@ describe("GitUtils", () => {
         createBranch: false,
       });
 
-      // Verify worktree directory exists
       expect(fs.existsSync(worktreePath)).toBe(true);
-      // Verify it has the repo contents
       expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
 
-      // Verify branch is now checked out in the worktree
       const result = await GitUtils.isBranchCheckedOut(repoDir, "test-branch");
       expect(result.checkedOut).toBe(true);
     });
@@ -197,13 +192,10 @@ describe("GitUtils", () => {
       });
       createdWorktrees.push(worktreePath);
 
-      // Verify it exists
       expect(fs.existsSync(worktreePath)).toBe(true);
 
-      // Remove the worktree
       await GitUtils.removeWorktree(repoDir, worktreePath);
 
-      // Verify it is gone
       expect(fs.existsSync(worktreePath)).toBe(false);
     });
 
@@ -219,14 +211,11 @@ describe("GitUtils", () => {
       });
       createdWorktrees.push(worktreePath);
 
-      // Create uncommitted changes in the worktree
       fs.writeFileSync(path.join(worktreePath, "dirty.txt"), "dirty\n");
       Bun.spawnSync(["git", "add", "dirty.txt"], { cwd: worktreePath });
 
-      // Normal remove should fail
       await expect(GitUtils.removeWorktree(repoDir, worktreePath, false)).rejects.toThrow();
 
-      // Force remove should succeed
       await GitUtils.removeWorktree(repoDir, worktreePath, true);
       expect(fs.existsSync(worktreePath)).toBe(false);
     });
@@ -245,15 +234,12 @@ describe("GitUtils", () => {
         createBranch: true,
       });
 
-      // Verify branch was created
       const exists = await GitUtils.branchExists(repoDir, newBranch);
       expect(exists).toBe(true);
 
-      // Verify worktree directory exists with repo contents
       expect(fs.existsSync(worktreePath)).toBe(true);
       expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
 
-      // Verify branch is checked out in the worktree
       const result = await GitUtils.isBranchCheckedOut(repoDir, newBranch);
       expect(result.checkedOut).toBe(true);
       const wtPath = result.worktreePath ?? "";
@@ -309,58 +295,8 @@ describe("GitUtils", () => {
 
     test("handles trailing slash in repo path", () => {
       const sessionId = "sess-789";
-      // path.basename handles trailing slash correctly
       const result = GitUtils.getWorktreePath("/home/user/repo", sessionId);
       expect(result).toBe("/home/user/repo-worktrees/sess-789");
-    });
-  });
-
-  describe("stashChanges", () => {
-    test("stashes when worktree has uncommitted changes", async () => {
-      const worktreePath = path.join(tempDir, "wt-stash-dirty");
-      const branchName = "branch-stash-dirty";
-      createdWorktrees.push(worktreePath);
-
-      await GitUtils.createWorktree({
-        repoPath: repoDir,
-        worktreePath,
-        branch: branchName,
-        createBranch: true,
-      });
-
-      // Create uncommitted changes
-      fs.writeFileSync(path.join(worktreePath, "stash-test.txt"), "stash me\n");
-      Bun.spawnSync(["git", "add", "stash-test.txt"], { cwd: worktreePath });
-
-      const stashed = await GitUtils.stashChanges(worktreePath, "test-session-1");
-      expect(stashed).toBe(true);
-
-      const dirty = await GitUtils.hasUncommittedChanges(worktreePath);
-      expect(dirty).toBe(false);
-
-      // Verify stash exists with our message
-      const result = Bun.spawnSync(["git", "stash", "list"], {
-        cwd: worktreePath,
-        stdout: "pipe",
-      });
-      const stashList = result.stdout.toString("utf-8");
-      expect(stashList).toContain("codepiper-session-test-session-1");
-    });
-
-    test("returns false when worktree is clean", async () => {
-      const worktreePath = path.join(tempDir, "wt-stash-clean");
-      const branchName = "branch-stash-clean";
-      createdWorktrees.push(worktreePath);
-
-      await GitUtils.createWorktree({
-        repoPath: repoDir,
-        worktreePath,
-        branch: branchName,
-        createBranch: true,
-      });
-
-      const stashed = await GitUtils.stashChanges(worktreePath, "test-session-2");
-      expect(stashed).toBe(false);
     });
   });
 });

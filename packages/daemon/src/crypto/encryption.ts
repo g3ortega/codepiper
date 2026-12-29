@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isRecord } from "../../../core";
 
 /**
  * Encrypted data blob with IV, auth tag, and ciphertext (all hex-encoded)
@@ -65,7 +66,7 @@ function readSecretsFile(): SecretsFile {
 
   const raw = fs.readFileSync(secretsPath, "utf-8");
   const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error(`Invalid secrets file format: ${secretsPath}`);
   }
   return parsed as SecretsFile;

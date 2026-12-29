@@ -100,7 +100,7 @@ test("history paging, transcript reports and event cleanup have matching indexes
         "SELECT COUNT(*) FROM events WHERE source='transcript' AND type='assistant' AND ts BETWEEN 10 AND 20"
       )
     ).toContain("idx_events_source_type_ts");
-    for (const table of ["policy_decisions", "transcript_content", "token_usage"])
+    for (const table of ["policy_decisions", "token_usage"])
       expect(plan(`SELECT id FROM ${table} WHERE event_id=1111`)).toContain(`idx_${table}_event`);
   } finally {
     db.close();

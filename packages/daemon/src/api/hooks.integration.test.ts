@@ -38,7 +38,6 @@ describe("Hooks Integration", () => {
 
     sessionManager = new SessionManager(db, eventBus);
 
-    // Start server (with in-memory database)
     server = await createServer(socketPath, sessionManager, db, eventBus);
     hookSecret = process.env.CODEPIPER_SECRET || "";
 
@@ -122,7 +121,6 @@ describe("Hooks Integration", () => {
     });
 
     test("should handle SessionStart event end-to-end", async () => {
-      // Send SessionStart hook event
       const response = await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -143,13 +141,11 @@ describe("Hooks Integration", () => {
       const result = await response.json();
       expect(result.success).toBe(true);
 
-      // Verify session was updated in database
       const session = server.db.getSession(sessionId);
       expect(session).toBeDefined();
       expect(session?.status).toBe("RUNNING");
       expect(session?.transcriptPath).toBe("/tmp/transcripts/test-session-123.jsonl");
 
-      // Verify event was stored in database
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(1);
       expect(events[0].type).toBe("SessionStart");
@@ -179,7 +175,6 @@ describe("Hooks Integration", () => {
       const session = server.db.getSession(sessionId);
       expect(session?.status).toBe("NEEDS_PERMISSION");
 
-      // Verify event stored
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(1);
       expect(events[0].type).toBe("Notification");
@@ -282,12 +277,10 @@ describe("Hooks Integration", () => {
 
       expect(response.status).toBe(200);
 
-      // Should return permission decision
       const decision = await response.json();
       expect(decision.allow).toBe(true);
       expect(decision.decision).toBe("allow");
 
-      // Verify event stored with decision
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(1);
       expect(events[0].type).toBe("PermissionRequest");
@@ -317,7 +310,6 @@ describe("Hooks Integration", () => {
       expect(decision.decision).toBe("deny");
       expect(decision.message).toContain("denied");
 
-      // Verify event stored with decision
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events[0].payload).toHaveProperty("decision");
       expect((events[0].payload as any).decision.allow).toBe(false);
@@ -341,7 +333,6 @@ describe("Hooks Integration", () => {
 
       expect(response.status).toBe(200);
 
-      // Verify event stored
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(1);
       expect(events[0].type).toBe("Stop");
@@ -444,7 +435,6 @@ describe("Hooks Integration", () => {
     test("should emit events on event bus", async () => {
       let emittedEvent: any = null;
 
-      // Subscribe to event bus
       server.eventBus.on("session:event", (event) => {
         emittedEvent = event;
       });
@@ -463,7 +453,6 @@ describe("Hooks Integration", () => {
       // Give event bus time to emit
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      // Verify event was emitted
       expect(emittedEvent).not.toBeNull();
       expect(emittedEvent.sessionId).toBe(sessionId);
       expect(emittedEvent.type).toBe("SessionStart");
@@ -519,7 +508,6 @@ describe("Hooks Integration", () => {
         }),
       });
 
-      // 2. PermissionRequest
       await fetch("http://localhost/hooks/claude", {
         unix: socketPath,
         method: "POST",
@@ -556,7 +544,6 @@ describe("Hooks Integration", () => {
         }),
       });
 
-      // Verify all events stored in order
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(4);
       expect(events[0].type).toBe("SessionStart");
@@ -564,7 +551,6 @@ describe("Hooks Integration", () => {
       expect(events[2].type).toBe("Stop");
       expect(events[3].type).toBe("Notification");
 
-      // Verify final session state
       const session = server.db.getSession(sessionId);
       expect(session?.status).toBe("NEEDS_INPUT");
       expect(session?.transcriptPath).toBe("/tmp/test.jsonl");
