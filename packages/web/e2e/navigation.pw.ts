@@ -42,14 +42,17 @@ test.beforeEach(async ({ page, baseURL }) => {
   });
   await page.goto("/");
   await expectPage(page, "Dashboard");
-  const loaded = await page.evaluate(async () => {
-    const families = await Promise.all([
-      document.fonts.load('400 16px "DM Sans"'),
-      document.fonts.load('400 16px "DM Mono"'),
-    ]);
-    return families.every((faces) => faces.length > 0 && faces.every((f) => f.status === "loaded"));
+  const fonts = await page.evaluate(async () => {
+    const sans = await Promise.all(
+      [300, 400, 500, 600, 700].map((weight) => document.fonts.load(`${weight} 16px "DM Sans"`))
+    );
+    const mono = await document.fonts.load('400 16px "DM Mono"');
+    return {
+      loaded: [...sans, mono].every((faces) => faces.some((face) => face.status === "loaded")),
+      sansFaces: new Set(sans.flat()).size,
+    };
   });
-  expect(loaded).toBe(true);
+  expect(fonts).toEqual({ loaded: true, sansFaces: 1 });
   expect([...external]).toEqual([]);
 });
 
