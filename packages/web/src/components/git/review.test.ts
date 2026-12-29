@@ -5,6 +5,7 @@ import {
   expectedHashes,
   isValidAnchor,
   lineCount,
+  modeChange,
   parseBase,
   selectionAnchor,
   workingFiles,
@@ -62,6 +63,18 @@ describe("review targets", () => {
       edited: "w1",
       deleted: null,
     });
+  });
+
+  test("a version says when the change makes a file executable, or stops that", () => {
+    const at = (headHash: string, indexHash: string) => {
+      const [staged] = workingFiles({ ...repo, status: [{ ...rename, headHash, indexHash }] });
+      return modeChange(staged.hashes ?? "");
+    };
+    expect(at("h1", "h1+x")).toBe("Now executable.");
+    expect(at("h1+x", "i1")).toBe("No longer executable.");
+    expect(at("h1+x", "i1+x")).toBeUndefined();
+    expect(modeChange("-/w1+x")).toBe("Now executable.");
+    expect(modeChange("i1+x/-")).toBeUndefined();
   });
 
   test("uses missing sides only for actual additions, deletions and untracked files", () => {

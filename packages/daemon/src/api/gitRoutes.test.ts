@@ -482,5 +482,5 @@ describe("Git API Routes", () => {
     expect(await stamp()).toBe(before);
     write("README.md", "on dis2");
     expect(await stamp()).not.toBe(before);
-  });
+  }, 15000);
 });

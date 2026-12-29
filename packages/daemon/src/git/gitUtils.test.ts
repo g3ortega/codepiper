@@ -376,6 +376,33 @@ describe("reviewing a checkout", () => {
       git("reset", "-q");
     }
   }, 15000);
+
+  test("a file that became executable after it was read is not staged", async () => {
+    commit({ "run.sh": "old\n" });
+    write("run.sh", "new\n");
+    const read = await hash("run.sh");
+    fs.chmodSync(at("run.sh"), 0o755);
+    const [entry] = await GitUtils.getStatus(dir, ["run.sh"]);
+    expect(entry?.workTreeHash).toBe(`${read}+x`);
+    const stage = (hash: string) => GitUtils.stageFiles(dir, ["run.sh"], { "run.sh": hash });
+    await expect(stage(read)).rejects.toThrow("changed after you read them");
+    expect(git("status", "--porcelain")).toBe(" M run.sh\n");
+
+    // Git ignores the bit on disk here, so the file keeps the one that it has in the index.
+    git("config", "core.fileMode", "false");
+    expect(await hash("run.sh")).toBe(read);
+    git("update-index", "--chmod=+x", "run.sh");
+    expect(await hash("run.sh")).toBe(`${read}+x`);
+    git("config", "core.fileMode", "true");
+
+    await stage(await hash("run.sh"));
+    const [staged] = await GitUtils.getStatus(dir);
+    expect(staged?.headHash).not.toEndWith("+x");
+    expect((await GitUtils.getFileAtRef(dir, "INDEX", "run.sh")).hash).toBe(
+      String(staged?.indexHash)
+    );
+    expect(staged?.indexHash).toEndWith("+x");
+  }, 15000);
 });
 
 describe("validateGitRef", () => {

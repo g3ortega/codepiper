@@ -62,6 +62,14 @@ export function versionOf(before?: string | null, after?: string | null) {
   return `${before ?? "-"}/${after ?? "-"}`;
 }
 
+/** The daemon ends the hash of an executable file in "+x". */
+export function modeChange(version: string) {
+  const [before = "", after = ""] = version.split("/");
+  const executable = after.endsWith("+x");
+  if (after === "-" || executable === before.endsWith("+x")) return;
+  return executable ? "Now executable." : "No longer executable.";
+}
+
 /** The hash on disk that a person read, for each path that is about to be staged. */
 export function expectedHashes(paths: string[], read: ReadonlyMap<string, string>) {
   return Object.fromEntries(

@@ -34,6 +34,6 @@ CodePiper compares each noted file with the version you read when you return to 
 
 ## Large files, links and phones
 
-The diff shows files of up to 2 MiB. For a larger file, choose **Show patch**. Images appear side by side, and other binary files have no preview. A symbolic link shows the path it points to, and a submodule the commit it is on.
+The diff shows files of up to 2 MiB. For a larger file, choose **Show patch**. Images appear side by side, and other binary files have no preview. A symbolic link shows the path it points to, and a submodule the commit it is on. The line below the file name says when a change makes a file executable, or stops that.
 
 On a phone you read the patch first, because the diff editor is a download of about 1 MB. **Open the diff editor** loads it.

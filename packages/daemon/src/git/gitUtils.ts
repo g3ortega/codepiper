@@ -20,7 +20,7 @@ export interface GitStatusEntry {
   isUntracked: boolean;
   isRenamed: boolean;
   origPath?: string;
-  /** Blob IDs in the last commit and in the index. */
+  /** Blob IDs in the last commit and in the index, with "+x" for an executable file. */
   headHash?: string;
   indexHash?: string;
   /** Moves when the file on disk is written. The hash says if its content changed. */
@@ -153,6 +153,22 @@ async function openWorking(cwd: string, file: string) {
   return { handle: await open(absolute, flags).catch(() => undefined) };
 }
 
+function versionHash(hash: string, executable: boolean) {
+  return executable ? `${hash}+x` : hash;
+}
+
+/** Whether Git reads the executable bit from disk. If not, a file keeps the one in the index. */
+async function readsFileMode(cwd: string) {
+  const { stdout } = await runGit(["config", "--type=bool", "core.fileMode"], cwd);
+  return stdout !== "false\n";
+}
+
+async function isExecutable(cwd: string, file: string, mode: number, readsMode: boolean) {
+  if (readsMode) return (mode & constants.S_IXUSR) !== 0;
+  const entry = await runGitOrThrow(["ls-files", "--stage", "-z", "--", file], cwd);
+  return entry.startsWith("100755");
+}
+
 // A submodule stands for the commit that it is on, in the words of a Git patch.
 function submodule(hash: string): GitFile {
   return { bytes: Buffer.from(`Subproject commit ${hash}\n`), hash, link: false };
@@ -171,7 +187,7 @@ async function isPlainFolder(location: string) {
   return info?.isDirectory() && !(await submoduleHead(location));
 }
 
-async function workingHash(cwd: string, file: string): Promise<string | null> {
+async function workingHash(cwd: string, file: string, readsMode: boolean): Promise<string | null> {
   const found = await openWorking(cwd, file);
   if (!found) return null;
   if (found.target) return diskHasher(true).update(found.target).digest("hex");
@@ -181,7 +197,8 @@ async function workingHash(cwd: string, file: string): Promise<string | null> {
     const hasher = diskHasher();
     for await (const chunk of found.handle.createReadStream({ autoClose: false }))
       hasher.update(chunk);
-    return hasher.digest("hex");
+    const { mode } = await found.handle.stat();
+    return versionHash(hasher.digest("hex"), await isExecutable(cwd, file, mode, readsMode));
   } finally {
     await found.handle.close();
   }
@@ -189,10 +206,13 @@ async function workingHash(cwd: string, file: string): Promise<string | null> {
 
 async function workingFile(cwd: string, file: string, max: number): Promise<GitFile> {
   const missing = new GitFileError("This file is not on disk, or Git ignores it.", 404);
-  const listed = await runGitOrThrow(
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", file],
-    cwd
-  );
+  const { listed, readsMode } = await Promise.allKeyed({
+    listed: runGitOrThrow(
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", file],
+      cwd
+    ),
+    readsMode: readsFileMode(cwd),
+  });
   if (!listed.split("\0").includes(file)) throw missing;
   const found = await openWorking(cwd, file);
   if (found?.target) {
@@ -215,7 +235,9 @@ async function workingFile(cwd: string, file: string, max: number): Promise<GitF
     }
     if (used !== info.size) throw new GitFileError("This file changed while reading.", 404);
     const read = bytes.subarray(0, used);
-    return { bytes: read, hash: diskHasher().update(read).digest("hex"), link: false };
+    const executable = await isExecutable(cwd, file, info.mode, readsMode);
+    const hash = versionHash(diskHasher().update(read).digest("hex"), executable);
+    return { bytes: read, hash, link: false };
   } finally {
     await handle.close();
   }
@@ -336,7 +358,8 @@ function parseStatus(output: string): GitStatusEntry[] {
     const fields = record.split(" ");
     const codes = fields[1]?.replaceAll(".", " ") ?? "";
     const conflict = kind === "u";
-    const blob = (hash?: string) => (hash && /[^0]/.test(hash) ? hash : undefined);
+    const blob = (hash?: string, mode?: string) =>
+      hash && /[^0]/.test(hash) ? versionHash(hash, mode === "100755") : undefined;
     entries.push({
       path: fields.slice(conflict ? 10 : kind === "2" ? 9 : 8).join(" "),
       indexStatus: codes.slice(0, 1).trim(),
@@ -344,8 +367,8 @@ function parseStatus(output: string): GitStatusEntry[] {
       isUntracked: false,
       isRenamed: codes.includes("R"),
       origPath: kind === "2" ? records[++i] : undefined,
-      headHash: blob(fields[conflict ? 8 : 6]),
-      indexHash: conflict ? undefined : blob(fields[7]),
+      headHash: conflict ? blob(fields[8], fields[4]) : blob(fields[6], fields[3]),
+      indexHash: conflict ? undefined : blob(fields[7], fields[4]),
     });
   }
   return entries;
@@ -595,9 +618,12 @@ export const GitUtils = {
         if (info) entry.stamp = `${info.ctimeNs}.${info.size}.${info.ino}`;
       })
     );
+    if (!hashed.length) return entries;
     const wanted = new Set(hashed);
+    const readsMode = await readsFileMode(dirPath);
     for (const entry of entries)
-      if (wanted.has(entry.path)) entry.workTreeHash = await workingHash(dirPath, entry.path);
+      if (wanted.has(entry.path))
+        entry.workTreeHash = await workingHash(dirPath, entry.path, readsMode);
     return entries;
   },
 
@@ -701,7 +727,11 @@ export const GitUtils = {
     const data = await runGit(["cat-file", "blob", hash], dirPath, maxBytes + 1024);
     if (data.exitCode !== 0 || data.bytes.length !== Number(size))
       throw new GitFileError("Blob unavailable", 404);
-    return { bytes: data.bytes, hash, link: mode === "120000" };
+    return {
+      bytes: data.bytes,
+      hash: versionHash(hash, mode === "100755"),
+      link: mode === "120000",
+    };
   },
 
   /** `expected` has the hash of each file that a person read. If one moved, nothing is staged. */
@@ -751,8 +781,9 @@ export const GitUtils = {
       if (folders.length) await git(["update-index", "--remove"], folders);
       if (present.length) await git(["add"], present);
       const changed: string[] = [];
+      const readsMode = await readsFileMode(dirPath);
       for (const [file, hash] of read)
-        if ((await workingHash(dirPath, file)) !== hash) changed.push(file);
+        if ((await workingHash(dirPath, file, readsMode)) !== hash) changed.push(file);
       if (changed.length) throw new FilesChangedError(changed);
       await rename(lock, index);
     } catch (error) {

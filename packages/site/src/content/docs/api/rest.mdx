@@ -229,7 +229,7 @@ These routes work in the session's folder.
 | `GET /sessions/:id/git/log` | `limit`, default 50 |
 | `GET /sessions/:id/git/diff` | `staged=true`, or `commit`, or `commitA` and `commitB`. Optional `path` |
 | `GET /sessions/:id/git/diff-stat` | `ref`, `base` or both |
-| `GET /sessions/:id/git/file` | `ref` and `path`. `ref=WORKING_TREE` reads the file on disk. Returns `content` and `hash`, and `link` for a symbolic link |
+| `GET /sessions/:id/git/file` | `ref` and `path`. `ref=WORKING_TREE` reads the file on disk. Returns `content` and `hash`, which ends in `+x` for an executable file, and `link` for a symbolic link |
 | `GET /sessions/:id/git/file-raw` | `ref` and `path`. Returns the bytes |
 | `POST /sessions/:id/git/stage` | Body `{"paths":["src/app.ts"]}`. Optional `expected`: `{"src/app.ts":"<hash>"}` |
 | `POST /sessions/:id/git/unstage` | Body `{"paths":["src/app.ts"]}` |

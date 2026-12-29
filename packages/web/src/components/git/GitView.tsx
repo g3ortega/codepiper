@@ -25,6 +25,7 @@ import {
   type Anchor,
   comparisonLabel,
   expectedHashes,
+  modeChange,
   parseBase,
   type ReviewFile,
   type ReviewNote,
@@ -104,6 +105,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
   // After a commit or a rename, Git lists the same path as another change.
   const latest = files[index] ?? files.find((file) => file.path === selected?.path);
   const current = loaded?.file === selected ? loaded : undefined;
+  const mode = current && modeChange(current.diff.version);
   const unlisted = !!selected && index < 0 && !pending;
   const outdated =
     unlisted ||
@@ -500,6 +502,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                       {current?.diff.kind === "text" &&
                         current.diff.link &&
                         " · Symbolic link. Its text is the path it points to."}
+                      {mode && ` · ${mode}`}
                     </p>
                   </div>
                   <div className="flex items-center gap-1">
