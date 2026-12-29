@@ -17,14 +17,14 @@ bun run cli daemon --web
 
 In a second shell, use `bun run cli doctor`, `bun run cli providers` and `bun run cli sessions`. To run without serving dashboard assets, omit `--web`. For [remote access](../../docs/operations/production-deployment.md), forward the required ports over SSH and protect the local socket.
 
-| Setting                         | Purpose                                                                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `CODEPIPER_SOCKET`              | Local control socket, normally `/tmp/codepiper.sock`                                                                            |
-| `CODEPIPER_DB_PATH`             | SQLite file, normally `~/.codepiper/codepiper.db`                                                                               |
-| `CODEPIPER_RETENTION_HOURS`     | Expire eligible stopped and crashed sessions after this many hours. Unset or zero keeps all history. |
-| `CODEPIPER_CLEANUP_INTERVAL_MINUTES` | With an expiry limit, set 1 to 1440 to repeat cleanup while running. Leave unset for startup only. |
-| `--port`, `CODEPIPER_HTTP_PORT` | Dashboard HTTP port                                                                                                             |
-| `CODEPIPER_WS_PORT`             | WebSocket port                                                                                                                  |
+| Setting                              | Purpose                                                                                              |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `CODEPIPER_SOCKET`                   | Local control socket, normally `/tmp/codepiper.sock`                                                 |
+| `CODEPIPER_DB_PATH`                  | SQLite file, normally `~/.codepiper/codepiper.db`                                                    |
+| `CODEPIPER_RETENTION_HOURS`          | Expire eligible stopped and crashed sessions after this many hours. Unset or zero keeps all history. |
+| `CODEPIPER_CLEANUP_INTERVAL_MINUTES` | With an expiry limit, set 1 to 1440 to repeat cleanup while running. Leave unset for startup only.   |
+| `--port`, `CODEPIPER_HTTP_PORT`      | Dashboard HTTP port                                                                                  |
+| `CODEPIPER_WS_PORT`                  | WebSocket port                                                                                       |
 
 [Daemon settings](../../docs/features/daemon-settings.md) persist between starts. **Preserve sessions** controls what happens to live processes on shutdown. **Keep history** protects one record from cleanup. A **kept worktree** stays on disk after stopping the process. These are separate choices.
 

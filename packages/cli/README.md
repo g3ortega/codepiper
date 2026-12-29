@@ -27,24 +27,24 @@ To use a different socket, set `CODEPIPER_SOCKET` in both shells before startup.
 
 Use the ID in the first column. If an eight-character ID is ambiguous, copy the full ID from `codepiper sessions --json`. A launch reference identifies a creation attempt. A provider conversation ID identifies a conversation inside a particular CLI. Neither replaces the session ID.
 
-| Task                                           | Command                                                |
-| ---------------------------------------------- | ------------------------------------------------------ |
-| Find this project and its managed worktrees    | `codepiper sessions --project .`                        |
-| Find a name, branch or model                   | `codepiper sessions --search payments`                 |
-| See which sessions need attention              | `codepiper sessions --waiting`                         |
-| Find sessions tagged for review                | `codepiper sessions --tag review`                      |
-| Find a terminal waiting for permission         | `codepiper sessions --status NEEDS_PERMISSION`         |
-| Check a launch after losing its reply          | `codepiper sessions --launch-id UUID --json`           |
-| Attach to a running session                    | `codepiper attach ID`                                  |
-| Inspect the requested and observed models      | `codepiper model ID`                                   |
-| Type a line without submitting it              | `codepiper send ID --draft -- "check this assumption"` |
-| Submit a prompt                                | `codepiper send ID -- "Explain the failing test"`      |
-| Press a key                                    | `codepiper keys ID escape`                             |
-| Stop a terminal                                | `codepiper stop ID`                                    |
-| Exclude a session from automatic cleanup       | `codepiper keep ID`                                    |
-| List the protected history                     | `codepiper sessions --kept`                            |
-| Remove protection from a session               | `codepiper keep ID --off`                              |
-| Delete one stopped session's history           | `codepiper delete ID`                                  |
+| Task                                        | Command                                                |
+| ------------------------------------------- | ------------------------------------------------------ |
+| Find this project and its managed worktrees | `codepiper sessions --project .`                       |
+| Find a name, branch or model                | `codepiper sessions --search payments`                 |
+| See which sessions need attention           | `codepiper sessions --waiting`                         |
+| Find sessions tagged for review             | `codepiper sessions --tag review`                      |
+| Find a terminal waiting for permission      | `codepiper sessions --status NEEDS_PERMISSION`         |
+| Check a launch after losing its reply       | `codepiper sessions --launch-id UUID --json`           |
+| Attach to a running session                 | `codepiper attach ID`                                  |
+| Inspect the requested and observed models   | `codepiper model ID`                                   |
+| Type a line without submitting it           | `codepiper send ID --draft -- "check this assumption"` |
+| Submit a prompt                             | `codepiper send ID -- "Explain the failing test"`      |
+| Press a key                                 | `codepiper keys ID escape`                             |
+| Stop a terminal                             | `codepiper stop ID`                                    |
+| Exclude a session from automatic cleanup    | `codepiper keep ID`                                    |
+| List the protected history                  | `codepiper sessions --kept`                            |
+| Remove protection from a session            | `codepiper keep ID --off`                              |
+| Delete one stopped session's history        | `codepiper delete ID`                                  |
 
 Check a launch before retrying it. A missing record can mean the launch is still starting. The [launch guide](../../docs/features/session-launch.md) covers recovery, including a lost browser reply.
 

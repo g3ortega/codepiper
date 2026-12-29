@@ -3,17 +3,17 @@
 `codepiper providers` prints this list for your daemon. `codepiper doctor` checks which CLIs are installed.
 
 |                                         | ![](../../assets/providers/claude.svg) Claude Code | ![](../../assets/providers/codex.svg) Codex | ![](../../assets/providers/opencode.svg) OpenCode |
-| --------------------------------------- | ------------------------ | --------------------------- | --------------------------- |
-| Provider ID                             | `claude-code`            | `codex`                     | `opencode`                  |
-| Reconnect to a running terminal         | Yes                      | Yes                         | Yes                         |
-| Resume or fork by conversation ID       | Yes                      | Yes                         | No                          |
-| [Model and effort at launch](models.md) | Yes                      | Yes                         | No                          |
-| Extra provider arguments                | Yes                      | Yes                         | No                          |
-| Dangerous mode                          | Yes                      | Yes                         | No                          |
-| Hooks                                   | Yes                      | No                          | No                          |
-| Messages, events and token usage        | Yes                      | No                          | No                          |
-| Shows whether a turn is running         | Yes                      | No                          | No                          |
-| Policies check                          | Tool permission requests | Text sent through CodePiper | Text sent through CodePiper |
+| --------------------------------------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| Provider ID                             | `claude-code`                                      | `codex`                                     | `opencode`                                        |
+| Reconnect to a running terminal         | Yes                                                | Yes                                         | Yes                                               |
+| Resume or fork by conversation ID       | Yes                                                | Yes                                         | No                                                |
+| [Model and effort at launch](models.md) | Yes                                                | Yes                                         | No                                                |
+| Extra provider arguments                | Yes                                                | Yes                                         | No                                                |
+| Dangerous mode                          | Yes                                                | Yes                                         | No                                                |
+| Hooks                                   | Yes                                                | No                                          | No                                                |
+| Messages, events and token usage        | Yes                                                | No                                          | No                                                |
+| Shows whether a turn is running         | Yes                                                | No                                          | No                                                |
+| Policies check                          | Tool permission requests                           | Text sent through CodePiper                 | Text sent through CodePiper                       |
 
 ## Run OpenCode
 

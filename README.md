@@ -15,11 +15,11 @@ Version 0.2.1 on npm runs Claude Code and Codex. This checkout is 0.3 in develop
 
 Install and sign in to at least one CLI on the same machine. Choose it in **New Session** or use its flag with `start` and `parallel start`.
 
-| CLI | Flag | Check before starting |
-| --- | --- | --- |
+| CLI                                                                                      | Flag             | Check before starting                                  |
+| ---------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------ |
 | ![](assets/providers/claude.svg) [Claude Code](https://code.claude.com/docs/en/overview) | `-p claude-code` | `claude --version` reports 2.1.101 or later for hooks. |
-| ![](assets/providers/codex.svg) [Codex](https://developers.openai.com/codex/cli/) | `-p codex` | `codex --version` |
-| ![](assets/providers/opencode.svg) [OpenCode](https://opencode.ai/docs/cli/) | `-p opencode` | `opencode --help` lists `--standalone`. |
+| ![](assets/providers/codex.svg) [Codex](https://developers.openai.com/codex/cli/)        | `-p codex`       | `codex --version`                                      |
+| ![](assets/providers/opencode.svg) [OpenCode](https://opencode.ai/docs/cli/)             | `-p opencode`    | `opencode --help` lists `--standalone`.                |
 
 ### Install from source (development checkout)
 
