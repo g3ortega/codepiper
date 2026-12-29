@@ -129,6 +129,9 @@ test.describe("phone session header", () => {
         const box = await action.boundingBox();
         expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44);
       }
+      const message = main.getByText("Last saved message");
+      await message.scrollIntoViewIfNeeded();
+      await expect(message).toBeInViewport({ ratio: 1 });
     }
   });
 });
@@ -375,6 +378,16 @@ test("Find in conversation reaches unloaded messages and closes at the same read
   await search.press("Enter");
   await expect(context).toBeInViewport();
   expect(await find.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.addStyleTag({ content: "html { font-size: 200% !important }" });
+  await context.scrollIntoViewIfNeeded();
+  await expect(context).toBeInViewport({ ratio: 1 });
+  expect(await find.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await context.click();
+  const neighbor = nearby.getByText("Before the invoice");
+  await neighbor.scrollIntoViewIfNeeded();
+  await expect(neighbor).toBeInViewport({ ratio: 1 });
+  await nearby.getByRole("button", { name: "Back to results" }).click();
+  await expect(context).toBeFocused();
   await close.click();
   await expect(find).toHaveCount(0);
 });
@@ -495,15 +508,11 @@ test("a stale search cannot replace newer results", async ({ page }) => {
 test("a search reads on to the next match, shows its progress and can be stopped", async ({
   page,
 }) => {
-  let held: Route | undefined;
   const calls = await history(page, (route, query) => {
     if (!query.q) return send(route, [entry(1, "Visible")]);
     const before = query.before ?? 100;
     if (before === 90) return send(route, [entry(89, "needle")], { older: 89 });
-    if (before === 80) {
-      held = route;
-      return Promise.resolve();
-    }
+    if (before === 80) return Promise.resolve();
     return send(route, [], { head: 100, scanned: 1000, older: before - 1 });
   });
   await page.goto("/sessions/saved/logs");
@@ -512,9 +521,10 @@ test("a search reads on to the next match, shows its progress and can be stopped
   await search.press("Enter");
   await expect(page.locator("article")).toContainText("needle");
   await page.getByRole("button", { name: "Search earlier" }).click();
-  await page.getByRole("button", { name: "Stop, 18,001 events searched" }).click();
+  // Stop on the held request, after ten empty pages, one match and nine more empty pages.
+  await expect.poll(() => calls.at(-1)?.before).toBe(80);
+  await page.getByRole("button", { name: "Stop, 19,001 events searched" }).click();
   await expect(page.getByRole("button", { name: "Search earlier" })).toBeEnabled();
-  expect(!!held).toBe(true);
   expect(calls.at(-1)?.before).toBe(80);
   await expect(page.locator("article")).toHaveCount(1);
 });

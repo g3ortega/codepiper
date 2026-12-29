@@ -392,6 +392,7 @@ function SessionDetail() {
   }
 
   const reviewing = activeTab === "git";
+  const scrollHeader = reviewing || activeTab === "logs" || activeTab === "events";
   const canResume = canResumeProviderSession(session, providerOptions);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
   const isActive = isActiveSession(session);
@@ -400,7 +401,7 @@ function SessionDetail() {
   return (
     <div
       className={
-        reviewing
+        scrollHeader
           ? "grid min-h-full grid-cols-1 grid-rows-[auto_minmax(25rem,1fr)]"
           : "flex flex-col h-full"
       }
@@ -611,8 +612,8 @@ function SessionDetail() {
         </div>
       </div>
 
-      {/* Keep long file lists inside their scroll area while the session header can scroll away. */}
-      <div className={cn("flex-1 min-h-0", reviewing && "[contain:size]")}>
+      {/* At large text sizes, the header can scroll away before the results run out of space. */}
+      <div className={cn("flex-1 min-h-0", scrollHeader && "[contain:size]")}>
         <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
           <div className="border-b border-border px-4 md:px-6 overflow-x-auto scrollbar-none">
             <TabsList className="bg-transparent h-8 md:h-10 gap-0">

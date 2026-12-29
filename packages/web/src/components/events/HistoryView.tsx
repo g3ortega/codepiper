@@ -5,7 +5,7 @@ import {
   historyNeedle,
   MAX_HISTORY_QUERY_LENGTH,
 } from "@codepiper/core/src/history";
-import { ChevronDown, ChevronUp, RefreshCw, Search, Square } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, Search, Square, X } from "lucide-react";
 import {
   memo,
   type Ref,
@@ -83,10 +83,10 @@ export function FindInConversation({ sessionId }: { sessionId: string }) {
         </Button>
       </DialogTrigger>
       {open && (
-        <DialogContent className="relative max-h-[94dvh] !max-w-3xl grid-cols-1 grid-rows-[auto_minmax(0,1fr)] !gap-0 !p-0">
-          <DialogHeader className="p-4 pr-20 text-left">
+        <DialogContent className="relative !flex max-h-[94dvh] !max-w-3xl flex-col !gap-0 overflow-y-auto !p-0">
+          <DialogHeader className="shrink-0 p-[16px] pr-[60px] text-left [overflow-wrap:anywhere]">
             <DialogTitle>Find in conversation</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="sr-only sm:not-sr-only">
               Search all saved messages, including earlier pages.
             </DialogDescription>
           </DialogHeader>
@@ -98,8 +98,12 @@ export function FindInConversation({ sessionId }: { sessionId: string }) {
             searchOnly
           />
           <DialogClose asChild>
-            <Button className="absolute right-2 top-2 h-11" variant="ghost">
-              Close
+            <Button
+              aria-label="Close"
+              className="absolute right-[8px] top-[8px] !size-[44px] !p-0"
+              variant="ghost"
+            >
+              <X aria-hidden className="size-[20px]" />
             </Button>
           </DialogClose>
         </DialogContent>
@@ -137,8 +141,8 @@ function HistorySearch({
   return (
     <div
       className={cn(
-        "mx-auto flex min-h-0 w-full max-w-4xl flex-col",
-        searchOnly ? searching && "h-[min(72dvh,36rem)]" : "h-full"
+        "mx-auto flex min-h-0 w-full max-w-4xl shrink-0 flex-col",
+        searchOnly ? searching && "h-[clamp(22rem,72dvh,36rem)]" : "h-full"
       )}
     >
       <form
@@ -223,13 +227,13 @@ function HistorySearch({
       >
         {selected && (
           <DialogContent
-            className="h-[90dvh] !max-w-3xl grid-cols-1 grid-rows-[auto_minmax(0,1fr)] !gap-1 !p-0"
+            className="h-[90dvh] !max-w-3xl grid-cols-1 grid-rows-[auto_minmax(10rem,1fr)] !gap-1 overflow-y-auto !p-0"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               previous.current?.focus();
             }}
           >
-            <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 px-4 pt-3">
+            <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 px-[16px] pt-3 [overflow-wrap:anywhere]">
               <div className="text-left">
                 <DialogTitle>
                   {logs ? "Message" : "Event"} #{selected}
@@ -320,19 +324,19 @@ function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContex
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!anchor && (
-        <div className="flex min-h-11 items-center gap-1 px-3 text-xs text-muted-foreground sm:gap-3 sm:px-4">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-[4px] px-3 text-xs text-muted-foreground sm:gap-3 sm:px-4">
           {onClear ? (
             <>
               {position >= 0 ? (
                 <>
-                  <span className="min-w-0 flex-1 truncate tabular-nums" aria-live="polite">
+                  <span className="min-w-[3em] flex-1 truncate tabular-nums" aria-live="polite">
                     {position + 1} / {entries.length}
                     <span className="hidden sm:inline"> shown for “{q}”</span>
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
-                    className="size-11 p-0"
+                    className="!size-[44px] !p-0"
                     aria-label="Previous result"
                     title="Previous result (Shift+Enter)"
                     onClick={() => stepResult(-1)}
@@ -342,7 +346,7 @@ function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContex
                   <Button
                     type="button"
                     variant="ghost"
-                    className="size-11 p-0"
+                    className="!size-[44px] !p-0"
                     aria-label="Next result"
                     title="Next result (Enter)"
                     onClick={() => stepResult(1)}
@@ -351,11 +355,11 @@ function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContex
                   </Button>
                 </>
               ) : (
-                <span className="min-w-0 flex-1 truncate">
+                <span className="min-w-0 flex-auto truncate sm:flex-1">
                   {entries.length} shown{q && <span className="hidden sm:inline"> for “{q}”</span>}
                 </span>
               )}
-              <Button type="button" variant="link" className="h-11 px-1" onClick={onClear}>
+              <Button type="button" variant="link" className="h-11 !px-[4px]" onClick={onClear}>
                 Clear filters
               </Button>
             </>
@@ -377,7 +381,7 @@ function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContex
           <Button
             type="button"
             variant="ghost"
-            className="h-11 min-w-11 gap-1.5 px-1 text-xs"
+            className="h-11 min-w-[44px] gap-1.5 !px-[4px] text-xs"
             disabled={!!request}
             onClick={() => {
               if (element.current) element.current.scrollTop = 0;
