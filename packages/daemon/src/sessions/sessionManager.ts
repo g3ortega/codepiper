@@ -46,7 +46,12 @@ import {
   type TerminalMode,
   TmuxSession,
 } from "./tmuxSession";
-import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
+import {
+  hasTmuxSession,
+  listTmuxPanes,
+  TmuxSessionMissingError,
+  TmuxUnavailableError,
+} from "./tmuxSessionProbe";
 import { TranscriptTailer } from "./transcriptTailer";
 import { transcriptTime, transcriptUsage } from "./transcriptUsage";
 
@@ -239,6 +244,9 @@ export class SessionManager {
   private tailers = new Map<string, TranscriptTailer>();
   private inputQueueBySession = new Map<string, Promise<void>>();
   private codexBannerBufferBySession = new Map<string, string>();
+  private readonly watchers = new Map<string, number>();
+  private idleTimer?: Timer;
+  private checkingIdle = false;
   private db: Database;
   private eventBus: EventBus;
   private wsManager?: WebSocketManager;
@@ -619,6 +627,7 @@ export class SessionManager {
       throw error;
     }
     this.sessions.set(sessionId, session);
+    this.setPace(session);
 
     this.broadcastSession(session, reuseExistingRecord ? "session_updated" : "session_created");
     return this.toHandle(session);
@@ -858,6 +867,7 @@ export class SessionManager {
       }
       this.db.updateSession(sessionId, { status });
       this.sessions.set(sessionId, session);
+      this.setPace(session);
     } catch (error) {
       sessionProcess.detach();
       if (error instanceof TmuxSessionMissingError) this.markMissingSessionStopped(dbSession);
@@ -884,9 +894,49 @@ export class SessionManager {
   }
 
   async getSessionOutput(sessionId: string): Promise<string> {
-    const session = this.requireSession(sessionId);
-    session.process.ensurePolling();
-    return await session.process.captureVisiblePane();
+    return await this.requireSession(sessionId).process.captureVisiblePane();
+  }
+
+  /** Show a terminal without delay, starting with its current screen, until the caller lets go. */
+  watchTerminal(id: string): () => void {
+    this.watchers.set(id, (this.watchers.get(id) ?? 0) + 1);
+    const session = this.sessions.get(id);
+    if (session?.process.live) session.process.refresh();
+    else if (session) this.setPace(session);
+    let watching = true;
+    return () => {
+      if (!watching) return;
+      watching = false;
+      const left = (this.watchers.get(id) ?? 1) - 1;
+      if (left) this.watchers.set(id, left);
+      else this.watchers.delete(id);
+      const current = this.sessions.get(id);
+      if (current) this.setPace(current);
+    };
+  }
+
+  /** A terminal reads its own screen while somebody looks at it or its status depends on it. */
+  private setPace({ id, status, process }: ManagedSession) {
+    const live = this.watchers.has(id) || status === "STARTING" || status === "NEEDS_PERMISSION";
+    process.setLive?.(live);
+    if (!live) this.idleTimer ??= setInterval(() => this.checkIdleTerminals(), 1000);
+  }
+
+  /** One tmux process tells which of all other terminals ended or wrote something. */
+  private async checkIdleTerminals() {
+    if (this.checkingIdle) return;
+    const idle = [...this.sessions.values()].filter(({ process }) => process.live === false);
+    if (!idle.length) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+      return;
+    }
+    this.checkingIdle = true;
+    const panes = await listTmuxPanes();
+    this.checkingIdle = false;
+    // An unreadable tmux proves nothing about its terminals.
+    if (!panes) return;
+    for (const { id, process } of idle) process.checkIdle(panes.get(`codepiper-${id}`));
   }
 
   async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {
@@ -1308,6 +1358,7 @@ export class SessionManager {
     session.status = status;
     session.updatedAt = new Date();
     session.waitingSince = session.updatedAt;
+    this.setPace(session);
     this.broadcastSession(session);
   }
 
@@ -1520,6 +1571,7 @@ export class SessionManager {
         }
       }
 
+      this.setPace(session);
       this.broadcastSession(session);
     }
 

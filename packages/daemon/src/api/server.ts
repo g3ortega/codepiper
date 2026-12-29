@@ -292,6 +292,7 @@ export async function createServer(
       assertInputPolicyAllowed(policyCheck);
       await sessionManager.sendKeys(sessionId, [key]);
     },
+    watchTerminal: (sessionId) => sessionManager.watchTerminal(sessionId),
   });
   const pushNotifier =
     options?.pushNotifier ?? new PushNotifier(db, eventBus, options?.pushNotifierOptions);

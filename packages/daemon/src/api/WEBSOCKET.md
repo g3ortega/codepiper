@@ -59,7 +59,7 @@ If you negotiate `ptyPatch`, apply each `pty_patch` only to the screen identifie
 
 `CODEPIPER_WS_PTY_PATCH=1` enables patches on the server. Each client opts in through `supports.ptyPatch`.
 
-`sinceSeq` applies only to PTY subscriptions. Each session keeps its last full screen, and replay sends it when its sequence is higher. After a daemon restart, missing replay or unusable patch, refresh with `GET /sessions/:id/output`. Event IDs and PTY sequences are independent.
+Each new subscription to a terminal sends its current screen to all subscribers, even when nothing changed. `sinceSeq` applies only to PTY subscriptions. Each session keeps its last full screen, and replay sends it when its sequence is higher. After a daemon restart, missing replay or unusable patch, refresh with `GET /sessions/:id/output`. Event IDs and PTY sequences are independent.
 
 ## Terminal input
 

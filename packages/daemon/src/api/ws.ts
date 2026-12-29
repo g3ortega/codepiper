@@ -200,6 +200,8 @@ interface ClientState {
   ws: ServerWebSocket<unknown>;
   subscriptions: Set<WSTopic>;
   ptyBaseSequences: Map<WSTopic, number>;
+  /** Ends the full-speed reading of each terminal that this client shows. */
+  watches: Map<WSTopic, () => void>;
   rateWindowStartedAt: number;
   controlMessagesInWindow: number;
   ptyInputMessagesInWindow: number;
@@ -245,6 +247,7 @@ interface WebSocketManagerOptions {
   enablePtyPaste?: boolean;
   onPtyInput?: (sessionId: string, data: string) => Promise<void> | void;
   onPtyKey?: (sessionId: string, key: string) => Promise<void> | void;
+  watchTerminal?: (sessionId: string) => () => void;
 }
 
 /**
@@ -259,6 +262,7 @@ export class WebSocketManager {
   private readonly enablePtyPaste: boolean;
   private readonly onPtyInput?: (sessionId: string, data: string) => Promise<void> | void;
   private readonly onPtyKey?: (sessionId: string, key: string) => Promise<void> | void;
+  private readonly watchTerminal?: (sessionId: string) => () => void;
   private telemetryStartedAt = Date.now();
   private telemetry: WsTransportTelemetryCounters = {
     totalConnectionsAccepted: 0,
@@ -317,6 +321,7 @@ export class WebSocketManager {
     this.enablePtyPaste = options.enablePtyPaste ?? WS_PTY_PASTE_ENABLED;
     this.onPtyInput = options.onPtyInput;
     this.onPtyKey = options.onPtyKey;
+    this.watchTerminal = options.watchTerminal;
     // Listen to event bus for session events
     this.eventBusUnsubscribes.push(
       eventBus.on("session:event", (event) => {
@@ -350,6 +355,7 @@ export class WebSocketManager {
       ws,
       subscriptions: new Set(),
       ptyBaseSequences: new Map(),
+      watches: new Map(),
       rateWindowStartedAt: Date.now(),
       controlMessagesInWindow: 0,
       ptyInputMessagesInWindow: 0,
@@ -786,8 +792,8 @@ export class WebSocketManager {
     client.subscriptions.add(normalizedTopic);
     this.telemetry.subscribeOps += 1;
 
-    // Optional replay for PTY topic subscriptions.
-    if (sinceSeq !== undefined && this.topicPatterns.sessionPty.test(normalizedTopic)) {
+    if (!this.topicPatterns.sessionPty.test(normalizedTopic)) return;
+    if (sinceSeq !== undefined) {
       this.telemetry.replayRequests += 1;
       this.telemetry.replayFramesSent += this.replayPtySince(
         client,
@@ -795,6 +801,9 @@ export class WebSocketManager {
         sinceSeq
       );
     }
+    // The replay can fail and remove the client. The terminal then has no reader to release.
+    if (this.watchTerminal && this.clients.has(ws) && !client.watches.has(normalizedTopic))
+      client.watches.set(normalizedTopic, this.watchTerminal(topicSession(normalizedTopic)));
   }
 
   private handleUnsubscribe(ws: ServerWebSocket<unknown>, topic: string): void {
@@ -811,6 +820,8 @@ export class WebSocketManager {
 
     client.subscriptions.delete(normalizedTopic);
     client.ptyBaseSequences.delete(normalizedTopic);
+    client.watches.get(normalizedTopic)?.();
+    client.watches.delete(normalizedTopic);
     this.telemetry.unsubscribeOps += 1;
   }
 
@@ -1210,7 +1221,7 @@ export class WebSocketManager {
 
   /** Send the last screen if it is newer than the one the client already has. */
   private replayPtySince(client: ClientState, topic: SessionPtyTopic, sinceSeq: number): number {
-    const frame = this.ptyLastFrameBySession.get(topic.slice("session:".length, -":pty".length));
+    const frame = this.ptyLastFrameBySession.get(topicSession(topic));
     if (!frame || frame.seq <= sinceSeq) {
       this.telemetry.replayMisses += 1;
       return 0;
@@ -1435,6 +1446,7 @@ export class WebSocketManager {
     }
 
     this.clients.delete(ws);
+    for (const release of client.watches.values()) release();
     clearTimeout(client.inputPauseTimer);
     for (const input of client.pendingInputs) {
       this.inputsBySession.get(input.sessionId)?.delete(input);
@@ -1460,6 +1472,10 @@ export class WebSocketManager {
       // best-effort close
     }
   }
+}
+
+function topicSession(topic: string): string {
+  return topic.slice("session:".length, -":pty".length);
 }
 
 function isSurrogatePair(first: number, second: number): boolean {

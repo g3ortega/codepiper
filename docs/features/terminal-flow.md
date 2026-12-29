@@ -21,6 +21,12 @@ The dashboard holds later keys until a paste is confirmed. If the paste fails, o
 
 [Rate limits](../../packages/daemon/src/api/WEBSOCKET.md#inbound-rate-limits) also apply. When a connection closes, its waiting input is dropped, but an operation that already started can finish.
 
+## How often the daemon reads a screen
+
+A terminal is read up to ten times a second while a client subscribes to its `pty` topic, while it starts, and while it waits for a permission answer. A new subscriber gets the current screen at once.
+
+For all other terminals together the daemon starts one `tmux list-panes` a second. It tells which of them ended or wrote something, and only those are read. So `codepiper tail` can be up to a second behind when no dashboard shows the session.
+
 ## Slow readers and reconnects
 
 When a client reads slowly, the daemon skips old screens of a terminal and sends the newest, so `seq` can jump. Acknowledgments, errors, status changes and other topics are not skipped. A client with 256 messages or 2 MiB waiting is disconnected.

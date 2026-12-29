@@ -1510,6 +1510,33 @@ describe("WebSocketManager", () => {
       expect(messages[2].seq).toBe(2);
     });
 
+    test("watches a terminal once per client until it unsubscribes, disconnects or shuts down", () => {
+      const watched: string[] = [];
+      const manager = new WebSocketManager(eventBus, {
+        watchTerminal: (id) => {
+          watched.push(id);
+          return () => watched.splice(watched.indexOf(id), 1);
+        },
+      });
+      const [a, b, c] = [new MockWebSocket(), new MockWebSocket(), new MockWebSocket()] as any[];
+      const topic = "session:one:pty";
+      for (const ws of [a, b, c]) {
+        manager.handleConnection(ws);
+        manager.handleMessage(ws, { op: "subscribe", topic });
+        manager.handleMessage(ws, { op: "subscribe", topic });
+        manager.handleMessage(ws, { op: "subscribe", topic: "session:one:events" });
+      }
+      expect(watched).toEqual(["one", "one", "one"]);
+      manager.handleMessage(a, { op: "unsubscribe", topic });
+      manager.handleMessage(a, { op: "unsubscribe", topic });
+      manager.handleDisconnect(a);
+      expect(watched).toEqual(["one", "one"]);
+      manager.handleDisconnect(b);
+      expect(watched).toEqual(["one"]);
+      manager.shutdown();
+      expect(watched).toEqual([]);
+    });
+
     test("replays only the last screen, and only when it is newer than sinceSeq", () => {
       const topic = "session:abc123:pty";
       wsManager.broadcastPtyData("abc123", "one");

@@ -7,7 +7,12 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { hasTmuxSession, TmuxSessionMissingError, TmuxUnavailableError } from "./tmuxSessionProbe";
+import {
+  hasTmuxSession,
+  type PaneStatus,
+  TmuxSessionMissingError,
+  TmuxUnavailableError,
+} from "./tmuxSessionProbe";
 
 export type TerminalMode = "interactive" | "scroll" | "search";
 
@@ -23,7 +28,8 @@ const SAFE_FALLBACK_ENV_KEYS = [
   "TMPDIR",
   "TZ",
 ];
-const INPUT_COMMANDS = new Set(["send-keys", "load-buffer", "list-commands", "delete-buffer"]);
+/** A server that hangs must not hold its clients, a stop or an HTTP request forever. */
+const TMUX_TIMEOUT_MS = 10_000;
 const SAFE_ENV_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export interface TerminalInfo {
@@ -81,8 +87,13 @@ export class TmuxSession {
   private historyLimit: number;
   private onDataCallback?: (data: string, cursor?: TerminalCursor) => void;
   private onExitCallback?: (exitCode: number, signal: string | null) => void;
+  private _live = true;
+  private polling = false;
+  private frameWanted = false;
+  private capturedAt = 0;
   private pollTimeout?: Timer;
   private monitorInterval?: Timer;
+  private monitoring = false;
   private pendingExit?: Promise<void>;
   private lastContent = "";
   private consecutiveUnchanged = 0;
@@ -98,7 +109,6 @@ export class TmuxSession {
   private _mode: TerminalMode = "interactive";
   private onModeChangeCallback?: (mode: TerminalMode) => void;
   private pollCount = 0;
-  private lastPollTime = 0;
   private lastCaptureStatus = Number.NEGATIVE_INFINITY;
   private lastCursor: TerminalCursor | null = null;
   private cursorMarkerSeq = 0;
@@ -147,6 +157,41 @@ export class TmuxSession {
 
   get mode(): TerminalMode {
     return this._mode;
+  }
+
+  /** Whether this terminal reads its own screen. Otherwise its owner calls checkIdle(). */
+  get live(): boolean {
+    return this._live;
+  }
+
+  setLive(live: boolean): void {
+    if (this._live === live) return;
+    this._live = live;
+    if (this._closed) return;
+    this.stopOutputStreaming();
+    if (!live) return;
+    this.refresh();
+    this.monitorSessionExit();
+  }
+
+  /** Send the current screen at once, even if it has not changed. */
+  refresh(): void {
+    if (this._closed || !this.onDataCallback) return;
+    this.frameWanted = true;
+    this.consecutiveUnchanged = 0;
+    void this.pollOutput();
+  }
+
+  /** One line of a listing of all terminals replaces the own polling of an idle one. */
+  checkIdle(pane?: PaneStatus): void {
+    if (this._live || this._closed || this.pendingExit) return;
+    if (!pane) return void this.checkSessionAlive();
+    const { dead, activity, cols, rows } = pane;
+    // Activity has whole seconds, so output of the second of the last capture can be newer.
+    if (!dead && activity < this.capturedAt && cols === this.cols && rows === this.rows) return;
+    this.cols = cols;
+    this.rows = rows;
+    void this.pollOutput();
   }
 
   /**
@@ -292,7 +337,8 @@ export class TmuxSession {
     } catch {
       // A failed probe must not tear down a running pane. Keep the launch dimensions.
     }
-    if (this.onDataCallback) this.schedulePoll();
+    if (!this._live) return;
+    this.schedulePoll();
     this.monitorSessionExit();
   }
 
@@ -303,18 +349,13 @@ export class TmuxSession {
    */
   detach(): void {
     this.stopOutputStreaming();
-
-    if (this.monitorInterval) {
-      clearInterval(this.monitorInterval);
-      this.monitorInterval = undefined;
-    }
-
     void this.flush();
     this._closed = true;
   }
 
   private schedulePoll(): void {
-    if (this._closed) return;
+    clearTimeout(this.pollTimeout);
+    if (this._closed || !this._live || !this.onDataCallback) return;
 
     let delay: number;
     if (this.consecutiveErrors > 0) {
@@ -332,14 +373,16 @@ export class TmuxSession {
   }
 
   private async pollOutput(): Promise<void> {
-    if (this._closed) return;
-    if (this.pendingExit) {
-      // Leave the polling loop intact if a stop fails while this timer is waiting.
-      await this.pendingExit.catch(() => undefined);
-      this.schedulePoll();
-      return;
-    }
-    this.lastPollTime = Date.now();
+    if (this._closed || this.polling) return;
+    this.polling = true;
+    // Leave the polling loop intact if a stop fails while this reading is waiting.
+    if (this.pendingExit) await this.pendingExit.catch(() => undefined);
+    else await this.readScreen();
+    this.polling = false;
+    this.schedulePoll();
+  }
+
+  private async readScreen(): Promise<void> {
     let exitCode: number | null = null;
 
     try {
@@ -374,7 +417,8 @@ export class TmuxSession {
       const contentChanged = content !== this.lastContent;
       const cursorChanged = !this.isSameCursor(cursor, this.lastCursor);
 
-      if (contentChanged || cursorChanged) {
+      if (contentChanged || cursorChanged || this.frameWanted) {
+        this.frameWanted = false;
         this.consecutiveUnchanged = 0;
         if (contentChanged) {
           this.lastContent = content;
@@ -397,6 +441,7 @@ export class TmuxSession {
         this.consecutiveUnchanged++;
       }
     } catch (err) {
+      this.capturedAt = 0;
       if (!(this._closed || this.pendingExit)) {
         if (err instanceof TmuxCommandError || this.consecutiveErrors > 0) {
           await this.checkSessionAlive();
@@ -410,8 +455,7 @@ export class TmuxSession {
       }
     }
 
-    if (exitCode !== null && !this.pendingExit) return this.finishDeadPane(exitCode);
-    this.schedulePoll();
+    if (exitCode !== null) await this.finishDeadPane(exitCode);
   }
 
   private parseCursorParts(
@@ -438,29 +482,8 @@ export class TmuxSession {
   }
 
   private stopOutputStreaming(): void {
-    if (this.pollTimeout) {
-      clearTimeout(this.pollTimeout);
-      this.pollTimeout = undefined;
-    }
-  }
-
-  /**
-   * Ensure the polling loop is running. Restarts it if it appears to have stopped.
-   * Called from scroll/output endpoints as a self-healing mechanism.
-   */
-  ensurePolling(): void {
-    if (this._closed || !this.onDataCallback) return;
-
-    // If no poll has fired in the last 5 seconds, the loop has likely died
-    const staleMs = Date.now() - this.lastPollTime;
-    if (staleMs > 5000 && !this.pollTimeout) {
-      console.warn(
-        `[TmuxSession] Polling stale for ${this.sessionName} (${staleMs}ms) — restarting`
-      );
-      this.consecutiveUnchanged = 0;
-      this.consecutiveErrors = 0;
-      this.schedulePoll();
-    }
+    clearTimeout(this.pollTimeout);
+    clearInterval(this.monitorInterval);
   }
 
   /**
@@ -491,9 +514,10 @@ export class TmuxSession {
   private monitorSessionExit(): void {
     this.monitorInterval = setInterval(async () => {
       // Streaming captures already carry pane status. Retain a watchdog for
-      // sessions without a viewer and for slow or failed captures.
-      if (this._closed || this.pendingExit || performance.now() - this.lastCaptureStatus < 750)
-        return;
+      // sessions without a reader and for slow or failed captures.
+      if (this._closed || this.pendingExit || this.monitoring) return;
+      if (performance.now() - this.lastCaptureStatus < 750) return;
+      this.monitoring = true;
       try {
         const info = await this.runTmux([
           "display-message",
@@ -505,11 +529,13 @@ export class TmuxSession {
         const [dead, status] = info.trim().split(":");
         const code = this.readPaneStatus(dead, status);
         if (code !== null) await this.finishDeadPane(code);
-        if (dead === "1" || dead === "0") return;
+        if (dead !== "1" && dead !== "0") await this.checkSessionAlive();
       } catch {
         // A missing pane can also mean the whole session has gone.
+        await this.checkSessionAlive();
+      } finally {
+        this.monitoring = false;
       }
-      if (!(this._closed || this.pendingExit)) await this.checkSessionAlive();
     }, 500);
   }
 
@@ -517,12 +543,6 @@ export class TmuxSession {
     if (this._closed) return;
 
     this._closed = true;
-
-    // Clean up all timers and processes
-    if (this.monitorInterval) {
-      clearInterval(this.monitorInterval);
-      this.monitorInterval = undefined;
-    }
 
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
@@ -759,6 +779,7 @@ export class TmuxSession {
       throw new Error("Cannot capture from closed tmux session");
     }
 
+    this.capturedAt = Math.floor(Date.now() / 1000);
     const marker = `__CODEPIPER_CURSOR_MARKER__${this.sessionName}__${this.cursorMarkerSeq++}`;
     const raw = await this.runTmux([
       ...(await this.buildCapturePaneArgs()),
@@ -1045,8 +1066,8 @@ export class TmuxSession {
   private async runTmux(args: string[], input?: Buffer): Promise<string> {
     const proc = Bun.spawn(["tmux", ...args], {
       stdin: input ?? "ignore",
-      // A stalled input client must not leave kill() waiting on its flush forever.
-      timeout: INPUT_COMMANDS.has(args[0] ?? "") ? 10_000 : undefined,
+      timeout: TMUX_TIMEOUT_MS,
+      killSignal: "SIGKILL",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1057,6 +1078,7 @@ export class TmuxSession {
       new Response(proc.stderr).text(),
     ]);
 
+    if (proc.signalCode) throw new TmuxUnavailableError();
     if (exitCode !== 0) {
       throw new TmuxCommandError(args[0] ?? "", exitCode, stderr.trim());
     }
