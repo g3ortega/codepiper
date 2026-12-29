@@ -1464,6 +1464,13 @@ export function TerminalView({
         return;
       }
 
+      // The program needs Tab, so this is the way from the terminal to the composer by keyboard.
+      if (e.key.toLowerCase() === "e" && e.shiftKey && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        openComposer();
+        return;
+      }
+
       if (terminalMode === "interactive") {
         if (e.key === "PageUp") {
           e.preventDefault();
@@ -1730,9 +1737,15 @@ export function TerminalView({
           {viewMode !== "attach" && !isEnded && !IS_TOUCH_DEVICE && (
             <button
               type="button"
-              onClick={() => (composerVisible ? setComposerOpen(false) : openComposer())}
+              data-message-composer=""
+              onClick={() => {
+                if (!composerVisible) return openComposer();
+                setComposerOpen(false);
+                terminalInstanceRef.current?.focus();
+              }}
               aria-pressed={composerVisible}
-              title="Write a message, with images"
+              aria-keyshortcuts="Control+Shift+E Meta+Shift+E"
+              title="Write a message, with images (Ctrl+Shift+E)"
               className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono text-muted-foreground/70 hover:text-foreground hover:bg-accent/60 aria-pressed:text-primary aria-pressed:bg-primary/10 transition-colors"
             >
               <PencilLine className="h-3 w-3" />

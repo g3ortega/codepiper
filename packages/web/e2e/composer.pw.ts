@@ -836,6 +836,27 @@ test.describe("with a mouse and a keyboard", () => {
     await expect(message).toHaveValue(draft);
   });
 
+  test("the keyboard opens the composer from the terminal, and works its button", async ({
+    page,
+  }) => {
+    const { bar, message, raw } = await fixture(page);
+    await page.locator(".xterm").click();
+    await page.keyboard.press("Control+Shift+E");
+    await expect(message).toBeFocused();
+    await page.keyboard.type("Hello");
+    await expect(message).toHaveValue("Hello");
+    const compose = page.getByTitle("Write a message, with images");
+    await compose.press("Enter");
+    await expect(bar).toBeHidden();
+    await expect.poll(() => raw).toEqual([]);
+    await page.keyboard.type("y");
+    await expect.poll(() => raw).toEqual(["y"]);
+    await compose.press("Space");
+    await expect(message).toBeFocused();
+    await expect(message).toHaveValue("Hello");
+    expect(raw).toEqual(["y"]);
+  });
+
   test("images pasted into the terminal wait in the composer", async ({ page }) => {
     const { bar, message, uploads, requests } = await fixture(page);
     await expect(bar).toBeHidden();
