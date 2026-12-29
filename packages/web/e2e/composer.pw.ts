@@ -216,8 +216,12 @@ test("Undo clear brings back the cleared text, not a message that arrived later"
   await button("Undo clear").click();
   await expect(message).toHaveValue("second");
   await expect(message).toBeFocused();
+  await message.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0));
   await message.press("ArrowUp");
   await expect(message).toHaveValue("first");
+  await message.press("ArrowDown");
+  await expect(message).toHaveValue("second");
+  expect(requests).toEqual([{ text: "first", newline: true }]);
 });
 
 test("Enter is optional on a hardware keyboard and never submits an IME candidate", async ({
