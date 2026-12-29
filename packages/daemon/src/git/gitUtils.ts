@@ -144,6 +144,10 @@ async function openWorking(cwd: string, file: string) {
   const info = await lstat(absolute).catch(() => null);
   if (!info) return null;
   if (info.isSymbolicLink()) return { target: await readlink(absolute, { encoding: "buffer" }) };
+  if (info.isDirectory()) {
+    const head = await submoduleHead(absolute);
+    return head ? { head } : null;
+  }
   if (!info.isFile()) return {};
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   return { handle: await open(absolute, flags).catch(() => undefined) };
@@ -154,15 +158,25 @@ function submodule(hash: string): GitFile {
   return { bytes: Buffer.from(`Subproject commit ${hash}\n`), hash, link: false };
 }
 
-function submoduleHead(cwd: string, file: string) {
-  return GitUtils.getHead(path.join(cwd, file)).catch(() => undefined);
+// Git also finds a repository in a parent folder. The prefix is empty when it is this folder.
+async function submoduleHead(dir: string) {
+  const args = ["rev-parse", "--show-prefix", "--verify", "-q", "HEAD"];
+  const { stdout, exitCode } = await runGit(args, dir);
+  const [prefix, head] = stdout.split("\n");
+  return exitCode === 0 && !prefix ? head : undefined;
+}
+
+async function isPlainFolder(location: string) {
+  const info = await lstat(location).catch(() => null);
+  return info?.isDirectory() && !(await submoduleHead(location));
 }
 
 async function workingHash(cwd: string, file: string): Promise<string | null> {
   const found = await openWorking(cwd, file);
   if (!found) return null;
   if (found.target) return diskHasher(true).update(found.target).digest("hex");
-  if (!found.handle) return (await submoduleHead(cwd, file)) ?? "unreadable";
+  if (found.head) return found.head;
+  if (!found.handle) return "unreadable";
   try {
     const hasher = diskHasher();
     for await (const chunk of found.handle.createReadStream({ autoClose: false }))
@@ -185,12 +199,9 @@ async function workingFile(cwd: string, file: string, max: number): Promise<GitF
     const hash = diskHasher(true).update(found.target).digest("hex");
     return { bytes: found.target, hash, link: true };
   }
+  if (found?.head) return submodule(found.head);
   const handle = found?.handle;
-  if (!handle) {
-    const head = found && (await submoduleHead(cwd, file));
-    if (head) return submodule(head);
-    throw missing;
-  }
+  if (!handle) throw missing;
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw missing;
@@ -700,13 +711,7 @@ export const GitUtils = {
     expected: Record<string, string | null> = {}
   ): Promise<void> {
     for (const file of paths) validateFilePath(file);
-    const add = (env?: Record<string, string>) =>
-      runGitOrThrow(["add", "--", ...paths], dirPath, "Failed to stage files", undefined, env);
-    const read = Object.entries(expected);
-    if (!read.length) {
-      await add();
-      return;
-    }
+    const read = new Map(Object.entries(expected));
     const index = await line(
       ["rev-parse", "--path-format=absolute", "--git-path", "index"],
       dirPath
@@ -728,7 +733,23 @@ export const GitUtils = {
         const second = Math.floor(saved.mtimeMs / 1000);
         await utimes(lock, second, second);
       } else await rm(lock);
-      await add({ GIT_INDEX_FILE: lock });
+      const git = (args: string[], files: string[]) =>
+        runGitOrThrow([...args, "--", ...files], dirPath, "Failed to stage files", undefined, {
+          GIT_INDEX_FILE: lock,
+        });
+      // `git add` stages every file in a folder, also when the folder took the name of a deleted
+      // file. `update-index --remove` then stages the deletion, and refuses any other folder.
+      const deleted: string[] = [];
+      const folders: string[] = [];
+      const present: string[] = [];
+      for (const file of paths) {
+        if (read.get(file) === null) deleted.push(file);
+        else if (await isPlainFolder(path.join(dirPath, file))) folders.push(file);
+        else present.push(file);
+      }
+      if (deleted.length) await git(["update-index", "--force-remove"], deleted);
+      if (folders.length) await git(["update-index", "--remove"], folders);
+      if (present.length) await git(["add"], present);
       const changed: string[] = [];
       for (const [file, hash] of read)
         if ((await workingHash(dirPath, file)) !== hash) changed.push(file);

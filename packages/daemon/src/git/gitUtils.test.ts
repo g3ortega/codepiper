@@ -360,6 +360,22 @@ describe("reviewing a checkout", () => {
     expect(await GitUtils.getStatus(dir)).toMatchObject([{ path: "a.txt", workTreeStatus: "M" }]);
     expect(await GitUtils.hasWorktreeFiles(dir)).toBe(true);
   });
+
+  test("a folder that takes the name of a file is a deletion, and its files stay unstaged", async () => {
+    commit({ name: "old\n" });
+    fs.rmSync(at("name"));
+    write("name/unread.txt", "unread\n");
+    const status = await GitUtils.getStatus(dir, ["name"]);
+    expect(status[0]).toMatchObject({ path: "name", workTreeStatus: "D", workTreeHash: null });
+    await expect(GitUtils.getFileAtRef(dir, "WORKING_TREE", "name")).rejects.toThrow("not on disk");
+    for (const expected of [undefined, { name: null }]) {
+      await GitUtils.stageFiles(dir, ["name"], expected);
+      expect(git("status", "--porcelain", "-uall")).toBe("D  name\n?? name/unread.txt\n");
+      if (!expected) await expect(GitUtils.stageFiles(dir, ["name"])).rejects.toThrow("directory");
+      expect(git("status", "--porcelain", "-uall")).toBe("D  name\n?? name/unread.txt\n");
+      git("reset", "-q");
+    }
+  }, 15000);
 });
 
 describe("validateGitRef", () => {

@@ -234,7 +234,7 @@ These routes work in the session's folder.
 | `POST /sessions/:id/git/stage` | Body `{"paths":["src/app.ts"]}`. Optional `expected`: `{"src/app.ts":"<hash>"}` |
 | `POST /sessions/:id/git/unstage` | Body `{"paths":["src/app.ts"]}` |
 
-With `expected`, `stage` changes nothing and returns `409` with the `changed` paths when a file on disk is not the one that you read. Use `null` for a deleted file.
+With `expected`, `stage` changes nothing and returns `409` with the `changed` paths when a file on disk is not the one that you read. Use `null` for a deleted file. A folder is refused, unless it is a submodule: name the files in it.
 
 `POST /git/retained-worktrees` with `{"cwd":"/path/to/repo"}` lists worktrees that CodePiper left on disk (**source**).
 
