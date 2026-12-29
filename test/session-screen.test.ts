@@ -109,6 +109,85 @@ test("attach uses only the selected daemon and reports refused input without loc
   }
 }, 15000);
 
+for (const provider of ["claude-code", "codex"]) {
+  test(`attach leaves Ctrl+C to ${provider} and has its own way out`, async () => {
+    const requests: unknown[] = [];
+    const server = Bun.serve({
+      unix: join(home, "fixture.sock"),
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/sessions") return Response.json({ sessions: [{ id, cwd: home }] });
+        if (path === `/sessions/${id}`) return Response.json({ session: { id, provider } });
+        if (path === `/sessions/${id}/output`) return Response.json({ output: "daemon screen" });
+        requests.push([path.split("/").at(-1), await request.json()]);
+        return Response.json({ success: true });
+      },
+    });
+    const tmux = join(home, "tmux");
+    await writeFile(
+      tmux,
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/calls"
+if [ "$1" = display-message ]; then echo 'on C-a'; else echo 'native screen'; read -r line; fi
+`
+    );
+    await chmod(tmux, 0o700);
+    let screen = "";
+    const attach = Bun.spawn(
+      [process.execPath, "--no-install", "--no-env-file", cli, "attach", short],
+      {
+        cwd: home,
+        env: {
+          HOME: home,
+          PATH: `${home}:/usr/bin:/bin`,
+          CODEPIPER_SOCKET: join(home, "fixture.sock"),
+          TERM: "xterm-256color",
+        },
+        terminal: {
+          cols: 100,
+          rows: 30,
+          data: (_, bytes) => {
+            screen += new TextDecoder().decode(bytes);
+          },
+        },
+      }
+    );
+    const until = async (done: () => boolean) => {
+      const deadline = performance.now() + 6000;
+      while (!done() && performance.now() < deadline) await Bun.sleep(10);
+      expect(done()).toBe(true);
+    };
+    try {
+      if (provider === "claude-code") {
+        await until(() => screen.includes("native screen"));
+        expect(screen).toContain("Press C-a, then d, to detach.");
+        attach.terminal?.write("\r");
+        expect(await attach.exited).toBe(0);
+        expect(requests).toEqual([["resize", { cols: 100, rows: 29 }]]);
+        expect(await Bun.file(join(home, "calls")).text()).toEndWith(
+          `attach-session -t =codepiper-${id}\n`
+        );
+      } else {
+        await until(() => screen.includes("daemon screen"));
+        expect(screen).toContain("Press Ctrl+] to detach.");
+        attach.terminal?.write("\x03");
+        await until(() => requests.length > 0);
+        attach.terminal?.write("last\x1d");
+        expect(await attach.exited).toBe(0);
+        // Codex input goes through the policies of the daemon, so never through tmux.
+        expect(requests).toEqual([
+          ["send", { text: "\x03", raw: true }],
+          ["send", { text: "last", raw: true }],
+        ]);
+        expect(await Bun.file(join(home, "calls")).exists()).toBe(false);
+      }
+    } finally {
+      attach.kill("SIGKILL");
+      server.stop(true);
+    }
+  }, 15000);
+}
+
 test("the legacy cleanup script only lists matching panes", async () => {
   const tmux = join(home, "tmux");
   await writeFile(

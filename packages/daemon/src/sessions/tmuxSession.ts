@@ -101,6 +101,8 @@ export class TmuxSession {
   private onDataCallback?: (data: string, cursor?: TerminalCursor) => void;
   private onExitCallback?: (exitCode: number, signal: string | null) => void;
   private _live = true;
+  /** Whether tmux gave no answer when this terminal last read its screen. */
+  unreachable = false;
   private polling = false;
   private frameWanted = false;
   private capturedAt = 0;
@@ -391,6 +393,7 @@ export class TmuxSession {
       exitCode = snapshot.exitCode;
       if (this._closed) return; // Session killed during capture
 
+      this.unreachable = false;
       this.consecutiveErrors = 0; // Reset on success
       this.pollCount++;
 
@@ -426,6 +429,7 @@ export class TmuxSession {
         this.consecutiveUnchanged++;
       }
     } catch (err) {
+      this.unreachable = err instanceof TmuxUnavailableError;
       this.capturedAt = 0;
       if (!(this._closed || this.pendingExit)) {
         if (err instanceof TmuxCommandError || this.consecutiveErrors > 0) {
@@ -630,7 +634,7 @@ export class TmuxSession {
     const target = `=${this.sessionName}:`;
     // tmux parses a final semicolon as a command separator, even after "--".
     if (!prompt && Buffer.byteLength(data) <= 4096 && !data.endsWith(";") && !data.includes("\0")) {
-      await this.runTmux(["send-keys", "-t", target, "-l", "--", data]);
+      await this.sendKeys("-l", "--", data);
       return;
     }
 
@@ -671,7 +675,19 @@ export class TmuxSession {
     await this.flush();
     if (this._closed) throw new Error("Cannot send key to closed tmux session");
     if (this.pendingExit) throw new TmuxUnavailableError();
-    await this.runTmux(["send-keys", "-t", `=${this.sessionName}:`, "--", key]);
+    await this.sendKeys("--", key);
+  }
+
+  private sendKeys(...keys: string[]) {
+    const target = `=${this.sessionName}:`;
+    return this.runTmux([...this.leaveCopyMode(), ";", "send-keys", "-t", target, ...keys]);
+  }
+
+  /** A person can open copy-mode in tmux itself. It takes input as its own commands. */
+  private leaveCopyMode() {
+    const target = `=${this.sessionName}:`;
+    const cancel = `send-keys -t '${target}' -X cancel`;
+    return ["if-shell", "-F", "-t", target, "#{pane_in_mode}", cancel];
   }
 
   /**
@@ -943,7 +959,7 @@ export class TmuxSession {
     if (this._closed) throw new Error("Cannot exit scroll mode on closed session");
     if (this._mode === "interactive") return;
 
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "cancel"]);
+    await this.runTmux(this.leaveCopyMode());
     await this.returnToInput();
   }
 

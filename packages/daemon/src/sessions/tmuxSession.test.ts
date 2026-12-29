@@ -971,6 +971,31 @@ exec "$dir/real-tmux" "$@"
       expect(live.cursor?.visible).toBe(true);
     });
 
+    test("input reaches the program when a person left the terminal in copy-mode", async () => {
+      const session = new TmuxSession({
+        sessionName: "copy-mode",
+        command: ["cat"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await session.create();
+      const copyMode = async () =>
+        expect(await Bun.spawn(["tmux", "copy-mode", "-t", "copy-mode"]).exited).toBe(0);
+      await copyMode();
+      session.write("first");
+      await session.flush();
+      await copyMode();
+      await session.sendKey("Enter");
+      const typed = async () => (await session.captureVisiblePane()).trim();
+      expect(await waitForCondition(async () => (await typed()) === "first\nfirst")).toBe(true);
+
+      await session.enterScrollMode();
+      await Bun.spawn(["tmux", "send-keys", "-t", "copy-mode", "-X", "cancel"]).exited;
+      await session.exitScrollMode();
+      expect(session.mode).toBe("interactive");
+    });
+
     test("throws error when capturing closed session", async () => {
       const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({

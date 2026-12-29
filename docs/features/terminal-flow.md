@@ -37,6 +37,10 @@ After you reconnect, subscribe with the last `seq` you applied. The daemon keeps
 
 Short text goes through `tmux send-keys -l`. Long text, and text that has a NUL or ends in a semicolon, goes through a named `tmux load-buffer`, which is pasted and deleted in one tmux command. This avoids the size limit for command arguments. Other clients of the same tmux server can see the buffer for that moment.
 
+A person can scroll in tmux itself, also through `codepiper attach`. Each input first leaves that copy-mode, which would take the keys as its own commands.
+
+A tmux command that gives no answer in ten seconds is stopped, and its input fails. A tmux that hangs never changes the state of a session.
+
 ## Tests
 
 ```sh

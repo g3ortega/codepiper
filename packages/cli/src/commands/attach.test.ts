@@ -59,11 +59,11 @@ describe("attach command", () => {
   });
 
   describe("verifySessionExists", () => {
-    test("resolves for existing session", async () => {
-      globalThis.fetch = mock(async () => new Response(null, { status: 200 })) as any;
-      await expect(
-        verifySessionExists("session-123", "/tmp/codepiper.sock")
-      ).resolves.toBeUndefined();
+    test("returns the provider of an existing session", async () => {
+      globalThis.fetch = mock(async () => Response.json({ session: { provider: "codex" } })) as any;
+      await expect(verifySessionExists("session-123", "/tmp/codepiper.sock")).resolves.toBe(
+        "codex"
+      );
     });
 
     test("throws clear not found error for 404", async () => {

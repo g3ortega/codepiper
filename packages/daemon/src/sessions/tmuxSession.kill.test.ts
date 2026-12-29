@@ -13,6 +13,9 @@ async function eventually(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
+const input = (keys: string) =>
+  `if-shell -F -t =fixture: #{pane_in_mode} send-keys -t '=fixture:' -X cancel ; send-keys -t =fixture: ${keys}`;
+
 describe("tmux stop confirmation", () => {
   let replies: Record<string, Reply>;
   let calls: string[];
@@ -32,6 +35,7 @@ describe("tmux stop confirmation", () => {
       "capture-pane": { out: "before\n" },
       "display-message": { out: "0:\n" },
       "send-keys": {},
+      "if-shell": {},
       "kill-session": { code: 1 },
     };
     const fakeTmux = new Proxy(Bun.spawn, {
@@ -142,7 +146,7 @@ describe("tmux stop confirmation", () => {
       (cmd) => !(cmd.startsWith("display-message") || cmd.startsWith("capture-pane"))
     );
     expect(commands).toEqual([
-      "send-keys -t =fixture: -l -- queued",
+      input("-l -- queued"),
       "send-keys -t =fixture: -- C-c",
       "kill-session -t =fixture",
       "has-session -t =fixture",
@@ -153,8 +157,8 @@ describe("tmux stop confirmation", () => {
     replies["capture-pane"] = { out: "after\n" };
     session.write("retry");
     await session.sendKey("Enter");
-    expect(calls).toContain("send-keys -t =fixture: -l -- retry");
-    expect(calls).toContain("send-keys -t =fixture: -- Enter");
+    expect(calls).toContain(input("-l -- retry"));
+    expect(calls).toContain(input("-- Enter"));
     await eventually(() => output.includes("after\n"));
 
     replies["kill-session"] = {};

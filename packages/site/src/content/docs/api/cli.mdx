@@ -167,7 +167,9 @@ codepiper parallel report <run-id> --out <new.zip>
 codepiper attach <session-id> [--follow]
 ```
 
-`--follow` only shows the output. Press `Ctrl+C` to leave. The session keeps running.
+`--follow` only shows the output. Press `Ctrl+C` to leave.
+
+Without it you can type, and `Ctrl+C` goes to the provider. Claude Code on this computer opens in tmux itself. To leave, press the tmux prefix, `Ctrl+B` by default, and then `d`. Codex, OpenCode and terminals inside another tmux stay connected through the daemon, which checks your input against the policies. Leave those with `Ctrl+]`. The session keeps running (**source**).
 
 ### `send`
 

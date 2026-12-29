@@ -10,6 +10,9 @@ import { commandValue } from "../lib/args";
 import { terminalScreen } from "../lib/screen";
 import { resolveSessionId } from "../lib/sessionId";
 
+/** Ctrl+], as in telnet. Ctrl+C belongs to the program in the terminal. */
+const DETACH = "\x1d";
+
 export interface AttachOptions {
   sessionId: string;
   socket: string;
@@ -51,10 +54,59 @@ export function parseAttachOptions(args: string[]): AttachOptions {
 
 class SessionOutputUnavailableError extends Error {}
 
+/** The provider of the session. */
 export async function verifySessionExists(sessionId: string, socket: string) {
   const response = await daemonFetch(`/sessions/${sessionId}`, { socket, acceptedStatus: 404 });
-  await response.body?.cancel();
   if (response.status === 404) throw new Error(`Session not found: ${sessionId}`);
+  return (await readJson<{ session?: { provider?: string } }>(response)).session?.provider;
+}
+
+/**
+ * Shows the session in tmux itself, or returns false when its tmux is not here. Codex and OpenCode
+ * stay on the daemon, because it checks their input against the policies.
+ */
+async function attachWithTmux(sessionId: string, socket: string) {
+  // Inside another tmux, its detach key would leave that one.
+  if (process.env.TMUX || !(process.stdin.isTTY && process.stdout.isTTY)) return false;
+  const target = `=codepiper-${sessionId}`;
+  let status = "";
+  try {
+    const args = ["display-message", "-p", "-t", `${target}:`, "#{status} #{prefix}"];
+    const query = Bun.spawnSync(["tmux", ...args], { timeout: 1500, killSignal: "SIGKILL" });
+    status = query.stdout.toString().trim();
+  } catch {
+    // tmux is not installed for this user.
+  }
+  const [bar, prefix] = status.split(" ");
+  if (!prefix) return false;
+
+  // The daemon sets the size of the window, so that the dashboard and tmux agree on it.
+  const statusRows = bar === "off" ? 0 : Number(bar) || 1;
+  const resize = () =>
+    daemonFetch(`/sessions/${sessionId}/resize`, {
+      socket,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cols: process.stdout.columns,
+        rows: process.stdout.rows - statusRows,
+      }),
+    }).catch(() => undefined);
+  await resize();
+  console.error(`Attached to ${sessionId}. Press ${prefix}, then d, to detach.`);
+  const client = Bun.spawn(["tmux", "attach-session", "-t", target], {
+    stdio: ["inherit", "inherit", "inherit"],
+  });
+  const stop = () => client.kill();
+  process.on("SIGTERM", stop);
+  process.stdout.on("resize", resize);
+  try {
+    process.exitCode = await client.exited;
+  } finally {
+    process.off("SIGTERM", stop);
+    process.stdout.off("resize", resize);
+  }
+  return true;
 }
 
 export async function fetchSessionOutput(sessionId: string, socket: string, signal?: AbortSignal) {
@@ -72,21 +124,25 @@ export async function fetchSessionOutput(sessionId: string, socket: string, sign
 }
 
 export async function attachToSession({ sessionId, socket, follow }: AttachOptions) {
-  await verifySessionExists(sessionId, socket);
+  const provider = await verifySessionExists(sessionId, socket);
+  if (!follow && provider === "claude-code" && (await attachWithTmux(sessionId, socket))) return;
   const controller = new AbortController();
   const { signal } = controller;
   const stop = () => controller.abort();
   const decoder = new StringDecoder("utf8");
   let pending = Promise.resolve();
   let failed: unknown;
+  const raw = !follow && process.stdin.isTTY;
   const onInput = (chunk: Buffer) => {
-    const text = decoder.write(chunk);
-    if (!text || signal.aborted) return;
-    if (text.includes("\x03")) return stop();
+    const typed = decoder.write(chunk);
+    const detach = raw ? typed.indexOf(DETACH) : -1;
+    const text = detach < 0 ? typed : typed.slice(0, detach);
+    // A daemon that does not answer must not hold this terminal.
+    if (detach >= 0) setTimeout(stop, 2000).unref();
     // Serialize input without echoing it. Programs such as password prompts can disable echo.
     pending = pending
       .then(async () => {
-        if (signal.aborted) return;
+        if (!text || signal.aborted) return;
         const response = await daemonFetch(`/sessions/${sessionId}/send`, {
           socket,
           signal,
@@ -96,6 +152,7 @@ export async function attachToSession({ sessionId, socket, follow }: AttachOptio
         });
         await response.body?.cancel();
       })
+      .then(detach < 0 ? undefined : stop)
       .catch((error) => {
         if (!signal.aborted) {
           failed = error;
@@ -103,11 +160,10 @@ export async function attachToSession({ sessionId, socket, follow }: AttachOptio
         }
       });
   };
-  const raw = !follow && process.stdin.isTTY;
   const wasRaw = process.stdin.isRaw ?? false;
   if (process.stderr.isTTY)
     console.error(
-      `Attached to ${sessionId}${follow ? " (read-only)" : ""}. Press Ctrl+C to detach.`
+      `Attached to ${sessionId}${follow ? " (read-only)" : ""}. Press Ctrl+${raw ? "]" : "C"} to detach.`
     );
   const screen = terminalScreen();
   process.on("SIGINT", stop);

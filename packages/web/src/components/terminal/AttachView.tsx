@@ -108,7 +108,7 @@ export function AttachView({
           <AttachCommandBlock
             label="Attach via codepiper CLI"
             command={cliCommand}
-            description="Streams via WebSocket — daemon must be running"
+            description="The daemon must be running. The first line says how to leave."
           />
         </div>
 
