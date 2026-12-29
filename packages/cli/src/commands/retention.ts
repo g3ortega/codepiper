@@ -111,5 +111,11 @@ export function runRetentionCommand(args: string[]) {
   console.log(`  Single launch records      ${wouldRemove.singleLaunches}`);
   console.log(`  Parallel slots             ${wouldRemove.parallelSlots}`);
   console.log(`Older sessions protected by unfinished workflows: ${protectedByWorkflow}`);
+  if (protectedByWorkflow > 0) {
+    console.log("Startup skips these sessions, then marks interrupted workflows as failed.");
+    console.log(
+      "A later cleanup can delete them. To keep one, start with cleanup off and run codepiper keep <session-id>."
+    );
+  }
   console.log("To keep everything, start the daemon without CODEPIPER_RETENTION_HOURS.");
 }

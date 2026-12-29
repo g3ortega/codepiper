@@ -93,4 +93,6 @@ The first command only shows what would be deleted. Without `CODEPIPER_RETENTION
 
 ### Protect a session
 
-Choose **Keep history** in the session's menu, or run `codepiper keep <session-id>`. Automatic cleanup then skips it, and you cannot delete it until you run `codepiper keep <session-id> --off`. Cleanup also skips sessions that an unfinished workflow uses.
+Choose **Keep history** in the session's menu, or run `codepiper keep <session-id>`. Automatic cleanup then skips it, and you cannot delete it until you run `codepiper keep <session-id> --off`.
+
+Cleanup also skips sessions that an unfinished workflow uses. If the daemon stops during a run, the next startup skips those sessions and then marks the run as failed. Later cleanup can delete them. To review them first, start with `CODEPIPER_RETENTION_HOURS=0` and choose which sessions to keep before enabling cleanup.

@@ -26,6 +26,8 @@ CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention
 
 It opens the database read-only. `Automatic cleanup is off` means that nothing will be deleted. If it finds no history and you expected some, check the user and `CODEPIPER_DB_PATH`. The npm 0.2.1 release does not have this command.
 
+The preview covers the next startup. If `protectedByWorkflow` is positive, some old sessions belong to unfinished runs. Startup skips those sessions and then marks the interrupted runs as failed. The next cleanup can remove the sessions. To review them first, start with `CODEPIPER_RETENTION_HOURS=0`, then run `codepiper keep <session-id>` for each one you want to retain.
+
 ## Read metrics
 
 `GET /metrics` returns Prometheus text. [The reference](../../packages/site/src/content/docs/api/rest.mdx#health-and-metrics) lists the metrics. They have no session names, IDs or paths, and their counts go down when you delete history.

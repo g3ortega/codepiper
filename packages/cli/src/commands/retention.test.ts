@@ -101,6 +101,7 @@ describe("codepiper retention", () => {
     const human = run([], day);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain("remove 1 of 1");
+    expect(human.stdout).not.toContain("interrupted workflows");
     expect(human.stdout).toContain("without CODEPIPER_RETENTION_HOURS");
     expect(report(day)).toMatchObject({
       database: "existing",
@@ -117,6 +118,29 @@ describe("codepiper retention", () => {
       expect(preview.policySource).toBe(hours === secret ? "invalid" : "environment");
     }
     expect(readFileSync(path).equals(before)).toBe(true);
+  });
+
+  test("explains when a workflow protects an old session for only the first startup", () => {
+    const db = seed(path);
+    try {
+      db.exec(`
+        INSERT INTO workflows (id,name,definition_json,created_at,updated_at) VALUES ('w','build','{}',1,1);
+        INSERT INTO workflow_executions (id,workflow_id,status,started_at) VALUES ('run','w','pending',1);
+      `);
+      db.run(
+        "INSERT INTO workflow_steps (execution_id,step_name,session_id,status) VALUES ('run','first',?,'completed')",
+        [secret]
+      );
+    } finally {
+      db.close();
+    }
+    const env = { CODEPIPER_DB_PATH: path, CODEPIPER_RETENTION_HOURS: "24" };
+    const { stdout, code } = run([], env);
+    expect(code).toBe(0);
+    expect(stdout).toContain("remove 0 of 1");
+    expect(stdout).toContain("marks interrupted workflows as failed");
+    expect(stdout).toContain("codepiper keep <session-id>");
+    expect(report(env)).toMatchObject({ protectedByWorkflow: 1, wouldRemove: zero });
   });
 
   test("includes committed rows still in a WAL and ignores an uncommitted change", () => {
