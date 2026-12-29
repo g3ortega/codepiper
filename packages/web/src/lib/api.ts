@@ -43,6 +43,7 @@ import type {
   SessionNotificationPrefsRecord,
   SessionNotificationRecord,
   TerminalInfo,
+  TerminalScreen,
   UpdateSessionNameRequest,
   ValidateGitRequest,
   ValidateGitResult,
@@ -926,7 +927,7 @@ export class ApiClient {
   async setTerminalMode(
     sessionId: string,
     mode: "interactive" | "scroll"
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/mode`, {
       method: "POST",
       body: JSON.stringify({ mode }),
@@ -941,7 +942,7 @@ export class ApiClient {
       page?: boolean;
       edge?: "top" | "bottom";
     }
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/scroll`, {
       method: "POST",
       body: JSON.stringify(params),
@@ -951,7 +952,7 @@ export class ApiClient {
   async searchTerminal(
     sessionId: string,
     params: { query?: string; action?: "next" | "previous" | "cancel" }
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/search`, {
       method: "POST",
       body: JSON.stringify(params),

@@ -48,6 +48,15 @@ export interface TerminalCursor {
   visible: boolean;
 }
 
+export interface TerminalScreen {
+  info: TerminalInfo;
+  output: string;
+  cursor?: TerminalCursor;
+}
+
+const INFO_FORMAT =
+  "#{pane_in_mode}:#{scroll_position}:#{history_size}:#{pane_width}:#{pane_height}";
+
 export interface TmuxSessionOptions {
   sessionName: string;
   command: string[];
@@ -76,6 +85,8 @@ interface PaneSnapshot {
   content: string;
   cursor: TerminalCursor | null;
   exitCode: number | null;
+  /** The values of INFO_FORMAT. */
+  info: string;
 }
 
 export class TmuxSession {
@@ -384,21 +395,13 @@ export class TmuxSession {
       this.pollCount++;
 
       // Periodically sync mode state with tmux reality (every 10th poll)
-      if (this._mode !== "interactive" && this.pollCount % 10 === 0) {
-        try {
-          const modeInfo = await this.runTmux([
-            "display-message",
-            "-t",
-            this.sessionName,
-            "-p",
-            "#{pane_in_mode}",
-          ]);
-          if (modeInfo.trim() === "0") {
-            await this.returnToInput();
-          }
-        } catch {
-          // mode sync is best-effort
-        }
+      // because a person can leave copy-mode in tmux itself.
+      if (
+        this.pollCount % 10 === 0 &&
+        this._mode !== "interactive" &&
+        snapshot.info.startsWith("0:")
+      ) {
+        await this.returnToInput().catch(() => undefined);
       }
 
       // Track both content and cursor changes.
@@ -453,7 +456,7 @@ export class TmuxSession {
       fs.renameSync(temp, this.outputLogPath);
     } catch {
       // The local snapshot is optional. The tmux pane and browser stay live.
-      fs.rm(temp, { force: true }, () => {});
+      void fs.promises.rm(temp, { force: true }).catch(() => undefined);
     }
   }
 
@@ -774,7 +777,7 @@ export class TmuxSession {
    * This avoids race conditions where separate capture + cursor reads can
    * observe different UI frames during rapid TUI redraws (for example Codex).
    */
-  private async capturePaneSnapshot(): Promise<PaneSnapshot> {
+  private async capturePaneSnapshot(command?: string[]): Promise<PaneSnapshot> {
     if (this._closed) {
       throw new Error("Cannot capture from closed tmux session");
     }
@@ -782,24 +785,26 @@ export class TmuxSession {
     this.capturedAt = Math.floor(Date.now() / 1000);
     const marker = `__CODEPIPER_CURSOR_MARKER__${this.sessionName}__${this.cursorMarkerSeq++}`;
     const raw = await this.runTmux([
-      ...(await this.buildCapturePaneArgs()),
+      ...(await this.buildCapturePaneArgs(command)),
       ";",
       "display-message",
       "-t",
       this.sessionName,
       "-p",
-      `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}:#{pane_dead}:#{pane_dead_status}`,
+      `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}:#{pane_dead}:#{pane_dead_status}:${INFO_FORMAT}`,
     ]);
 
     let cursor: TerminalCursor | null = null;
     let exitCode: number | null = null;
+    let info = "";
     const lines = raw.split("\n");
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const line = (lines[i] ?? "").replace(/\r$/, "");
       if (!line.startsWith(`${marker}:`)) {
         continue;
       }
-      const [xRaw, yRaw, visibleRaw, dead, status] = line.slice(marker.length + 1).split(":");
+      const fields = line.slice(marker.length + 1).split(":");
+      const [xRaw, yRaw, visibleRaw, dead, status] = fields;
       const parsedCursor = this.parseCursorParts(xRaw, yRaw, visibleRaw);
       if (!parsedCursor) {
         continue;
@@ -807,6 +812,7 @@ export class TmuxSession {
       cursor = parsedCursor;
       if (dead === "0" || dead === "1") this.lastCaptureStatus = performance.now();
       exitCode = this.readPaneStatus(dead, status);
+      info = fields.slice(5).join(":");
       lines.splice(i, 1); // Remove only validated marker metadata line
       break;
     }
@@ -815,6 +821,7 @@ export class TmuxSession {
       content: this.normalizeCapturedContent(lines.join("\n")),
       cursor,
       exitCode,
+      info,
     };
   }
 
@@ -832,7 +839,7 @@ export class TmuxSession {
     return `${lines.join("\n")}\n`;
   }
 
-  private async buildCapturePaneArgs(): Promise<string[]> {
+  private async buildCapturePaneArgs(command?: string[]): Promise<string[]> {
     const args = [
       "capture-pane",
       "-t",
@@ -845,9 +852,10 @@ export class TmuxSession {
     ];
 
     // In scroll/search mode, capture the scrolled region instead of live viewport
-    if (this._mode !== "interactive") {
+    if (command || this._mode !== "interactive") {
       try {
         const info = await this.runTmux([
+          ...(command ? [...command, ";"] : []),
           "display-message",
           "-t",
           this.sessionName,
@@ -862,12 +870,27 @@ export class TmuxSession {
           const endLine = startLine + paneHeight - 1;
           args.push("-S", String(startLine), "-E", String(endLine));
         }
-      } catch {
+      } catch (error) {
+        if (command) throw error;
         // Fall through to default capture if mode query fails
       }
     }
 
     return args;
+  }
+
+  /** Run a copy-mode command, if there is one, and read the screen that it leads to. */
+  async readTerminal(command?: string[]): Promise<TerminalScreen> {
+    const { content, cursor, info } = await this.capturePaneSnapshot(command);
+    return {
+      info: await this.applyInfo(info),
+      output: content,
+      ...(cursor && { cursor }),
+    };
+  }
+
+  private copyMode(...command: string[]): Promise<TerminalScreen> {
+    return this.readTerminal(["send-keys", "-t", this.sessionName, "-X", ...command]);
   }
 
   /**
@@ -937,88 +960,77 @@ export class TmuxSession {
    * Scroll up or down by a number of lines.
    * Auto-enters scroll mode if currently interactive.
    */
-  async scroll(direction: "up" | "down", lines = 1): Promise<void> {
-    if (this._closed) throw new Error("Cannot scroll closed session");
-
-    if (this._mode === "interactive") {
-      await this.enterScrollMode();
-    }
-
-    const cmd = direction === "up" ? "scroll-up" : "scroll-down";
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "-N", String(lines), cmd]);
+  async scroll(direction: "up" | "down", lines = 1): Promise<TerminalScreen> {
+    return this.scrollBy("-N", String(lines), direction === "up" ? "scroll-up" : "scroll-down");
   }
 
   /**
    * Scroll up or down by one page.
    * Auto-enters scroll mode if currently interactive.
    */
-  async scrollPage(direction: "up" | "down"): Promise<void> {
+  async scrollPage(direction: "up" | "down"): Promise<TerminalScreen> {
+    return this.scrollBy(direction === "up" ? "page-up" : "page-down");
+  }
+
+  private async scrollBy(...command: string[]): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot scroll closed session");
-
-    if (this._mode === "interactive") {
-      await this.enterScrollMode();
-    }
-
-    const cmd = direction === "up" ? "page-up" : "page-down";
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", cmd]);
+    await this.enterScrollMode();
+    const screen = await this.copyMode(...command);
+    // The bottom is the live screen, which copy-mode would hold still.
+    return screen.info.scrollPosition ? screen : this.scrollToEdge("bottom");
   }
 
   /**
    * Scroll to top or bottom of history.
    * Scrolling to bottom also exits scroll mode.
    */
-  async scrollToEdge(edge: "top" | "bottom"): Promise<void> {
+  async scrollToEdge(edge: "top" | "bottom"): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot scroll closed session");
 
     if (edge === "top") {
-      if (this._mode === "interactive") {
-        await this.enterScrollMode();
-      }
-      await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "history-top"]);
-    } else {
-      if (this._mode !== "interactive") {
-        await this.exitScrollMode();
-      }
+      await this.enterScrollMode();
+      return this.copyMode("history-top");
     }
+    await this.exitScrollMode();
+    return this.readTerminal();
   }
 
   /**
    * Search backward through terminal history.
    * Auto-enters copy-mode and sets mode to "search".
    */
-  async searchBackward(query: string): Promise<void> {
+  async searchBackward(query: string): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot search closed session");
     if (!query) throw new Error("Search query cannot be empty");
 
-    if (this._mode === "interactive") {
-      await this.runTmux(["copy-mode", "-t", this.sessionName]);
-    }
+    await this.enterScrollMode();
 
     // Escape regex metacharacters for tmux search-backward (regex by default)
     const escaped = query.replace(/[-[\]{}()*+?.,\\^$|#]/g, "\\$&");
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "search-backward", escaped]);
+    const screen = await this.copyMode("search-backward", escaped);
     this._mode = "search";
     this.onModeChangeCallback?.("search");
+    return { ...screen, info: { ...screen.info, mode: "search" } };
   }
 
   /**
    * Jump to next search match (forward in time / down).
    */
-  async searchNext(): Promise<void> {
+  async searchNext(): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot search closed session");
     if (this._mode !== "search") throw new Error("Not in search mode");
 
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "search-again"]);
+    return this.copyMode("search-again");
   }
 
   /**
    * Jump to previous search match (backward in time / up).
    */
-  async searchPrevious(): Promise<void> {
+  async searchPrevious(): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot search closed session");
     if (this._mode !== "search") throw new Error("Not in search mode");
 
-    await this.runTmux(["send-keys", "-t", this.sessionName, "-X", "search-reverse"]);
+    return this.copyMode("search-reverse");
   }
 
   /**
@@ -1028,14 +1040,12 @@ export class TmuxSession {
   async getTerminalInfo(): Promise<TerminalInfo> {
     if (this._closed) throw new Error("Cannot get info from closed session");
 
-    const raw = await this.runTmux([
-      "display-message",
-      "-t",
-      this.sessionName,
-      "-p",
-      "#{pane_in_mode}:#{scroll_position}:#{history_size}:#{pane_width}:#{pane_height}",
-    ]);
+    return this.applyInfo(
+      await this.runTmux(["display-message", "-t", this.sessionName, "-p", INFO_FORMAT])
+    );
+  }
 
+  private async applyInfo(raw: string): Promise<TerminalInfo> {
     const [inMode, scrollPos, histSize, width, height] = raw.trim().split(":");
     const cols = Number.parseInt(width ?? "", 10);
     const rows = Number.parseInt(height ?? "", 10);

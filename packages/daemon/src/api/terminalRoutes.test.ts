@@ -129,6 +129,25 @@ describe("Terminal API Routes", () => {
     });
   });
 
+  test("mode, scroll and search answers carry the new screen", async () => {
+    const screen = { info: { mode: "scroll", cols: 80, rows: 24 }, output: "older\n" };
+    const read = mock(async () => screen);
+    const ctx = createContext({
+      enterScrollMode: read,
+      scrollTerminal: read,
+      searchTerminal: read,
+    });
+    const post = (body: unknown) =>
+      new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+    for (const response of [
+      await handleTerminalMode(post({ mode: "scroll" }), ctx, "s1"),
+      await handleTerminalScroll(post({ direction: "up", lines: 3 }), ctx, "s1"),
+      await handleTerminalSearch(post({ query: "older" }), ctx, "s1"),
+    ])
+      expect(await response.json()).toMatchObject({ success: true, ...screen });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   test("POST /sessions/:id/terminal/search validates action and query inputs", async () => {
     const ctx = createContext();
 

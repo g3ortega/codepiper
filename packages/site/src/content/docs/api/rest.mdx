@@ -124,6 +124,8 @@ If you lose the reply, look at the terminal before you send again.
 | `POST /sessions/:id/terminal/search` | `{"query":"error"}`, then `{"action":"next"}`, `"previous"` or `"cancel"` |
 | `POST /sessions/:id/terminal/transcribe` | Multipart field `audio`, up to 10 MB. See below |
 
+The mode, scroll and search routes reply with the new screen: `info` as in `terminal/info`, `output` and `cursor`. A scroll that reaches the bottom goes back to `interactive` (**source**).
+
 ### Transcribe audio
 
 Speech to text runs a command that you choose. Set it on the daemon. Without it the route returns `503`.

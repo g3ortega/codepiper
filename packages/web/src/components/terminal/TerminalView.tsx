@@ -25,7 +25,12 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import { getTerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
 import { websocketManager } from "@/lib/websocket";
-import type { DaemonTerminalFeaturesSettings, TerminalMode } from "@/types/api";
+import type {
+  DaemonTerminalFeaturesSettings,
+  TerminalInfo,
+  TerminalMode,
+  TerminalScreen,
+} from "@/types/api";
 import type {
   WsPtyFramePayload,
   WsSessionEventsPayload,
@@ -347,6 +352,7 @@ export function TerminalView({
   const suppressScrollModeUntilRef = useRef(0);
   const activeSearchQueryRef = useRef("");
   const knownScrollInfoRef = useRef<{ position: number; total: number } | null>(null);
+  const ownScreenAtRef = useRef(Number.NEGATIVE_INFINITY);
   const pendingScrollDeltaRef = useRef(0);
   const scrollThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollInFlightRef = useRef(false);
@@ -460,6 +466,15 @@ export function TerminalView({
     return unsubscribe;
   }, [sessionId, isEnded]);
 
+  const noteScrollInfo = useCallback(({ mode, scrollPosition, historySize }: TerminalInfo) => {
+    if (scrollPosition === undefined || historySize === undefined) return;
+    knownScrollInfoRef.current = { position: scrollPosition, total: historySize };
+    if (mode !== "interactive") setScrollInfo(knownScrollInfoRef.current);
+  }, []);
+
+  // This page asked for the current mode, so the answer brings the screen and the position.
+  const isOwnScreen = useCallback(() => performance.now() - ownScreenAtRef.current < 1000, []);
+
   // Poll scroll position while in scroll/search mode
   useEffect(() => {
     if (terminalMode === "interactive" || isEnded) {
@@ -468,61 +483,44 @@ export function TerminalView({
     }
     const poll = async () => {
       try {
-        const info = await api.getTerminalInfo(sessionId);
-        if (info.scrollPosition !== undefined && info.historySize !== undefined) {
-          const nextInfo = { position: info.scrollPosition, total: info.historySize };
-          knownScrollInfoRef.current = nextInfo;
-          setScrollInfo(nextInfo);
-        }
+        noteScrollInfo(await api.getTerminalInfo(sessionId));
       } catch {
         // ignore polling errors
       }
     };
-    poll();
+    if (!isOwnScreen()) void poll();
     const interval = setInterval(poll, 2000);
     return () => clearInterval(interval);
-  }, [sessionId, terminalMode, isEnded]);
+  }, [sessionId, terminalMode, isEnded, noteScrollInfo, isOwnScreen]);
 
-  const markInputDispatch = useCallback(
-    (kind: "key" | "text" | "paste") => {
-      transportTelemetryRef.current.dispatches[kind] += 1;
-      if (!terminalFeatures.latencyProbes.enabled) {
-        return;
-      }
+  // A ref, so that settings which arrive later do not build the terminal again.
+  const latencyProbesRef = useRef(false);
+  useEffect(() => {
+    latencyProbesRef.current = terminalFeatures.latencyProbes.enabled;
+  }, [terminalFeatures.latencyProbes.enabled]);
 
-      pendingEchoProbeQueueRef.current.push(performance.now());
-      if (pendingEchoProbeQueueRef.current.length > TERMINAL_LATENCY_SAMPLE_LIMIT) {
-        pendingEchoProbeQueueRef.current.shift();
-      }
-    },
-    [terminalFeatures.latencyProbes.enabled]
-  );
+  const markInputDispatch = useCallback((kind: "key" | "text" | "paste") => {
+    transportTelemetryRef.current.dispatches[kind] += 1;
+    if (!latencyProbesRef.current) return;
+    pendingEchoProbeQueueRef.current.push(performance.now());
+    if (pendingEchoProbeQueueRef.current.length > TERMINAL_LATENCY_SAMPLE_LIMIT) {
+      pendingEchoProbeQueueRef.current.shift();
+    }
+  }, []);
 
   const completeInputEchoProbe = useCallback(() => {
-    if (!terminalFeatures.latencyProbes.enabled) {
-      return;
-    }
     const sentAt = pendingEchoProbeQueueRef.current.shift();
     if (sentAt !== undefined) {
       recordLatency(transportTelemetryRef.current.keyToEchoMs, sentAt);
     }
-  }, [terminalFeatures.latencyProbes.enabled]);
-
-  const startReconnectResyncProbe = useCallback(() => {
-    if (!terminalFeatures.latencyProbes.enabled) {
-      return;
-    }
-    reconnectResyncStartAtRef.current = performance.now();
-  }, [terminalFeatures.latencyProbes.enabled]);
+  }, []);
 
   const completeReconnectResyncProbe = useCallback(() => {
     const startedAt = reconnectResyncStartAtRef.current;
-    if (startedAt === null || !terminalFeatures.latencyProbes.enabled) {
-      return;
-    }
+    if (startedAt === null) return;
     reconnectResyncStartAtRef.current = null;
     recordLatency(transportTelemetryRef.current.reconnectResyncMs, startedAt);
-  }, [terminalFeatures.latencyProbes.enabled]);
+  }, []);
 
   useEffect(() => {
     if (!showDiagnostics) {
@@ -863,9 +861,8 @@ export function TerminalView({
         if (terminalInstanceRef.current !== term) {
           return;
         }
-        if (info.scrollPosition !== undefined && info.historySize !== undefined) {
-          knownScrollInfoRef.current = { position: info.scrollPosition, total: info.historySize };
-        }
+        ownScreenAtRef.current = performance.now();
+        noteScrollInfo(info);
         const dimsKnown = typeof info.cols === "number" && typeof info.rows === "number";
         const dimsMismatch = dimsKnown && (info.cols !== term.cols || info.rows !== term.rows);
 
@@ -915,7 +912,7 @@ export function TerminalView({
     const unsubscribeConnection = websocketManager.onConnectionChange((isWsConnected) => {
       setConnected(isWsConnected);
       if (wsConnectedRef.current && !isWsConnected) {
-        startReconnectResyncProbe();
+        if (latencyProbesRef.current) reconnectResyncStartAtRef.current = performance.now();
       }
       wsConnectedRef.current = isWsConnected;
       if (isWsConnected && terminalModeRef.current === "interactive") {
@@ -1053,7 +1050,7 @@ export function TerminalView({
     viewMode,
     writeToTerminal,
     isEnded,
-    startReconnectResyncProbe,
+    noteScrollInfo,
     completeReconnectResyncProbe,
     completeInputEchoProbe,
   ]);
@@ -1149,11 +1146,7 @@ export function TerminalView({
     [sendLiveDispatch]
   );
 
-  // Fetch terminal output directly via HTTP after scroll/search actions.
-  // WS polling may not fire promptly after tmux copy-mode scroll, so we
-  // proactively fetch the updated pane content with a short delay.
   const refreshTerminal = useCallback(async () => {
-    await new Promise((r) => setTimeout(r, 20));
     try {
       const { output } = await api.getSessionOutput(sessionId);
       if (output && terminalInstanceRef.current) {
@@ -1175,6 +1168,8 @@ export function TerminalView({
     if (previousMode === terminalMode || isEnded || viewMode !== "terminal") {
       return;
     }
+    // tmux keeps a new size back until it leaves scroll mode.
+    if (terminalMode !== "interactive" && isOwnScreen()) return;
 
     syncSizeRef.current?.();
     if (resizeTimerRef.current) {
@@ -1191,16 +1186,32 @@ export function TerminalView({
       const settleTimer = setTimeout(refreshTerminal, 140);
       return () => clearTimeout(settleTimer);
     }
-  }, [terminalMode, sessionId, isEnded, viewMode, refreshTerminal]);
+  }, [terminalMode, sessionId, isEnded, viewMode, refreshTerminal, isOwnScreen]);
+
+  /** The answer to a scroll, search or mode request carries the screen that it leads to. */
+  const showScreen = useCallback(
+    async (request: Promise<Partial<TerminalScreen>>) => {
+      ownScreenAtRef.current = performance.now();
+      const { info, output, cursor } = await request;
+      ownScreenAtRef.current = performance.now();
+      if (info) noteScrollInfo(info);
+      if (output && terminalInstanceRef.current) {
+        latestOutputRef.current = output;
+        writeToTerminal(terminalInstanceRef.current, output, cursor);
+      }
+      return info;
+    },
+    [noteScrollInfo, writeToTerminal]
+  );
 
   const handleExitMode = useCallback(async () => {
     try {
-      await api.setTerminalMode(sessionId, "interactive");
+      await showScreen(api.setTerminalMode(sessionId, "interactive"));
       returnToInteractive();
     } catch (err) {
       console.error("Failed to exit mode:", err);
     }
-  }, [sessionId, returnToInteractive]);
+  }, [sessionId, returnToInteractive, showScreen]);
 
   const handleScroll = useCallback(
     async (
@@ -1209,153 +1220,90 @@ export function TerminalView({
     ) => {
       const startedAt = performance.now();
       try {
-        let knownScrollInfo = knownScrollInfoRef.current;
-        if (!opts?.edge && direction === "up" && terminalModeRef.current === "interactive") {
-          if (!knownScrollInfo) {
-            const info = await api.getTerminalInfo(sessionId).catch(() => null);
-            if (info?.scrollPosition !== undefined && info.historySize !== undefined) {
-              knownScrollInfo = {
-                position: info.scrollPosition,
-                total: info.historySize,
-              };
-              knownScrollInfoRef.current = knownScrollInfo;
-            }
-          }
+        const known = knownScrollInfoRef.current;
+        if (
+          direction === "up" &&
+          !opts?.edge &&
+          terminalModeRef.current !== "interactive" &&
+          known &&
+          known.position >= known.total
+        ) {
+          resetScrollInputPipeline();
+          return;
         }
 
-        if (!opts?.edge && direction === "up") {
-          // If there's no history at all, ignore upward scroll attempts while live.
-          // This avoids rapid interactive<->scroll mode churn/flicker.
-          if (terminalModeRef.current === "interactive" && knownScrollInfo?.total === 0) {
-            suppressScrollModeUntilRef.current = Date.now() + 250;
-            resetScrollInputPipeline();
-            return;
-          }
-          // If already at history top, additional upward scroll attempts are no-ops.
-          if (
-            terminalModeRef.current !== "interactive" &&
-            knownScrollInfo &&
-            knownScrollInfo.total > 0 &&
-            knownScrollInfo.position >= knownScrollInfo.total
-          ) {
-            resetScrollInputPipeline();
-            return;
-          }
-        }
-
-        if (opts?.edge) {
-          await api.scrollTerminal(sessionId, { edge: opts.edge });
-          if (opts.edge === "bottom") {
-            suppressScrollModeUntilRef.current = Date.now() + 250;
-            returnToInteractive();
-            return;
-          }
+        // The answer says where the scroll ends, so an event about the mode does not come first.
+        suppressScrollModeUntilRef.current = Date.now() + 1000;
+        const info = await showScreen(
+          api.scrollTerminal(
+            sessionId,
+            opts?.edge ? { edge: opts.edge } : { direction, page: opts?.page, lines: opts?.lines }
+          )
+        );
+        if (opts?.edge === "bottom" || info?.mode === "interactive") {
+          suppressScrollModeUntilRef.current = Date.now() + 250;
+          returnToInteractive();
         } else {
-          await api.scrollTerminal(sessionId, {
-            direction,
-            page: opts?.page,
-            lines: opts?.lines,
-          });
-        }
-        if (terminalModeRef.current === "interactive") {
           suppressScrollModeUntilRef.current = 0;
-          updateMode("scroll");
+          if (terminalModeRef.current === "interactive") updateMode("scroll");
         }
-
-        // Auto-exit scroll mode when we naturally reach bottom.
-        // This keeps wheel/touch scrolling behavior close to native terminals.
-        const info = await api.getTerminalInfo(sessionId).catch(() => null);
-        if (info?.scrollPosition !== undefined) {
-          if (info.historySize !== undefined) {
-            knownScrollInfoRef.current = {
-              position: info.scrollPosition,
-              total: info.historySize,
-            };
-          }
-          if (info.scrollPosition <= 0) {
-            suppressScrollModeUntilRef.current = Date.now() + 250;
-            returnToInteractive();
-            return;
-          }
-          if (info.historySize !== undefined) {
-            setScrollInfo({ position: info.scrollPosition, total: info.historySize });
-          }
-        }
-
-        await refreshTerminal();
-        if (terminalFeatures.latencyProbes.enabled) {
+        if (latencyProbesRef.current) {
           recordLatency(transportTelemetryRef.current.scrollToPaintMs, startedAt);
         }
       } catch (err) {
+        suppressScrollModeUntilRef.current = 0;
         console.error("Failed to scroll:", err);
       }
     },
-    [
-      sessionId,
-      updateMode,
-      refreshTerminal,
-      returnToInteractive,
-      terminalFeatures.latencyProbes.enabled,
-      resetScrollInputPipeline,
-    ]
+    [sessionId, updateMode, showScreen, returnToInteractive, resetScrollInputPipeline]
   );
 
   const handleSearch = useCallback(
     async (query: string) => {
-      if (!query.trim()) return;
+      const normalizedQuery = query.trim();
+      if (!normalizedQuery) return;
       try {
-        const normalizedQuery = query.trim();
-        await api.searchTerminal(sessionId, { query: normalizedQuery });
+        await showScreen(api.searchTerminal(sessionId, { query: normalizedQuery }));
         activeSearchQueryRef.current = normalizedQuery;
         updateMode("search");
-        await refreshTerminal();
       } catch (err) {
         console.error("Failed to search:", err);
       }
     },
-    [sessionId, updateMode, refreshTerminal]
+    [sessionId, updateMode, showScreen]
   );
 
   const handleSearchAction = useCallback(
     async (action: "next" | "previous" | "cancel") => {
       try {
         if (action !== "cancel" && !activeSearchQueryRef.current) {
-          const draftQuery = searchQuery.trim();
-          if (!draftQuery) {
-            return;
-          }
-          await handleSearch(draftQuery);
+          await handleSearch(searchQuery);
           return;
         }
 
-        await api.searchTerminal(sessionId, { action });
-        if (action === "cancel") {
-          activeSearchQueryRef.current = "";
-          returnToInteractive();
-          return;
-        }
-        await refreshTerminal();
+        await showScreen(api.searchTerminal(sessionId, { action }));
+        if (action === "cancel") returnToInteractive();
       } catch (err) {
         console.error("Failed to perform search action:", err);
       }
     },
-    [sessionId, returnToInteractive, refreshTerminal, searchQuery, handleSearch]
+    [sessionId, returnToInteractive, showScreen, searchQuery, handleSearch]
   );
 
   const startSearchMode = useCallback(async () => {
     setSearchQuery("");
     updateMode("search");
     activeSearchQueryRef.current = "";
-    suppressScrollModeUntilRef.current = 0;
+    // The event about scroll mode would close the search bar.
+    suppressScrollModeUntilRef.current = Date.now() + 1000;
 
     try {
-      await api.setTerminalMode(sessionId, "scroll");
-      await refreshTerminal();
+      await showScreen(api.setTerminalMode(sessionId, "scroll"));
     } catch (err) {
       console.error("Failed to enter search mode:", err);
       updateMode("interactive");
     }
-  }, [sessionId, refreshTerminal, updateMode]);
+  }, [sessionId, showScreen, updateMode]);
 
   // --- Natural scroll: wheel + touch handlers ---
   // Accumulate pixel deltas and flush them as batched line-scroll API calls

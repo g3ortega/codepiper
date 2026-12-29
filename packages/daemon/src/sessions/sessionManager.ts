@@ -44,6 +44,7 @@ import {
   type TerminalCursor,
   type TerminalInfo,
   type TerminalMode,
+  type TerminalScreen,
   TmuxSession,
 } from "./tmuxSession";
 import {
@@ -1315,41 +1316,42 @@ export class SessionManager {
     return this.requireSession(sessionId).process.getTerminalInfo();
   }
 
-  async enterScrollMode(sessionId: string): Promise<void> {
-    await this.requireSession(sessionId).process.enterScrollMode();
+  async enterScrollMode(sessionId: string): Promise<TerminalScreen> {
+    const tmux = this.requireSession(sessionId).process;
+    await tmux.enterScrollMode();
+    return tmux.readTerminal();
   }
 
-  async exitScrollMode(sessionId: string): Promise<void> {
-    await this.requireSession(sessionId).process.exitScrollMode();
+  async exitScrollMode(sessionId: string): Promise<TerminalScreen> {
+    const tmux = this.requireSession(sessionId).process;
+    await tmux.exitScrollMode();
+    return tmux.readTerminal();
   }
 
   async scrollTerminal(
     sessionId: string,
     direction: "up" | "down",
     options?: { lines?: number; page?: boolean }
-  ): Promise<void> {
+  ): Promise<TerminalScreen> {
     const tmux = this.requireSession(sessionId).process;
-    if (options?.page) {
-      await tmux.scrollPage(direction);
-    } else {
-      await tmux.scroll(direction, options?.lines ?? 1);
-    }
+    if (options?.page) return tmux.scrollPage(direction);
+    return tmux.scroll(direction, options?.lines ?? 1);
   }
 
-  async scrollToEdge(sessionId: string, edge: "top" | "bottom"): Promise<void> {
-    await this.requireSession(sessionId).process.scrollToEdge(edge);
+  async scrollToEdge(sessionId: string, edge: "top" | "bottom"): Promise<TerminalScreen> {
+    return this.requireSession(sessionId).process.scrollToEdge(edge);
   }
 
-  async searchTerminal(sessionId: string, query: string): Promise<void> {
-    await this.requireSession(sessionId).process.searchBackward(query);
+  async searchTerminal(sessionId: string, query: string): Promise<TerminalScreen> {
+    return this.requireSession(sessionId).process.searchBackward(query);
   }
 
-  async searchNext(sessionId: string): Promise<void> {
-    await this.requireSession(sessionId).process.searchNext();
+  async searchNext(sessionId: string): Promise<TerminalScreen> {
+    return this.requireSession(sessionId).process.searchNext();
   }
 
-  async searchPrevious(sessionId: string): Promise<void> {
-    await this.requireSession(sessionId).process.searchPrevious();
+  async searchPrevious(sessionId: string): Promise<TerminalScreen> {
+    return this.requireSession(sessionId).process.searchPrevious();
   }
 
   updateSessionStatus(sessionId: string, status: SessionStatus): void {

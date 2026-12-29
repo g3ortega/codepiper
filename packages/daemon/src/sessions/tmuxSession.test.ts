@@ -933,6 +933,44 @@ exec "$dir/real-tmux" "$@"
       expect(await session.capturePane()).toStartWith("line 1\n");
     });
 
+    test("a scroll or search answers with the screen it leads to", async () => {
+      const calls = await traceTmux("none");
+      const session = new TmuxSession({
+        sessionName: "scroll-screen",
+        command: ["sh", "-c", "seq -f 'line %.0f' 1 200; exec sleep 60"],
+        cwd: testDir,
+        env: {},
+        rows: 10,
+      });
+      sessions.push(session);
+      await session.create();
+      expect(
+        await waitForCondition(async () => (await session.capturePane()).includes("line 200"))
+      ).toBe(true);
+
+      const top = await session.scrollToEdge("top");
+      expect(top.output).toStartWith("line 1\n");
+      expect(top.info).toMatchObject({ mode: "scroll", scrollPosition: 191, historySize: 191 });
+      const before = (await calls()).length;
+      const down = await session.scroll("down", 5);
+      // One for the step and its position, one for the screen. A check of the exit can come between.
+      expect((await calls()).slice(before).filter((call) => call !== "display-message")).toEqual([
+        "send-keys",
+        "capture-pane",
+      ]);
+      expect(down.output).toStartWith("line 6\n");
+      expect(down.info.scrollPosition).toBe(186);
+      expect(down.output).toBe(await session.captureVisiblePane());
+
+      const found = await session.searchBackward("line 3");
+      expect(found.output).toContain("line 3\n");
+      expect(found.info.mode).toBe("search");
+      const live = await session.scroll("down", 500);
+      expect(live.output).toContain("line 200\n");
+      expect(live.info).toMatchObject({ mode: "interactive", scrollPosition: 0 });
+      expect(live.cursor?.visible).toBe(true);
+    });
+
     test("throws error when capturing closed session", async () => {
       const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({

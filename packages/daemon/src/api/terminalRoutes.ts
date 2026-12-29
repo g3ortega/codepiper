@@ -4,6 +4,7 @@
  * Provides scroll, search, and mode control for tmux-based sessions.
  */
 
+import type { TerminalScreen } from "../sessions/tmuxSession";
 import type { RouteContext } from "./routes";
 import { SttNotConfiguredError, transcribeAudioFile } from "./stt";
 
@@ -51,12 +52,12 @@ export async function handleTerminalMode(
   }
 
   try {
-    if (mode === "scroll") {
-      await ctx.sessionManager.enterScrollMode(sessionId);
-    } else {
-      await ctx.sessionManager.exitScrollMode(sessionId);
-    }
-    return Response.json({ success: true, mode });
+    const { sessionManager } = ctx;
+    const screen =
+      mode === "scroll"
+        ? await sessionManager.enterScrollMode(sessionId)
+        : await sessionManager.exitScrollMode(sessionId);
+    return Response.json({ success: true, mode, ...screen });
   } catch (error) {
     return errorResponse(error);
   }
@@ -80,8 +81,8 @@ export async function handleTerminalScroll(
       return Response.json({ error: 'edge must be "top" or "bottom"' }, { status: 400 });
     }
     try {
-      await ctx.sessionManager.scrollToEdge(sessionId, edge);
-      return Response.json({ success: true });
+      const screen = await ctx.sessionManager.scrollToEdge(sessionId, edge);
+      return Response.json({ success: true, ...screen });
     } catch (error) {
       return errorResponse(error);
     }
@@ -101,8 +102,9 @@ export async function handleTerminalScroll(
   }
 
   try {
-    await ctx.sessionManager.scrollTerminal(sessionId, direction, { lines, page: !!page });
-    return Response.json({ success: true });
+    const options = { lines, page: !!page };
+    const screen = await ctx.sessionManager.scrollTerminal(sessionId, direction, options);
+    return Response.json({ success: true, ...screen });
   } catch (error) {
     return errorResponse(error);
   }
@@ -129,14 +131,12 @@ export async function handleTerminalSearch(
       );
     }
     try {
-      if (action === "cancel") {
-        await ctx.sessionManager.exitScrollMode(sessionId);
-      } else if (action === "next") {
-        await ctx.sessionManager.searchNext(sessionId);
-      } else {
-        await ctx.sessionManager.searchPrevious(sessionId);
-      }
-      return Response.json({ success: true });
+      const { sessionManager } = ctx;
+      let screen: TerminalScreen;
+      if (action === "cancel") screen = await sessionManager.exitScrollMode(sessionId);
+      else if (action === "next") screen = await sessionManager.searchNext(sessionId);
+      else screen = await sessionManager.searchPrevious(sessionId);
+      return Response.json({ success: true, ...screen });
     } catch (error) {
       return errorResponse(error);
     }
@@ -152,8 +152,8 @@ export async function handleTerminalSearch(
   }
 
   try {
-    await ctx.sessionManager.searchTerminal(sessionId, query);
-    return Response.json({ success: true });
+    const screen = await ctx.sessionManager.searchTerminal(sessionId, query);
+    return Response.json({ success: true, ...screen });
   } catch (error) {
     return errorResponse(error);
   }

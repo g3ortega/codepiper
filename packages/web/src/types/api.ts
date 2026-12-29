@@ -390,3 +390,10 @@ export interface TerminalInfo {
   scrollPosition?: number;
   historySize?: number;
 }
+
+/** What a scroll, search or mode request leads to. */
+export interface TerminalScreen {
+  info: TerminalInfo;
+  output: string;
+  cursor?: { x: number; y: number; visible: boolean };
+}
