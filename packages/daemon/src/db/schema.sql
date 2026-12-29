@@ -238,7 +238,10 @@ CREATE TABLE IF NOT EXISTS workflows (
   description TEXT,
   definition_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  source_text TEXT,
+  source_format TEXT,
+  revision INTEGER NOT NULL DEFAULT 1
 );
 
 -- workflow_executions table
@@ -251,6 +254,7 @@ CREATE TABLE IF NOT EXISTS workflow_executions (
   completed_at INTEGER,
   error_message TEXT,
   context_json TEXT,
+  definition_json TEXT,
   FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
 );
 

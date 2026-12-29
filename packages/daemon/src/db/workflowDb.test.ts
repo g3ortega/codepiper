@@ -94,10 +94,11 @@ describe("WorkflowDb", () => {
         INSERT INTO workflows VALUES ('old', 'Old', NULL, '${JSON.stringify(definition)}', 1, 2);
         INSERT INTO workflow_executions VALUES ('run', 'old', 'completed', 3, 4, NULL, NULL);
       `);
-      await old.init();
       const again = new Database(file);
       try {
-        for (const opened of [createWorkflowDb(old), createWorkflowDb(again)]) {
+        for (const db of [old, again]) {
+          await db.init();
+          const opened = createWorkflowDb(db);
           expect(opened.getWorkflow("old")).toMatchObject({ definition, revision: 1 });
           expect(opened.getWorkflow("old")?.source).toBeUndefined();
           expect(opened.getExecution("run")).toMatchObject({ status: "completed" });

@@ -27,6 +27,14 @@ const columns = {
     reported_at: "INTEGER",
     cache_write_hour_tokens: "INTEGER",
   },
+  workflows: {
+    source_text: "TEXT",
+    source_format: "TEXT",
+    revision: "INTEGER NOT NULL DEFAULT 1",
+  },
+  workflow_executions: {
+    definition_json: "TEXT",
+  },
 } as const;
 
 // Both identifiers and definitions come from the fixed list above.

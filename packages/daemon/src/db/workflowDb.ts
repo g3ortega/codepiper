@@ -1,4 +1,3 @@
-import type { Database as BunDatabase } from "bun:sqlite";
 import type { WorkflowSource } from "../workflows/workflowSource";
 import type { Database } from "./db";
 
@@ -109,30 +108,8 @@ export interface WorkflowDb {
   getSteps(executionId: string, options?: GetStepsOptions): WorkflowStep[];
 }
 
-const extended = new WeakSet<BunDatabase>();
-
-/** Databases from older versions keep their rows and get these columns on first use. */
-function addColumns(db: BunDatabase) {
-  if (extended.has(db)) return;
-  db.transaction(() => {
-    for (const [table, column, type] of [
-      ["workflows", "source_text", "TEXT"],
-      ["workflows", "source_format", "TEXT"],
-      ["workflows", "revision", "INTEGER NOT NULL DEFAULT 1"],
-      ["workflow_executions", "definition_json", "TEXT"],
-    ] as const) {
-      const found = db
-        .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
-        .get(table, column);
-      if (!found) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
-  }).immediate();
-  extended.add(db);
-}
-
 export function createWorkflowDb(db: Database): WorkflowDb {
   const bunDb = (db as any).db;
-  addColumns(bunDb);
 
   return {
     createWorkflow(params: CreateWorkflowParams): void {

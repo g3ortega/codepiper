@@ -408,6 +408,8 @@ export class Database {
         this.db.exec(schema);
         ensureColumns(this.db, "daemon_settings");
         ensureColumns(this.db, "auth_config");
+        ensureColumns(this.db, "workflows");
+        ensureColumns(this.db, "workflow_executions");
         prepareUsageRequests(this.db);
 
         // The old delivery queue retained an extra copy of each event beyond history expiry.
