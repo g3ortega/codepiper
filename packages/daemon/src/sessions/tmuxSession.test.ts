@@ -989,6 +989,13 @@ exec "$dir/real-tmux" "$@"
       await session.sendKey("Enter");
       const typed = async () => (await session.captureVisiblePane()).trim();
       expect(await waitForCondition(async () => (await typed()) === "first\nfirst")).toBe(true);
+      await copyMode();
+      await session.pastePrompt("two\nlines");
+      await session.sendKey("Enter");
+      // The terminal shows it once and cat repeats it.
+      expect(await waitForCondition(async () => (await typed()).split("lines").length === 3)).toBe(
+        true
+      );
 
       await session.enterScrollMode();
       await Bun.spawn(["tmux", "send-keys", "-t", "copy-mode", "-X", "cancel"]).exited;
