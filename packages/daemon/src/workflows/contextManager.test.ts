@@ -179,20 +179,6 @@ describe("ContextManager", () => {
     });
   });
 
-  describe("clear", () => {
-    test("should clear all context", () => {
-      const manager = new ContextManager();
-      manager.set("key1", "value1");
-      manager.set("key2", "value2");
-
-      manager.clear();
-
-      expect(manager.get("key1")).toBeUndefined();
-      expect(manager.get("key2")).toBeUndefined();
-      expect(manager.getAllContext()).toEqual({});
-    });
-  });
-
   describe("edge cases", () => {
     test("should handle null values", () => {
       const manager = new ContextManager();

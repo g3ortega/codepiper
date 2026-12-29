@@ -1,10 +1,3 @@
-/**
- * Git API route handlers
- *
- * Provides git status, log, diff, file content, and staging operations
- * scoped to a session's working directory.
- */
-
 import { isRecord } from "../../../core";
 import {
   FilesChangedError,
@@ -222,7 +215,6 @@ export async function handleGitDiff(
   const filePath = url.searchParams.get("path") || undefined;
 
   try {
-    // Validate refs and paths
     if (commit) validateGitRef(commit);
     if (commitA) validateGitRef(commitA);
     if (commitB) validateGitRef(commitB);

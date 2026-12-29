@@ -1,7 +1,3 @@
-/**
- * ContextManager - manages workflow context and variable substitution
- */
-
 const VARIABLE = /\\?\$\{([^}]+)\}/g;
 
 export class ContextManager {
@@ -15,11 +11,6 @@ export class ContextManager {
     this.context[key] = value;
   }
 
-  /**
-   * Get a context value, supporting nested paths
-   * @param key - Context key or path (e.g., "user.name")
-   * @returns Value or undefined if not found
-   */
   get(key: string): any {
     const parts = key.split(".");
     let current = this.context;
@@ -56,11 +47,9 @@ export class ContextManager {
       const value = this.get(key.trim());
 
       if (value === undefined) {
-        // Leave unresolved variables as-is
         return match;
       }
 
-      // Convert objects/arrays to JSON
       if (typeof value === "object" && value !== null) {
         return JSON.stringify(value);
       }
@@ -69,15 +58,7 @@ export class ContextManager {
     });
   }
 
-  /**
-   * Get all context as a plain object
-   * @returns Copy of entire context
-   */
   getAllContext(): Record<string, any> {
     return { ...this.context };
-  }
-
-  clear(): void {
-    this.context = {};
   }
 }

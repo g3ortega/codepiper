@@ -53,13 +53,6 @@ export class WorkflowRunner {
     this.extractor = new ResultExtractor(this.database);
   }
 
-  /**
-   * Start workflow execution
-   * @param workflow - Workflow definition
-   * @param executionId - Optional execution ID (if not provided, generates new one)
-   * @param variables - Initial variables for context
-   * @returns Execution ID
-   */
   async start(
     workflow: WorkflowDefinition,
     executionId?: string,
@@ -77,7 +70,6 @@ export class WorkflowRunner {
       stepResults: new Map(),
     };
 
-    // Create execution in database if this is a new execution (not passed from API)
     if (isNewExecution) {
       const workflowDb = createWorkflowDb(this.database);
       workflowDb.createExecution({
@@ -116,9 +108,6 @@ export class WorkflowRunner {
     return this.executions.get(executionId)?.execution;
   }
 
-  /**
-   * Cancel running execution
-   */
   async cancel(executionId: string): Promise<void> {
     const run = this.executions.get(executionId);
     if (!run) {
@@ -177,11 +166,6 @@ export class WorkflowRunner {
     }
   }
 
-  /**
-   * Wait for execution to complete
-   * @param executionId - Execution ID
-   * @param timeout - Max wait time in ms
-   */
   async waitForCompletion(executionId: string, timeout: number): Promise<void> {
     const startTime = Date.now();
 

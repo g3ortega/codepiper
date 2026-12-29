@@ -1,7 +1,3 @@
-/**
- * WaitConditionPoller - polls database for wait condition satisfaction
- */
-
 import { setTimeout as delay } from "node:timers/promises";
 import type { Database } from "../db/db.ts";
 import { claudePrompt } from "../sessions/claudeWaiting.ts";
@@ -17,11 +13,7 @@ export class WaitConditionPoller {
   }
 
   /**
-   * Wait for any of the given conditions to be satisfied
-   * @param sessionId - Session to monitor
-   * @param conditions - Array of conditions to check
-   * @param signal - Interrupt the wait when its workflow is cancelled
-   * @throws Error if aborted, timed out or conditions array is empty
+   * Ends when any condition is met. Throws after the shortest timeout, or when the signal aborts.
    */
   async wait(sessionId: string, conditions: WaitCondition[], signal?: AbortSignal): Promise<void> {
     if (conditions.length === 0) {
@@ -39,12 +31,11 @@ export class WaitConditionPoller {
 
       for (const condition of conditions) {
         if (this.checkCondition(sessionId, condition)) {
-          return; // Condition met, resolve
+          return;
         }
       }
       this.assertRunning(sessionId);
 
-      // Poll interval delay
       await delay(this.pollInterval, undefined, { signal });
     }
   }
@@ -65,14 +56,9 @@ export class WaitConditionPoller {
   }
 
   private getMinTimeout(conditions: WaitCondition[]): number {
-    const timeouts = conditions.map((c) => c.timeout ?? Infinity).filter((t) => t !== undefined);
-
-    return timeouts.length > 0 ? Math.min(...timeouts) : Infinity;
+    return Math.min(...conditions.map((condition) => condition.timeout ?? Infinity));
   }
 
-  /**
-   * Check if a specific condition is satisfied
-   */
   private checkCondition(sessionId: string, condition: WaitCondition): boolean {
     switch (condition.type) {
       case "idle_prompt":
@@ -91,7 +77,6 @@ export class WaitConditionPoller {
         return this.checkCustomEvent(sessionId, condition.eventType);
 
       case "timeout":
-        // Timeout is handled separately in the main loop
         return false;
 
       default:
@@ -99,22 +84,16 @@ export class WaitConditionPoller {
     }
   }
 
-  /**
-   * Check if a notification of given type exists
-   */
   private checkNotification(sessionId: string, notificationType: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: "Notification",
       order: "desc",
-      limit: 10, // Check recent events
+      limit: 10,
     });
 
     return events.some((event) => claudePrompt(event.payload) === notificationType);
   }
 
-  /**
-   * Check if Stop event exists
-   */
   private checkStopEvent(sessionId: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: "Stop",
@@ -124,9 +103,6 @@ export class WaitConditionPoller {
     return events.length > 0;
   }
 
-  /**
-   * Check if custom event exists
-   */
   private checkCustomEvent(sessionId: string, eventType: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: eventType,

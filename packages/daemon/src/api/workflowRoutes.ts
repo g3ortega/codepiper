@@ -107,7 +107,6 @@ async function cancelExecutionById(
     }
     const execution = resolved.execution;
 
-    // Check if execution can be cancelled
     if (
       execution.status === "completed" ||
       execution.status === "failed" ||
@@ -203,9 +202,6 @@ const refuseWorkflow = (validationErrors: WorkflowValidationError[]) =>
     { status: 422 }
   );
 
-/**
- * POST /workflows - Create a new workflow
- */
 export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Promise<Response> {
   const body: unknown = await req.json().catch(() => undefined);
   if (!isRecord(body))
@@ -237,7 +233,7 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
 }
 
 /**
- * PUT /workflows/:id - Replace a workflow. `revision` is the one that the person edited.
+ * Replaces a workflow. `revision` is the one that the person edited.
  */
 export async function handleUpdateWorkflow(
   req: Request,
@@ -265,9 +261,6 @@ export async function handleUpdateWorkflow(
   );
 }
 
-/**
- * POST /workflows/validate - Check a workflow without saving it
- */
 export async function handleValidateWorkflow(req: Request, _ctx: RouteContext): Promise<Response> {
   const body: unknown = await req.json().catch(() => undefined);
   if (!isRecord(body))
@@ -278,9 +271,6 @@ export async function handleValidateWorkflow(req: Request, _ctx: RouteContext): 
   return Response.json({ valid: !validationErrors.length, validationErrors });
 }
 
-/**
- * GET /workflows - List all workflows
- */
 export async function handleListWorkflows(_req: Request, ctx: RouteContext): Promise<Response> {
   try {
     const workflowDb = createWorkflowDb(ctx.db);
@@ -295,9 +285,6 @@ export async function handleListWorkflows(_req: Request, ctx: RouteContext): Pro
   }
 }
 
-/**
- * GET /workflows/:id - Get a specific workflow
- */
 export async function handleGetWorkflow(
   _req: Request,
   ctx: RouteContext,
@@ -320,9 +307,6 @@ export async function handleGetWorkflow(
   }
 }
 
-/**
- * DELETE /workflows/:id - Delete a workflow
- */
 export async function handleDeleteWorkflow(
   _req: Request,
   ctx: RouteContext,
@@ -331,7 +315,6 @@ export async function handleDeleteWorkflow(
   try {
     const workflowDb = createWorkflowDb(ctx.db);
 
-    // Check if workflow exists
     const workflow = workflowDb.getWorkflow(workflowId);
     if (!workflow) {
       return Response.json({ error: `Workflow not found: ${workflowId}` }, { status: 404 });
@@ -348,9 +331,6 @@ export async function handleDeleteWorkflow(
   }
 }
 
-/**
- * POST /workflows/:id/execute - Start workflow execution
- */
 export async function handleExecuteWorkflow(
   req: Request,
   ctx: RouteContext,
@@ -371,7 +351,6 @@ export async function handleExecuteWorkflow(
 
     const workflowDb = createWorkflowDb(ctx.db);
 
-    // Check if workflow exists
     const workflow = workflowDb.getWorkflow(workflowId);
     if (!workflow) {
       return Response.json({ error: `Workflow not found: ${workflowId}` }, { status: 404 });
@@ -379,7 +358,6 @@ export async function handleExecuteWorkflow(
 
     const executionId = crypto.randomUUID();
 
-    // Create execution record with pending status
     workflowDb.createExecution({
       id: executionId,
       workflowId,
@@ -388,7 +366,6 @@ export async function handleExecuteWorkflow(
       definition: workflow.definition,
     });
 
-    // Start workflow execution in background
     if (ctx.sessionManager) {
       const runner = new WorkflowRunner({
         sessionManager: ctx.sessionManager,
@@ -406,7 +383,6 @@ export async function handleExecuteWorkflow(
 
       activeWorkflowRunners.set(executionId, runner);
 
-      // Run in background - don't await
       runner
         .start(workflow.definition, executionId, variables)
         .then(() => {
@@ -437,9 +413,6 @@ export async function handleExecuteWorkflow(
   }
 }
 
-/**
- * GET /workflows/:id/executions - List executions for a workflow
- */
 export async function handleListExecutions(
   req: Request,
   ctx: RouteContext,
@@ -448,7 +421,6 @@ export async function handleListExecutions(
   try {
     const workflowDb = createWorkflowDb(ctx.db);
 
-    // Parse query parameters
     const url = new URL(req.url);
     const statusParam = url.searchParams.get("status");
     const limitParam = url.searchParams.get("limit");
@@ -496,9 +468,6 @@ export async function handleListExecutions(
   }
 }
 
-/**
- * GET /workflows/:id/executions/:execId - Get execution status
- */
 export async function handleGetExecution(
   _req: Request,
   ctx: RouteContext,
@@ -508,9 +477,6 @@ export async function handleGetExecution(
   return getExecutionWithSteps(ctx, executionId, workflowId);
 }
 
-/**
- * GET /workflows/executions/:execId - Get execution status by execution ID
- */
 export async function handleGetExecutionById(
   _req: Request,
   ctx: RouteContext,
@@ -519,9 +485,6 @@ export async function handleGetExecutionById(
   return getExecutionWithSteps(ctx, executionId);
 }
 
-/**
- * POST /workflows/:id/executions/:execId/cancel - Cancel execution
- */
 export async function handleCancelExecution(
   _req: Request,
   ctx: RouteContext,
@@ -531,9 +494,6 @@ export async function handleCancelExecution(
   return cancelExecutionById(ctx, executionId, workflowId);
 }
 
-/**
- * POST /workflows/executions/:execId/cancel - Cancel execution by execution ID
- */
 export async function handleCancelExecutionById(
   _req: Request,
   ctx: RouteContext,

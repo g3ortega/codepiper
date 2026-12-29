@@ -1,7 +1,3 @@
-/**
- * Workflow database operations
- */
-
 import type { Database as BunDatabase } from "bun:sqlite";
 import type { WorkflowSource } from "../workflows/workflowSource";
 import type { Database } from "./db";
@@ -96,7 +92,6 @@ export interface GetStepsOptions {
 }
 
 export interface WorkflowDb {
-  // Workflow operations
   createWorkflow(params: CreateWorkflowParams): void;
   getWorkflow(id: string): Workflow | undefined;
   /** Replaces the workflow if it still has this revision. Returns whether it did. */
@@ -104,13 +99,11 @@ export interface WorkflowDb {
   deleteWorkflow(id: string): void;
   listWorkflows(): Workflow[];
 
-  // Execution operations
   createExecution(params: CreateExecutionParams): void;
   getExecution(id: string): WorkflowExecution | undefined;
   updateExecution(id: string, params: UpdateExecutionParams): void;
   listExecutions(workflowId: string, options?: ListExecutionsOptions): WorkflowExecution[];
 
-  // Step operations
   createStep(params: CreateStepParams): number;
   updateStep(id: number, params: UpdateStepParams): void;
   getSteps(executionId: string, options?: GetStepsOptions): WorkflowStep[];
@@ -138,7 +131,6 @@ function addColumns(db: BunDatabase) {
 }
 
 export function createWorkflowDb(db: Database): WorkflowDb {
-  // Get access to underlying Bun database for raw queries
   const bunDb = (db as any).db;
   addColumns(bunDb);
 

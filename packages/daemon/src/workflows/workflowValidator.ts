@@ -1,9 +1,3 @@
-/**
- * Workflow Validator
- *
- * Validates workflow structure, dependencies, and configurations
- */
-
 import { isRecord } from "../../../core";
 import { launchModelError } from "../../../core/src/launchModel";
 import {
@@ -37,18 +31,6 @@ const WAIT_TYPES_REQUIRING_HOOKS = new Set<WaitCondition["type"]>([
   "event",
 ]);
 
-/**
- * Validate a workflow definition
- *
- * Checks:
- * - Workflow structure
- * - Step configurations
- * - References to steps that have not run yet
- * - Required fields
- *
- * @param workflow - Workflow to validate
- * @returns Array of validation errors (empty if valid)
- */
 export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidationError[] {
   const errors: WorkflowValidationError[] = [];
 
@@ -127,7 +109,6 @@ function validateStep(step: WorkflowStep, path: string): WorkflowValidationError
       errors.push(...validateLogStep(step, path));
       break;
     default: {
-      // Keeps runtime safety if parser types drift in the future.
       // Compile-time exhaustiveness guard for WorkflowStep unions.
       const unknownStep = step as { type?: unknown };
       const _exhaustive: never = step;

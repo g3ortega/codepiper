@@ -3,17 +3,11 @@ import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import { getErrorMessage, isSqliteUniqueConstraintError } from "./sqliteErrors";
 
-/**
- * GET /workspaces - List all workspaces
- */
 export async function handleListWorkspaces(_req: Request, ctx: RouteContext): Promise<Response> {
   const workspaces = ctx.db.listWorkspaces();
   return Response.json({ workspaces });
 }
 
-/**
- * POST /workspaces - Create a new workspace
- */
 export async function handleCreateWorkspace(req: Request, ctx: RouteContext): Promise<Response> {
   const parsed = await parseJsonBody(req);
   if (!parsed.ok) {
@@ -55,9 +49,6 @@ export async function handleCreateWorkspace(req: Request, ctx: RouteContext): Pr
   }
 }
 
-/**
- * GET /workspaces/:id - Get a specific workspace
- */
 export async function handleGetWorkspace(
   _req: Request,
   ctx: RouteContext,
@@ -70,9 +61,6 @@ export async function handleGetWorkspace(
   return Response.json({ workspace });
 }
 
-/**
- * PUT /workspaces/:id - Update a workspace
- */
 export async function handleUpdateWorkspace(
   req: Request,
   ctx: RouteContext,
@@ -129,9 +117,6 @@ export async function handleUpdateWorkspace(
   }
 }
 
-/**
- * DELETE /workspaces/:id - Delete a workspace
- */
 export async function handleDeleteWorkspace(
   _req: Request,
   ctx: RouteContext,
