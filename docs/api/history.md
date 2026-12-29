@@ -28,6 +28,7 @@
 ```
 
 - With `logs`, a search covers message text, tool names and tool results, but not thinking. With `events`, it covers the event type and the payload.
+- A search ignores case and accents. One space also finds a line break.
 - `text` has at most 8,192 characters around the match. When `clippedStart` or `clippedEnd` is `true`, it is not the whole entry, so do not parse it as JSON. `GET /sessions/:id/events` returns whole events.
 
 ## Follow the cursors
@@ -42,7 +43,7 @@ Entries come newest first, by ID. Send one cursor at most.
 | Read around an entry    | Its ID as `around`, without filters                                      |
 | Check for new entries   | The last `head` as `after`                                               |
 
-One request reads at most 256 rows or 1 MiB. A page can therefore be empty and still have a cursor. Continue until it is `null`.
+One request reads at most 1,000 rows or 4 MiB. A page can therefore be empty and still have a cursor. Continue until it is `null`.
 
 | Status | Reason                                   |
 | ------ | ---------------------------------------- |

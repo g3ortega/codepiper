@@ -14,6 +14,6 @@ codepiper history abc-123 --around 184
 codepiper history abc-123 --events --source hook --limit 10 --json
 ```
 
-A search takes text literally and ignores case. To continue, repeat the command with the `--before` ID that it prints. A page can be empty and still have older results behind it. Use `--around` without filters.
+A search takes text literally and ignores case and accents. It reads on until it finds something, and Ctrl+C stops it. To continue, repeat the command with the `--before` ID that it prints. Use `--around` without filters.
 
 Your shell may save what you type. For a private search, use the dashboard, which keeps the text out of the URL and out of browser storage. Scripts can use the [history route](../api/history.md).

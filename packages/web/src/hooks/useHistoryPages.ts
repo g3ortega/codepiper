@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { parseTranscriptEvents } from "../components/terminal/conversationHistory";
 import { api } from "../lib/api";
 import type { Event } from "../types/api";
 import {
@@ -6,17 +7,27 @@ import {
   type Direction,
   keepsPolling,
   mergePage,
+  nextStep,
   type Page,
   type Read,
   readPage,
+  type Step,
 } from "./historyWindow";
 
-export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: boolean) {
+// The daemon allows 300 requests in 10 seconds. A long search leaves room for the rest of the page.
+const PAUSE_MS = 50;
+
+function noEntries(entries: unknown[]) {
+  return !entries.length;
+}
+
+export function useHistoryPages<T extends { id: number }>(
+  read: Read<T>,
+  live: boolean,
+  isEmpty: (entries: T[]) => boolean = noEntries
+) {
   const [page, setPage] = useState<Page<T>>();
-  const [pending, setPending] = useState<{ direction: Direction; cursor: Cursor } | null>({
-    direction: "first",
-    cursor: {},
-  });
+  const [pending, setPending] = useState<Step | null>({ direction: "first", cursor: {} });
   const request = pending?.direction;
   const [failed, setFailed] = useState<Direction | null>(null);
   const load = useCallback(
@@ -32,31 +43,33 @@ export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: b
     },
     [page]
   );
+  const stop = useCallback(() => setPending(null), []);
 
   useEffect(() => {
     if (!pending) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     let active = true;
-    readPage(read, pending.direction, pending.cursor, controller.signal)
+    new Promise((resolve) => setTimeout(resolve, pending.readingOn ? PAUSE_MS : 0))
+      .then(() => readPage(read, pending, controller.signal))
       .then((result) => {
         if (!active) return;
         setPage((prev) => mergePage(prev, result.page, result.direction));
         setFailed(null);
+        setPending(nextStep(result.page, result.direction, isEmpty(result.page.entries)));
       })
       .catch(() => {
-        if (active) setFailed(pending.direction);
+        if (!active) return;
+        setFailed(pending.direction);
+        setPending(null);
       })
-      .finally(() => {
-        clearTimeout(timeout);
-        if (active) setPending(null);
-      });
+      .finally(() => clearTimeout(timeout));
     return () => {
       active = false;
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [pending, read]);
+  }, [pending, read, isEmpty]);
 
   useEffect(() => {
     if (!(live && page && keepsPolling(page, failed)) || request) return;
@@ -71,21 +84,11 @@ export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: b
     };
   }, [live, page, request, failed, load]);
 
-  return { page, load, request, failed };
+  return { page, load, stop, request, readingOn: !!pending?.readingOn, failed };
 }
 
-// A search can encounter many consecutive pages of metadata or oversized events.
-export function useSkipEmptyPages(
-  { page, request, failed, load }: ReturnType<typeof useHistoryPages>,
-  empty: boolean
-) {
-  const remaining = useRef(3);
-  useEffect(() => {
-    if (request === "first") remaining.current = 3;
-    if (request || failed || !empty || !page?.older || !remaining.current) return;
-    remaining.current--;
-    load("older");
-  }, [request, failed, empty, page?.older, load]);
+function noMessages(events: Event[]) {
+  return !parseTranscriptEvents(events).length;
 }
 
 export function useConversation(sessionId: string, live: boolean) {
@@ -107,6 +110,7 @@ export function useConversation(sessionId: string, live: boolean) {
       const head = entries[0]?.id ?? after ?? 0;
       return {
         entries,
+        scanned: entries.length,
         older: hasMore && !ascending ? entries[entries.length - 1].id : null,
         newer: hasMore && ascending ? head : null,
         head,
@@ -114,5 +118,5 @@ export function useConversation(sessionId: string, live: boolean) {
     },
     [sessionId]
   );
-  return useHistoryPages(read, live);
+  return useHistoryPages(read, live, noMessages);
 }

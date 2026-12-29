@@ -71,11 +71,11 @@ describe("session history", () => {
     const first = await history();
     expect(first).toEqual({ entries: [], older: null, newer: null, scanned: 0, head: 0 });
     const start = add("user", { content: "one" });
-    for (let i = 0; i < 525; i++) add("progress", { step: i });
+    for (let i = 0; i < 2050; i++) add("progress", { step: i });
     const last = add("assistant", { message: { content: "two" } });
     const recent = await history();
     expect(recent.entries.map((e) => e.id)).toEqual([last]);
-    expect(recent.scanned).toBe(256);
+    expect(recent.scanned).toBe(1000);
     const empty = await history({ before: cursor(recent.older) });
     expect(empty.entries).toEqual([]);
     expect(empty.older).toBeLessThan(cursor(recent.older));
@@ -124,6 +124,15 @@ describe("session history", () => {
       },
     ]);
     expect((await history({ q: "excluded" })).entries).toHaveLength(0);
+  });
+
+  test("a search ignores accents and case, and finds quotes, backslashes and line breaks", async () => {
+    const id = add("user", { content: 'El CAMIO\u0301N "rojo"\nestá en C:\\tmp' });
+    for (const q of ['camion "rojo" esta', "camión", "ESTÁ EN c:\\tmp"])
+      for (const view of ["logs", "events"] as const)
+        expect((await history({ view, q })).entries.map((e) => e.id)).toEqual([id]);
+    expect((await history({ q: "camión" })).entries[0].text).toContain("CAMIÓN");
+    expect((await history({ q: "camiones" })).entries).toEqual([]);
   });
 
   test("events match type or raw content with a source filter and cannot cross sessions", async () => {
@@ -189,7 +198,7 @@ describe("session history", () => {
 
   test("a large context row leaves both neighbors reachable without scanning either", async () => {
     const older = add("user", { content: "Earlier" });
-    const id = add("assistant", { content: "ab".repeat(524288) });
+    const id = add("assistant", { content: "ab".repeat(2 * 1024 * 1024) });
     const newer = add("user", { content: "Later" });
     const page = await history({ around: id });
     expect(page.scanned).toBe(1);

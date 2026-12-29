@@ -69,6 +69,27 @@ export function formatHistory({ entries, scanned, older, newer }: HistoryPage) {
 export async function runHistoryCommand(args: string[]) {
   const { id, socket, json, query } = parseHistoryOptions(args);
   const sessionId = await resolveSessionId(id, socket);
-  const page = await daemonPost<HistoryPage>(`/sessions/${sessionId}/history`, query, { socket });
+  const read = (cursor: object) =>
+    daemonPost<HistoryPage>(`/sessions/${sessionId}/history`, { ...query, ...cursor }, { socket });
+  let page = await read({});
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+  };
+  process.once("SIGINT", stop);
+  try {
+    // An empty page can have more behind it.
+    while (!(page.entries.length || stopped)) {
+      const { older, newer, scanned } = page;
+      if (older === null && newer === null) break;
+      if (process.stderr.isTTY)
+        process.stderr.write(`\r${scanned.toLocaleString()} events searched. Ctrl+C stops.`);
+      page = await read(older === null ? { after: newer } : { before: older });
+      page.scanned += scanned;
+    }
+  } finally {
+    process.off("SIGINT", stop);
+    if (process.stderr.isTTY) process.stderr.write("\r\x1b[K");
+  }
   console.log(json ? JSON.stringify(page, null, 2) : formatHistory(page));
 }

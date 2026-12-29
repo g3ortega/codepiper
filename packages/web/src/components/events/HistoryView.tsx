@@ -6,7 +6,7 @@ import {
   historyNeedle,
   MAX_HISTORY_QUERY_LENGTH,
 } from "@codepiper/core/src/history";
-import { ChevronDown, ChevronUp, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, Search, Square } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,9 +18,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import type { Cursor } from "@/hooks/historyWindow";
-import { useHistoryPages, useSkipEmptyPages } from "@/hooks/useHistoryPages";
+import type { Cursor, Direction } from "@/hooks/historyWindow";
+import { useHistoryPages } from "@/hooks/useHistoryPages";
 import { api } from "@/lib/api";
+import { holdPlace, type ReadingPlace, restorePlace } from "@/lib/readingPlace";
 import { cn } from "@/lib/utils";
 
 interface HistoryProps {
@@ -153,6 +154,7 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
   const element = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLElement>(null);
   const positioned = useRef(false);
+  const place = useRef<ReadingPlace>(null);
   const live = !(asleep || anchor || onClear) && following;
   const read = useCallback(
     (cursor: Cursor, signal: AbortSignal) => {
@@ -162,21 +164,30 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
     },
     [view, q, role, source, anchor, sessionId]
   );
-  const history = useHistoryPages(read, live);
-  const { page, request, failed, load } = history;
+  const { page, request, readingOn, failed, load, stop } = useHistoryPages(read, live);
   const entries = page?.entries ?? [];
   const context = anchor?.id;
   const name = view === "logs" ? "messages" : "events";
   const remaining = !!(page?.older || page?.newer);
-  const match = useMemo(() => (q ? historyNeedle(q) : undefined), [q]);
+  const searched = page && `${page.scanned.toLocaleString()} events searched`;
+  const match = useMemo(() => (q ? historyNeedle(q, view === "events") : undefined), [q, view]);
 
-  useSkipEmptyPages(history, !(asleep || entries.length));
+  const loadMore = (direction: Direction) => {
+    if (direction === "older") place.current = holdPlace(element.current, "last");
+    if (direction === "newer") place.current = holdPlace(element.current, "first");
+    load(direction);
+  };
 
   useLayoutEffect(() => {
-    if (!page || positioned.current || !target.current) return;
+    if (!page) return;
+    if (element.current && place.current) {
+      restorePlace(element.current, place.current);
+      if (!request) place.current = null;
+    }
+    if (positioned.current || !target.current) return;
     target.current.scrollIntoView({ block: "center" });
     positioned.current = true;
-  }, [page]);
+  }, [page, request]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -227,14 +238,14 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
           className="mx-3 flex items-center justify-between gap-2 rounded-md bg-muted px-3 text-sm"
         >
           Couldn’t load {name}. Check the daemon connection.
-          <Button type="button" variant="link" className="h-11" onClick={() => load(failed)}>
+          <Button type="button" variant="link" className="h-11" onClick={() => loadMore(failed)}>
             Retry
           </Button>
         </div>
       )}
       <div
         ref={element}
-        className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-5 sm:px-4"
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-5 [overflow-anchor:none] sm:px-4"
         onScroll={(event) => setFollowing(event.currentTarget.scrollTop < 10)}
       >
         {page?.newer != null && (
@@ -243,7 +254,7 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
             variant="outline"
             className="h-11 w-full gap-2"
             disabled={!!request}
-            onClick={() => load("newer")}
+            onClick={() => loadMore("newer")}
           >
             <ChevronUp aria-hidden className="size-4" />
             Load newer
@@ -252,9 +263,13 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
         {!(entries.length || failed) && (
           <div role="status" className="py-6 text-center text-sm text-muted-foreground">
             {request
-              ? "Loading history…"
+              ? onClear && searched
+                ? `Searching… ${searched} so far.`
+                : "Loading history…"
               : remaining
-                ? `No ${onClear ? "matches" : name} in this part of the session.`
+                ? onClear
+                  ? `No match yet, ${searched}.`
+                  : `No ${name} in this part of the session.`
                 : onClear
                   ? `No matching ${name}.`
                   : `No ${name} yet.`}
@@ -263,6 +278,7 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
         {entries.map((entry) => (
           <article
             key={entry.id}
+            data-row={entry.id}
             ref={entry.id === context ? target : undefined}
             className={cn(
               "min-w-0 rounded-lg border px-3 text-sm [overflow-wrap:anywhere]",
@@ -292,11 +308,15 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
             type="button"
             variant="outline"
             className="h-11 w-full gap-2"
-            disabled={!!request}
-            onClick={() => load("older")}
+            disabled={!!request && !readingOn}
+            onClick={readingOn ? stop : () => loadMore("older")}
           >
-            <ChevronDown aria-hidden className="size-4" />
-            {onClear ? "Search earlier" : "Load older"}
+            {readingOn ? (
+              <Square aria-hidden className="size-4" />
+            ) : (
+              <ChevronDown aria-hidden className="size-4" />
+            )}
+            {readingOn ? `Stop, ${searched}` : onClear ? "Search earlier" : "Load older"}
           </Button>
         )}
       </div>
@@ -305,13 +325,15 @@ function HistoryList({ sessionId, query, asleep, anchor, onClear, onContext }: L
 }
 
 function Highlight({ text, match }: { text: string; match?: RegExp }) {
-  const found = match?.exec(text);
+  if (!match) return text;
+  const letters = text.normalize("NFD");
+  const found = match.exec(letters);
   if (!found) return text;
   return (
     <>
-      {text.slice(0, found.index)}
-      <mark className="rounded-sm bg-amber-200 text-slate-950">{found[0]}</mark>
-      {text.slice(found.index + found[0].length)}
+      {letters.slice(0, found.index).normalize("NFC")}
+      <mark className="rounded-sm bg-amber-200 text-slate-950">{found[0].normalize("NFC")}</mark>
+      {letters.slice(found.index + found[0].length).normalize("NFC")}
     </>
   );
 }

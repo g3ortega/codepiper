@@ -11,8 +11,8 @@ import {
 } from "../../../core/src/history";
 import { transcriptUsage } from "../sessions/transcriptUsage";
 
-const SCAN_ROWS = 256;
-const SCAN_BYTES = 1024 * 1024;
+const SCAN_ROWS = 1000;
+const SCAN_BYTES = 4 * 1024 * 1024;
 const PREVIEW_LENGTH = 8192;
 
 interface Row {
@@ -47,7 +47,8 @@ function asEntry(row: Row, query: HistoryQuery, match?: RegExp): HistoryEntry | 
     return;
   const message = logs ? transcript(row) : undefined;
   if (logs && !message) return;
-  const text = (message?.text ?? row.payload_json).normalize("NFC");
+  const stored = message?.text ?? row.payload_json;
+  const text = match ? stored.normalize("NFD") : stored;
   const found = match?.exec(text);
   if (match && !found && (logs || !match.test(row.type))) return;
   let start = Math.max(0, (found?.index ?? 0) - 512);
@@ -61,7 +62,7 @@ function asEntry(row: Row, query: HistoryQuery, match?: RegExp): HistoryEntry | 
     type: row.type,
     source: row.source,
     ...message,
-    text: text.slice(start, end),
+    text: text.slice(start, end).normalize("NFC"),
     clippedStart: start > 0,
     clippedEnd: end < text.length,
   };
@@ -73,7 +74,7 @@ export function readHistory(
   query: HistoryQuery
 ): HistoryPage | undefined {
   const limit = query.limit ?? HISTORY_PAGE_SIZE;
-  const match = query.q ? historyNeedle(query.q) : undefined;
+  const match = query.q ? historyNeedle(query.q, query.view === "events") : undefined;
   const head =
     db
       .query<{ id: number }, [string]>(

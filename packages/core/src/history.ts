@@ -66,8 +66,22 @@ export function historyMessage(payload: unknown) {
     : { text };
 }
 
-export function historyNeedle(query: string) {
-  return new RegExp(query.normalize("NFC").replace(/[.*+?^{}$()|[\]\\]/g, "\\$&"), "iu");
+const ACCENTS = "[\\u0300-\\u036f]";
+// In NFD these marks turn a Japanese or Korean letter into another letter.
+const OTHER_LETTER = "(?![\\u11a8-\\u11ff\\u3099\\u309a])";
+
+/** Finds a query in NFD text without regard to accents or case. `json` also reads the backslashes that JSON adds. */
+export function historyNeedle(query: string, json = false) {
+  const text = query.normalize("NFD");
+  const pattern = (text.replace(new RegExp(ACCENTS, "g"), "") || text)
+    .match(/\s+|\S/gu)
+    ?.map((part) => {
+      if (!part.trim()) return json ? "(?:\\s|\\\\+[nrt])+" : "\\s+";
+      if (json && part === '"') return '\\\\*"';
+      if (json && part === "\\") return "\\\\+";
+      return `${part.replace(/[.*+?^{}$()|[\]\\/]/, "\\$&")}${ACCENTS}*`;
+    });
+  return new RegExp(`${pattern?.join("")}${OTHER_LETTER}`, "iu");
 }
 
 const keys = new Set(["view", "q", "role", "source", "before", "after", "around", "limit"]);

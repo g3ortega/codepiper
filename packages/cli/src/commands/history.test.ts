@@ -150,8 +150,10 @@ describe("history command", () => {
         const path = new URL(request.url).pathname;
         paths.push(`${request.method} ${path}`);
         if (path === "/sessions") return Response.json({ sessions });
-        if (path.endsWith("/history")) bodies.push(await request.json());
-        return Response.json(page);
+        if (!path.endsWith("/history")) return Response.json({});
+        const query = (await request.json()) as { before?: number };
+        bodies.push(query);
+        return Response.json(query.before ? { ...page, older: null } : page);
       },
     });
     const log = spyOn(console, "log").mockImplementation(() => {});
@@ -166,9 +168,11 @@ describe("history command", () => {
         "assistant",
         "--json",
       ]);
-      expect(paths).toEqual(["GET /sessions", `POST /sessions/${id}/history`]);
-      expect(bodies).toEqual([{ view: "logs", role: "assistant", q: "reply & amount" }]);
-      expect(JSON.parse(log.mock.calls[0]?.[0])).toEqual(page);
+      const post = `POST /sessions/${id}/history`;
+      expect(paths).toEqual(["GET /sessions", post, post]);
+      const query = { view: "logs", role: "assistant", q: "reply & amount" };
+      expect(bodies).toEqual([query, { ...query, before: 44 }]);
+      expect(JSON.parse(log.mock.calls[0]?.[0])).toEqual({ ...page, older: null, scanned: 150 });
       const results = await listSessions(
         parseSessionsOptions(["-s", unix, "--tag", "KEPT", "--search", "MODEL-42"])
       );
@@ -180,7 +184,7 @@ describe("history command", () => {
       await runStopCommand([short, "-s", unix]);
       expect(paths.at(-1)).toBe(`POST /sessions/${id}/stop`);
       const readCount = paths.length;
-      await runHistoryCommand([id, "-s", unix]);
+      await runHistoryCommand([id, "-s", unix, "--before", "9"]);
       expect(paths.length).toBe(readCount + 1);
       sessions.push({ ...session, id: `${id.slice(0, -1)}a` });
       await expect(runStopCommand([short, "-s", unix])).rejects.toThrow("More than one");

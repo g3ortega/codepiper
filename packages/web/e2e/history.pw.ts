@@ -138,7 +138,6 @@ test("continues sparse searches and recovers a failed page without losing result
   await input.press("Enter");
   const earlier = page.getByRole("button", { name: "Search earlier" });
   await earlier.click();
-  await earlier.click();
   await expect(page.getByRole("alert")).toContainText("Couldn’t load messages");
   await expect(page.locator("article")).toHaveCount(1);
   await page.getByRole("button", { name: "Retry" }).click();
@@ -213,6 +212,40 @@ test("conversation skips metadata and attaches output to the right tool after pa
   await expect(page.getByText("No conversation data yet.")).toHaveCount(0);
 });
 
+test("loading newer messages keeps the message that was read last in its place", async ({
+  page,
+}) => {
+  await page.route("**/api/sessions/saved/events?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const after = Number(params.get("since") ?? 0);
+    const before = Number(params.get("before") ?? 201);
+    const ids = Array.from({ length: 200 }, (_, i) => i + 1).filter((i) => i > after && i < before);
+    if (params.get("order") === "desc") ids.reverse();
+    const events = ids.slice(0, 50).map((id) => ({
+      id,
+      source: "transcript",
+      timestamp,
+      type: "user",
+      payload: { message: { content: `Message ${id}` } },
+    }));
+    return route.fulfill({ json: { events, hasMore: ids.length > 50 } });
+  });
+  await page.goto("/sessions/saved/terminal");
+  await page.getByRole("button", { name: "Conversation", exact: true }).click();
+  const earlier = page.getByRole("button", { name: "Load earlier messages" });
+  for (const first of [101, 51]) {
+    await earlier.click();
+    await expect(page.getByText(`Message ${first}`, { exact: true })).toBeAttached();
+  }
+  const last = page.getByText("Message 150", { exact: true });
+  await last.scrollIntoViewIfNeeded();
+  await page.getByRole("button", { name: "Load newer messages" }).scrollIntoViewIfNeeded();
+  const place = await last.boundingBox();
+  await page.getByRole("button", { name: "Load newer messages" }).click();
+  await expect(page.getByText("Message 200", { exact: true })).toBeAttached();
+  expect(Math.abs(((await last.boundingBox())?.y ?? 0) - (place?.y ?? 0))).toBeLessThan(2);
+});
+
 test("a stale search cannot replace newer results", async ({ page }) => {
   let delayed: Route | undefined;
   await history(page, async (route, query) => {
@@ -236,21 +269,29 @@ test("a stale search cannot replace newer results", async ({ page }) => {
   await expect(page.locator("article")).toContainText("current");
 });
 
-test("large sparse searches pause after four requests and can continue manually", async ({
+test("a search reads on to the next match, shows its progress and can be stopped", async ({
   page,
 }) => {
+  let held: Route | undefined;
   const calls = await history(page, (route, query) => {
     if (!query.q) return send(route, [entry(1, "Visible")]);
-    if (query.before === 96) return send(route, [entry(95, "needle")]);
-    return send(route, [], { head: 100, scanned: 1, older: (query.before ?? 100) - 1 });
+    const before = query.before ?? 100;
+    if (before === 90) return send(route, [entry(89, "needle")], { older: 89 });
+    if (before === 80) {
+      held = route;
+      return Promise.resolve();
+    }
+    return send(route, [], { head: 100, scanned: 1000, older: before - 1 });
   });
   await page.goto("/sessions/saved/logs");
   const search = page.getByRole("searchbox");
   await search.fill("needle");
   await search.press("Enter");
-  await expect.poll(() => calls.filter((q) => q.q === "needle").length).toBe(4);
-  await expect(page.getByText("No matches in this part of the session.")).toBeVisible();
-  await page.getByRole("button", { name: "Search earlier" }).click();
   await expect(page.locator("article")).toContainText("needle");
-  expect(calls.filter((q) => q.q === "needle")).toHaveLength(5);
+  await page.getByRole("button", { name: "Search earlier" }).click();
+  await page.getByRole("button", { name: "Stop, 18,001 events searched" }).click();
+  await expect(page.getByRole("button", { name: "Search earlier" })).toBeEnabled();
+  expect(!!held).toBe(true);
+  expect(calls.at(-1)?.before).toBe(80);
+  await expect(page.locator("article")).toHaveCount(1);
 });

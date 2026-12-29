@@ -2,7 +2,9 @@ import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
 import { Button } from "@/components/ui/button";
-import { useConversation, useSkipEmptyPages } from "@/hooks/useHistoryPages";
+import type { Direction } from "@/hooks/historyWindow";
+import { useConversation } from "@/hooks/useHistoryPages";
+import { holdPlace, type ReadingPlace, restorePlace } from "@/lib/readingPlace";
 import { parseTranscriptEvents, type ToolUseBlock } from "./conversationHistory";
 
 export function ConversationView({
@@ -13,34 +15,28 @@ export function ConversationView({
   sessionStatus?: string;
 }) {
   const [following, setFollowing] = useState(true);
-  const history = useConversation(sessionId, following);
-  const { page, request, failed, load } = history;
+  const { page, request, readingOn, failed, load, stop } = useConversation(sessionId, following);
   const messages = useMemo(() => parseTranscriptEvents(page?.entries ?? []), [page?.entries]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
-  const anchor = useRef<{ id: number; offset: number } | null>(null);
-  const loadOlder = () => {
-    const first = scrollRef.current?.querySelector<HTMLElement>("[data-message]");
-    if (first)
-      anchor.current = {
-        id: Number(first.dataset.message),
-        offset: first.getBoundingClientRect().top,
-      };
-    load("older");
+  const place = useRef<ReadingPlace>(null);
+  const loadMore = (direction: Direction) => {
+    if (direction === "older") place.current = holdPlace(scrollRef.current, "first");
+    if (direction === "newer") place.current = holdPlace(scrollRef.current, "last");
+    load(direction);
   };
-  useSkipEmptyPages(history, !messages.length);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!(el && messages.length)) return;
-    if (anchor.current) {
-      const item = el.querySelector<HTMLElement>(`[data-message="${anchor.current.id}"]`);
-      if (item) el.scrollTop += item.getBoundingClientRect().top - anchor.current.offset;
-      anchor.current = null;
+    if (place.current) {
+      restorePlace(el, place.current);
+      if (!request) place.current = null;
+      setFollowing(atEnd(el));
     } else if (following) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages, following]);
+  }, [messages, following, request]);
 
   const toggleTool = (key: string) => {
     setExpandedTools((prev) => {
@@ -60,11 +56,8 @@ export function ConversationView({
   return (
     <div
       ref={scrollRef}
-      className="h-full overflow-auto bg-background [overflow-wrap:anywhere]"
-      onScroll={(event) => {
-        const el = event.currentTarget;
-        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 60);
-      }}
+      className="h-full overflow-auto bg-background [overflow-anchor:none] [overflow-wrap:anywhere]"
+      onScroll={(event) => setFollowing(atEnd(event.currentTarget))}
     >
       <div className="max-w-4xl mx-auto py-4 md:py-6 px-3 md:px-4 space-y-1">
         {failed && (
@@ -73,7 +66,7 @@ export function ConversationView({
             className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-md bg-muted px-3 text-sm"
           >
             Couldn’t load the conversation.
-            <Button type="button" variant="link" className="h-11" onClick={() => load(failed)}>
+            <Button type="button" variant="link" className="h-11" onClick={() => loadMore(failed)}>
               Retry
             </Button>
           </div>
@@ -82,11 +75,15 @@ export function ConversationView({
           <Button
             type="button"
             variant="outline"
-            disabled={!!request}
+            disabled={!!request && !readingOn}
             className="h-11 w-full"
-            onClick={loadOlder}
+            onClick={readingOn ? stop : () => loadMore("older")}
           >
-            {request === "older" ? "Loading earlier messages…" : "Load earlier messages"}
+            {readingOn
+              ? "Stop looking for earlier messages"
+              : request === "older"
+                ? "Loading earlier messages…"
+                : "Load earlier messages"}
           </Button>
         )}
         {!(messages.length || failed) && (
@@ -99,7 +96,7 @@ export function ConversationView({
           </p>
         )}
         {messages.map((msg) => (
-          <div key={msg.id} data-message={msg.id}>
+          <div key={msg.id} data-row={msg.id}>
             {msg.role === "user" ? (
               <UserMessage content={msg.content} timestamp={msg.timestamp} />
             ) : msg.role === "assistant" ? (
@@ -135,7 +132,7 @@ export function ConversationView({
             variant="outline"
             disabled={!!request}
             className="h-11 w-full"
-            onClick={() => load("newer")}
+            onClick={() => loadMore("newer")}
           >
             Load newer messages
           </Button>
@@ -160,6 +157,10 @@ export function ConversationView({
       </div>
     </div>
   );
+}
+
+function atEnd(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 60;
 }
 
 function UserMessage({ content, timestamp }: { content: string; timestamp: Date }) {

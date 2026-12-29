@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { keepsPolling, mergePage, type Page, readPage, WINDOW_SIZE } from "./historyWindow";
+import {
+  type Direction,
+  keepsPolling,
+  mergePage,
+  nextStep,
+  type Page,
+  readPage,
+  WINDOW_SIZE,
+} from "./historyWindow";
 
 type Row = { id: number };
 
 function page(from: number, to: number, options: Partial<Page<Row>> = {}): Page<Row> {
   const entries = Array.from({ length: from - to + 1 }, (_, index) => ({ id: from - index }));
-  return { entries, older: null, newer: null, head: from, ...options };
+  return { entries, scanned: entries.length, older: null, newer: null, head: from, ...options };
 }
 
 describe("history window", () => {
@@ -50,15 +58,34 @@ describe("history window", () => {
         ? page(200, 151, { older: 151 })
         : page(after + 50, after + 1, { newer: after + 50, head: 200 });
     const signal = new AbortController().signal;
-    const burst = await readPage(read, "poll", { after: 30 }, signal);
+    const burst = await readPage(read, { direction: "poll", cursor: { after: 30 } }, signal);
     const live = mergePage(start, burst.page, burst.direction);
     expect(live.entries).toEqual(page(200, 151).entries);
     expect(live).toMatchObject({ head: 200, older: 151, newer: null });
     expect(keepsPolling(live, "poll")).toBe(true);
     expect(keepsPolling(live, "older")).toBe(false);
 
-    const asked = await readPage(read, "newer", { after: 30 }, signal);
+    const asked = await readPage(read, { direction: "newer", cursor: { after: 30 } }, signal);
     expect(asked.direction).toBe("newer");
     expect(keepsPolling(asked.page, null)).toBe(false);
+  });
+
+  test("reads on past empty pages in the same direction, and stops at a result or the end", () => {
+    const next = (direction: Direction, options: Partial<Page<Row>>, empty = true) =>
+      nextStep(page(0, 1, options), direction, empty);
+    for (const direction of ["first", "older"] as const)
+      expect(next(direction, { older: 80 })).toMatchObject({
+        direction: "older",
+        cursor: { before: 80 },
+      });
+    expect(next("newer", { newer: 90 })?.cursor).toEqual({ after: 90 });
+    expect(next("older", { older: 80 }, false)).toBeNull();
+    expect(next("older", { newer: 90 })).toBeNull();
+    const searched = mergePage(
+      page(0, 1, { older: 80, scanned: 1000 }),
+      page(0, 1, { scanned: 400 }),
+      "older"
+    );
+    expect(searched.scanned).toBe(1400);
   });
 });
