@@ -880,6 +880,20 @@ test.describe("with a mouse and a keyboard", () => {
     await expect(bar).toBeHidden();
   });
 
+  test("signing out takes the messages about a session off the screen", async ({ page }) => {
+    const { raw } = await fixture(page);
+    await page.route("**/api/auth/logout", (route) => route.fulfill({ json: { ok: true } }));
+    await page.locator(".xterm").click();
+    await page.keyboard.type("a");
+    await expect.poll(() => raw).toEqual(["a"]);
+    // The daemon never confirms the key, so closing the connection reports it.
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByLabel("Password")).toBeVisible();
+    await page.waitForTimeout(1000);
+    // Read once: a message would also go away by itself in a few seconds.
+    expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+  });
+
   test("images pasted into the terminal wait in the composer", async ({ page }) => {
     const { bar, message, uploads, requests } = await fixture(page);
     await expect(bar).toBeHidden();

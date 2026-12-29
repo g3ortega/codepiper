@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, BrowserRouter as Router, Routes, useLocation } from "react-router-dom";
+import { toast } from "sonner";
 import { AuthGate } from "@/components/auth/AuthGate";
 import { ReviewDraftProvider } from "@/components/git/ReviewDraftProvider";
 import { DashboardUpdateNotice } from "@/components/layout/DashboardUpdateNotice";
@@ -202,6 +203,8 @@ function LiveConnection() {
       document.removeEventListener("visibilitychange", retry);
       unsubscribe();
       websocketManager.close();
+      // Closing just reported the keys without an answer. No message about a session outlives sign-out.
+      setTimeout(() => toast.dismiss());
     };
   }, []);
 
