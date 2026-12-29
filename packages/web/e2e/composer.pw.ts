@@ -356,6 +356,97 @@ test("a pending microphone request blocks submission and a refusal keeps the mes
   expect(requests).toEqual([]);
 });
 
+test("dictation keeps the final words on Stop and drops them on leaving the terminal", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    class Recognition {
+      onresult?: (result: unknown) => void;
+      onend?: () => void;
+      start = () => undefined;
+      stop() {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: "final words" } }],
+        });
+        this.onend?.();
+      }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: Recognition });
+  });
+  const { button, message, requests } = await fixture(page);
+  await message.fill("Keep");
+  await button("Start voice input").tap();
+  await button("Stop voice input").tap();
+  await expect(message).toHaveValue("Keep final words");
+  await button("Start voice input").tap();
+  await page.getByRole("button", { name: "Attach", exact: true }).tap();
+  await expect(message).toBeHidden();
+  await page.getByRole("button", { name: "Tmux", exact: true }).tap();
+  await expect(message).toHaveValue("Keep final words");
+  expect(requests).toEqual([]);
+});
+
+test("leaving a recording releases the microphone and cancels pending transcription", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const track = { stop: () => sessionStorage.setItem("mic", "off") };
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: async () => ({ getTracks: () => [track] }) },
+    });
+    class Recorder {
+      static isTypeSupported() {
+        return true;
+      }
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      start() {
+        sessionStorage.setItem("mic", "on");
+      }
+      stop() {
+        this.ondataavailable?.({ data: new Blob(["fixture"]) });
+        this.onstop?.();
+      }
+    }
+    Object.defineProperties(window, {
+      SpeechRecognition: { value: undefined },
+      webkitSpeechRecognition: { value: undefined },
+      MediaRecorder: { value: Recorder },
+    });
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith("/terminal/transcribe")) return fetch(url, options);
+      sessionStorage.setItem("transcription", "pending");
+      return new Promise<Response>((_, reject) =>
+        options?.signal?.addEventListener("abort", () => {
+          sessionStorage.setItem("transcription", "cancelled");
+          reject(new DOMException("Cancelled", "AbortError"));
+        })
+      );
+    };
+  });
+  const { button, message, requests, bar } = await fixture(page);
+  await message.fill("Original");
+  await button("Start voice input").tap();
+  await button("Stop voice input").tap();
+  await expect(button("Transcribing")).toBeDisabled();
+  expect(await page.evaluate(() => sessionStorage.getItem("mic"))).toBe("off");
+  expect(await page.evaluate(() => sessionStorage.getItem("transcription"))).toBe("pending");
+  await page.getByRole("button", { name: "Attach", exact: true }).tap();
+  await expect(message).toBeHidden();
+  expect(await page.evaluate(() => sessionStorage.getItem("transcription"))).toBe("cancelled");
+  await page.getByRole("button", { name: "Tmux", exact: true }).tap();
+  await expect(message).toHaveValue("Original");
+  await expect(bar.getByRole("alert")).toHaveCount(0);
+  await button("Start voice input").tap();
+  await expect(button("Stop voice input")).toBeVisible();
+  await page.getByRole("button", { name: "Attach", exact: true }).tap();
+  await expect(message).toBeHidden();
+  expect(await page.evaluate(() => sessionStorage.getItem("mic"))).toBe("off");
+  expect(requests).toEqual([]);
+});
+
 test("leaving scroll mode resizes the terminal and reads the screen once", async ({ page }) => {
   await fixture(page);
   const calls: string[] = [];

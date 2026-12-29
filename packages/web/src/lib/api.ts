@@ -367,7 +367,8 @@ export class ApiClient {
   async transcribeAudio(
     sessionId: string,
     audioBlob: Blob,
-    filename = "voice.webm"
+    filename = "voice.webm",
+    signal?: AbortSignal
   ): Promise<{ transcript: string; backend: string; durationMs: number }> {
     const url = `${this.baseUrl}/sessions/${sessionId}/terminal/transcribe`;
     const formData = new FormData();
@@ -376,6 +377,7 @@ export class ApiClient {
     const response = await fetch(url, {
       method: "POST",
       body: formData,
+      signal,
     });
 
     if (!response.ok) {

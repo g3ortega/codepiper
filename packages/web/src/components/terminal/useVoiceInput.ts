@@ -9,6 +9,7 @@ interface SpeechRecognitionLike {
   maxAlternatives: number;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
   onresult:
     | ((event: {
         resultIndex: number;
@@ -64,37 +65,52 @@ export function useVoiceInput(sessionId: string) {
         if (result.isFinal) appendInputText(sessionId, result[0].transcript);
     };
     recognition.onerror = ({ error }) => fail(null, `Voice input failed (${error ?? "unknown"}).`);
-    recognition.onend = () => setState("idle");
-    stop.current = cancel.current = () => recognition.stop();
+    recognition.onend = () => {
+      cancel.current = null;
+      setState("idle");
+    };
+    stop.current = () => recognition.stop();
+    cancel.current = () => {
+      // Stop requests a final result. Leaving the composer should discard it.
+      recognition.onresult = recognition.onerror = recognition.onend = null;
+      if (recognition.abort) recognition.abort();
+      else recognition.stop();
+    };
     recognition.start();
     setState("listening");
   }
 
   async function record() {
-    let cancelled = false;
-    cancel.current = () => {
-      cancelled = true;
-    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    cancel.current = () => controller.abort();
     setState("processing");
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (cancelled) return stopTracks(stream);
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      if (signal.aborted) return;
+      throw error;
+    }
+    if (signal.aborted) return stopTracks(stream);
+    const release = () => stopTracks(stream);
+    signal.addEventListener("abort", release, { once: true });
 
     const mimeType = RECORDING_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
     const chunks: Blob[] = [];
-    cancel.current = () => {
-      recorder.onstop = null;
-      stopTracks(stream);
-    };
     recorder.ondataavailable = ({ data }) => {
       if (data.size > 0) chunks.push(data);
     };
     recorder.onerror = () => {
-      cancel.current?.();
+      if (signal.aborted) return;
+      controller.abort();
       fail(null, "Voice recording failed.");
     };
     recorder.onstop = async () => {
-      stopTracks(stream);
+      if (signal.aborted) return;
+      signal.removeEventListener("abort", release);
+      release();
       if (!chunks.length) return setState("idle");
       const type = recorder.mimeType || mimeType || "audio/webm";
       const extension = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
@@ -104,12 +120,14 @@ export function useVoiceInput(sessionId: string) {
         const { transcript } = await api.transcribeAudio(
           sessionId,
           audio,
-          `voice-input.${extension}`
+          `voice-input.${extension}`,
+          signal
         );
+        if (signal.aborted) return;
         appendInputText(sessionId, transcript);
         setState("idle");
       } catch (error) {
-        fail(error, "Voice transcription failed.");
+        if (!signal.aborted) fail(error, "Voice transcription failed.");
       }
     };
     stop.current = () => recorder.stop();
