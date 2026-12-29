@@ -40,6 +40,30 @@ describe("what Enter would do in a pane", () => {
     expect(paneState("claude-code", `${field("❯\u00a0")}0:0:0:1:2`)).toBeUndefined();
   });
 
+  test("finds the message field when a small pane shows only a part of it", () => {
+    const more = `─── ↑ 11 more ${"─".repeat(26)}`;
+    const titles = [" a-rather-long-name-for-this-… ─", "── a name that nearly fits ─"];
+    const text = "  it drops the last row of the file.\n  Please look at the";
+    expect(claude(`❯ ${past}${more}\n${text}\n${rule}\n  ? for shortcuts\n`, 8, 20)).toBe("field");
+    expect(claude(`${more}\n${text}\n`, 1, 2)).toBe("field");
+    expect(claude(`─── ↑ 1 more ─── a-name ─\n${text}\n${rule}\n`, 2, 20)).toBe("field");
+    expect(claude(`─── ↑ 11 more  a-rather-long-na… ─\n${text}\n${rule}\n`, 2, 20)).toBe("field");
+    for (const title of titles)
+      expect(claude(`❯ ${past}${title}\n❯\u00a0\n${rule}\n`, 5, 2)).toBe("input");
+    expect(claude(`${rule}\n❯\u00a0\n`, 1, 2)).toBe("input");
+    expect(claude(`${rule}\n❯ Fix it\n`, 1, 8)).toBe("field");
+    expect(claude(`${rule}\n❯ 1. Yes\n  2. No\n`, 1, 1)).toBe("question");
+
+    const quoted = "› It asks me this\n  › 1. Yes\n    2. No\n  what now?";
+    expect(state("codex", `› ${past}\n${rule}\n${quoted}\n${rule}\n`, 9, 11)).toBe("field");
+
+    const box = "  ┃\n  ┃  Please look at the parser and tell\n  ┃  me why it drops the last row";
+    expect(state("opencode", `\n${box}\n`, 3, 30)).toBe("field");
+    expect(state("opencode", `\n${box}\n  ┃\n`, 3, 30)).toBe("field");
+    const custom = "  ┃  Which one?\n  ┃  1. One\n  ┃  2. Type your own answer\n  ┃     mine";
+    expect(state("opencode", `${custom}\n`, 3, 12)).toBe("menu");
+  });
+
   test("tells a question or a menu from the message field that it replaces", () => {
     const approval = "Proceed?\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n";
     expect(claude("Trust folder?\n❯ 1. Yes\n  2. No\n\n", 3, 0)).toBe("question");

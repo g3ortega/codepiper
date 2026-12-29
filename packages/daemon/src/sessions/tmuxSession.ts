@@ -1129,10 +1129,15 @@ export class TmuxSession {
 const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
 /** The marked row of a tall question can be outside the pane. The keys below it are not. */
 const MENU_HINT = /^\s*[❯›┃]|\b(?:enter|esc)\b/i;
+const OPENCODE_QUESTION = /△|^\s*┃\s+\d+[.)]\s|^\s*┃.*\b(?:enter|esc)\b/i;
 
 export type PaneState = "input" | "field" | "question" | "menu" | undefined;
 
-const isRule = (line = "") => /^─{10}/.test(line);
+const isRule = (line = "") => /^─{3}/.test(line);
+/** Claude writes the name of the conversation into the rule above its field. */
+const isTop = (line = "") => isRule(line) || /^─{0,2} .+ ─$/.test(line);
+/** It also counts there the rows of a long message that scrolled away, with the "❯". */
+const SCROLLED = /^─{3} ↑ \d+ more /;
 
 /** The rows from the start of the message field to its end. Recorded from the current CLIs. */
 function messageField(provider: string, lines: string[], cursorRow: number) {
@@ -1141,18 +1146,34 @@ function messageField(provider: string, lines: string[], cursorRow: number) {
     const start = lines
       .map((line, row) => row <= cursorRow && /^[›!]/.test(line))
       .lastIndexOf(true);
-    return start < 0 ? undefined : { start, end: start };
+    if (start < 0) return;
+    // Older versions draw no rules. A note for a question is in rules too, but below its choices.
+    const end = isRule(lines[start - 1])
+      ? lines.findIndex((l, row) => row > start && isRule(l))
+      : 0;
+    return { start, end: end > cursorRow ? end : start };
   }
   if (provider === "opencode") {
     const end = lines.map((line) => /^\s*╹▀{5}/.test(line)).lastIndexOf(true);
-    return end < 0 ? undefined : { start: end, end };
+    if (end >= 0) return { start: end, end };
+    // In a short pane the field goes on below the last row. So can a question with a text field.
+    const rest = cursorRow < 0 ? [] : lines.slice(cursorRow);
+    const open = rest.length > 0 && rest.every((line) => /^\s*┃/.test(line));
+    if (!open || lines.some((line) => OPENCODE_QUESTION.test(line))) return;
+    return { start: cursorRow, end: lines.length - 1 };
   }
   // The person's own status line comes below and can have rules too.
   const start = lines
-    .map((line, row) => /^[❯!]/.test(line) && isRule(lines[row - 1]))
+    .map((line, row) => {
+      const top = lines[row - 1];
+      return isTop(top) && (/^[❯!]/.test(line) || SCROLLED.test(top ?? ""));
+    })
     .lastIndexOf(true);
+  if (start < 0) return;
   const end = lines.findIndex((line, row) => row > start && isRule(line));
-  return start < 0 || end < 0 ? undefined : { start, end };
+  if (end >= 0) return { start, end };
+  // A short pane cuts the lower rule off, and then a list of choices would look the same.
+  return MENU_ROW.test(lines[start] ?? "") ? undefined : { start, end: lines.length - 1 };
 }
 
 /**
@@ -1172,5 +1193,5 @@ export function paneState(provider: string, raw: string): PaneState {
   if (paste === "0") return;
   // Both CLIs can display a suggested prompt after the insertion point.
   const empty = Number(y) === field.start && Number(x) >= 1 && Number(x) <= 4;
-  return empty && provider !== "opencode" ? "input" : "field";
+  return empty && /^[❯›!]/.test(lines[field.start] ?? "") ? "input" : "field";
 }
