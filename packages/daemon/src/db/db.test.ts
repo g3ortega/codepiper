@@ -36,6 +36,10 @@ describe("Database", () => {
     }
   });
 
+  it("waits until a commit is on disk", () => {
+    expect(db.query("PRAGMA synchronous")).toEqual([{ synchronous: 2 }]);
+  });
+
   it("leaves no copy of a deleted conversation on disk", () => {
     const text = "launch code 7391";
     const copies = () =>

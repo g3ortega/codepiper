@@ -212,9 +212,12 @@ export class AuthService {
     return true;
   }
 
+  /** Every signed-in request calls this. One write a minute is enough to keep a session alive. */
   touchSession(tokenHash: string): void {
     const newExpiry = Date.now() + SESSION_EXPIRY_MS;
-    this.db.touchAuthSession(tokenHash, newExpiry);
+    const session = this.db.getAuthSession(tokenHash);
+    if (session && newExpiry - session.expiresAt > 60_000)
+      this.db.touchAuthSession(tokenHash, newExpiry);
   }
 
   revokeSession(tokenHash: string): void {

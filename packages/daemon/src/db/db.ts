@@ -390,6 +390,8 @@ export class Database {
     this.db.run("PRAGMA busy_timeout = 1000");
     // Overwrite deleted rows, so a removed conversation cannot be read back from free pages.
     this.db.run("PRAGMA secure_delete = ON");
+    // A committed event must also survive a power cut. Hooks are not sent twice.
+    this.db.run("PRAGMA synchronous = FULL");
     // With WAL, a reader such as `codepiper retention` cannot make the daemon lose a write.
     try {
       this.db.run("PRAGMA journal_mode = WAL");
@@ -452,11 +454,7 @@ export class Database {
   }
 
   getSession(id: string): SessionHandle | undefined {
-    const stmt = this.db.prepare(`
-      SELECT * FROM sessions WHERE id = ?
-    `);
-
-    const row = stmt.get(id) as any;
+    const row = this.db.query("SELECT * FROM sessions WHERE id = ?").get(id) as any;
     if (!row) return undefined;
 
     return this.mapRowToSessionHandle(row);
@@ -496,9 +494,7 @@ export class Database {
 
     values.push(id);
 
-    const sql = `UPDATE sessions SET ${updates.join(", ")} WHERE id = ?`;
-    const stmt = this.db.prepare(sql);
-    stmt.run(...values);
+    this.db.query(`UPDATE sessions SET ${updates.join(", ")} WHERE id = ?`).run(...values);
   }
 
   deleteSession(id: string): void {
@@ -560,8 +556,7 @@ export class Database {
 
     sql += " ORDER BY created_at DESC";
 
-    const stmt = this.db.prepare(sql);
-    const rows = stmt.all(...values) as any[];
+    const rows = this.db.query(sql).all(...values) as any[];
 
     return rows.map((row) => this.mapRowToSessionHandle(row));
   }
@@ -620,21 +615,19 @@ export class Database {
 
   insertEvent(params: InsertEventParams): number {
     const timestamp = params.timestamp ?? new Date();
-    const stmt = this.db.prepare(`
+    const stmt = this.db.query(`
       INSERT INTO events (session_id, ts, source, type, payload_json)
       VALUES (?, ?, ?, ?, ?)
     `);
 
-    stmt.run(
+    const result = stmt.run(
       params.sessionId,
       timestamp.getTime(),
       params.source,
       params.type,
       JSON.stringify(params.payload)
     );
-
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return result.id;
+    return Number(result.lastInsertRowid);
   }
 
   getEventsBySessionId(sessionId: string, options: GetEventsOptions = {}): EventRecord[] {
@@ -666,8 +659,7 @@ export class Database {
       values.push(options.limit);
     }
 
-    const stmt = this.db.prepare(sql);
-    const rows = stmt.all(...values) as any[];
+    const rows = this.db.query(sql).all(...values) as any[];
 
     return rows.map((row) => this.mapRowToEventRecord(row));
   }
@@ -993,7 +985,7 @@ export class Database {
   }
 
   getTranscriptOffset(sessionId: string, path: string): TranscriptOffset {
-    const stmt = this.db.prepare(`
+    const stmt = this.db.query(`
       SELECT byte_offset, last_line_hash
       FROM transcript_offsets
       WHERE session_id = ? AND path = ?
@@ -1012,7 +1004,7 @@ export class Database {
   }
 
   updateTranscriptOffset(sessionId: string, path: string, offset: TranscriptOffset): void {
-    const stmt = this.db.prepare(`
+    const stmt = this.db.query(`
       INSERT INTO transcript_offsets (session_id, path, byte_offset, last_line_hash)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(session_id, path) DO UPDATE SET
@@ -1757,7 +1749,7 @@ export class Database {
 
   getAuthSession(tokenHash: string): AuthSessionRecord | null {
     const row = this.db
-      .prepare("SELECT * FROM auth_sessions WHERE token_hash = ?")
+      .query("SELECT * FROM auth_sessions WHERE token_hash = ?")
       .get(tokenHash) as any;
     if (!row) return null;
     return {
@@ -1808,7 +1800,7 @@ export class Database {
   // ─── Daemon Settings Operations ──────────────────────────────────
 
   getDaemonSettings(): DaemonSettingsRecord {
-    const row = this.db.prepare("SELECT * FROM daemon_settings WHERE id = 1").get() as any;
+    const row = this.db.query("SELECT * FROM daemon_settings WHERE id = 1").get() as any;
     if (!row) {
       return {
         preserveSessions: false,

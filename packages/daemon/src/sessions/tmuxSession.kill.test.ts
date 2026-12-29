@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TmuxSession } from "./tmuxSession";
 import { TmuxUnavailableError } from "./tmuxSessionProbe";
 
@@ -83,6 +86,36 @@ describe("tmux stop confirmation", () => {
       ].join(" ; "),
     ]);
     expect(calls[2]).toStartWith("respawn-pane -k -t =fixture: -c /fixture env -i ");
+  });
+
+  test("saves a busy screen once a second and its last state when the reading ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codepiper-screen-"));
+    const outputLogPath = join(dir, "output.log");
+    const saved = new Set<string>();
+    session = new TmuxSession({
+      sessionName: "fixture",
+      cwd: "/fixture",
+      command: [],
+      env: {},
+      onData: (data) => output.push(data),
+      outputLogPath,
+    });
+    try {
+      await session.adopt();
+      const end = performance.now() + 1500;
+      while (performance.now() < end) {
+        replies["capture-pane"] = { out: `${performance.now()}\n` };
+        saved.add(readFileSync(outputLogPath, "utf8"));
+        await Bun.sleep(10);
+      }
+      expect(output.length).toBeGreaterThan(5);
+      expect(saved.size).toBeWithin(2, 4);
+      const last = output.at(-1);
+      session.detach();
+      expect(readFileSync(outputLogPath, "utf8")).toBe(`${last}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a refused stop leaves polling and input usable, and concurrent requests share the result", async () => {

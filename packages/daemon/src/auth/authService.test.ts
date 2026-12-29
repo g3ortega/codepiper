@@ -215,16 +215,18 @@ describe("AuthService", () => {
       expect(sessions.length).toBe(2);
     });
 
-    it("should touch session to extend expiry", () => {
+    it("extends the expiry of a used session, with one write a minute", () => {
       const tokenHash = hashToken(sessionToken);
-      const sessionBefore = db.getAuthSession(tokenHash);
-      expect(sessionBefore).toBeDefined();
-      const expiryBefore = sessionBefore?.expiresAt ?? 0;
+      const expiry = () => db.getAuthSession(tokenHash)?.expiresAt ?? 0;
+      const fresh = expiry();
+      const writes = db.query("SELECT total_changes()");
 
       authService.touchSession(tokenHash);
+      expect(db.query("SELECT total_changes()")).toEqual(writes);
 
-      const sessionAfter = db.getAuthSession(tokenHash);
-      expect(sessionAfter?.expiresAt ?? 0).toBeGreaterThanOrEqual(expiryBefore);
+      db.touchAuthSession(tokenHash, fresh - 61_000);
+      authService.touchSession(tokenHash);
+      expect(expiry()).toBeGreaterThanOrEqual(fresh);
     });
   });
 

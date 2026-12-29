@@ -30,6 +30,8 @@ const SAFE_FALLBACK_ENV_KEYS = [
 ];
 /** A server that hangs must not hold its clients, a stop or an HTTP request forever. */
 const TMUX_TIMEOUT_MS = 10_000;
+/** `codepiper tail` follows the saved screen. */
+const SAVE_SCREEN_MS = 1000;
 const SAFE_ENV_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export interface TerminalInfo {
@@ -99,6 +101,9 @@ export class TmuxSession {
   private consecutiveUnchanged = 0;
   private consecutiveErrors = 0;
   private outputLogPath?: string;
+  private savedContent = "";
+  private savedAt = Number.NEGATIVE_INFINITY;
+  private saveTimer?: Timer;
   private writeBuffer = "";
   private writeTimer?: Timer;
   private pendingWrite?: Promise<void>;
@@ -332,6 +337,7 @@ export class TmuxSession {
    */
   detach(): void {
     this.stopOutputStreaming();
+    this.saveScreen();
     void this.flush();
     this._closed = true;
   }
@@ -409,16 +415,9 @@ export class TmuxSession {
         this.lastCursor = cursor;
 
         if (!this._closed) this.onDataCallback?.(content, cursor ?? undefined);
-        if (this.outputLogPath && contentChanged) {
-          // A follower can read while a full-screen program repaints a shorter frame.
-          const temp = `${this.outputLogPath}.${Bun.randomUUIDv7()}`;
-          try {
-            await fs.promises.writeFile(temp, content, { mode: 0o600, flag: "wx" });
-            await fs.promises.rename(temp, this.outputLogPath);
-          } catch {
-            await fs.promises.unlink(temp).catch(() => undefined);
-            // The local snapshot is optional. The tmux pane and browser stay live.
-          }
+        if (contentChanged) {
+          const wait = Math.max(0, this.savedAt + SAVE_SCREEN_MS - performance.now());
+          this.saveTimer ??= setTimeout(() => this.saveScreen(), wait);
         }
       } else {
         this.consecutiveUnchanged++;
@@ -439,6 +438,23 @@ export class TmuxSession {
     }
 
     if (exitCode !== null) await this.finishDeadPane(exitCode);
+  }
+
+  private saveScreen(): void {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    if (!this.outputLogPath || this.savedContent === this.lastContent) return;
+    this.savedContent = this.lastContent;
+    this.savedAt = performance.now();
+    // A follower can read while a full-screen program repaints a shorter frame.
+    const temp = `${this.outputLogPath}.${Bun.randomUUIDv7()}`;
+    try {
+      fs.writeFileSync(temp, this.lastContent, { mode: 0o600, flag: "wx" });
+      fs.renameSync(temp, this.outputLogPath);
+    } catch {
+      // The local snapshot is optional. The tmux pane and browser stay live.
+      fs.rm(temp, { force: true }, () => {});
+    }
   }
 
   private parseCursorParts(
@@ -533,6 +549,7 @@ export class TmuxSession {
     }
 
     this.stopOutputStreaming();
+    this.saveScreen();
 
     this.fireExitCallback(exitCode, signal);
   }
