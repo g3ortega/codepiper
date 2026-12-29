@@ -1,3 +1,4 @@
+import { readSource } from "./workflowSource";
 import type { WorkflowDefinition } from "./workflowTypes";
 
 /** Returns null when the JSON is not a workflow with a name and a list of steps. */
@@ -7,6 +8,11 @@ export function parseWorkflow(json: string): WorkflowDefinition | null {
   } catch {
     return null;
   }
+}
+
+/** For the shipped examples and guides, whose tests read them with the parser of the routes. */
+export function parseWorkflowFromYaml(text: string): WorkflowDefinition | null {
+  return parseWorkflow(JSON.stringify(readSource({ text, format: "yaml" })));
 }
 
 function validateAndNormalizeWorkflow(data: unknown): WorkflowDefinition | null {

@@ -7,13 +7,10 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseWorkflow } from "./workflowParser";
-import { readSource } from "./workflowSource";
+import { parseWorkflowFromYaml } from "./workflowParser";
 import { validateWorkflow } from "./workflowValidator";
 
 const FIXTURES_DIR = path.join(__dirname, "../../../../test/fixtures/workflows");
-const parseYaml = (text: string) =>
-  parseWorkflow(JSON.stringify(readSource({ text, format: "yaml" })));
 
 describe("Golden Workflow Files", () => {
   for (const name of fs
@@ -21,7 +18,7 @@ describe("Golden Workflow Files", () => {
     .filter((name) => name.endsWith(".yaml"))) {
     test(`runs validation on the shipped ${name} example`, () => {
       const source = fs.readFileSync(path.join(__dirname, "builtin", name), "utf8");
-      const definition = parseYaml(source);
+      const definition = parseWorkflowFromYaml(source);
       if (!definition) throw new Error(`Could not parse ${name}`);
       expect(validateWorkflow(definition)).toEqual([]);
     });
@@ -32,7 +29,7 @@ describe("Golden Workflow Files", () => {
     const examples = Array.from(guide.matchAll(/```yaml\n([\s\S]*?)\n```/g));
     expect(examples.length).toBeGreaterThan(1);
     for (const [, yaml] of examples) {
-      const definition = parseYaml(yaml ?? "");
+      const definition = parseWorkflowFromYaml(yaml ?? "");
       if (!definition) throw new Error("Invalid YAML in guide");
       expect(validateWorkflow(definition)).toEqual([]);
     }
@@ -42,7 +39,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "sequential-review.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -63,7 +60,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "parallel-research.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -87,7 +84,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "conditional-test-fix.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -112,7 +109,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "foreach-files.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -136,7 +133,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "retry-strategy.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -162,7 +159,7 @@ describe("Golden Workflow Files", () => {
     const yamlPath = path.join(FIXTURES_DIR, "invalid-missing-cwd.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -218,7 +215,7 @@ steps:
     message: "All done"
 `;
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -255,7 +252,7 @@ steps:
         path: "//result/text()"
 `;
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
@@ -295,7 +292,7 @@ steps:
         timeout: 10000
 `;
 
-    const workflow = parseYaml(yamlContent);
+    const workflow = parseWorkflowFromYaml(yamlContent);
     expect(workflow).not.toBeNull();
 
     if (workflow) {
