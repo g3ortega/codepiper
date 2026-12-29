@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 test("keyboard search opens the built provider guide under the site base path", async ({
@@ -117,6 +118,10 @@ test("the three local SVGs lead from the first screen to the provider comparison
   await page.goto("./");
   const compare = page.getByRole("link", { name: /Compare Claude Code/ });
   const table = page.getByRole("table", { name: /Provider capabilities/ });
+  const capture = async (name: string) => {
+    const dir = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
+    if (dir) await page.screenshot({ path: join(dir, name), animations: "disabled" });
+  };
   for (const [name, slug] of [
     ["Claude Code", "claude"],
     ["Codex CLI", "codex"],
@@ -134,12 +139,14 @@ test("the three local SVGs lead from the first screen to the provider comparison
       (await mark.getAttribute("src")) ?? ""
     );
   }
+  await capture("provider-hero-phone.png");
   await compare.click();
   await expect(table).toBeInViewport();
   for (const logo of await table.locator("thead img").all()) {
     await expect(logo).toBeInViewport({ ratio: 1 });
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await capture("provider-comparison-phone.png");
 });
 
 test("the menu includes every built guide once and adjacent guides follow the same order", async ({

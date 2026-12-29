@@ -42,6 +42,8 @@ Install the browsers paired with the checkout’s Playwright version. The dashbo
 
 For the public site, run `bun run --cwd packages/site test`, `bun run check:site`, `bun run build:site` and `bun run --cwd packages/site test:e2e`.
 
+To inspect the logos on a phone, set `CODEPIPER_SMOKE_SCREENSHOTS` to an absolute directory before running the site browser tests or the dashboard smoke test. The site saves the first screen and the provider table. The dashboard saves the session picker and the steps through a parallel run.
+
 ## Packaging
 
 1. Build the dashboard. `bun run pack:check:fast` checks the file list, size and compressed assets.
