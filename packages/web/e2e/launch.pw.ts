@@ -460,9 +460,7 @@ test("directory and branch checks follow the latest values and never trap a plai
   expect(view.posts).toEqual([{ provider: "codex", cwd: "/ordinary", dangerousMode: false }]);
 });
 
-test("policy bypass requires confirmation of current choices and cancel discards launch details", async ({
-  page,
-}) => {
+async function resumeForm(page: Page, directory: string) {
   const view = await fixture(page);
   await page.route("**/api/env-sets", (route) =>
     route.fulfill({
@@ -474,18 +472,23 @@ test("policy bypass requires confirmation of current choices and cancel discards
     })
   );
   await view.start();
-  await view.cwd.fill(demo.cwd);
+  await view.cwd.fill(directory);
   await expect(view.create).toBeEnabled();
   await view.dialog.getByRole("button", { name: "Resume by ID" }).click();
   await view.dialog.getByLabel("Provider session ID").fill("test-thread");
+  return view;
+}
+
+test("changing the project or arguments requires fresh confirmation for this launch", async ({
+  page,
+}) => {
+  const view = await resumeForm(page, demo.cwd);
   const args = view.dialog.getByLabel("Provider arguments");
   const [permissionFlag] = getProviderInfo("codex").launchHints?.dangerousModeFlags ?? [];
   await args.fill(permissionFlag);
   await expect(view.dialog.getByRole("alert")).toContainText("Dangerous Mode checkbox");
   await expect(view.create).toBeDisabled();
   await args.fill('--flag "sample"');
-  await view.dialog.getByText(/Environment sets ·/).click();
-  await view.dialog.getByLabel(/Demo env/).check();
   await view.dialog.getByLabel("Dangerous Mode").check();
   const confirm = view.dialog.getByLabel(/I confirm/);
   await expect(view.create).toBeDisabled();
@@ -503,6 +506,17 @@ test("policy bypass requires confirmation of current choices and cancel discards
   await view.cwd.fill("/different");
   await expect(confirm).not.toBeChecked();
   await expect(view.create).toBeDisabled();
+  expect(view.posts).toEqual([]);
+});
+
+test("Cancel clears saved launch choices and confirmation before reopening", async ({ page }) => {
+  const view = await resumeForm(page, "/different");
+  await view.dialog.getByLabel("Provider arguments").fill("--changed");
+  await view.dialog.getByText(/Environment sets ·/).click();
+  await view.dialog.getByLabel(/Demo env/).check();
+  await view.dialog.getByLabel("Dangerous Mode").check();
+  await view.dialog.getByLabel(/I confirm/).check();
+  await expect(view.create).toBeEnabled();
   await view.dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(view.open).toBeFocused();
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
