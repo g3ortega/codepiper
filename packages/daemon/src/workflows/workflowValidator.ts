@@ -61,6 +61,8 @@ export function validateWorkflow(workflow: WorkflowDefinition): WorkflowValidati
       stepName: name,
     });
   }
+  // The other errors name their step, so two steps with one name would share them.
+  if (errors.length) return errors;
 
   for (const step of workflow.steps) {
     errors.push(...validateStep(step, `steps.${step.name}`));

@@ -61,6 +61,16 @@ describe("validateWorkflow", () => {
     expect(errors[0].message).toContain("step1");
   });
 
+  test("a repeated name comes before the errors that would point to the wrong step", () => {
+    const steps = [
+      { name: "greet", type: "log" },
+      { name: "greet", type: "log", message: "Hello" },
+    ] as WorkflowDefinition["steps"];
+    expect(validateWorkflow({ name: "Greetings", steps })).toEqual([
+      { message: "Duplicate step name: greet", path: "steps", stepName: "greet" },
+    ]);
+  });
+
   test("should validate session step required fields", () => {
     const workflow: WorkflowDefinition = {
       name: "Invalid Session",
