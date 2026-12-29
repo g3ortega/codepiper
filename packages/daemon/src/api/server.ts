@@ -216,10 +216,13 @@ export interface DaemonServer {
   db: Database;
 }
 
-// Worktree creation can legitimately take up to two minutes. Apply the
-// extended idle window to the original Bun request, before the HTTP rewrite.
+// Worktree creation can legitimately take up to two minutes, and Claude some seconds to end a
+// background job. Apply the extended idle window to the original Bun request, before the HTTP rewrite.
 function allowLaunchTime(server: Server<unknown>, request: Request, path: string) {
-  if (request.method === "POST" && /^\/(?:parallel|sessions(?:\/[^/]+\/resume)?)$/.test(path)) {
+  if (
+    request.method === "POST" &&
+    /^\/(?:parallel|sessions(?:\/[^/]+\/(?:resume|stop|kill))?)$/.test(path)
+  ) {
     server.timeout(request, 135);
   }
 }

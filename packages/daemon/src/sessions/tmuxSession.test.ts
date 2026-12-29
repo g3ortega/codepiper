@@ -200,32 +200,38 @@ exec "$dir/real-tmux" "$@"
     return async () => (await fs.readFile(path.join(testDir, "calls"), "utf8")).trim().split("\n");
   }
 
-  test("reads the screen again when tmux leaves out the end of its answer", async () => {
+  test("reads the screen again after a cut-off answer, and while OpenCode draws", async () => {
+    const field = "\\033[?2004h  ┃\\n  ┃  Build\\n  ╹▀▀▀▀▀▀▀▀\\033[2A\\033[6G";
     const session = new TmuxSession({
-      sessionName: "cut-off",
-      command: ["sh", "-c", "echo Press enter; exec sleep 60"],
+      sessionName: "read-again",
+      command: ["sh", "-c", `printf '${field}'; exec sleep 60`],
       cwd: testDir,
       env: {},
     });
     sessions.push(session);
     await session.create();
-    const state = () => session.readPaneState("claude-code");
-    expect(await waitForCondition(async () => (await state()) === "menu")).toBe(true);
-    const cuts = path.join(testDir, "cuts");
+    const state = () => session.readPaneState("opencode");
+    expect(await waitForCondition(async () => (await state()) === "field")).toBe(true);
+    // Each line changes one answer of tmux.
+    const edits = path.join(testDir, "edits");
     const real = Bun.which("tmux");
-    // The cursor is missing for as long as there are lines in the file.
     const wrapper = `#!/bin/sh
-case "$*" in *cursor_y*) test -s "${cuts}" || exec "${real}" "$@" ;; *) exec "${real}" "$@" ;; esac
-sed -i.bak 1d "${cuts}"
-"${real}" "$@" | sed -E '$s/[0-9]+:[0-9]+$//'
+case "$*" in *cursor_y*) test -s "${edits}" || exec "${real}" "$@" ;; *) exec "${real}" "$@" ;; esac
+edit=$(head -1 "${edits}")
+sed -i.bak 1d "${edits}"
+"${real}" "$@" | sed -E "\\$$edit"
 `;
     await fs.writeFile(path.join(testDir, "tmux"), wrapper, { mode: 0o700 });
     process.env.PATH = `${testDir}:${process.env.PATH}`;
-    await fs.writeFile(cuts, "1\n2\n");
-    expect(await state()).toBe("menu");
-    expect(await fs.readFile(cuts, "utf8")).toBe("");
-    await fs.writeFile(cuts, "1\n2\n3\n");
+    const cut = "s/[0-9]+:[0-9]+$//\n";
+    const hidden = "s/:1:([0-9]+:[0-9]+)$/:0:\\1/\n";
+    await fs.writeFile(edits, cut + hidden + cut + hidden);
+    expect(await state()).toBe("field");
+    expect(await fs.readFile(edits, "utf8")).toBe("");
+    await fs.writeFile(edits, cut.repeat(3));
     await expect(state()).rejects.toThrow(TmuxUnavailableError);
+    await fs.writeFile(edits, hidden.repeat(9));
+    expect(await state()).toBe("menu");
   });
 
   describe("Session Creation", () => {

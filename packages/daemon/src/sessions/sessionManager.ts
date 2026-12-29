@@ -415,17 +415,30 @@ export class SessionManager {
     }
   }
 
-  /** Jobs in Claude's own background go on without the terminal, and one can work in this folder. */
-  private async claudeJobsUse(session: ManagedSession, root: string): Promise<boolean> {
-    if (!session.metadata?.claudeJobs) return false;
+  /** The jobs in Claude's own background. Undefined when it does not list them. */
+  private async claudeJobs(session: ManagedSession) {
     try {
-      const jobs: { cwd: string }[] = JSON.parse(
-        (await this.askClaude(session, "agents", "--json")) ?? ""
-      );
-      return jobs.some(({ cwd }) => fs.existsSync(cwd) && usesCheckout(cwd, root));
+      const listed = JSON.parse((await this.askClaude(session, "agents", "--json")) ?? "");
+      if (Array.isArray(listed)) return listed as { id: string; cwd: string }[];
     } catch {
-      return true;
+      // Claude is missing, or too old for this list.
     }
+  }
+
+  /**
+   * Jobs go on without a terminal, and one of any session can work in this folder. So ask Claude:
+   * its hook can come after Stop, or have named another session.
+   */
+  private async claudeJobsUse(session: ManagedSession, root: string): Promise<boolean> {
+    const jobs = await this.claudeJobs(session);
+    if (!jobs) return session.metadata?.claudeJobs === true;
+    return jobs.some(({ cwd }) => fs.existsSync(cwd) && usesCheckout(cwd, root));
+  }
+
+  /** True also for a job that a person has removed from Claude's list. */
+  private async endClaudeJob(session: ManagedSession, job: string): Promise<boolean> {
+    if ((await this.askClaude(session, "stop", job)) !== undefined) return true;
+    return (await this.claudeJobs(session))?.every(({ id }) => id !== job) === true;
   }
 
   private async launchSession(
@@ -1082,6 +1095,9 @@ export class SessionManager {
   }
 
   private async endSession(sessionId: string, signal: "SIGTERM" | "SIGKILL") {
+    // A restart would open the terminal again right after this.
+    const launch = this.pendingLaunches.get(sessionId);
+    if (launch) await launch.ended;
     const job = await this.terminate(sessionId, signal);
     if (job)
       throw new Error(
@@ -1123,7 +1139,7 @@ export class SessionManager {
     this.updateSessionStatus(id, "STOPPED");
     const { providerSession }: SessionMetadataShape = session.metadata ?? {};
     const job = backgroundJob(providerSession?.source);
-    const ended = !job || (await this.askClaude(session, "stop", job)) !== undefined;
+    const ended = !job || (await this.endClaudeJob(session, job));
     if (ended) await this.releaseCleanWorktree(session);
     await this.cleanupExitedSession(id);
     if (!ended) return job;

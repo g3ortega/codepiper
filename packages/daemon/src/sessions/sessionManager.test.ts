@@ -31,7 +31,7 @@ describe("SessionManager", () => {
       const binDir = path.join(tempDir, "bin");
       fs.mkdirSync(binDir, { recursive: true });
       const stubScript =
-        "#!/usr/bin/env sh\n# test stub: keep process alive\nwhile :; do sleep 3600; done\n";
+        "#!/usr/bin/env sh\n[ \"$1\" != agents ] || { echo '[]'; exit; }\n# test stub: keep process alive\nwhile :; do sleep 3600; done\n";
       for (const binary of ["claude", "codex"]) {
         fs.writeFileSync(path.join(binDir, binary), stubScript, { mode: 0o755 });
       }
@@ -596,18 +596,29 @@ describe("SessionManager", () => {
       }
     });
 
-    for (const scenario of ["ended", "not confirmed", "another job"] as const) {
+    for (const scenario of [
+      "ended",
+      "removed",
+      "not confirmed",
+      "another job",
+      "no list",
+    ] as const) {
       test(`removes a worktree only when no background job of Claude can use it: ${scenario}`, async () => {
         const owner = await createCheckout();
         const cwd = fs.realpathSync(owner.cwd);
         const log = path.join(tempDir, "asked");
-        const other = { cwd: scenario === "another job" ? path.join(cwd, "src") : tempDir };
+        const jobs = [
+          { id: "00000000", cwd: "/gone" },
+          { id: "11111111", cwd: scenario === "another job" ? path.join(cwd, "src") : tempDir },
+          ...(scenario === "not confirmed" ? [{ id: "4535f46b", cwd: tempDir }] : []),
+        ];
+        const failed = scenario === "not confirmed" || scenario === "removed";
         fs.writeFileSync(
           path.join(tempDir, "bin", "claude"),
           `#!/bin/sh
 case "$1" in
-  stop) echo "$* in $PWD" >> "${log}"; exit ${scenario === "not confirmed" ? 1 : 0} ;;
-  agents) echo '${JSON.stringify([{ cwd: "/gone" }, other])}'; exit ;;
+  stop) echo "$* in $PWD" >> "${log}"; exit ${failed ? 1 : 0} ;;
+  agents) echo '${scenario === "no list" ? "" : JSON.stringify(jobs)}'; exit ;;
 esac
 exec sleep 60
 `
@@ -615,7 +626,8 @@ exec sleep 60
         const id = "4535f46b-0000-4000-8000-000000000000";
         const providerSession = { id, mode: "resume", source: "claude-background:4535f46b" };
         const saved = db.getSession(owner.id)?.metadata;
-        db.updateSession(owner.id, { metadata: { ...saved, providerSession, claudeJobs: true } });
+        const claudeJobs = scenario === "not confirmed" || scenario === "no list";
+        db.updateSession(owner.id, { metadata: { ...saved, providerSession, claudeJobs } });
         await manager.detachAll();
         manager = new SessionManager(db, eventBus);
         await manager.adoptSession(owner.id);
@@ -632,7 +644,7 @@ exec sleep 60
         expect(db.getSession(owner.id)?.status).toBe("STOPPED");
         expect(manager.getSession(owner.id)).toBeUndefined();
         expect(fs.readFileSync(log, "utf8")).toStartWith(`stop 4535f46b in ${cwd}\n`);
-        expect(fs.existsSync(cwd)).toBe(scenario !== "ended");
+        expect(fs.existsSync(cwd)).toBe(claudeJobs || scenario === "another job");
       });
     }
 

@@ -628,7 +628,8 @@ export class TmuxSession {
   async readPaneState(provider: string, beforeInput = false): Promise<PaneState> {
     if (this._closed || this.pendingExit) throw new TmuxUnavailableError();
     const { target } = this;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let cut = 0;
+    for (let attempt = 1; ; attempt++) {
       const raw = await this.runTmux([
         ...(beforeInput ? [...this.leaveMode(), ";"] : []),
         "capture-pane",
@@ -643,9 +644,17 @@ export class TmuxSession {
         "#{bracket_paste_flag}:#{pane_dead}:#{cursor_flag}:#{cursor_y}:#{cursor_x}",
       ]);
       // On a busy computer tmux gives up on a format, leaves its end out and reports success.
-      if (PANE_STATUS.test(raw.trimEnd().split("\n").at(-1) ?? "")) return paneState(provider, raw);
+      const status = PANE_STATUS.exec(raw.trimEnd());
+      if (!status) {
+        if (++cut === 3) throw new TmuxUnavailableError();
+        continue;
+      }
+      const state = paneState(provider, raw);
+      // OpenCode hides its cursor for a moment while it draws. A dialog without one keeps it hidden.
+      const drawing = provider === "opencode" && status[1] === "0" && OPENCODE_EDGE.test(raw);
+      if (state !== "menu" || !drawing || attempt === 8) return state;
+      await Bun.sleep(50);
     }
-    throw new TmuxUnavailableError();
   }
 
   async pastePrompt(data: string) {
@@ -1133,10 +1142,10 @@ export class TmuxSession {
 const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
 /** Of a tall question, a pane can show only the keys below it or, for Claude, the edge above it. */
 const MENU_HINT = /^\s*[❯›┃]|^▔{3}|\b(?:enter|esc)\b/i;
-const OPENCODE_EDGE = /^\s*╹▀{5,}/;
+const OPENCODE_EDGE = /^\s*╹▀{5,}/m;
 const OPENCODE_QUESTION = /△|^\s*┃\s+(?:\d+[.)]\s|Questions$|.*\b(?:enter|esc)\b)/i;
 /** Of tmux: bracketed paste, dead, cursor visible, cursor row and column. */
-const PANE_STATUS = /^[01]?:[01]:[01]:\d+:\d+$/;
+const PANE_STATUS = /(?:^|\n)[01]?:[01]:([01]):\d+:\d+$/;
 
 export type PaneState = "input" | "field" | "question" | "menu" | undefined;
 
