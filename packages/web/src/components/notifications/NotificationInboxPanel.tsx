@@ -62,7 +62,7 @@ function Inbox() {
         const page = notifications.slice(0, PAGE_SIZE);
         // Keep any alerts that arrived over the socket while the page was in flight.
         setRows((current) => distinct([...current, ...page]));
-        setNext(notifications.length > PAGE_SIZE ? page.at(-1)?.id : undefined);
+        setNext(notifications.length > PAGE_SIZE ? page[PAGE_SIZE - 1].id : undefined);
         setStatus("ready");
       } catch (error) {
         if (signal.aborted) return;

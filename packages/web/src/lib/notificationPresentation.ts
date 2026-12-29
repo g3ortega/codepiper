@@ -2,13 +2,13 @@ import { isRecord } from "@codepiper/core/src/isRecord";
 import type { SessionNotificationRecord } from "@/types/api";
 import { getProviderInfo } from "./providerCapabilities";
 
-const EVENT_LABELS: Record<string, string> = {
-  "session.turn_completed": "Turn completed",
-  "session.turn_failed": "Turn failed",
-  "session.permission_required": "Permission required",
-  "session.input_required": "Input required",
-  "session.crashed": "Session crashed",
-};
+const EVENT_LABELS = new Map([
+  ["session.turn_completed", "Turn completed"],
+  ["session.turn_failed", "Turn failed"],
+  ["session.permission_required", "Permission required"],
+  ["session.input_required", "Input required"],
+  ["session.crashed", "Session crashed"],
+]);
 
 function parseIsoDate(value: unknown): string | null {
   if (typeof value !== "string" && typeof value !== "number" && !(value instanceof Date))
@@ -48,9 +48,8 @@ export function parseNotificationRecord(value: unknown): SessionNotificationReco
 }
 
 function getNotificationEventLabel(eventType: string): string {
-  if (Object.hasOwn(EVENT_LABELS, eventType)) {
-    return EVENT_LABELS[eventType];
-  }
+  const label = EVENT_LABELS.get(eventType);
+  if (label) return label;
   const text = eventType.replace(/[._]+/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -107,7 +106,7 @@ export function getNotificationDetail(notification: SessionNotificationRecord) {
       break;
     case "session.turn_failed":
       if (typeof payload?.error === "string" && payload.error.trim()) {
-        return `API error · ${payload.error.replaceAll("_", " ")}`;
+        return `API error · ${payload.error.replace(/_/g, " ")}`;
       }
       break;
   }
