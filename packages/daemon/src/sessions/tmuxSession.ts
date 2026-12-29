@@ -628,20 +628,24 @@ export class TmuxSession {
   async readPaneState(provider: string, beforeInput = false): Promise<PaneState> {
     if (this._closed || this.pendingExit) throw new TmuxUnavailableError();
     const { target } = this;
-    const raw = await this.runTmux([
-      ...(beforeInput ? [...this.leaveMode(), ";"] : []),
-      "capture-pane",
-      "-p",
-      "-t",
-      target,
-      ";",
-      "display-message",
-      "-p",
-      "-t",
-      target,
-      "#{bracket_paste_flag}:#{pane_dead}:#{cursor_flag}:#{cursor_y}:#{cursor_x}",
-    ]);
-    return paneState(provider, raw);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const raw = await this.runTmux([
+        ...(beforeInput ? [...this.leaveMode(), ";"] : []),
+        "capture-pane",
+        "-p",
+        "-t",
+        target,
+        ";",
+        "display-message",
+        "-p",
+        "-t",
+        target,
+        "#{bracket_paste_flag}:#{pane_dead}:#{cursor_flag}:#{cursor_y}:#{cursor_x}",
+      ]);
+      // On a busy computer tmux gives up on a format, leaves its end out and reports success.
+      if (PANE_STATUS.test(raw.trimEnd().split("\n").at(-1) ?? "")) return paneState(provider, raw);
+    }
+    throw new TmuxUnavailableError();
   }
 
   async pastePrompt(data: string) {
@@ -1127,9 +1131,12 @@ export class TmuxSession {
 }
 
 const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
-/** The marked row of a tall question can be outside the pane. The keys below it are not. */
-const MENU_HINT = /^\s*[❯›┃]|\b(?:enter|esc)\b/i;
-const OPENCODE_QUESTION = /△|^\s*┃\s+\d+[.)]\s|^\s*┃.*\b(?:enter|esc)\b/i;
+/** Of a tall question, a pane can show only the keys below it or, for Claude, the edge above it. */
+const MENU_HINT = /^\s*[❯›┃]|^▔{3}|\b(?:enter|esc)\b/i;
+const OPENCODE_EDGE = /^\s*╹▀{5,}/;
+const OPENCODE_QUESTION = /△|^\s*┃\s+(?:\d+[.)]\s|Questions$|.*\b(?:enter|esc)\b)/i;
+/** Of tmux: bracketed paste, dead, cursor visible, cursor row and column. */
+const PANE_STATUS = /^[01]?:[01]:[01]:\d+:\d+$/;
 
 export type PaneState = "input" | "field" | "question" | "menu" | undefined;
 
@@ -1140,7 +1147,7 @@ const isTop = (line = "") => isRule(line) || /^─{0,2} .+ ─$/.test(line);
 const SCROLLED = /^─{3} ↑ \d+ more /;
 
 /** The rows from the start of the message field to its end. Recorded from the current CLIs. */
-function messageField(provider: string, lines: string[], cursorRow: number) {
+function messageField(provider: string, lines: string[], cursorRow: number, cursorColumn: number) {
   // Codex shows the cursor only in a text field.
   if (provider === "codex") {
     const start = lines
@@ -1154,12 +1161,14 @@ function messageField(provider: string, lines: string[], cursorRow: number) {
     return { start, end: end > cursorRow ? end : start };
   }
   if (provider === "opencode") {
-    const end = lines.map((line) => /^\s*╹▀{5}/.test(line)).lastIndexOf(true);
-    if (end >= 0) return { start: end, end };
+    const edge = lines.map((line) => OPENCODE_EDGE.test(line)).lastIndexOf(true);
+    const width = lines[edge]?.match(OPENCODE_EDGE)?.[0].length ?? 0;
+    // A dialog and the shell beside the conversation have the cursor, but leave the field in view.
+    const rows = cursorRow < 0 ? [] : lines.slice(cursorRow, edge < 0 ? undefined : edge);
+    if (!(rows.length && rows.every((line) => /^\s*┃/.test(line)))) return;
+    if (edge >= 0) return cursorColumn < width ? { start: edge, end: edge } : undefined;
     // In a short pane the field goes on below the last row. So can a question with a text field.
-    const rest = cursorRow < 0 ? [] : lines.slice(cursorRow);
-    const open = rest.length > 0 && rest.every((line) => /^\s*┃/.test(line));
-    if (!open || lines.some((line) => OPENCODE_QUESTION.test(line))) return;
+    if (lines.some((line) => OPENCODE_QUESTION.test(line))) return;
     return { start: cursorRow, end: lines.length - 1 };
   }
   // The person's own status line comes below and can have rules too.
@@ -1185,7 +1194,7 @@ export function paneState(provider: string, raw: string): PaneState {
   const lines = raw.trimEnd().split("\n");
   const [paste, dead, visible, y, x] = (lines.pop() ?? "").split(":");
   if (dead !== "0" || !y || !x) return;
-  const field = messageField(provider, lines, visible === "1" ? Number(y) : -1);
+  const field = messageField(provider, lines, visible === "1" ? Number(y) : -1, Number(x));
   // An earlier prompt above the field, or the text in it, can start with a number too.
   if (lines.slice(field ? field.end + 1 : 0).some((line) => MENU_ROW.test(line))) return "question";
   if (!field) return lines.some((line) => MENU_HINT.test(line)) ? "menu" : undefined;

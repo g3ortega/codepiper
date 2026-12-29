@@ -62,6 +62,9 @@ describe("what Enter would do in a pane", () => {
     expect(state("opencode", `\n${box}\n  ┃\n`, 3, 30)).toBe("field");
     const custom = "  ┃  Which one?\n  ┃  1. One\n  ┃  2. Type your own answer\n  ┃     mine";
     expect(state("opencode", `${custom}\n`, 3, 12)).toBe("menu");
+    // The choices of a long question are below the pane.
+    const long = "  ┃  Questions\n  ┃\n  ┃  Which of these should the parser do with\n  ┃  a row";
+    expect(state("opencode", `${long}\n`, 3, 12)).toBe("menu");
   });
 
   test("tells a question or a menu from the message field that it replaces", () => {
@@ -75,6 +78,17 @@ describe("what Enter would do in a pane", () => {
     expect(state("codex", notes, 5, 4)).toBe("question");
     const permission = "  ┃  △ Permission required\n  ┃   Allow once   Reject\n";
     expect(state("opencode", permission, 0, 2, 0)).toBe("menu");
+    expect(claude("▔▔▔▔▔▔▔▔\n  Select model\n    1. Default\n", 3, 0)).toBe("menu");
+  });
+
+  test("sees that OpenCode has the cursor in a dialog or in the shell beside its field", () => {
+    const edge = "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀";
+    const field = `  ┃  Say hello\n\n  ┃\n  ┃  Build\n${edge}`;
+    expect(state("opencode", `${field}\n`, 2, 5)).toBe("field");
+    expect(state("opencode", `  Themes\n  Search\n${field}\n`, 1, 5)).toBe("menu");
+    const shell = `  ┃  Say hello          sh-3.2$\n\n  ┃                     ls\n${edge}   sh-3.2$\n`;
+    expect(state("opencode", shell, 0, 32)).toBe("menu");
+    expect(state("opencode", shell, 2, 26)).toBe("menu");
   });
 
   test("says nothing about a pane that is dead, unread or shows another program", () => {

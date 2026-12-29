@@ -307,6 +307,10 @@ async function verifySmallPane() {
       await waitFor("Claude shows the name", () => / ─$/m.test(screen().toString()));
     }
   }
+  await send("/model");
+  await waitFor("Claude shows its models", () => screen().includes("▔▔▔"));
+  await assert.rejects(send("Fix the last row"), /returned 409/);
+  await press("escape");
   await api(`/sessions/${id}/stop`, "POST");
 }
 
