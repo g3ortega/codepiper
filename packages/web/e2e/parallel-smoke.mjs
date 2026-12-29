@@ -249,7 +249,7 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
   await expect(prompt).not.toHaveValue(/refund/);
   await action("Copy prompt").click();
   await expect(page.getByText("Prompt copied.")).toBeVisible();
-  await expect(page.getByText("1 outdated · 1 included")).toBeVisible();
+  await expect(page.getByText("1 outdated · 0 sent · 1 included", { exact: true })).toBeVisible();
   assert.equal(
     await page.evaluate(() => navigator.clipboard.readText()),
     await prompt.inputValue()
