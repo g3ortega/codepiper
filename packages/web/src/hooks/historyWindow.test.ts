@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mergePage, type Page, WINDOW_SIZE } from "./historyWindow";
+import { keepsPolling, mergePage, type Page, readPage, WINDOW_SIZE } from "./historyWindow";
 
 type Row = { id: number };
 
@@ -41,5 +41,24 @@ describe("history window", () => {
     expect(sparse.entries).toBe(latest.entries);
     expect(sparse.older).toBe(12);
     expect(sparse.head).toBe(41);
+  });
+
+  test("a poll that cannot hold a burst shows the newest page, and polling goes on", async () => {
+    const start = page(30, 1);
+    const read = async ({ after }: { after?: number }) =>
+      after === undefined
+        ? page(200, 151, { older: 151 })
+        : page(after + 50, after + 1, { newer: after + 50, head: 200 });
+    const signal = new AbortController().signal;
+    const burst = await readPage(read, "poll", { after: 30 }, signal);
+    const live = mergePage(start, burst.page, burst.direction);
+    expect(live.entries).toEqual(page(200, 151).entries);
+    expect(live).toMatchObject({ head: 200, older: 151, newer: null });
+    expect(keepsPolling(live, "poll")).toBe(true);
+    expect(keepsPolling(live, "older")).toBe(false);
+
+    const asked = await readPage(read, "newer", { after: 30 }, signal);
+    expect(asked.direction).toBe("newer");
+    expect(keepsPolling(asked.page, null)).toBe(false);
   });
 });

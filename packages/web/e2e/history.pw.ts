@@ -147,9 +147,7 @@ test("continues sparse searches and recovers a failed page without losing result
   await expect(earlier).toHaveCount(0);
 });
 
-test("new events appear after an empty first read, even when a poll needs a retry", async ({
-  page,
-}) => {
+test("new events appear after an empty first read, even when one poll fails", async ({ page }) => {
   let failed = false;
   const event = {
     ...entry(4, '{"path":"readme.txt"}'),
@@ -168,8 +166,9 @@ test("new events appear after an empty first read, even when a poll needs a retr
   await page.goto("/sessions/saved/events");
   await expect(page.getByText("No events yet.")).toBeVisible();
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("alert")).toContainText("Couldn’t load events");
   await expect(page.locator("article")).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   expect(calls.filter((q) => q.after === 0)).toHaveLength(2);
   await page.locator("summary").press("Enter");
   await expect(page.locator("article pre")).toHaveText(event.text);

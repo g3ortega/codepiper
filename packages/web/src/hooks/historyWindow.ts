@@ -3,8 +3,26 @@ import type { HistoryEntry, HistoryPage } from "@codepiper/core/src/history";
 export type Page<T = HistoryEntry> = Omit<HistoryPage, "entries" | "scanned"> & { entries: T[] };
 export type Direction = "first" | "older" | "newer" | "poll";
 export type Cursor = { before?: number; after?: number };
+export type Read<T> = (cursor: Cursor, signal: AbortSignal) => Promise<Page<T>>;
 
 export const WINDOW_SIZE = 100;
+
+/** Someone at the end wants the newest page, even when more arrived than one poll can hold. */
+export async function readPage<T>(
+  read: Read<T>,
+  direction: Direction,
+  cursor: Cursor,
+  signal: AbortSignal
+): Promise<{ page: Page<T>; direction: Direction }> {
+  const page = await read(cursor, signal);
+  if (direction !== "poll" || page.newer === null) return { page, direction };
+  return { page: await read({}, signal), direction: "first" };
+}
+
+/** Only a failed poll repeats itself. The other reads have a Retry button. */
+export function keepsPolling(page: Page<unknown>, failed: Direction | null) {
+  return page.newer === null && (failed === null || failed === "poll");
+}
 
 export function mergePage<T extends { id: number }>(
   current: Page<T> | undefined,

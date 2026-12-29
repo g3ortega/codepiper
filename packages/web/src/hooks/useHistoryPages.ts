@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { Event } from "../types/api";
-import { type Cursor, type Direction, mergePage, type Page } from "./historyWindow";
-
-type Read<T> = (cursor: Cursor, signal: AbortSignal) => Promise<Page<T>>;
+import {
+  type Cursor,
+  type Direction,
+  keepsPolling,
+  mergePage,
+  type Page,
+  type Read,
+  readPage,
+} from "./historyWindow";
 
 export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: boolean) {
   const [page, setPage] = useState<Page<T>>();
@@ -21,7 +27,7 @@ export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: b
           : direction === "older"
             ? { before: page?.older ?? undefined }
             : { after: page?.newer ?? page?.head };
-      setFailed(null);
+      if (direction !== "poll") setFailed(null);
       setPending((current) => current ?? { direction, cursor });
     },
     [page]
@@ -32,9 +38,11 @@ export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: b
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
     let active = true;
-    read(pending.cursor, controller.signal)
+    readPage(read, pending.direction, pending.cursor, controller.signal)
       .then((result) => {
-        if (active) setPage((prev) => mergePage(prev, result, pending.direction));
+        if (!active) return;
+        setPage((prev) => mergePage(prev, result.page, result.direction));
+        setFailed(null);
       })
       .catch(() => {
         if (active) setFailed(pending.direction);
@@ -51,7 +59,7 @@ export function useHistoryPages<T extends { id: number }>(read: Read<T>, live: b
   }, [pending, read]);
 
   useEffect(() => {
-    if (!(live && page) || request || failed || page.newer !== null) return;
+    if (!(live && page && keepsPolling(page, failed)) || request) return;
     const poll = () => {
       if (document.visibilityState === "visible") load("poll");
     };
