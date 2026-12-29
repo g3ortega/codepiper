@@ -83,7 +83,7 @@ codepiper export 9d032c12 --output review.md
 codepiper export 9d032c12 --format json --output transcript.json
 ```
 
-Both formats can include commands, tool output and credentials. Read the file before sharing it.
+Both formats can include commands, tool output and credentials. Read the file before sharing it. The Markdown copy keeps HTML and links from the conversation as they are, so open it in an editor or in a viewer that blocks scripts.
 
 ## Cleanup
 
@@ -92,6 +92,8 @@ The source checkout keeps history until you delete it. Releases up to 0.2.1 dele
 ### Delete one session
 
 Stop the session, then choose **Delete history…** in its menu or run `codepiper delete <session-id>`. This removes the record, messages, events and usage, and clears their text from the database files. Worktrees and the provider's own conversation files stay.
+
+A finished workflow run that used the session stays in the list with its steps and times. The values it read from the session and its `log` messages are removed.
 
 ### Delete old sessions automatically
 

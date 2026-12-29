@@ -392,6 +392,8 @@ export class Database {
     this.db.run("PRAGMA secure_delete = ON");
     // A committed event must also survive a power cut. Hooks are not sent twice.
     this.db.run("PRAGMA synchronous = FULL");
+    // On macOS the disk can still hold it back. This keeps the order, so only the newest is lost.
+    this.db.run("PRAGMA fullfsync = ON");
     // With WAL, a reader such as `codepiper retention` cannot make the daemon lose a write.
     try {
       this.db.run("PRAGMA journal_mode = WAL");

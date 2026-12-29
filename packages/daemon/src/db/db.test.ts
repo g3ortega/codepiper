@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderId, SessionStatus } from "@codepiper/core";
 import { Database } from "./db";
+import { createWorkflowDb } from "./workflowDb";
 
 describe("Database", () => {
   let db: Database;
@@ -38,15 +39,17 @@ describe("Database", () => {
 
   it("waits until a commit is on disk", () => {
     expect(db.query("PRAGMA synchronous")).toEqual([{ synchronous: 2 }]);
+    expect(db.query("PRAGMA fullfsync")).toEqual([{ fullfsync: 1 }]);
   });
 
+  const text = "launch code 7391";
+  const copies = () =>
+    ["", "-wal"].filter((suffix) => {
+      const file = testDbPath + suffix;
+      return existsSync(file) && readFileSync(file).includes(text);
+    });
+
   it("leaves no copy of a deleted conversation on disk", () => {
-    const text = "launch code 7391";
-    const copies = () =>
-      ["", "-wal"].filter((suffix) => {
-        const file = testDbPath + suffix;
-        return existsSync(file) && readFileSync(file).includes(text);
-      });
     db.createSession({ id: "gone", provider: "claude-code", cwd: "/work", status: "STOPPED" });
     db.insertEvent({ sessionId: "gone", source: "hook", type: "Stop", payload: { text } });
     db.scrubDeleted();
@@ -55,6 +58,42 @@ describe("Database", () => {
     db.deleteSession("gone");
     db.scrubDeleted();
     expect(copies()).toEqual([]);
+  });
+
+  it("a finished run loses the text of a deleted session, and nothing else", () => {
+    const workflows = createWorkflowDb(db);
+    workflows.createWorkflow({ id: "w", name: "Review", definition: { steps: [] } });
+    const run = (id: "completed" | "running", sessionId: string) => {
+      db.createSession({ id: sessionId, provider: "claude-code", cwd: "/", status: "STOPPED" });
+      workflows.createExecution({ id, workflowId: "w", status: id, context: { goal: "ship" } });
+      const save = (stepName: string, result: object, sessionId?: string) => {
+        const step = { executionId: id, stepName, status: "completed" as const };
+        const saved = { sessionId, result, completedAt: new Date() };
+        workflows.updateStep(workflows.createStep(step), saved);
+      };
+      save("review", { found: text }, sessionId);
+      save("note", { message: `Found ${text}` });
+      save("each", { iterations: 1 });
+    };
+    run("completed", "done");
+    db.deleteSession("done");
+    db.scrubDeleted();
+    expect(copies()).toEqual([]);
+    expect(workflows.listExecutions("w")).toMatchObject([
+      { status: "completed", context: { goal: "ship" } },
+    ]);
+    const steps = (id: string) =>
+      workflows.getSteps(id).map(({ stepName, status, result }) => [stepName, status, result]);
+    expect(steps("completed")).toEqual([
+      ["review", "completed", undefined],
+      ["note", "completed", undefined],
+      ["each", "completed", { iterations: 1 }],
+    ]);
+
+    run("running", "busy");
+    const before = steps("running");
+    db.deleteSession("busy");
+    expect(steps("running")).toEqual(before);
   });
 
   it("starts while an older file is being read, and switches it to WAL the next time", () => {

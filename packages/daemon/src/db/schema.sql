@@ -286,6 +286,19 @@ CREATE INDEX IF NOT EXISTS idx_workflow_steps_execution ON workflow_steps(execut
 -- Index for querying steps by session
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_session ON workflow_steps(session_id);
 
+-- A finished run stays in the list without the text that it took from a deleted session. The
+-- message of a log step has no session, but can repeat that text.
+CREATE TRIGGER IF NOT EXISTS workflow_text_removed BEFORE DELETE ON sessions
+BEGIN
+  UPDATE workflow_steps SET result_json = NULL
+  WHERE (session_id = OLD.id OR (session_id IS NULL AND result_json LIKE '{"message":%'))
+    AND execution_id IN (
+      SELECT step.execution_id FROM workflow_steps AS step
+      JOIN workflow_executions AS run ON run.id = step.execution_id
+      WHERE step.session_id = OLD.id AND run.status NOT IN ('pending', 'running')
+    );
+END;
+
 -- token_usage table
 -- Stores token usage data with cache metrics for cost tracking
 CREATE TABLE IF NOT EXISTS token_usage (
