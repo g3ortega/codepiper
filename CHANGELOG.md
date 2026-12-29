@@ -6,52 +6,37 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
+### Before upgrading
 
-- Preview startup cleanup with `codepiper retention` or `codepiper retention --json` before opening an existing database with the daemon.
-- Type a single line with `send --draft`, inspect it in the live terminal and submit separately. Use `--` to send literal bullets and option names.
-- Choose an installed CLI from the empty dashboard. Look up an interrupted session or parallel run by launch reference from another tab or the CLI.
-- Inspect retained worktrees, compare edits after partial starts and reuse the original Git commit. Reopen review drafts while switching sessions in the same signed-in tab.
-- Start two to four terminals at a single local Git commit, inspect overlapping edits, compare a file and export a ZIP of names and counts. The CLI, daemon and dashboard share the same runs.
-- Search and pin live sessions, jump to waiting terminals and open Git directly from the switcher. Select lines, mark files reviewed and collect feedback with a final check for edits before copying.
-- Exercise an installed tarball with four real Git worktrees, tmux and local stand-ins. Verify its installed dashboard from sign-in through review and teardown before retaining that archive.
+- Back up `~/.codepiper`. This version keeps session history by default. Set `CODEPIPER_RETENTION_HOURS` to expire old stopped or crashed sessions at startup. Set `CODEPIPER_CLEANUP_INTERVAL_MINUTES` as well for periodic cleanup. Run `codepiper retention` to preview the next startup without opening the daemon.
+- Use Bun 1.5.0 or later. Building the dashboard requires Node 24. Claude Code hooks require 2.1.101 or later. OpenCode needs `--standalone`.
+- Interrupted workflow runs now show as failed after a restart. Startup protects their sessions before marking the runs failed. A later cleanup can remove those sessions. Use `codepiper keep ID` to retain one.
 
-- Launch OpenCode in a standalone tmux terminal and recover it across daemon restarts. Check prerequisites with `codepiper doctor`. Interactive use only.
-- Search all session history, filter by tags and replace tags in the dashboard or API. Export scoped analytics to CSV.
-- Edit YAML or JSON workflows locally, save a separate copy and inspect execution steps, timing and errors. The editor loads on demand.
-- Compose and reorder policy rules, inspect a plain-language preview and preserve advanced filters. Global policy creation now sends the required explicit null session ID.
-- Read Prometheus text metrics through the existing daemon. Enable optional periodic session cleanup with `CODEPIPER_CLEANUP_INTERVAL_MINUTES`.
-- Check the build with `codepiper --version` or `GET /version`. Added browser coverage for the dashboard and documentation site.
+### Sessions
 
-### Runtime
+- Run Claude Code, Codex and OpenCode from the dashboard. Check installed commands with `codepiper doctor`. OpenCode runs as an interactive terminal.
+- Pick a model and effort for Claude Code and Codex. Set up to three Claude Code fallback models. Inspect what you requested and what the provider reported with `codepiper model ID`.
+- Filter by project, tag or provider and open **New Session** with the selected folder and provider. Use `codepiper sessions --project .` to include managed worktrees. The switcher shows provider logos, prioritizes waiting sessions and can include past sessions.
+- Search saved Claude Code messages and events, follow a match back to its context and delete a stopped session's history with `codepiper delete ID`. Deletion leaves files and worktrees on disk.
+- Review a single line in the terminal with `send --draft`. Use `--` before literal option names. Find a launch by reference when a reply is lost. Opening a saved session does not start another process.
 
-- Require Bun 1.5.0 or later for this checkout. Use the native type checker alongside TypeScript, async Git reads, native patches and ZIPs, WebSocket flow control and precompressed dashboard bundles.
+### Review and workflows
 
-### Fixed
+- Compare two to four approaches from the same Git commit. Inspect overlapping edits and partial launches, find retained checkouts, reuse the original commit and export a ZIP of names and counts.
+- Review staged and working changes separately. Mark files reviewed, pause a note, preview feedback and send it to the session or copy it. Check the file version before staging reviewed text or sending notes.
+- Validate and edit YAML or JSON workflows. Inspect step history, timing and errors. Edit a policy with the rule preview and reorder rules by keyboard or mouse.
+- Read Prometheus metrics and export filtered analytics to CSV. Claude Code usage includes completed subagents. When a rate is missing, the dashboard shows a priced subtotal.
 
-- Wait until the daemon can open its listeners and write its PID before expiring saved sessions. If a cleanup or usage write fails, roll back that pass, including failed launch records.
-- Rebuild missing token usage at the saved event time. Use the same counters for live and recovered transcript events, and read old payloads one at a time.
-- Reject mistyped daemon commands and malformed startup flags before opening a database. A typo such as `daemon statsu` could previously start the service and remove old sessions. Respect an explicit `--port 0` even when a dashboard port is configured.
-- Reject unknown input options and contradictory Enter flags before sending. Earlier clients could drop parts of a prompt or press Enter after a typo.
-- Honor `CODEPIPER_SOCKET` across session and workflow commands. Keep socket paths separate from session IDs, bind new provider callbacks to the selected socket and support `daemon -s`.
-- Install the CLI and daemon without creating workspace links at install time. The manual npm release job checks the archive selected by the package tests and uses that file for publication.
-- Keep a shared Git checkout while another known session uses it. Recover waiting states after a temporary tmux outage. Refuse automatic conversation recovery when a fork has no confirmed child ID.
-- Defer dashboard reloads until the operator accepts the update. Clear private drafts on confirmed sign-out, including in other open tabs.
-- Serve matching compressed dashboard assets even when npm extracts them before the original files. Reject mismatched variants during packaging.
-- Preserve input order and bound pending work for slow WebSocket clients. Leave startup prompts to the operator.
-- Preserve edited, untracked and ignored worktree files during stop and kill. Support the CLI worktree, branch, workspace and validation flags.
-- Preserve Unicode, whitespace, rename origins, line endings and binary status in Git review. Compare root commits and distinguish index changes from working changes.
+### Fixes
 
-- Preserve partial UTF-8 and JSONL records at interruption. Commit events, usage and restart position together. Validate the accepted prefix on reopen, back off failed writes and drain completed records at exit.
-- Reserve the tmux session before starting the real command to handle a server shutting down between launches. Wait for cleanup before exit callbacks.
-- Propagate workflow cancellation into waits, retries and nested work. Prevent new automated Claude Code steps without a configured API key.
-- Protect pending and running workflows from losing session events and step links during startup cleanup. Use the same retention policy for scheduled passes.
-- Keep the onboarding smoke test on its own home, database, ports and socket. Start its HTTP listener explicitly.
-
-### Development
-
-- Updated Bun, Node, TypeScript, Biome, Vite, React, Tailwind, xterm, charts, workflow parsers, push delivery and the Astro documentation toolchain. Use the frozen lockfile. TypeScript stays on 6.0.3 for Astro checker compatibility.
-- The default retention window remains 24 hours. Use `CODEPIPER_RETENTION_HOURS=0` on each launch to preserve history during an upgrade. Back up important records first.
+- Reject mistyped daemon commands before opening SQLite. Wait for listeners and the PID file before cleanup. Roll back a failed cleanup and usage backfill together.
+- Resume incomplete transcript reads from the last committed record. Store each event, its usage and the next offset together. Credit missing usage to the original event time.
+- Preserve edits and shared checkouts during teardown. Recover live panes and waiting states after an outage. Never resume a fork as its parent when its ID is unknown.
+- Answer Claude Code permission requests using the hook response. Rules only see requests where Claude would ask. Reject unknown policy fields and skip saved allow rules without conditions.
+- Keep terminal input in order after reconnects. Bound the queue for slow clients and poll unwatched terminals less often. Honor the selected socket for CLI commands and provider callbacks.
+- Cancel nested workflow steps, retries and waits. Reject missing variables in prompts, working directories and conditions before using them.
+- Clear private drafts on sign-out across open tabs. Leave an active review open until the user accepts a dashboard update.
+- Install without workspace links or lifecycle scripts. Verify the archive, compressed dashboard assets and provider SVGs before release. Load the editor only when needed.
 
 ## [0.2.1] - 2026-02-21
 

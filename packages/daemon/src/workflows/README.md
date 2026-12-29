@@ -32,7 +32,7 @@ A valid definition produces an empty error list. Check [provider capabilities](.
 - **foreach** runs iterations sequentially. Each sees `${item}` and `${index}`. The runner restores their previous values afterward.
 - **log** records the substituted message in the step result.
 
-[ContextManager](contextManager.ts) leaves unresolved placeholders intact. Read an extracted value with `${steps.review.summary}` when step `review` defines the extraction key `summary`.
+Use `${steps.review.summary}` when step `review` extracts a value named `summary`. The [runner](workflowRunner.ts) fails the step if a prompt, working directory or condition refers to a missing value. A log message keeps the unresolved placeholder so you can see what was missing.
 
 ## Diagnose a stalled or failed run
 

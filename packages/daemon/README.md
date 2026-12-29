@@ -4,7 +4,7 @@ The daemon opens the local socket, manages provider processes in tmux and saves 
 
 ## Runtime dependencies
 
-Install Bun 1.5 or later, tmux 3 or later and at least one of `claude`, `codex` or `opencode`. OpenCode must accept `--standalone`. Git provides worktrees, diffs and file review. Use Node 24 when building the dashboard. The [setup guide](../../README.md#try-a-session) starts the local build.
+Install Bun 1.5 or later, tmux 3 or later and at least one of `claude`, `codex` or `opencode`. Claude Code hooks need 2.1.101 or later. OpenCode must accept `--standalone`. Git provides worktrees, diffs and file review. Use Node 24 when building the dashboard. The [setup guide](../../README.md#try-a-session) starts the local build.
 
 ## Start and inspect
 
@@ -12,7 +12,7 @@ Run in the repository root. Start with the [read-only preview](../../docs/api/me
 
 ```sh
 bun run cli retention
-CODEPIPER_RETENTION_HOURS=0 bun run cli daemon --web
+bun run cli daemon --web
 ```
 
 In a second shell, use `bun run cli doctor`, `bun run cli providers` and `bun run cli sessions`. To run without serving dashboard assets, omit `--web`. For [remote access](../../docs/operations/production-deployment.md), forward the required ports over SSH and protect the local socket.
@@ -21,7 +21,8 @@ In a second shell, use `bun run cli doctor`, `bun run cli providers` and `bun ru
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `CODEPIPER_SOCKET`              | Local control socket, normally `/tmp/codepiper.sock`                                                                            |
 | `CODEPIPER_DB_PATH`             | SQLite file, normally `~/.codepiper/codepiper.db`                                                                               |
-| `CODEPIPER_RETENTION_HOURS`     | Expire eligible stopped and crashed sessions after this many hours. Default 24. Zero disables automatic expiry for the process. |
+| `CODEPIPER_RETENTION_HOURS`     | Expire eligible stopped and crashed sessions after this many hours. Unset or zero keeps all history. |
+| `CODEPIPER_CLEANUP_INTERVAL_MINUTES` | With an expiry limit, set 1 to 1440 to repeat cleanup while running. Leave unset for startup only. |
 | `--port`, `CODEPIPER_HTTP_PORT` | Dashboard HTTP port                                                                                                             |
 | `CODEPIPER_WS_PORT`             | WebSocket port                                                                                                                  |
 

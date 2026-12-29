@@ -6,7 +6,7 @@ Start with the session ID and the request the provider actually sent. [PolicyEng
 
 1. [Database.getEffectivePolicies](../db/db.ts) collects enabled session policies, policies in applied sets and global policies. It keeps one copy of each policy ID.
 2. The engine skips disabled policies and policies bound to a different session. It evaluates higher numeric priorities first. A session binding only limits scope. A higher-priority global rule can still match first.
-3. Within a policy, the first matching rule wins. The engine checks every supplied criterion. A rule with no criteria matches every request in scope. Use distinct priorities when the order matters.
+3. Within a policy, the first matching rule wins. Every supplied condition must match. Without conditions, `ask` and `deny` match every request in scope. The API rejects an `allow` rule without conditions. If an older database contains one, the engine skips it.
 4. When nothing matches, the daemon uses `defaultPolicyAction`, initially `ask`. It also accepts `deny`. A decision of `allow` requires a matching rule.
 
 The [HTTP API](../../../../docs/api/README.md#policies-individual) uses `sessionId: null` for a global policy. Omit `sessionId` when constructing that policy directly in TypeScript.

@@ -1,8 +1,12 @@
-# Tags and kept sessions
+# Find and keep sessions
 
 ## In the dashboard and CLI
 
-Search in **Sessions** covers names, IDs, folders, providers, tags, projects, parallel run names, and the requested model and effort. The **Tag** filter needs the exact tag.
+Search in **Sessions** covers names, IDs, folders, providers, tags, parallel run names, managed branches and models. The **Tag** filter needs the exact tag.
+
+Select **Project** to group managed worktrees under their original repository. Other sessions use their launch folder. Projects with the same name show their full paths. **New Session** uses the selected project and provider as editable defaults. It leaves the branch, arguments and permissions for you to choose.
+
+For keyboard shortcuts, quoted phrases, tag searches and older sessions, see [Return to a session](../../packages/site/src/content/docs/getting-started/dashboard.mdx#return-to-a-session).
 
 The status **Waiting** lists the sessions that need you: a permission or question is open, a turn is finished, or a turn failed. They always come first, the longest wait at the top. Codex and OpenCode do not report this, so their status is unknown while they run.
 
@@ -11,6 +15,8 @@ Choose **Tags** on a session to edit its list, then **Save tags**. A new session
 Choose **Keep history** in a session's menu to protect it from [automatic cleanup](../api/metrics-and-maintenance.md) and from deletion. **Stop keeping history…** undoes it. A pin only changes the order in your browser, and `--keep-worktree` only protects files.
 
 ```sh
+codepiper sessions --project .
+codepiper sessions --waiting
 codepiper sessions --search sonnet
 codepiper tag ID release
 codepiper keep ID

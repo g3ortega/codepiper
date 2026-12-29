@@ -6,7 +6,7 @@ Start the daemon on the machine where the providers and project files live. The 
 
 [Install dependencies and build the dashboard](../../README.md#install-from-source-development-checkout). In the repository root, replace `codepiper` in each example with `bun run cli`. The installed npm release has a smaller command set. Check `codepiper --version` and `codepiper <command> --help`.
 
-If this machine has old sessions, run `codepiper retention` before starting the daemon. It counts records that would expire. To keep everything during the upgrade, run the following in one shell.
+If this machine has old sessions, [back them up](../../docs/operations/production-deployment.md#back-up-before-an-upgrade) before starting the daemon. This checkout keeps history by default. Run `codepiper retention` to see whether your shell sets a cutoff. To override one for this launch, run the following in one shell.
 
 ```sh
 CODEPIPER_RETENTION_HOURS=0 codepiper daemon --web
@@ -29,7 +29,9 @@ Use the ID in the first column. If an eight-character ID is ambiguous, copy the 
 
 | Task                                           | Command                                                |
 | ---------------------------------------------- | ------------------------------------------------------ |
-| Find a project, custom name or requested model | `codepiper sessions --search payments`                 |
+| Find this project and its managed worktrees    | `codepiper sessions --project .`                        |
+| Find a name, branch or model                   | `codepiper sessions --search payments`                 |
+| See which sessions need attention              | `codepiper sessions --waiting`                         |
 | Find sessions tagged for review                | `codepiper sessions --tag review`                      |
 | Find a terminal waiting for permission         | `codepiper sessions --status NEEDS_PERMISSION`         |
 | Check a launch after losing its reply          | `codepiper sessions --launch-id UUID --json`           |
@@ -41,7 +43,8 @@ Use the ID in the first column. If an eight-character ID is ambiguous, copy the 
 | Stop a terminal                                | `codepiper stop ID`                                    |
 | Exclude a session from automatic cleanup       | `codepiper keep ID`                                    |
 | List the protected history                     | `codepiper sessions --kept`                            |
-| Restore normal expiration                      | `codepiper keep ID --off`                              |
+| Remove protection from a session               | `codepiper keep ID --off`                              |
+| Delete one stopped session's history           | `codepiper delete ID`                                  |
 
 Check a launch before retrying it. A missing record can mean the launch is still starting. The [launch guide](../../docs/features/session-launch.md) covers recovery, including a lost browser reply.
 

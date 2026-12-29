@@ -1,6 +1,6 @@
 # Test CLI changes
 
-Run from the repository root after `bun install --frozen-lockfile`. Use a disposable home, socket, database and tmux server for manual tests. A daemon started against your usual home can expire real history.
+Run from the repository root after `bun install --frozen-lockfile`. Use a disposable home, socket, database and tmux server for manual tests. Starting a daemon can migrate a database and apply a cutoff inherited from your shell.
 
 ## Pick a test
 
