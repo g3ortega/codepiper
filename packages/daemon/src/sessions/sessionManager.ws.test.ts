@@ -4,7 +4,7 @@
  * Tests PTY output broadcasting to WebSocket clients
  */
 
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { handleHookEvent } from "../api/hooks";
 import type { WebSocketManager } from "../api/ws";
@@ -72,15 +72,14 @@ describe("SessionManager WebSocket Integration", () => {
         session: expect.objectContaining({ id, status }),
       });
     }
-    await event("SessionStart");
-    expect(mockWsManager.broadcastSessionChange).toHaveBeenCalledTimes(5);
     db.updateSession(id, { status: "STOPPED" });
     sessionManager.updateSessionStatus(id, "STOPPED");
+    const broadcast = spyOn(mockWsManager, "broadcastSessionChange").mockClear();
     await event("Notification", "permission_prompt");
     await event("SessionStart");
     expect(db.getSession(id)?.status).toBe("STOPPED");
     expect(sessionManager.getSession(id)?.status).toBe("STOPPED");
-    expect(mockWsManager.broadcastSessionChange).toHaveBeenCalledTimes(6);
+    expect(broadcast).not.toHaveBeenCalled();
     db.close();
   });
 

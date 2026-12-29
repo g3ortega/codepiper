@@ -855,6 +855,11 @@ describe("SessionManager", () => {
           await expect(
             manager.resumeSession(id, { model: "other", restart: true })
           ).rejects.toThrow("turn is running");
+          const payload = { background_tasks: [{ type: "subagent", status: "running" }] };
+          manager.followClaude(id, { ...turn, type: "Stop", timestamp: new Date(), payload });
+          await expect(
+            manager.resumeSession(id, { model: "other", restart: true })
+          ).rejects.toThrow("subagent is running");
           manager.followClaude(id, { ...turn, type: "Stop", timestamp: new Date() });
         }
         const restarted = await manager.resumeSession(id, { model: "other", restart: true });

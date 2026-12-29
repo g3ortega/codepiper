@@ -8,6 +8,8 @@ export interface ClaudeTurn {
   since: Date;
   /** The prompt that runs, or that ran last. */
   prompt?: unknown;
+  /** Subagents that the turn started still work. */
+  delegated?: boolean;
 }
 
 export type ClaudeEvent = Pick<EventRecord, "source" | "type" | "payload" | "timestamp">;
@@ -15,6 +17,9 @@ export type ClaudeEvent = Pick<EventRecord, "source" | "type" | "payload" | "tim
 const TURN_ENDS = ["Stop", "StopFailure"];
 
 const fromSubagent = (payload: unknown) => !isRecord(payload) || Boolean(payload.agent_id);
+
+const delegated = ({ background_tasks: tasks }: Record<string, unknown>) =>
+  Array.isArray(tasks) && tasks.some(({ type }) => type === "subagent" || type === "workflow");
 
 function startsTerminal({ type, payload }: ClaudeEvent) {
   const source = isRecord(payload) && payload.source;
@@ -44,7 +49,11 @@ export function followTurn(turn: ClaudeTurn | undefined, event: ClaudeEvent) {
     const news = state && state !== turn?.state && !(turn && timestamp <= turn.since);
     return news ? change(state) : turn;
   }
-  if (TURN_ENDS.includes(type)) return change(type === "StopFailure" ? "failed" : "ready");
+  if (TURN_ENDS.includes(type))
+    return {
+      ...change(type === "StopFailure" ? "failed" : "ready"),
+      delegated: delegated(payload),
+    };
   // Claude takes the next prompt before this hook has run.
   if (type === "Interrupt")
     return turn?.state === "working" && turn.prompt && turn.prompt !== prompt

@@ -34,7 +34,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `POST /sessions/:id/stop` | Interrupt the provider, then end the terminal |
 | `POST /sessions/:id/kill` | End the terminal at once |
 | `POST /sessions/:id/recover` | Reconnect to a terminal that still runs in tmux |
-| `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation. Optional: `model`, `effort`, and `restart: true` to stop a live terminal first. `409` while a turn is running or a question is open (**source**) |
+| `POST /sessions/:id/resume` | Start a new process with the saved Claude Code or Codex conversation. Optional: `model`, `effort`, and `restart: true` to stop a live terminal first. `409` while a turn or a subagent is running or a question is open (**source**) |
 
 `stop` and `kill` return `503` when tmux cannot confirm that the terminal ended. The session stays in the list.
 

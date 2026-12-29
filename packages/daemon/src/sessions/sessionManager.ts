@@ -740,6 +740,8 @@ export class SessionManager {
       throw new SessionInUseError("The terminal has an open question. Answer it before a restart.");
     if (session.turn?.state === "working")
       throw new SessionInUseError("A turn is running. Wait for it or interrupt it, then restart.");
+    if (session.turn?.delegated)
+      throw new SessionInUseError("A subagent is running. Wait for it, or stop the session.");
     if (this.inputQueueBySession.has(session.id))
       throw new SessionInUseError("Text is on its way to this terminal. Try again.");
     await this.terminate(session.id, "SIGTERM");

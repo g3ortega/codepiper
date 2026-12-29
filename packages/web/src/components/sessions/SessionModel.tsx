@@ -90,7 +90,7 @@ function AnotherModel({
         {!live
           ? "Resume the conversation with another model."
           : provider.capabilities.nativeHooks
-            ? "Or restart with another model. The terminal restarts and the conversation goes on. This is refused while a turn is running or a question is open."
+            ? "Or restart with another model. The terminal restarts and the conversation goes on. This is refused while a turn or a subagent is running or a question is open."
             : `Or restart with another model. The terminal restarts and the conversation goes on. CodePiper cannot see whether ${provider.label} is working, and a running turn stops.`}
       </p>
       <ModelPicker

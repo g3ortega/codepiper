@@ -143,6 +143,7 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
       recordAndEmit(ctx, sessionId, event, data);
       return Response.json({ success: true });
     case "SubagentStop": {
+      delete data.last_assistant_message;
       const eventId = recordAndEmit(ctx, sessionId, event, data);
       await countSubagentUsage(ctx.db, session, eventId, data.agent_transcript_path).catch(() =>
         console.warn(`Could not read the usage of a subagent for session ${sessionId}.`)

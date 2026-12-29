@@ -32,7 +32,11 @@ test("counts each reply of a subagent once, and reads only the session's own fol
       });
     const stops = async (path: string, lines: string[]) => {
       writeFileSync(path, lines.join("\n"));
-      const data = { agent_id: "one", agent_transcript_path: path };
+      const data = {
+        agent_id: "one",
+        agent_transcript_path: path,
+        last_assistant_message: "private",
+      };
       const body = JSON.stringify({ sessionId: id, event: "SubagentStop", data });
       const request = new Request("http://localhost/hooks/claude", { method: "POST", body });
       const response = await handleHookEvent(request, { db, eventBus: new EventBus() });

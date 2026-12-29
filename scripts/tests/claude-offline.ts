@@ -331,6 +331,17 @@ try {
       rmSync(made, { force: true });
     }
 
+    await ask();
+    await shows("waiting");
+    assert.equal((await api("/sessions?status=waiting")).sessions[0]?.id, id);
+    await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
+    await Bun.sleep(600);
+    await press("escape");
+    await shows("ready");
+    assert.equal(await status(), "RUNNING");
+    assert.equal(existsSync(made), false);
+    await api(`/sessions/${id}/stop`, "POST");
+
     await ask(slowPrompt);
     await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
     const next = { text: "1", newline: true };
@@ -372,6 +383,8 @@ try {
     });
     await shows("ready");
     await api(`/sessions/${id}/stop`, "POST");
+    const { notifications } = await api("/notifications");
+    assert(!notifications.some((alert: { eventType: string }) => /crash/.test(alert.eventType)));
     console.log("Claude follows CodePiper policies, reports what it does and keeps its model.");
   }
 } catch (error) {
