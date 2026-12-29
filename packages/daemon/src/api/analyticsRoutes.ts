@@ -1,9 +1,14 @@
+import { isRecord } from "../../../core";
+import { readMessage } from "../../../core/src/history";
 import {
   calculateCost,
   getPricingForModel,
   LONG_PROMPT_THRESHOLD,
   PRICING_DATE,
+  pricePeriods,
 } from "../config/pricing";
+import { usageCoverage } from "../db/usageRequests";
+import { transcriptTime } from "../sessions/transcriptUsage";
 import type { RouteContext } from "./routes";
 
 type Context = Pick<RouteContext, "db">;
@@ -49,9 +54,8 @@ interface Usage {
 function byModel(ctx: Context, { start, end }: TimeRange) {
   // Choose the tier per request before summing. A million tokens across short
   // prompts is billed differently from one million-token prompt.
-  const rows = ctx.db.db
-    .query<Usage & { longPrompt: number }, [number, number, number]>(
-      `SELECT model, prompt_tokens + cache_read_input_tokens + cache_creation_input_tokens > ? AS longPrompt,
+  const usage = ctx.db.db.query<Usage & { longPrompt: number }, [number, number, number]>(
+    `SELECT model, prompt_tokens + cache_read_input_tokens + cache_creation_input_tokens > ? AS longPrompt,
         SUM(total_tokens) AS tokens, SUM(prompt_tokens) AS prompt_tokens,
         SUM(completion_tokens) AS completion_tokens, SUM(cache_read_input_tokens) AS cache_read,
         SUM(cache_creation_input_tokens) AS cache_creation, COUNT(*) AS requests,
@@ -59,11 +63,15 @@ function byModel(ctx: Context, { start, end }: TimeRange) {
         SUM(CASE WHEN cache_write_hour_tokens IS NULL THEN cache_creation_input_tokens ELSE 0 END) AS cache_unspecified
       FROM usage_requests WHERE timestamp BETWEEN ? AND ?
       GROUP BY model, longPrompt`
-    )
-    .all(LONG_PROMPT_THRESHOLD, start, end);
+  );
+  const rows = pricePeriods(start, end).flatMap((period) =>
+    usage
+      .all(LONG_PROMPT_THRESHOLD, period.start, period.end)
+      .map((row) => ({ ...row, time: period.start }))
+  );
   const models = new Map<string, Usage & { costEstimate: number | null }>();
-  for (const { longPrompt, ...row } of rows) {
-    const rate = getPricingForModel(row.model, !!longPrompt);
+  for (const { longPrompt, time, ...row } of rows) {
+    const rate = getPricingForModel(row.model, !!longPrompt, time);
     const cost = rate
       ? calculateCost(
           row.prompt_tokens,
@@ -99,11 +107,72 @@ function dollars(amount: number) {
 
 // Identified parallel blocks can share one billed reply. Keep ordinary events,
 // including legacy transcripts without a corresponding usage record.
-const messagesInRange = `source='transcript' AND type IN ('user','assistant') AND ts BETWEEN ? AND ?
-  AND (type='user' OR NOT EXISTS (
+const repliesInRange = `source='transcript' AND type='assistant' AND ts BETWEEN ? AND ?
+  AND NOT EXISTS (
     SELECT 1 FROM token_usage u WHERE u.event_id=events.id AND u.message_id IS NOT NULL
       AND u.total_tokens>0 AND NOT EXISTS (SELECT 1 FROM usage_requests r WHERE r.id=u.id)
-  ))`;
+  )`;
+
+const SLICE_MS = 15;
+
+function parseRecord(json: string) {
+  try {
+    const value: unknown = JSON.parse(json);
+    return isRecord(value) ? value : undefined;
+  } catch {
+    return;
+  }
+}
+
+/** Visits transcript rows in short slices, so that a long report never holds up the daemon. */
+async function visitRows(
+  ctx: Context,
+  { start, end }: TimeRange,
+  type: string,
+  wanted: string,
+  visit: (row: Record<string, unknown>, id: number, time: number) => void
+) {
+  const query = ctx.db.db.query<
+    { id: number; ts: number; payload: string | null },
+    [string, number, number, number]
+  >(
+    `SELECT id, ts, CASE WHEN ${wanted} THEN payload_json END AS payload FROM events
+     WHERE source='transcript' AND type=? AND (ts,id)>(?,?) AND ts<=? ORDER BY ts,id`
+  );
+  let last = { ts: start, id: 0 };
+  let done = false;
+  while (!done) {
+    done = true;
+    const pause = performance.now() + SLICE_MS;
+    for (const row of query.iterate(type, last.ts, last.id, end)) {
+      last = row;
+      if (row.payload !== null) {
+        const payload = parseRecord(row.payload);
+        // Older builds stored the time at which they read the line.
+        const said = transcriptTime(payload?.timestamp)?.getTime() ?? row.ts;
+        if (payload && said >= start) visit(payload, row.id, said);
+      }
+      if (performance.now() > pause) {
+        done = false;
+        break;
+      }
+    }
+    if (!done) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/** The times of what people wrote. A copy in a second session counts once. */
+async function promptTimes(ctx: Context, range: TimeRange) {
+  const prompts = new Map<unknown, number>();
+  for (const [type, wanted] of [
+    ["user", `instr(payload_json,'"type":"tool_result"')=0`],
+    ["attachment", `instr(payload_json,'"queued_command"')>0`],
+  ] as const)
+    await visitRows(ctx, range, type, wanted, (payload, id, time) => {
+      if (readMessage(type, payload)?.role === "user") prompts.set(payload.uuid ?? id, time);
+    });
+  return [...prompts.values()];
+}
 
 export async function handleAnalyticsOverview(req: Request, ctx: Context): Promise<Response> {
   const range = parseTimeRange(new URL(req.url));
@@ -114,12 +183,13 @@ export async function handleAnalyticsOverview(req: Request, ctx: Context): Promi
       (SELECT COUNT(*) FROM sessions WHERE status IN ('RUNNING','STARTING','NEEDS_INPUT','NEEDS_PERMISSION')) AS activeSessions`
     )
     .get(start, end);
-  const messages = ctx.db.db
+  const replies = ctx.db.db
     .query<{ count: number }, [number, number]>(
       `SELECT COUNT(*) AS count FROM events
-       WHERE ${messagesInRange}`
+       WHERE ${repliesInRange}`
     )
     .get(start, end);
+  const prompts = await promptTimes(ctx, range);
   const totals = {
     totalTokens: 0,
     inputTokens: 0,
@@ -155,32 +225,40 @@ export async function handleAnalyticsOverview(req: Request, ctx: Context): Promi
   return Response.json({
     ...sessions,
     ...totals,
-    totalMessages: messages?.count ?? 0,
+    totalMessages: (replies?.count ?? 0) + prompts.length,
     cacheHitRate: input ? Math.round((1000 * totals.cacheReadTokens) / input) / 10 : 0,
     costEstimate: totals.unpricedRequests ? null : dollars(subtotal),
     pricedSubtotal: totals.pricedRequests ? dollars(subtotal) : null,
     pricingDate: PRICING_DATE,
+    ...usageCoverage(ctx.db.db, start),
   });
 }
 
 export async function handleActivityTimeline(req: Request, ctx: Context): Promise<Response> {
-  const url = new URL(req.url);
-  const { start, end } = parseTimeRange(url);
-
-  const data = ctx.db.db
-    .prepare(
-      `SELECT
-        DATE(ts / 1000, 'unixepoch') as date,
-        SUM(CASE WHEN type = 'user' THEN 1 ELSE 0 END) as user_messages,
-        SUM(CASE WHEN type = 'assistant' THEN 1 ELSE 0 END) as assistant_messages,
-        COUNT(*) as total
-      FROM events
-      WHERE ${messagesInRange}
-      GROUP BY date
-      ORDER BY date`
+  const range = parseTimeRange(new URL(req.url));
+  const days = new Map<string, { user: number; assistant: number }>();
+  const day = (date: string) => {
+    const counts = days.get(date) ?? { user: 0, assistant: 0 };
+    days.set(date, counts);
+    return counts;
+  };
+  const replies = ctx.db.db
+    .query<{ date: string; count: number }, [number, number]>(
+      `SELECT DATE(ts / 1000, 'unixepoch') AS date, COUNT(*) AS count FROM events
+       WHERE ${repliesInRange} GROUP BY date`
     )
-    .all(start, end);
-
+    .all(range.start, range.end);
+  for (const { date, count } of replies) day(date).assistant = count;
+  for (const time of await promptTimes(ctx, range))
+    day(new Date(time).toISOString().slice(0, 10)).user++;
+  const data = [...days]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, { user, assistant }]) => ({
+      date,
+      user_messages: user,
+      assistant_messages: assistant,
+      total: user + assistant,
+    }));
   return Response.json(data);
 }
 
@@ -235,27 +313,27 @@ export async function handleSessionsByProvider(req: Request, ctx: Context): Prom
 }
 
 export async function handleToolUsage(req: Request, ctx: Context): Promise<Response> {
-  const url = new URL(req.url);
-  const { start, end } = parseTimeRange(url);
-
-  // Tool blocks may share a message ID. Unlike usage, each block counts.
-  const rows = ctx.db.db.query<{ payload_json: string }, [number, number]>(
-    `SELECT payload_json FROM events WHERE source='transcript' AND type='assistant' AND ts BETWEEN ? AND ?`
-  );
   const toolCounts = new Map<string, number>();
-  for (const row of rows.iterate(start, end)) {
-    let blocks: unknown;
-    try {
-      blocks = JSON.parse(row.payload_json)?.message?.content;
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(blocks)) continue;
-    for (const block of blocks) {
-      if (block?.type === "tool_use" && typeof block.name === "string" && block.name)
+  const counted = new Set<string>();
+  // Tool calls may share a message ID. Unlike usage, each call counts, but a copy
+  // of the same call in a second session does not.
+  await visitRows(
+    ctx,
+    parseTimeRange(new URL(req.url)),
+    "assistant",
+    `instr(payload_json,'"tool_use"')>0`,
+    ({ message }) => {
+      const blocks = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+      for (const block of blocks) {
+        if (block?.type !== "tool_use" || typeof block.name !== "string" || !block.name) continue;
+        if (typeof block.id === "string") {
+          if (counted.has(block.id)) continue;
+          counted.add(block.id);
+        }
         toolCounts.set(block.name, (toolCounts.get(block.name) ?? 0) + 1);
+      }
     }
-  }
+  );
   const data = Array.from(toolCounts, ([tool, count]) => ({ tool, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 15);

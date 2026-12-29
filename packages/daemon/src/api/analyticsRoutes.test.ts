@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EARLIER_RATES } from "../config/pricing";
 import { Database } from "../db/db";
 import {
   handleActivityTimeline,
@@ -400,6 +401,53 @@ describe("Analytics API Routes", () => {
       { tool: "Read", count: 3 },
       { tool: "Edit", count: 1 },
     ]);
+  });
+
+  test("counts what a person wrote once, without tool results or copies in a second session", async () => {
+    db.db.run("DELETE FROM token_usage");
+    db.db.run("DELETE FROM events");
+    const add = (sessionId: string, type: string, payload: Record<string, unknown>) =>
+      db.insertEvent({ sessionId, source: "transcript", type, payload, timestamp: new Date(now) });
+    const call = { type: "tool_use", id: "toolu_1", name: "Read" };
+    for (const sessionId of ["s-claude", "s-codex"]) {
+      add(sessionId, "user", { uuid: "u1", message: { content: "Fix it" } });
+      add(sessionId, "assistant", { uuid: "a1", message: { content: [call] } });
+      add(sessionId, "user", {
+        uuid: "u2",
+        message: { content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] },
+      });
+      add(sessionId, "attachment", {
+        uuid: "q1",
+        attachment: { type: "queued_command", commandMode: "prompt", prompt: "And the docs" },
+      });
+    }
+    const today = new Date(now).toISOString().slice(0, 10);
+    const activity = await handleActivityTimeline(makeRequest("/analytics/activity-timeline"), ctx);
+    expect(await activity.json()).toMatchObject([{ date: today, user_messages: 2 }]);
+    const tools = await handleToolUsage(makeRequest("/analytics/tool-usage"), ctx);
+    expect(await tools.json()).toEqual([{ tool: "Read", count: 1 }]);
+  });
+
+  test("a price change leaves the cost of older usage as it was", async () => {
+    const cost = async () => {
+      const request = makeRequest("/analytics/overview?range=7d");
+      return (await (await handleAnalyticsOverview(request, ctx)).json()).costEstimate;
+    };
+    const today = await cost();
+    // Opus 4.1 was used two days ago, and Sonnet 4.5 today.
+    const until = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const rates = { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 };
+    EARLIER_RATES.push({ model: "opus-4.1", until, rates }, { model: "sonnet-4.5", until, rates });
+    try {
+      expect(await cost()).toBeCloseTo(today - 105 + 3, 6);
+      const models = await handleTokensByModel(makeRequest("/analytics/tokens-by-model"), ctx);
+      expect(await models.json()).toMatchObject([
+        { model: "claude-opus-4-1", costEstimate: 3 },
+        { model: "claude-sonnet-4-5", costEstimate: 10.95 },
+      ]);
+    } finally {
+      EARLIER_RATES.length = 0;
+    }
   });
 
   test("invalid range falls back to default 7d behavior", async () => {

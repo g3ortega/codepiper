@@ -51,10 +51,12 @@ scrape_configs:
 
 ## Estimate token costs
 
-Estimates use the [Claude API rates](https://platform.claude.com/docs/en/about-claude/pricing) of the day in `pricingDate`. They are not your bill: they leave out subscriptions, discounts, regions and service tiers.
+Estimates use the [Claude API rates](https://platform.claude.com/docs/en/about-claude/pricing) as checked on `pricingDate`. They are not your bill: they leave out subscriptions, discounts, regions and service tiers.
 
 - `costEstimate` is `null` when one request used a model without a known rate. `pricedSubtotal` covers the rest, and `unpricedModels`, `unpricedRequests` and `unpricedTokens` say what is missing.
+- `completeFrom` appears when deleted sessions leave a gap in the range. The numbers are complete after that time. `subagentsFrom` does the same for the tokens of subagents, which older versions did not count.
+- `totalMessages` counts prompts and replies, not tool output.
 - `totalTokens` includes cache reads and writes. Cache writes with an unknown duration (`cacheUnspecifiedTokens`) are priced as five-minute writes.
 - Claude Code can write one reply on several lines, or copy it into another conversation. CodePiper [counts each message ID once](https://code.claude.com/docs/en/agent-sdk/cost-tracking).
 
-The rates are in [`pricing.ts`](../../packages/daemon/src/config/pricing.ts). When you add a model, test its aliases, dated IDs, provider prefixes and cache types.
+The rates are in [`pricing.ts`](../../packages/daemon/src/config/pricing.ts). When a price changes, move the old one to `EARLIER_RATES` with its last date, so that older usage keeps its cost. When you add a model, test its aliases, dated IDs, provider prefixes and cache types.

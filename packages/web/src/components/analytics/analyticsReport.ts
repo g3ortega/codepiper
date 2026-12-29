@@ -32,7 +32,8 @@ export async function loadAnalytics(
   async function totals<K extends string>(...fields: K[]) {
     const data = await read(endpoint("overview"));
     if (!hasMetrics(data, fields)) throw new Error("Invalid analytics overview.");
-    const result = data as Metrics<K> & CostEstimate;
+    const result = data as Metrics<K> &
+      CostEstimate & { completeFrom?: string; subagentsFrom?: string };
     if (result.pricedSubtotal != null && !Number.isFinite(result.pricedSubtotal))
       throw new Error("Invalid priced subtotal.");
     for (const count of [
@@ -51,6 +52,9 @@ export async function loadAnalytics(
       (typeof result.pricingDate !== "string" || !/^\d{4}-\d\d-\d\d$/.test(result.pricingDate))
     )
       throw new Error("Invalid rate date.");
+    for (const date of [result.completeFrom, result.subagentsFrom])
+      if (date !== undefined && !Number.isFinite(Date.parse(date)))
+        throw new Error("Invalid coverage date.");
     return result;
   }
 
@@ -169,7 +173,9 @@ export function analyticsCsv(report: AnalyticsReport): string {
       "Cache writes with unknown duration (tokens)": overview.cacheUnspecifiedTokens,
     }),
     ...(overview.unpricedTokens !== undefined && { "Unpriced tokens": overview.unpricedTokens }),
-    ...(overview.pricingDate && { "Rate date": overview.pricingDate }),
+    ...(overview.pricingDate && { "Rates checked on": overview.pricingDate }),
+    ...(overview.completeFrom && { "Complete from": overview.completeFrom }),
+    ...(overview.subagentsFrom && { "Subagent tokens counted from": overview.subagentsFrom }),
     ...(overview.unpricedRequests && {
       "Unpriced requests": overview.unpricedRequests,
       "Priced requests": overview.pricedRequests ?? null,

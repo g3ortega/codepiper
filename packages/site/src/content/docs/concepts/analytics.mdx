@@ -7,11 +7,13 @@ order: 5
 
 Token and cost data comes from Claude Code transcripts. Codex and OpenCode sessions count as sessions, without tokens or cost.
 
-In the source checkout, the tokens of a subagent are added when it finishes. Sessions from older versions do not include them.
+In the source checkout, the tokens of a subagent are added when it finishes. Older versions did not count them, and the page shows from when they are.
+
+Deleting a session deletes its usage. The page then shows from which date the numbers are complete. A conversation that you open in a second session counts once.
 
 ## Cost estimation
 
-CodePiper multiplies the recorded tokens by the API rates it has for each model. It is an estimate of API cost, not your bill, and it says nothing about a subscription.
+CodePiper multiplies the recorded tokens by the API rates it has for each model on the day of use. It is an estimate of API cost, not your bill, and it says nothing about a subscription.
 
 **Unknown** means that at least one request used a model without a known rate. The **priced subtotal** then covers only the other requests, and the report shows how many have no price. This needs the source checkout.
 
@@ -22,6 +24,8 @@ CodePiper multiplies the recorded tokens by the API rates it has for each model.
 ```text
 cache reads / (input + cache writes + cache reads)
 ```
+
+**Messages** are your prompts and the replies. Tool output does not count.
 
 ## Export CSV
 

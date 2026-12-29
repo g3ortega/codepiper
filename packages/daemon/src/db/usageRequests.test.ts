@@ -2,15 +2,16 @@ import { Database as SQLite } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { transcriptTime, transcriptUsage } from "../sessions/transcriptUsage";
 import { Database } from "./db";
-import { prepareUsageRequests } from "./usageRequests";
+import { prepareUsageRequests, usageCoverage } from "./usageRequests";
 
 test("old transcripts supply duration and time without changing recorded tokens", () => {
   const db = new SQLite(":memory:");
   try {
-    db.exec(`CREATE TABLE events(id INTEGER PRIMARY KEY,session_id TEXT,source TEXT,type TEXT,payload_json TEXT);
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY);
+ CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER,session_id TEXT,source TEXT,type TEXT,payload_json TEXT);
  CREATE TABLE token_usage(id INTEGER PRIMARY KEY,session_id TEXT,event_id INTEGER,timestamp INTEGER,model TEXT,
  prompt_tokens INTEGER,completion_tokens INTEGER,total_tokens INTEGER,cache_creation_input_tokens INTEGER,cache_read_input_tokens INTEGER);`);
-    const insert = db.query("INSERT INTO events VALUES (?, 's','transcript','assistant',?)");
+    const insert = db.query("INSERT INTO events VALUES (?,42,'s','transcript','assistant',?)");
     for (const id of [1, 2, 3, 4, 5]) {
       const payload = {
         timestamp: new Date(1600000000000).toISOString(),
@@ -52,6 +53,61 @@ test("old transcripts supply duration and time without changing recorded tokens"
       { id: 4 },
       { id: 5 },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("usage that an older build stores after the upgrade is cleaned at the next start", async () => {
+  const db = new Database();
+  try {
+    await db.init();
+    db.createSession({ id: "s", provider: "claude-code", cwd: "/", status: "STOPPED" });
+    for (let line = 0; line < 3; line++) {
+      const usage = { input_tokens: 5, output_tokens: 15 };
+      const eventId = db.insertEvent({
+        sessionId: "s",
+        source: "transcript",
+        type: "assistant",
+        payload: { timestamp: "2026-01-02T03:04:05Z", message: { id: "msg_1", usage } },
+      });
+      db.db.run(
+        "INSERT INTO token_usage(session_id,event_id,timestamp,model,prompt_tokens,completion_tokens,total_tokens) VALUES('s',?,9,'m',5,15,20)",
+        [eventId]
+      );
+    }
+    await db.init();
+    expect(db.query("SELECT total_tokens AS tokens FROM usage_requests")).toEqual([{ tokens: 20 }]);
+  } finally {
+    db.close();
+  }
+});
+
+test("knows from when usage is complete, after a deletion and in an older database", async () => {
+  const db = new Database();
+  const said = new Date("2026-01-02T03:04:05Z");
+  const add = (sessionId: string) => {
+    db.createSession({ id: sessionId, provider: "claude-code", cwd: "/", status: "STOPPED" });
+    db.insertEvent({ sessionId, source: "transcript", type: "user", payload: {}, timestamp: said });
+  };
+  try {
+    await db.init();
+    add("first");
+    expect(usageCoverage(db.db, 0)).toEqual({});
+    db.db.run("DELETE FROM sessions WHERE id='first'");
+    expect(usageCoverage(db.db, 0)).toEqual({ completeFrom: said.toISOString() });
+    expect(usageCoverage(db.db, said.getTime())).toEqual({});
+
+    // An older build has no such table. It also did not count subagents.
+    add("second");
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+    db.insertTokenUsage({ sessionId: "second", model: "m", timestamp: said, ...usage });
+    db.db.run("DROP TABLE usage_coverage");
+    const before = Date.now();
+    await db.init();
+    const { completeFrom = "", subagentsFrom = "" } = usageCoverage(db.db, 0);
+    expect(Date.parse(completeFrom)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(subagentsFrom)).toBeGreaterThanOrEqual(before);
   } finally {
     db.close();
   }

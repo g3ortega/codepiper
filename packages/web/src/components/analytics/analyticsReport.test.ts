@@ -115,7 +115,7 @@ describe("analytics export", () => {
     const csv = analyticsCsv(report);
     expect(csv).toContain("7d,Overview,,,Estimated API cost (USD),Unknown");
     expect(csv).toContain("7d,Overview,,,Priced subtotal (USD),0.04");
-    expect(csv).toContain("7d,Overview,,,Rate date,2026-12-28");
+    expect(csv).toContain("7d,Overview,,,Rates checked on,2026-12-28");
     expect(csv).toContain("7d,Tokens by model,,unknown,Estimated API cost (USD),Unknown");
   });
 

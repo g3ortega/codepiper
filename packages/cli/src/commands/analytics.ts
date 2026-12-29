@@ -1,7 +1,7 @@
 import { type CostEstimate, displayCost } from "../../../core/src/costEstimate";
 import { daemonJson } from "../lib/api";
 import { getOption, getPositional, getSocket } from "../lib/args";
-import { colors, info, table } from "../lib/format";
+import { colors, formatDate, info, table } from "../lib/format";
 
 const ranges: Record<string, string> = { 1: "today", 7: "7d", 30: "30d", 0: "all" };
 
@@ -13,6 +13,8 @@ async function showOverview(socket: string, range: string): Promise<void> {
       totalTokens: number;
       totalMessages: number;
       cacheHitRate: number;
+      completeFrom?: string;
+      subagentsFrom?: string;
     }
   >(`/analytics/overview?range=${range}`, { socket });
 
@@ -22,9 +24,12 @@ async function showOverview(socket: string, range: string): Promise<void> {
   info("Total tokens", (data.totalTokens ?? 0).toLocaleString());
   info("Total messages", String(data.totalMessages ?? 0));
   info("Cache hit rate", `${data.cacheHitRate ?? 0}%`);
+  if (data.completeFrom)
+    info("Complete from", `${formatDate(data.completeFrom)}. Older sessions were deleted`);
+  if (data.subagentsFrom) info("Subagent tokens counted from", formatDate(data.subagentsFrom));
   if (data.costEstimate !== undefined) {
     info("Estimated API cost", displayCost(data.costEstimate));
-    if (data.pricingDate) info("Rate date", data.pricingDate);
+    if (data.pricingDate) info("Rates checked on", data.pricingDate);
     if (data.cacheUnspecifiedTokens)
       info("Cache writes estimated at five minutes", data.cacheUnspecifiedTokens.toLocaleString());
     if (data.unpricedRequests) {

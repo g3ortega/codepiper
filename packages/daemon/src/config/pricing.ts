@@ -52,16 +52,50 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   "haiku-3": rates(0.25, 1.25, 0.03),
 };
 
-export function getPricingForModel(model: string, longPrompt = false): ModelPricing | undefined {
+interface EarlierRate {
+  model: string;
+  /** The first day of the new price, in UTC. */
+  until: string;
+  rates: ModelPricing;
+}
+
+// When a price changes, move the old one here with the day on which it ended.
+// Older usage then keeps the cost that it had.
+export const EARLIER_RATES: EarlierRate[] = [];
+
+/** Splits a time range where a price changed, so that each part has a single price per model. */
+export function pricePeriods(start: number, end: number) {
+  const changes = EARLIER_RATES.map(({ until }) => Date.parse(until)).filter(
+    (change) => change > start && change <= end
+  );
+  const starts = [start, ...new Set(changes.sort((a, b) => a - b))];
+  return starts.map((from, index) => {
+    const next = starts[index + 1];
+    return { start: from, end: next === undefined ? end : next - 1 };
+  });
+}
+
+function ratesAt(key: string, time: number) {
+  const [earlier] = EARLIER_RATES.filter(
+    ({ model, until }) => model === key && time < Date.parse(until)
+  ).sort((a, b) => a.until.localeCompare(b.until));
+  return earlier?.rates ?? MODEL_PRICING[key];
+}
+
+export function getPricingForModel(
+  model: string,
+  longPrompt = false,
+  time = Date.now()
+): ModelPricing | undefined {
   // Aliases like "opus" move between releases. Only price an identified version.
   const id = model.replace(/-\d{8}$/, "");
-  if (id === "claude-3-5-haiku") return MODEL_PRICING["haiku-3.5"];
-  if (id === "claude-3-haiku") return MODEL_PRICING["haiku-3"];
+  if (id === "claude-3-5-haiku") return ratesAt("haiku-3.5", time);
+  if (id === "claude-3-haiku") return ratesAt("haiku-3", time);
   const match = /^(?:claude-)?([a-z]+-\d+)(?:[.-](\d+))?$/.exec(id);
   if (!match) return;
   const key = match[2] ? `${match[1]}.${match[2]}` : match[1];
   if (key === "haiku-5.5" && longPrompt) return longHaiku;
-  return key ? MODEL_PRICING[key] : undefined;
+  return key ? ratesAt(key, time) : undefined;
 }
 
 export function calculateCost(

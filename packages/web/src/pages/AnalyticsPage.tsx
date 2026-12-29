@@ -118,6 +118,10 @@ export function AnalyticsPage() {
   );
 }
 
+function day(time: string) {
+  return new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 function AnalyticsResults({ report }: { report: AnalyticsReport }) {
   const {
     overview,
@@ -150,7 +154,7 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
         <StatsCard
           title="Total Messages"
           value={formatNumber(overview.totalMessages)}
-          subtitle="User + assistant turns"
+          subtitle="Prompts + replies"
           icon={<MessageSquare className="h-4 w-4 text-emerald-400" />}
         />
         <StatsCard
@@ -196,13 +200,30 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
             </p>
           )}
           <p>
-            Estimates use standard Claude API rates
-            {overview.pricingDate ? ` from ${overview.pricingDate}` : ""}.
+            Estimates use the standard Claude API rates of each day
+            {overview.pricingDate ? `, checked on ${overview.pricingDate}` : ""}.
             {overview.cacheUnspecifiedTokens
               ? ` We assumed five minutes for ${formatNumber(overview.cacheUnspecifiedTokens)} cache write tokens with no duration.`
               : ""}{" "}
             Your plan and routing can change what you pay.
           </p>
+        </div>
+      )}
+
+      {(overview.completeFrom || overview.subagentsFrom) && (
+        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+          {overview.completeFrom && (
+            <p>
+              Complete from {day(overview.completeFrom)}. Some older sessions were deleted, and
+              their usage went with them.
+            </p>
+          )}
+          {overview.subagentsFrom && (
+            <p>
+              The tokens of subagents are counted from {day(overview.subagentsFrom)}, when each one
+              finishes.
+            </p>
+          )}
         </div>
       )}
 
