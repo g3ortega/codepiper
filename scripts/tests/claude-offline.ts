@@ -342,6 +342,7 @@ try {
     assert.equal(existsSync(made), false);
     await api(`/sessions/${id}/stop`, "POST");
 
+    const checkIdle = process.argv.includes("--idle");
     await ask(slowPrompt);
     await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
     const next = { text: "1", newline: true };
@@ -352,6 +353,13 @@ try {
     await shows("waiting");
     // Claude ignores keys for a moment after the question opens.
     await Bun.sleep(600);
+    if (checkIdle) {
+      // Claude can skip the delayed notification if we answer right away.
+      await waitFor("permission alert arrives before the answer", async () =>
+        (await alerts()).includes("session.permission_required")
+      );
+      assert.equal(await status(), "NEEDS_PERMISSION");
+    }
     await press("1");
     await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
     await shows("working");
@@ -359,7 +367,7 @@ try {
     await turnEnds();
     await shows("ready");
     assert.equal(existsSync(made), true);
-    if (process.argv.includes("--idle")) {
+    if (checkIdle) {
       await waitFor("session needs input", async () => (await status()) === "NEEDS_INPUT", 90);
       assert.deepEqual((await alerts()).sort(), [
         "session.permission_required",

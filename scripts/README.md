@@ -22,7 +22,7 @@ Use `--slow-checkout` with the dashboard or parallel smoke to exercise a checkou
 
 These checks use real provider executables in disposable homes. They require no credentials.
 
-- `bun run test:claude-offline` runs the [Claude fixture](tests/claude-offline.ts) with a loopback model stand-in, an isolated home and manual permission mode. It checks allow, deny and a manual answer. Add `--idle` to wait for the delayed input notification and verify the completed turn alerts only once. The fixture checks a specific CLI interaction. A changed provider menu can require a new fixture.
+- `bun run test:claude-offline` runs the [Claude fixture](tests/claude-offline.ts) with a loopback model stand-in, an isolated home and manual permission mode. It checks allow, deny and a manual answer. With `--idle`, it leaves the question open until the permission alert arrives, answers it, then checks that the later idle prompt adds no second alert for the completed turn. The fixture checks a specific CLI interaction. A changed provider menu can require a new fixture.
 - `bun run test:codex-offline` and `bun run test:opencode-offline` need macOS, `/usr/bin/sandbox-exec` and the respective standalone binary on PATH. Each types a draft, restarts CodePiper and adds text to the same pane without pressing Enter. Codex runs with `--no-daemon`, a test provider and outbound IP connections blocked. OpenCode needs `--standalone` and loopback access to its local server.
 
 ## Browser checks
