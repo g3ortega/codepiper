@@ -41,7 +41,7 @@ test("conversation ignores malformed blocks, metadata and reminders", () => {
   const messages = parseTranscriptEvents([
     row(5, "assistant", [null, { type: "text", text: {} }, false]),
     { ...row(4, "user", ""), payload: { isMeta: true, content: "internal" } },
-    row(3, "user", "</system-reminder>Stay<system-reminder>hidden</system-reminder>"),
+    row(3, "user", "</system-reminder>Stay\n<system-reminder>hidden</system-reminder>"),
     row(2, "progress", 42),
     row(1, "user", [null, "Hello", { type: "image" }]),
   ]);

@@ -29,6 +29,7 @@
 ```
 
 - With `logs`, a search covers message text, tool names with their command or file, and tool results, but not thinking or the rest of a tool's input. With `events`, it covers the event type and the payload.
+- Claude Code adds reminders between `<system-reminder>` tags on lines of their own. `logs` leaves them out, except in the assistant's text. `events` has the whole row.
 - `role` says who wrote the text: `user`, `assistant`, `tool` for tool output, or `system`. `type` is the stored type, and Claude Code stores tool output as `user`.
 - `tokens` appears once per reply, although a reply can have several entries. `cached` is the input that was read from or written to the cache.
 - A search ignores case and accents. One space also finds a line break.

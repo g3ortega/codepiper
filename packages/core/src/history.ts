@@ -73,9 +73,15 @@ function cleanText(content: unknown) {
     blockText(content)
       // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences contain ESC.
       .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
       .trim()
   );
+}
+
+/** Claude Code puts its reminders on lines of their own. Anywhere else, someone quotes the tag. */
+function withoutReminders(content: unknown) {
+  return cleanText(content)
+    .replace(/^<system-reminder>[^<]*(?:<(?!\/?system-reminder>)[^<]*)*<\/system-reminder>$/gm, "")
+    .trim();
 }
 
 function tag(text: string, name: string) {
@@ -87,7 +93,7 @@ function tag(text: string, name: string) {
 /** Claude Code writes its own commands and `!` shell lines as tagged text of the person. */
 function readCommand(text: string) {
   if (
-    !/^<(command-(name|message)|local-command-(caveat|stdout|stderr)|bash-(input|stdout|stderr))>/.test(
+    !/^<(command-(name|message)|local-command-(caveat|stdout|stderr)|bash-(input|stdout|stderr))>[\s\S]*<\/(command|local-command|bash)-[a-z]+>$/.test(
       text
     )
   )
@@ -118,9 +124,10 @@ export function readMessage(type: string, payload: unknown): HistoryMessage | un
   if (queued?.isMeta || !(queued || ["user", "assistant", "system"].includes(type))) return;
   const message = isRecord(row.message) ? row.message : row;
   const content = queued ? queued.prompt : (message.content ?? row.content ?? row.text);
+  const words = type === "assistant" ? cleanText(content) : withoutReminders(content);
   const read: HistoryMessage = {
     role: type === "assistant" || type === "system" ? type : "user",
-    text: row.subtype === "compact_boundary" ? "Conversation compacted" : cleanText(content),
+    text: row.subtype === "compact_boundary" ? "Conversation compacted" : words,
     thinking: "",
     tools: [],
     results: [],
@@ -136,10 +143,12 @@ export function readMessage(type: string, payload: unknown): HistoryMessage | un
         input: block.input,
       });
     if (kind.endsWith("tool_result")) {
-      const text = cleanText(block.content);
       read.results.push({
         id: string(block.tool_use_id),
-        text: tag(text, "persisted-output") || text,
+        text: withoutReminders(block.content).replace(
+          /^<persisted-output>([\s\S]*)<\/persisted-output>/,
+          (_, kept: string) => kept.trim()
+        ),
         isError: block.is_error === true,
       });
     }
@@ -159,6 +168,14 @@ export function readMessage(type: string, payload: unknown): HistoryMessage | un
   }
   if (read.text || read.command || read.thinking || read.tools.length || read.results.length)
     return read;
+}
+
+/** JSON for a terminal, which can act on DEL and C1 characters. JSON.stringify leaves them as they are. */
+export function terminalJson(value: unknown, indent?: number) {
+  return JSON.stringify(value, null, indent).replace(
+    /[\u007f-\u009f]/g,
+    (character) => `\\u00${character.charCodeAt(0).toString(16)}`
+  );
 }
 
 /** What a tool step worked on, such as its command or file. */
@@ -184,18 +201,35 @@ const ACCENTS = "[\\u0300-\\u036f]";
 // In NFD these marks turn a Japanese or Korean letter into another letter.
 const OTHER_LETTER = "(?![\\u11a8-\\u11ff\\u3099\\u309a])";
 
-/** Finds a query in NFD text without regard to accents or case. `json` also reads the backslashes that JSON adds. */
+/** A gap with white space in it, a run of backslashes, or one character. */
+const JSON_PARTS = /(?:\s|\\[nrt]?)*\s(?:\s|\\[nrt]?)*|\\+|\S/giu;
+
+/**
+ * Finds a query in NFD text without regard to accents or case. `json` also reads the backslashes
+ * that JSON adds. Two neighbors never repeat over the same characters, and nothing repeats at the
+ * start. Otherwise a long run of spaces or backslashes would hold up the daemon for hours.
+ */
 export function historyNeedle(query: string, json = false) {
   const text = query.normalize("NFD");
-  const pattern = (text.replace(new RegExp(ACCENTS, "g"), "") || text)
-    .match(/\s+|\S/gu)
-    ?.map((part) => {
-      if (!part.trim()) return json ? "(?:\\s|\\\\+[nrt])+" : "\\s+";
-      if (json && part === '"') return '\\\\*"';
-      if (json && part === "\\") return "\\\\+";
-      return `${part.replace(/[.*+?^{}$()|[\]\\/]/, "\\$&")}${ACCENTS}*`;
-    });
-  return new RegExp(`${pattern?.join("")}${OTHER_LETTER}`, "iu");
+  const letters = text.replace(new RegExp(ACCENTS, "g"), "");
+  const parts = (letters || text).match(json ? JSON_PARTS : /\s+|\S/gu) ?? [];
+  const pattern = parts.map((part, i) => {
+    const before = parts[i - 1];
+    const slashes = json ? part.split("\\").length - 1 : 0;
+    if (/\s/.test(part)) {
+      if (!json) return before ? "\\s+" : "\\s";
+      if (!before) return slashes ? `\\\\[nrt]?${ACCENTS}*\\s*` : `(?:\\s|\\\\[nrt]${ACCENTS}*)`;
+      const slash = slashes ? "\\\\" : "\\\\+";
+      const space = `(?:\\s|${slash}[nrt]${ACCENTS}*${slashes ? "|\\\\(?![nrt])" : ""})`;
+      // In "\n\n\n" the search starts again at every "n". Each start reads as far as the next one.
+      if (i === 1 && /[nrt]/i.test(before)) return `(?:(?!${slash}${before})${space})*${space}`;
+      return `${space}+`;
+    }
+    if (slashes) return `\\\\{${slashes}${before ? "," : ""}}`;
+    const quote = json && part === '"' && before && !before.includes("\\") ? "\\\\*" : "";
+    return `${quote}${part.replace(/[.*+?^{}$()|[\]\\/]/, "\\$&")}${letters && `${ACCENTS}*`}`;
+  });
+  return new RegExp(`${pattern.join("")}${OTHER_LETTER}`, "iu");
 }
 
 const keys = new Set(["view", "q", "role", "source", "before", "after", "around", "limit"]);
