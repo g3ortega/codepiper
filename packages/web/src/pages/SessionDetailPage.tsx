@@ -7,6 +7,7 @@ import {
   GitBranch,
   OctagonX,
   Pencil,
+  Play,
   RotateCw,
   Square,
   X,
@@ -404,106 +405,121 @@ function SessionDetail() {
           : "flex flex-col h-full"
       }
     >
-      <div className="border-b border-border px-4 md:px-6 py-2 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
-        <div className={cn("flex items-start justify-between gap-2", reviewing && "flex-wrap")}>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 md:gap-3 md:mb-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => navigate("/sessions")}
-                aria-label="Sessions"
-                className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span className="hidden sm:inline">Sessions</span>
-              </button>
-              <span className="text-muted-foreground/30 hidden sm:inline">/</span>
-              {renaming ? (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Input
-                    aria-label="Session name"
-                    value={nameDraft}
-                    onChange={(event) => setNameDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void handleSaveRename();
-                      }
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        handleCancelRename();
-                      }
-                    }}
-                    disabled={savingName}
-                    placeholder={defaultSessionName(session)}
-                    className="h-8 w-[170px] md:w-[250px] text-sm"
-                    maxLength={80}
-                    autoFocus
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    aria-label="Save session name"
-                    onClick={() => void handleSaveRename()}
-                    disabled={savingName}
-                  >
-                    <Check className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    aria-label="Cancel rename"
-                    onClick={handleCancelRename}
-                    disabled={savingName}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <h1 className="text-base md:text-lg font-semibold truncate max-w-[210px] md:max-w-[360px]">
-                    {sessionDisplayName}
-                  </h1>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                    onClick={handleStartRename}
-                    aria-label="Rename session"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              )}
-              <Badge variant="outline" className="font-mono text-[10px] shrink-0">
-                {truncate(session.id, 8)}
-              </Badge>
-              <SessionModel
-                session={session}
-                provider={getProviderInfo(session.provider, providerOptions)}
-                busy={!!reopening || ending}
-                reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
-              />
-              <Badge variant={sessionVariant(session)} className="shrink-0">
-                {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
-                {sessionLabel(session)}
-              </Badge>
-              {readError && (
-                <span role="status" className="text-xs text-amber-800 dark:text-amber-300">
-                  Last known status. {readError}
-                </span>
-              )}
-              {sessionUnreadCount > 0 && (
-                <Badge variant="warning" className="shrink-0">
-                  <Bell className="h-3 w-3 mr-1" />
-                  {sessionUnreadCount > 99 ? "99+" : sessionUnreadCount} unread
+      <div className="border-b border-border px-[12px] md:px-6 pb-1 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
+        <div
+          className={cn(
+            "flex items-center gap-x-[4px] max-md:flex-wrap md:items-start md:justify-between md:gap-2",
+            reviewing && "md:flex-wrap"
+          )}
+        >
+          <div className="contents min-w-0 md:block">
+            <div className="contents md:mb-2 md:flex md:flex-wrap md:items-center md:gap-3">
+              <div className="flex min-w-0 flex-[1_0_min(100%,9rem)] items-center gap-[2px] md:contents">
+                <button
+                  type="button"
+                  onClick={() => navigate("/sessions")}
+                  aria-label="Sessions"
+                  className="flex shrink-0 items-center justify-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground max-md:-ml-[8px] max-md:size-[44px]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span className="hidden md:inline">Sessions</span>
+                </button>
+                <span className="text-muted-foreground/30 hidden md:inline">/</span>
+                {renaming ? (
+                  <div className="flex min-w-0 items-center gap-1.5 max-md:flex-1">
+                    <Input
+                      aria-label="Session name"
+                      value={nameDraft}
+                      onChange={(event) => setNameDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleSaveRename();
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          handleCancelRename();
+                        }
+                      }}
+                      disabled={savingName}
+                      placeholder={defaultSessionName(session)}
+                      className="h-10 min-w-0 flex-1 text-base md:h-8 md:w-[250px] md:flex-none md:text-sm"
+                      maxLength={80}
+                      autoFocus
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="max-md:size-[44px] md:size-8"
+                      aria-label="Save session name"
+                      onClick={() => void handleSaveRename()}
+                      disabled={savingName}
+                    >
+                      <Check className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="max-md:size-[44px] md:size-8"
+                      aria-label="Cancel rename"
+                      onClick={handleCancelRename}
+                      disabled={savingName}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-[2px] min-w-0 md:gap-1.5">
+                    <h1
+                      className="truncate text-base font-semibold md:max-w-[360px] md:text-lg"
+                      title={sessionDisplayName}
+                    >
+                      {sessionDisplayName}
+                    </h1>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-[44px] md:size-7"
+                      onClick={handleStartRename}
+                      aria-label="Rename session"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:order-last max-md:w-full md:contents">
+                <Badge
+                  variant="outline"
+                  className="shrink-0 font-mono text-[10px] max-md:order-last max-md:ml-auto"
+                >
+                  {truncate(session.id, 8)}
                 </Badge>
-              )}
+                <SessionModel
+                  session={session}
+                  provider={getProviderInfo(session.provider, providerOptions)}
+                  busy={!!reopening || ending}
+                  reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
+                />
+                <Badge variant={sessionVariant(session)} className="shrink-0">
+                  {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
+                  {sessionLabel(session)}
+                </Badge>
+                {readError && (
+                  <span role="status" className="text-xs text-amber-800 dark:text-amber-300">
+                    Last known status. {readError}
+                  </span>
+                )}
+                {sessionUnreadCount > 0 && (
+                  <Badge variant="warning" className="shrink-0">
+                    <Bell className="h-3 w-3 mr-1" />
+                    {sessionUnreadCount > 99 ? "99+" : sessionUnreadCount} unread
+                  </Badge>
+                )}
+              </div>
             </div>
             <div className="hidden md:flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
               <span className="font-mono text-xs truncate">{session.cwd}</span>
@@ -528,19 +544,24 @@ function SessionDetail() {
           </div>
 
           <div
-            className={cn("flex gap-1.5 md:gap-2 shrink-0", reviewing && "max-w-full flex-wrap")}
+            className={cn(
+              "flex shrink-0 items-center gap-[4px] max-md:ml-auto md:gap-2",
+              renaming && "max-md:hidden",
+              reviewing && "max-w-full flex-wrap"
+            )}
           >
-            <ThemeMenuButton className="md:hidden h-9 w-9 border border-border bg-background/80 hover:bg-accent/80" />
+            <ThemeMenuButton className="md:hidden max-md:size-[44px] border border-border bg-background/80 hover:bg-accent/80" />
             {canResume && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleResume}
                 aria-label="Resume"
+                title="Resume this conversation in a new process"
                 disabled={!!reopening}
-                className="border-primary/30 text-primary hover:bg-primary/10 text-xs md:text-sm h-8"
+                className="border-primary/30 text-primary hover:bg-primary/10 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0"
               >
-                <RotateCw className="h-3 w-3 mr-1" />
+                <Play className="size-4 sm:mr-1 sm:size-3" />
                 <span className="hidden sm:inline">Resume</span>
               </Button>
             )}
@@ -550,10 +571,11 @@ function SessionDetail() {
                 size="sm"
                 onClick={handleRecover}
                 aria-label="Recover"
+                title="Reconnect to a running terminal"
                 disabled={!!reopening}
-                className="border-blue-500/30 text-blue-400 hover:bg-blue-500/10 text-xs md:text-sm h-8"
+                className="border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0"
               >
-                <RotateCw className="h-3 w-3 mr-1" />
+                <RotateCw className="size-4 sm:mr-1 sm:size-3" />
                 <span className="hidden sm:inline">Recover</span>
               </Button>
             )}
@@ -563,9 +585,12 @@ function SessionDetail() {
               onClick={handleStop}
               aria-label="Stop"
               disabled={!isActive || ending}
-              className="border-border hover:bg-accent/60 text-xs md:text-sm h-8"
+              className={cn(
+                "border-border hover:bg-accent/60 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0",
+                !isActive && "max-md:hidden"
+              )}
             >
-              <Square className="h-3 w-3 mr-1" />
+              <Square className="size-4 sm:mr-1 sm:size-3" />
               <span className="hidden sm:inline">Stop</span>
             </Button>
             <Button
@@ -574,9 +599,12 @@ function SessionDetail() {
               onClick={handleKill}
               aria-label="Kill"
               disabled={!isActive || ending}
-              className="text-xs md:text-sm h-8"
+              className={cn(
+                "text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0",
+                !isActive && "max-md:hidden"
+              )}
             >
-              <OctagonX className="h-3 w-3 mr-1" />
+              <OctagonX className="size-4 sm:mr-1 sm:size-3" />
               <span className="hidden sm:inline">Kill</span>
             </Button>
           </div>
@@ -601,7 +629,7 @@ function SessionDetail() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto">
-            <TabsContent value="terminal" className="h-full m-0">
+            <TabsContent value="terminal" className="h-full !mt-0">
               <TerminalView
                 key={restarts}
                 sessionId={session.id}
@@ -630,11 +658,15 @@ function SessionDetail() {
               />
             </TabsContent>
 
-            <TabsContent value="policies" className="h-full m-0">
+            <TabsContent value="policies" className="h-full !mt-0">
               <SessionPoliciesView sessionId={session.id} />
             </TabsContent>
 
-            <TabsContent value="git" forceMount className="h-full m-0 data-[state=inactive]:hidden">
+            <TabsContent
+              value="git"
+              forceMount
+              className="h-full !mt-0 data-[state=inactive]:hidden"
+            >
               <GitView
                 key={reviewIdentity(session)}
                 session={session}
@@ -643,13 +675,13 @@ function SessionDetail() {
             </TabsContent>
 
             {availableTabs.includes("logs") && (
-              <TabsContent value="logs" className="h-full m-0">
+              <TabsContent value="logs" className="h-full !mt-0">
                 <HistoryView key={session.id} sessionId={session.id} view="logs" />
               </TabsContent>
             )}
 
             {availableTabs.includes("events") && (
-              <TabsContent value="events" className="h-full m-0">
+              <TabsContent value="events" className="h-full !mt-0">
                 <HistoryView key={session.id} sessionId={session.id} view="events" />
               </TabsContent>
             )}

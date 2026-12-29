@@ -67,6 +67,72 @@ async function history(page: Page, handle: (route: Route, query: HistoryQuery) =
   return calls;
 }
 
+test.describe("phone session header", () => {
+  test.use({ viewport: { width: 320, height: 640 }, hasTouch: true });
+
+  test("keeps the provider readable and uses the space above both sizes of navigation", async ({
+    page,
+  }) => {
+    let current = session;
+    await page.route("**/api/sessions", (route) =>
+      route.fulfill({ json: { sessions: [current] } })
+    );
+    await page.route("**/api/sessions/saved", (route) =>
+      route.fulfill({ json: { session: current } })
+    );
+    await history(page, (route) => send(route, [entry(1, "Last saved message")]));
+    const main = page.getByRole("main");
+    const nav = page.getByRole("navigation", { name: "Primary" });
+    const header = main.getByRole("heading", { level: 1 });
+    for (const status of ["STOPPED", "NEEDS_PERMISSION"]) {
+      current = { ...session, status };
+      await page.goto("/sessions/saved/logs");
+      await expect(main.getByText("Last saved message")).toBeVisible();
+      await expect(nav.getByRole("button", { name: /Switch sessions/ })).toHaveCount(
+        status === "STOPPED" ? 0 : 1
+      );
+      const model = main.getByRole("button", { name: "Claude Code model details" });
+      const checkLabels = async () => {
+        for (const label of [header, model.getByText("Claude Code")]) {
+          await expect(label).toBeInViewport({ ratio: 1 });
+          expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+            1
+          );
+        }
+        expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      };
+      await checkLabels();
+      await expect(main.getByText("Following latest")).toBeVisible();
+      const controls = main.getByRole("button", { name: "Stop", exact: true });
+      if (status === "STOPPED") await expect(controls).toBeHidden();
+      else await expect(controls).toBeEnabled();
+      const tab = await main.getByRole("tabpanel", { name: "Logs" }).boundingBox();
+      const bar = await nav.boundingBox();
+      if (!(tab && bar)) throw new Error("Missing tab or navigation");
+      expect(Math.abs(tab.y + tab.height - bar.y)).toBeLessThan(2);
+      await main.getByRole("button", { name: "Rename session" }).tap();
+      const input = main.getByRole("textbox", { name: "Session name" });
+      await expect(input).toBeInViewport({ ratio: 1 });
+      await input.fill("Do not save");
+      await expect(nav).toBeHidden();
+      await main.getByRole("button", { name: "Cancel rename" }).tap();
+      await expect(nav).toBeVisible();
+      await expect(header).not.toHaveText("Do not save");
+      await page.addStyleTag({ content: "html { font-size: 200% !important }" });
+      await checkLabels();
+      const actions = main.getByRole("button", {
+        name: /^(Sessions|Rename session|Stop|Kill|Recover|Resume|Theme picker.*)$/,
+      });
+      await expect(actions).toHaveCount(5);
+      for (const action of await actions.all()) {
+        await expect(action).toBeInViewport({ ratio: 1 });
+        const box = await action.boundingBox();
+        expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44);
+      }
+    }
+  });
+});
+
 test("finds earlier messages, opens unfiltered context and restores the mobile search", async ({
   page,
 }) => {

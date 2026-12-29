@@ -243,8 +243,8 @@ function AppShell() {
   const isSessionDetail = /^\/sessions\/[^/]+/.test(location.pathname);
   const { keyboardOpen } = useViewportKeyboardState();
   const mainClassName = cn(
-    "flex-1 overflow-auto md:pb-0",
-    keyboardOpen ? "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]" : "pb-36"
+    "min-h-0 flex-1 overflow-auto md:pb-0",
+    keyboardOpen && "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
   );
 
   return (
@@ -331,8 +331,8 @@ function AppShell() {
                   </Routes>
                 </ReviewDraftProvider>
               </main>
+              <MobileNav keyboardOpen={keyboardOpen} />
             </div>
-            <MobileNav keyboardOpen={keyboardOpen} />
           </div>
           <SessionSwitcher />
         </SessionLaunchProvider>

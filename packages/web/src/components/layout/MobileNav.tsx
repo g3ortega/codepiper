@@ -145,11 +145,9 @@ export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
       aria-label="Primary"
       inert={keyboardOpen}
       className={cn(
-        "md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-border pb-safe transition-transform duration-200 ease-out",
+        "relative z-40 shrink-0 border-t border-border pb-safe md:hidden",
         navSurfaceClass,
-        keyboardOpen
-          ? "translate-y-[calc(100%+1.5rem)] opacity-0 pointer-events-none"
-          : "translate-y-0 opacity-100"
+        keyboardOpen && "hidden"
       )}
     >
       {recentActive.length > 0 && (

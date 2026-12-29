@@ -364,13 +364,13 @@ function HistoryList({ sessionId, query, move, asleep, anchor, onClear, onContex
               <span
                 className={cn(
                   "size-2 rounded-full",
-                  live && !failed && !page?.newer ? "bg-emerald-500" : "bg-muted-foreground"
+                  live && !failed && !page?.newer ? "bg-primary" : "bg-muted-foreground"
                 )}
               />
               {failed
                 ? "Updates paused"
                 : live && !page?.newer
-                  ? "Live"
+                  ? "Following latest"
                   : "Reading earlier entries"}
             </span>
           )}
