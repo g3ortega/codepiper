@@ -26,7 +26,8 @@ async function showOverview(socket: string, range: string): Promise<void> {
   info("Cache hit rate", `${data.cacheHitRate ?? 0}%`);
   if (data.completeFrom)
     info("Complete from", `${formatDate(data.completeFrom)}. Older sessions were deleted`);
-  if (data.subagentsFrom) info("Subagent tokens counted from", formatDate(data.subagentsFrom));
+  const since = data.subagentsFrom && `, from ${formatDate(data.subagentsFrom)}`;
+  info("Subagent tokens count", `when it finishes${since ?? ""}`);
   if (data.costEstimate !== undefined) {
     info("Estimated API cost", displayCost(data.costEstimate));
     if (data.pricingDate) info("Rates checked on", data.pricingDate);

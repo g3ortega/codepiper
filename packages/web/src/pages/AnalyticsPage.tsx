@@ -210,22 +210,19 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
         </div>
       )}
 
-      {(overview.completeFrom || overview.subagentsFrom) && (
-        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
-          {overview.completeFrom && (
-            <p>
-              Usage is complete from {localDateTime(overview.completeFrom)}. Earlier totals omit
-              deleted sessions.
-            </p>
-          )}
-          {overview.subagentsFrom && (
-            <p>
-              Subagent usage is available from {localDateTime(overview.subagentsFrom)}. Each
-              subagent’s tokens appear when it finishes.
-            </p>
-          )}
-        </div>
-      )}
+      <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+        {overview.completeFrom && (
+          <p>
+            Usage is complete from {localDateTime(overview.completeFrom)}. Earlier totals omit
+            deleted sessions.
+          </p>
+        )}
+        <p>
+          {overview.subagentsFrom &&
+            `Subagent usage is available from ${localDateTime(overview.subagentsFrom)}. `}
+          Each subagent’s tokens appear when it finishes.
+        </p>
+      </div>
 
       {limitedMetricsProviderLabels.length > 0 && (
         <div className="mb-6 rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3">
