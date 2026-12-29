@@ -102,7 +102,7 @@ export async function compareGroup(group: ParallelGroup): Promise<ParallelCompar
 async function candidateText(member: Checkout, path: string): Promise<string | null> {
   if (!(await GitUtils.hasIndexFile(member.cwd, path))) return null;
   try {
-    return await GitUtils.getFileAtRef(member.cwd, "WORKING_TREE", path, MAX_TEXT);
+    return (await GitUtils.getFileAtRef(member.cwd, "WORKING_TREE", path, MAX_TEXT)).content;
   } catch (error) {
     if (error instanceof GitFileError && error.status === 404) {
       const record = (await GitUtils.getStatus(member.cwd)).find((file) => file.path === path);
@@ -114,7 +114,7 @@ async function candidateText(member: Checkout, path: string): Promise<string | n
 
 async function baseText(member: Checkout, base: string, path: string) {
   try {
-    return await GitUtils.getFileAtRef(member.cwd, base, path, MAX_TEXT);
+    return (await GitUtils.getFileAtRef(member.cwd, base, path, MAX_TEXT)).content;
   } catch (error) {
     if (error instanceof GitFileError && error.status === 404) return null;
     throw error;

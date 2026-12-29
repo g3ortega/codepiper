@@ -901,6 +901,11 @@ export async function createServer(
       handler: async (req, ctx, sessionId) => gitRoutes.handleGitStatus(req, ctx, sessionId),
     },
     {
+      method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/versions$/,
+      handler: async (req, ctx, sessionId) => gitRoutes.handleGitVersions(req, ctx, sessionId),
+    },
+    {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/branches$/,
       handler: async (req, ctx, sessionId) => gitRoutes.handleGitBranches(req, ctx, sessionId),

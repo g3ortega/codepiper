@@ -210,15 +210,18 @@ These routes work in the session's folder.
 
 | Route | Parameters |
 | --- | --- |
-| `GET /sessions/:id/git/status` | |
+| `GET /sessions/:id/git/status` | Each entry has a `stamp` that moves when the file on disk is written |
+| `POST /sessions/:id/git/versions` | Body `{"paths":["src/app.ts"]}`. The status, with a `workTreeHash` for each path |
 | `GET /sessions/:id/git/branches` | |
 | `GET /sessions/:id/git/log` | `limit`, default 50 |
 | `GET /sessions/:id/git/diff` | `staged=true`, or `commit`, or `commitA` and `commitB`. Optional `path` |
 | `GET /sessions/:id/git/diff-stat` | `ref`, `base` or both |
-| `GET /sessions/:id/git/file` | `ref` and `path`. `ref=WORKING_TREE` reads the file on disk |
+| `GET /sessions/:id/git/file` | `ref` and `path`. `ref=WORKING_TREE` reads the file on disk. Returns `content` and `hash`, and `link` for a symbolic link |
 | `GET /sessions/:id/git/file-raw` | `ref` and `path`. Returns the bytes |
-| `POST /sessions/:id/git/stage` | Body `{"paths":["src/app.ts"]}` |
+| `POST /sessions/:id/git/stage` | Body `{"paths":["src/app.ts"]}`. Optional `expected`: `{"src/app.ts":"<hash>"}` |
 | `POST /sessions/:id/git/unstage` | Body `{"paths":["src/app.ts"]}` |
+
+With `expected`, `stage` changes nothing and returns `409` with the `changed` paths when a file on disk is not the one that you read. Use `null` for a deleted file.
 
 `POST /git/retained-worktrees` with `{"cwd":"/path/to/repo"}` lists worktrees that CodePiper left on disk (**source**).
 

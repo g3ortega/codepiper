@@ -12,6 +12,7 @@ import {
   handleGitStage,
   handleGitStatus,
   handleGitUnstage,
+  handleGitVersions,
 } from "./gitRoutes";
 import type { RouteContext } from "./routes";
 
@@ -271,7 +272,7 @@ describe("Git API Routes", () => {
         "repo-session"
       )
     ).json();
-    expect(content).toEqual({ content: "# Test\n" });
+    expect(content.content).toBe("# Test\n");
     runGit(repoDir, ["rm", renamed]);
     runGit(repoDir, ["commit", "-m", "remove on topic"]);
     const deleted = await (
@@ -297,7 +298,7 @@ describe("Git API Routes", () => {
       WORKING_TREE: working,
     })) {
       const file = request("file", { ref, path: name });
-      expect(await (await handleGitFile(file, ctx, "nested")).json()).toEqual({ content });
+      expect(await (await handleGitFile(file, ctx, "nested")).json()).toMatchObject({ content });
       const raw = await handleGitFileRaw(file, ctx, "nested");
       expect(await raw.bytes()).toEqual(new TextEncoder().encode(content));
     }
@@ -308,14 +309,12 @@ describe("Git API Routes", () => {
     fs.writeFileSync(path.join(repoDir, "icon.png"), bytes);
     fs.writeFileSync(path.join(repoDir, "too-big"), new Uint8Array(2 * 1024 * 1024 + 1));
     fs.writeFileSync(path.join(nonRepoDir, "outside"), "dummy");
-    fs.symlinkSync(path.join(nonRepoDir, "outside"), path.join(repoDir, "link"));
     fs.symlinkSync(nonRepoDir, path.join(repoDir, "linked-dir"));
     fs.writeFileSync(path.join(repoDir, ".gitignore"), "ignored\n");
     fs.writeFileSync(path.join(repoDir, "ignored"), "hidden");
     for (const [name, code] of Object.entries({
       "icon.png": 415,
       "too-big": 413,
-      link: 404,
       "linked-dir/outside": 404,
       ".git/config": 400,
       "src/../README.md": 400,
@@ -366,5 +365,100 @@ describe("Git API Routes", () => {
     expect((await handleGitUnstage(post(), ctx, "plain-session")).status).toBe(200);
     const after = await (await handleGitStatus(request("status"), ctx, "plain-session")).json();
     expect(after.status.every((row: { isUntracked: boolean }) => row.isUntracked)).toBe(true);
+  });
+
+  const send = (body: object) =>
+    new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+  const staged = () =>
+    Bun.spawnSync(["git", "diff", "--cached", "--name-only"], { cwd: repoDir }).stdout.toString();
+  const read = async (ref: string, file: string) =>
+    (await handleGitFile(request("file", { ref, path: file }), ctx, "repo-session")).json();
+
+  test("stages exactly what was read, or nothing", async () => {
+    const readme = path.join(repoDir, "README.md");
+    fs.writeFileSync(readme, "read\n");
+    fs.writeFileSync(path.join(repoDir, "other.ts"), "export {};\n");
+    const { hash } = await read("WORKING_TREE", "README.md");
+    fs.writeFileSync(readme, "swap\n");
+    const body = { paths: ["other.ts", "README.md"], expected: { "README.md": hash } };
+
+    const refused = await handleGitStage(send(body), ctx, "repo-session");
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).changed).toEqual(["README.md"]);
+    expect(staged()).toBe("");
+    expect(fs.existsSync(path.join(repoDir, ".git/index.lock"))).toBe(false);
+
+    fs.writeFileSync(readme, "read\n");
+    expect((await handleGitStage(send(body), ctx, "repo-session")).status).toBe(200);
+    expect(staged()).toBe("README.md\nother.ts\n");
+    expect((await read("INDEX", "README.md")).content).toBe("read\n");
+
+    fs.rmSync(readme);
+    const deletion = { paths: ["README.md"], expected: { "README.md": null } };
+    expect((await handleGitStage(send(deletion), ctx, "repo-session")).status).toBe(200);
+    fs.writeFileSync(readme, "back\n");
+    expect((await handleGitStage(send(deletion), ctx, "repo-session")).status).toBe(409);
+    expect(
+      (await handleGitStage(send({ ...body, expected: { x: hash } }), ctx, "repo-session")).status
+    ).toBe(400);
+  });
+
+  test("leaves the lock of another Git command alone", async () => {
+    const lock = path.join(repoDir, ".git/index.lock");
+    fs.writeFileSync(lock, "");
+    fs.writeFileSync(path.join(repoDir, "README.md"), "read\n");
+    const { hash } = await read("WORKING_TREE", "README.md");
+    const body = { paths: ["README.md"], expected: { "README.md": hash } };
+    expect((await handleGitStage(send(body), ctx, "repo-session")).status).toBe(500);
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  test("gives one hash per file that matches the file route, in one request", async () => {
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(repoDir, name), text);
+    write("old name.ts", "a\nb\nc\nd\ne\n");
+    write("moved", "1\n2\n3\n4\n5\n");
+    write("deleted", "x");
+    fs.symlinkSync("README.md", path.join(repoDir, "link"));
+    runGit(repoDir, ["add", "."]);
+    runGit(repoDir, ["commit", "-m", "more"]);
+    runGit(repoDir, ["mv", "old name.ts", "new name.ts"]);
+    fs.renameSync(path.join(repoDir, "moved"), path.join(repoDir, "elsewhere"));
+    runGit(repoDir, ["add", "-N", "elsewhere"]);
+    write("README.md", "staged");
+    runGit(repoDir, ["add", "README.md"]);
+    write("README.md", "on disk");
+    write("tab\tname", "new");
+    fs.rmSync(path.join(repoDir, "deleted"));
+    fs.rmSync(path.join(repoDir, "link"));
+    fs.symlinkSync(path.join(nonRepoDir, "outside"), path.join(repoDir, "link"));
+
+    const paths = ["README.md", "new name.ts", "elsewhere", "tab\tname", "deleted", "link"];
+    const { status, branch } = await (
+      await handleGitVersions(send({ paths }), ctx, "repo-session")
+    ).json();
+    expect(branch).toBe("main");
+    expect(status.map((entry: { path: string }) => entry.path).sort()).toEqual(paths.sort());
+    for (const entry of status) {
+      const { path: name, origPath = name, headHash, indexHash, workTreeHash } = entry;
+      if (headHash) expect(headHash).toBe((await read("HEAD", origPath)).hash);
+      const inIndex = entry.workTreeStatus === "R" ? origPath : name;
+      if (indexHash) expect(indexHash).toBe((await read("INDEX", inIndex)).hash);
+      expect(workTreeHash).toBe((await read("WORKING_TREE", name)).hash ?? null);
+    }
+    const link = await read("WORKING_TREE", "link");
+    expect(link).toMatchObject({ link: true, content: path.join(nonRepoDir, "outside") });
+    expect(await read("HEAD", "link")).toMatchObject({ link: true, content: "README.md" });
+
+    const stamp = async () => {
+      const reply = await handleGitStatus(request("status"), ctx, "repo-session");
+      const { status } = await reply.json();
+      const entry = status.find((item: { path: string }) => item.path === "README.md");
+      expect(entry.workTreeHash).toBeUndefined();
+      return entry.stamp;
+    };
+    const before = await stamp();
+    expect(await stamp()).toBe(before);
+    write("README.md", "on dis2");
+    expect(await stamp()).not.toBe(before);
   });
 });

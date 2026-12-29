@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { copyFile, lstat, open, readlink, realpath, rename, rm } from "node:fs/promises";
 import * as path from "node:path";
 
 export interface GitStatusEntry {
@@ -9,6 +9,19 @@ export interface GitStatusEntry {
   isUntracked: boolean;
   isRenamed: boolean;
   origPath?: string;
+  /** Blob IDs in the last commit and in the index. */
+  headHash?: string;
+  indexHash?: string;
+  /** Moves when the file on disk is written. The hash says if its content changed. */
+  stamp?: string;
+  /** Null when nothing is on disk. Only for the paths that the caller asked for. */
+  workTreeHash?: string | null;
+}
+
+export interface GitFile {
+  bytes: Uint8Array;
+  hash: string;
+  link: boolean;
 }
 
 export interface GitLogEntry {
@@ -36,13 +49,26 @@ const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-re
 export class GitFileError extends Error {
   constructor(
     message: string,
-    readonly status: 404 | 413 | 415
+    readonly status: 404 | 413 | 415,
+    readonly retry = false
   ) {
     super(message);
   }
 }
 
-async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT, signal?: AbortSignal) {
+export class FilesChangedError extends Error {
+  constructor(readonly changed: string[]) {
+    super("Some files changed after you read them. Nothing was staged.");
+  }
+}
+
+async function runGit(
+  args: string[],
+  cwd: string,
+  maxBuffer = OUTPUT_LIMIT,
+  signal?: AbortSignal,
+  env?: Record<string, string>
+) {
   signal?.throwIfAborted();
   const proc = Bun.spawn(["git", "--literal-pathspecs", "-C", cwd, ...args], {
     stdin: "ignore",
@@ -51,7 +77,7 @@ async function runGit(args: string[], cwd: string, maxBuffer = OUTPUT_LIMIT, sig
     timeout: args[0] === "worktree" ? 120_000 : 30_000,
     maxBuffer,
     signal,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...env },
   });
   const { bytes, stderr, exitCode } = await Promise.allKeyed({
     bytes: new Response(proc.stdout).bytes(),
@@ -74,9 +100,10 @@ async function runGitOrThrow(
   args: string[],
   cwd: string,
   errorPrefix?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: Record<string, string>
 ): Promise<string> {
-  const result = await runGit(args, cwd, OUTPUT_LIMIT, signal);
+  const result = await runGit(args, cwd, OUTPUT_LIMIT, signal, env);
   if (result.exitCode !== 0) {
     const prefix = errorPrefix ?? `git ${args[0]} failed`;
     throw new Error(`${prefix}: ${result.stderr || `exit code ${result.exitCode}`}`);
@@ -90,25 +117,56 @@ async function line(args: string[], cwd: string, prefix?: string, signal?: Abort
 
 function checkSize(size: number, max: number) {
   if (!Number.isSafeInteger(size) || size < 0 || size > max) {
-    throw new GitFileError(`File too large (max ${max} bytes)`, 413);
+    const limit = max < 1024 * 1024 ? `${max / 1024} KiB` : `${max / 1024 / 1024} MiB`;
+    throw new GitFileError(`This file is larger than the limit of ${limit}.`, 413);
   }
 }
 
-async function workingFile(cwd: string, file: string, max: number): Promise<Uint8Array> {
-  const root = await realpath(cwd);
-  const absolute = path.join(root, file);
+function diskHasher(link = false) {
+  return new Bun.CryptoHasher("sha256").update(link ? "link\0" : "");
+}
+
+// A link stands for the path it points to, as in a Git blob. Nothing is opened through one.
+async function openWorking(cwd: string, file: string) {
+  const absolute = path.join(await realpath(cwd), file);
   const dir = path.dirname(absolute);
-  const missing = new GitFileError("Working file unavailable", 404);
-  if ((await realpath(dir).catch(() => null)) !== dir) throw missing;
+  if ((await realpath(dir).catch(() => null)) !== dir) return null;
+  const info = await lstat(absolute).catch(() => null);
+  if (!info) return null;
+  if (info.isSymbolicLink()) return { target: await readlink(absolute, { encoding: "buffer" }) };
+  if (!info.isFile()) return {};
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  return { handle: await open(absolute, flags).catch(() => undefined) };
+}
+
+async function workingHash(cwd: string, file: string): Promise<string | null> {
+  const found = await openWorking(cwd, file);
+  if (!found) return null;
+  if (found.target) return diskHasher(true).update(found.target).digest("hex");
+  if (!found.handle) return "unreadable";
+  try {
+    const hasher = diskHasher();
+    for await (const chunk of found.handle.createReadStream({ autoClose: false }))
+      hasher.update(chunk);
+    return hasher.digest("hex");
+  } finally {
+    await found.handle.close();
+  }
+}
+
+async function workingFile(cwd: string, file: string, max: number): Promise<GitFile> {
+  const missing = new GitFileError("This file is not on disk, or Git ignores it.", 404);
   const listed = await runGitOrThrow(
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", file],
-    root
+    cwd
   );
   if (!listed.split("\0").includes(file)) throw missing;
-  const handle = await open(
-    absolute,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  ).catch(() => null);
+  const found = await openWorking(cwd, file);
+  if (found?.target) {
+    const hash = diskHasher(true).update(found.target).digest("hex");
+    return { bytes: found.target, hash, link: true };
+  }
+  const handle = found?.handle;
   if (!handle) throw missing;
   try {
     const info = await handle.stat();
@@ -121,9 +179,9 @@ async function workingFile(cwd: string, file: string, max: number): Promise<Uint
       if (bytesRead === 0) break;
       used += bytesRead;
     }
-    if (used !== info.size)
-      throw new GitFileError("File changed while reading. Refresh to retry.", 404);
-    return bytes.subarray(0, used);
+    if (used !== info.size) throw new GitFileError("This file changed while reading.", 404, true);
+    const read = bytes.subarray(0, used);
+    return { bytes: read, hash: diskHasher().update(read).digest("hex"), link: false };
   } finally {
     await handle.close();
   }
@@ -215,28 +273,43 @@ export function validateFilePath(filePath: string): void {
 
 const WORKTREE_STATUS = [
   "status",
-  "--porcelain=v1",
+  "--porcelain=v2",
   "-z",
   "--ignored=matching",
   "--untracked-files=normal",
 ];
 
+// "1 XY sub mH mI mW hH hI path", "2 … hI score path NUL origPath",
+// "u XY sub m1 m2 m3 mW h1 h2 h3 path", "? path" and "! path"
 function parseStatus(output: string): GitStatusEntry[] {
   const entries: GitStatusEntry[] = [];
   const records = output.split("\0");
   for (let i = 0; i < records.length - 1; i++) {
     const record = records[i] ?? "";
-    const indexStatus = record.slice(0, 1).trim();
-    const workTreeStatus = record.slice(1, 2).trim();
-    const isRenamed = indexStatus === "R" || workTreeStatus === "R";
-    const paired = isRenamed || indexStatus === "C" || workTreeStatus === "C";
+    const kind = record.slice(0, 1);
+    if (kind === "?" || kind === "!") {
+      entries.push({
+        path: record.slice(2),
+        indexStatus: kind,
+        workTreeStatus: kind,
+        isUntracked: kind === "?",
+        isRenamed: false,
+      });
+      continue;
+    }
+    const fields = record.split(" ");
+    const codes = fields[1]?.replaceAll(".", " ") ?? "";
+    const conflict = kind === "u";
+    const blob = (hash?: string) => (hash && /[^0]/.test(hash) ? hash : undefined);
     entries.push({
-      path: record.slice(3),
-      indexStatus,
-      workTreeStatus,
-      isUntracked: indexStatus === "?" && workTreeStatus === "?",
-      isRenamed,
-      origPath: paired ? records[++i] : undefined,
+      path: fields.slice(conflict ? 10 : kind === "2" ? 9 : 8).join(" "),
+      indexStatus: codes.slice(0, 1).trim(),
+      workTreeStatus: codes.slice(1).trim(),
+      isUntracked: false,
+      isRenamed: codes.includes("R"),
+      origPath: kind === "2" ? records[++i] : undefined,
+      headHash: blob(fields[conflict ? 8 : 6]),
+      indexHash: conflict ? undefined : blob(fields[7]),
     });
   }
   return entries;
@@ -456,16 +529,26 @@ export const GitUtils = {
     return path.join(parentDir, `${repoName}-worktrees`, sessionId);
   },
 
-  /**
-   * Get working tree status (staged, unstaged, untracked files).
-   */
-  async getStatus(dirPath: string): Promise<GitStatusEntry[]> {
+  /** Staged, unstaged and untracked files. `dirPath` is the top of the checkout. */
+  async getStatus(dirPath: string, hashed: string[] = []): Promise<GitStatusEntry[]> {
     const output = await runGitOrThrow(
-      ["status", "--porcelain=v1", "-z", "-uall"],
+      ["status", "--porcelain=v2", "-z", "-uall"],
       dirPath,
       "Failed to get status"
     );
-    return parseStatus(output);
+    const entries = parseStatus(output);
+    await Promise.all(
+      entries.map(async (entry) => {
+        const info = await lstat(path.join(dirPath, entry.path), { bigint: true }).catch(
+          () => undefined
+        );
+        if (info) entry.stamp = `${info.ctimeNs}.${info.size}.${info.ino}`;
+      })
+    );
+    const wanted = new Set(hashed);
+    for (const entry of entries)
+      if (wanted.has(entry.path)) entry.workTreeHash = await workingHash(dirPath, entry.path);
+    return entries;
   },
 
   async getLog(dirPath: string, opts?: { limit?: number; since?: string }): Promise<GitLogEntry[]> {
@@ -528,13 +611,14 @@ export const GitUtils = {
     ref: string,
     filePath: string,
     maxBytes = TEXT_LIMIT
-  ): Promise<string> {
-    const data = await GitUtils.getFileAtRefRaw(dirPath, ref, filePath, maxBytes);
+  ): Promise<{ content: string; hash: string; link: boolean }> {
+    const { bytes, hash, link } = await GitUtils.getFileAtRefRaw(dirPath, ref, filePath, maxBytes);
     try {
-      if (data.includes(0)) throw new Error("Binary data");
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+      if (bytes.includes(0)) throw new Error("Binary data");
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return { content, hash, link };
     } catch {
-      throw new GitFileError("Binary or non-UTF-8 file", 415);
+      throw new GitFileError("No preview for binary files.", 415);
     }
   },
 
@@ -543,26 +627,67 @@ export const GitUtils = {
     ref: string,
     filePath: string,
     maxBytes = 50 * 1024 * 1024
-  ): Promise<Uint8Array> {
+  ): Promise<GitFile> {
     validateFilePath(filePath);
     if (ref === "WORKING_TREE") return workingFile(dirPath, filePath, maxBytes);
-    const prefix = ref === "INDEX" ? ":0" : await GitUtils.resolveCommit(dirPath, ref);
-    const spec = `${prefix}:${filePath}`;
+    const list =
+      ref === "INDEX"
+        ? ["ls-files", "--stage"]
+        : ["ls-tree", "--full-tree", await GitUtils.resolveCommit(dirPath, ref)];
+    // "mode hash stage" from the index and "mode type hash" from a commit
+    const output = await runGitOrThrow([...list, "-z", "--", filePath], dirPath);
+    const [entry = ""] = output.split("\0");
+    const tab = entry.indexOf("\t");
+    const [mode, second = "", third = ""] = entry.slice(0, tab).split(" ");
+    if (entry.slice(tab + 1) !== filePath || (ref === "INDEX" && third !== "0"))
+      throw new GitFileError("This file is not in this version.", 404);
+    if (mode === "160000")
+      throw new GitFileError("This is a submodule. Review it in its own repository.", 415);
     // Freeze the blob before checking its size, even if the index changes mid-read.
-    const oid = await runGit(["rev-parse", "--verify", "--end-of-options", spec], dirPath);
-    if (oid.exitCode !== 0) throw new GitFileError("File not present at this revision", 404);
-    const hash = oid.stdout.trim();
+    const hash = ref === "INDEX" ? second : third;
     const size = await line(["cat-file", "-s", hash], dirPath);
     checkSize(Number(size), maxBytes);
     const data = await runGit(["cat-file", "blob", hash], dirPath, maxBytes + 1024);
     if (data.exitCode !== 0 || data.bytes.length !== Number(size))
       throw new GitFileError("Blob unavailable", 404);
-    return data.bytes;
+    return { bytes: data.bytes, hash, link: mode === "120000" };
   },
 
-  async stageFiles(dirPath: string, paths: string[]): Promise<void> {
+  /** `expected` has the hash of each file that a person read. If one moved, nothing is staged. */
+  async stageFiles(
+    dirPath: string,
+    paths: string[],
+    expected: Record<string, string | null> = {}
+  ): Promise<void> {
     for (const file of paths) validateFilePath(file);
-    await runGitOrThrow(["add", "--", ...paths], dirPath, "Failed to stage files");
+    const add = (env?: Record<string, string>) =>
+      runGitOrThrow(["add", "--", ...paths], dirPath, "Failed to stage files", undefined, env);
+    const read = Object.entries(expected);
+    if (!read.length) {
+      await add();
+      return;
+    }
+    const index = await line(
+      ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+      dirPath
+    );
+    // Work on a copy that is also Git's own lock, so neither Git nor a person sees unread text staged.
+    const lock = `${index}.lock`;
+    await copyFile(index, lock, constants.COPYFILE_EXCL).catch((error) => {
+      if (error.code === "EEXIST") throw new Error("Another Git command is running. Try again.");
+      if (error.code !== "ENOENT") throw error;
+    });
+    try {
+      await add({ GIT_INDEX_FILE: lock });
+      const changed: string[] = [];
+      for (const [file, hash] of read)
+        if ((await workingHash(dirPath, file)) !== hash) changed.push(file);
+      if (changed.length) throw new FilesChangedError(changed);
+      await rename(lock, index);
+    } catch (error) {
+      await rm(lock, { force: true });
+      throw error;
+    }
   },
 
   async unstageFiles(dirPath: string, paths: string[]): Promise<void> {

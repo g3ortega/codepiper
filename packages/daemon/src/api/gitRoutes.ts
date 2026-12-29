@@ -6,7 +6,13 @@
  */
 
 import { isRecord } from "../../../core";
-import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
+import {
+  FilesChangedError,
+  GitFileError,
+  GitUtils,
+  validateFilePath,
+  validateGitRef,
+} from "../git/gitUtils";
 import { inspectRetainedWorktrees } from "../git/retainedWorktrees";
 import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { RouteContext } from "./routes";
@@ -75,8 +81,10 @@ export async function handleRetainedWorktrees(req: Request, _ctx: RouteContext):
 }
 
 function fileError(error: unknown) {
-  if (error instanceof GitFileError)
-    return Response.json({ error: error.message }, { status: error.status });
+  if (error instanceof GitFileError) {
+    const { message, status, retry } = error;
+    return Response.json({ error: message, ...(retry && { retry }) }, { status });
+  }
   return Response.json({ error: "Unable to read file at this revision" }, { status: 500 });
 }
 
@@ -111,21 +119,14 @@ async function resolveGitFileParams(
   return { cwd: result.cwd, ref, filePath };
 }
 
-/**
- * GET /sessions/:id/git/status
- */
-export async function handleGitStatus(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
+async function statusReply(ctx: RouteContext, sessionId: string, hashed?: string[]) {
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
 
   try {
     return Response.json(
       await Promise.allKeyed({
-        status: GitUtils.getStatus(result.cwd),
+        status: GitUtils.getStatus(result.cwd, hashed),
         branch: GitUtils.getCurrentBranch(result.cwd),
         head: GitUtils.getHead(result.cwd),
       })
@@ -134,6 +135,24 @@ export async function handleGitStatus(
     const msg = error instanceof Error ? error.message : "Unknown error";
     return Response.json({ error: msg }, { status: 500 });
   }
+}
+
+/**
+ * GET /sessions/:id/git/status
+ */
+export function handleGitStatus(_req: Request, ctx: RouteContext, sessionId: string) {
+  return statusReply(ctx, sessionId);
+}
+
+/**
+ * POST /sessions/:id/git/versions — body: { paths: string[] }
+ * The status, with `workTreeHash` for the paths of files that a review holds.
+ */
+export async function handleGitVersions(req: Request, ctx: RouteContext, sessionId: string) {
+  const body: unknown = await req.json().catch(() => null);
+  if (!isRecord(body))
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  return pathsError(body.paths) ?? statusReply(ctx, sessionId, body.paths as string[]);
 }
 
 /**
@@ -248,8 +267,15 @@ export async function handleGitFile(
   if (params instanceof Response) return params;
 
   try {
-    const content = await GitUtils.getFileAtRef(params.cwd, params.ref, params.filePath);
-    return Response.json({ content }, { headers: { "Cache-Control": "no-store" } });
+    const { content, hash, link } = await GitUtils.getFileAtRef(
+      params.cwd,
+      params.ref,
+      params.filePath
+    );
+    return Response.json(
+      { content, hash, ...(link && { link }) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     return fileError(error);
   }
@@ -306,12 +332,13 @@ export async function handleGitFileRaw(
   if (params instanceof Response) return params;
 
   try {
-    const data = await GitUtils.getFileAtRefRaw(params.cwd, params.ref, params.filePath);
+    const { bytes, link } = await GitUtils.getFileAtRefRaw(params.cwd, params.ref, params.filePath);
+    if (link) throw new GitFileError("This is a symbolic link.", 415);
     const ext = params.filePath.split(".").pop()?.toLowerCase() || "";
     const contentType =
       (Object.hasOwn(IMAGE_MIME_TYPES, ext) ? IMAGE_MIME_TYPES[ext] : undefined) ??
       "application/octet-stream";
-    return new Response(toArrayBuffer(data), {
+    return new Response(toArrayBuffer(bytes), {
       headers: {
         "Content-Type": contentType,
         "Cache-Control": "no-cache",
@@ -323,49 +350,64 @@ export async function handleGitFileRaw(
   }
 }
 
-async function changeIndex(
-  action: (cwd: string, paths: string[]) => Promise<void>,
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  let body: any;
+function pathsError(paths: unknown) {
+  if (!Array.isArray(paths))
+    return Response.json({ error: "Missing required field: paths" }, { status: 400 });
   try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  if (!Array.isArray(body?.paths) || body.paths.length === 0) {
-    return Response.json(
-      { error: "Missing required field: paths (non-empty array)" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    for (const p of body.paths) {
-      if (typeof p !== "string") throw new Error("Each path must be a string");
-      validateFilePath(p);
+    for (const path of paths) {
+      if (typeof path !== "string") throw new Error("Each path must be a string");
+      validateFilePath(path);
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Invalid input";
     return Response.json({ error: msg }, { status: 400 });
   }
+}
+
+async function changeIndex(
+  action: typeof GitUtils.stageFiles,
+  req: Request,
+  ctx: RouteContext,
+  sessionId: string
+): Promise<Response> {
+  const body: unknown = await req.json().catch(() => undefined);
+  if (body === undefined)
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  const { paths, expected = {} } = isRecord(body) ? body : {};
+  if (!Array.isArray(paths) || paths.length === 0) {
+    return Response.json(
+      { error: "Missing required field: paths (non-empty array)" },
+      { status: 400 }
+    );
+  }
+  const invalid = pathsError(paths);
+  if (invalid) return invalid;
+  if (
+    !isRecord(expected) ||
+    Object.entries(expected).some(
+      ([path, hash]) => !paths.includes(path) || (hash !== null && typeof hash !== "string")
+    )
+  )
+    return Response.json(
+      { error: "expected must give a hash or null for paths in the list" },
+      { status: 400 }
+    );
 
   const result = await getSessionCwd(ctx, sessionId);
   if (result instanceof Response) return result;
   try {
-    await action(result.cwd, body.paths);
+    await action(result.cwd, paths, expected as Record<string, string | null>);
     return Response.json({ success: true });
   } catch (error) {
+    if (error instanceof FilesChangedError)
+      return Response.json({ error: error.message, changed: error.changed }, { status: 409 });
     const msg = error instanceof Error ? error.message : "Unknown error";
     return Response.json({ error: msg }, { status: 500 });
   }
 }
 
 /**
- * POST /sessions/:id/git/stage — body: { paths: string[] }
+ * POST /sessions/:id/git/stage — body: { paths: string[], expected?: { [path]: hash | null } }
  */
 export function handleGitStage(req: Request, ctx: RouteContext, sessionId: string) {
   return changeIndex(GitUtils.stageFiles, req, ctx, sessionId);
