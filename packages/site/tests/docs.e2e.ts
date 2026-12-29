@@ -28,6 +28,7 @@ test("mobile search can reopen, clear an old query and follow a cleanup result",
   const input = page.getByRole("searchbox");
   await toggle.click();
   await search.click();
+  await expect(input).toBeFocused();
   await input.fill('"qzxvqpzjxxz"');
   await expect(page.getByText(/No results for/)).toBeVisible();
   await page.getByRole("button", { name: "Close search" }).click();
@@ -170,10 +171,15 @@ test("the menu includes every built guide once and adjacent guides follow the sa
   await expect(nearby.locator('[rel="next"]')).toHaveAttribute("href", links[position + 1] ?? "");
   await page.setViewportSize({ width: 320, height: 568 });
   const open = page.getByRole("button", { name: "Toggle docs navigation" });
+  const close = page.getByRole("button", { name: "Close navigation" });
   await open.click();
-  await expect(page.getByRole("button", { name: "Close navigation" })).toBeFocused();
+  await expect(close).toBeFocused();
   await expect(selected).toHaveText("Parallel sessions");
   await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await open.press("Enter");
+  await expect(close).toBeFocused();
+  await close.click();
   await expect(open).toBeFocused();
 });
 

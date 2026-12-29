@@ -255,9 +255,14 @@ const nextPage =
 
 <script>
   const menu = document.querySelector<HTMLDialogElement>("#docs-sidebar-overlay");
-  if (menu) {
+  const toggle = document.getElementById("docs-sidebar-toggle");
+  if (menu && toggle) {
     const close = () => menu.close();
-    document.getElementById("docs-sidebar-toggle")?.addEventListener("click", () => menu.showModal());
+    toggle.addEventListener("click", () => {
+      // WebKit can leave focus on the page when a button is tapped. Give the dialog a return target.
+      toggle.focus({ preventScroll: true });
+      menu.showModal();
+    });
     document.getElementById("docs-sidebar-close")?.addEventListener("click", close);
     document.getElementById("docs-mobile-search")?.addEventListener("click", close);
     menu.addEventListener("click", (event) => {
