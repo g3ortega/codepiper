@@ -239,7 +239,8 @@ function main() {
         {
           cwd: prefixDir,
           env: { ...commandEnv, CODEPIPER_FIXTURE_PACKAGE: installedPackageRoot },
-          timeout: 120000,
+          // The dashboard drives the full Git and terminal flows in Chromium before teardown.
+          timeout: modes.includes("--dashboard") ? 300_000 : 120_000,
           stdio: "inherit",
         }
       );

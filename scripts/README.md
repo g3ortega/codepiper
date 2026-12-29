@@ -48,7 +48,7 @@ To inspect the logos on a phone, set `CODEPIPER_SMOKE_SCREENSHOTS` to an absolut
 
 1. Build the dashboard. `bun run pack:check:fast` checks the file list, size and compressed assets.
 2. `bun run pack:smoke:fast` installs the archive outside the checkout. `bun run pack:smoke:parallel` adds Git and tmux checks.
-3. `bun run pack:smoke:full --out-dir /absolute/new/path` adds the installed dashboard in Chromium. It needs npm registry access. The tests exercise installation with lifecycle scripts enabled and disabled.
+3. `bun run pack:smoke:full --out-dir /absolute/new/path` adds the installed dashboard in Chromium. It needs npm registry access. The tests exercise installation with lifecycle scripts enabled and disabled. The dashboard has five minutes to finish and close its private daemon. An interrupted run keeps no archive.
 4. Follow the [release checklist](../docs/operations/release-checklist.md) for the exact artifact. A local smoke does not publish the package.
 
 ## WebSocket measurements

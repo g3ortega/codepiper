@@ -6,6 +6,10 @@ import * as OTPAuth from "otpauth";
 import { installCheckoutFailures } from "./fixture-git";
 import { installFixtureTmux, stopFixtureTmux } from "./fixture-tmux";
 
+const interrupted = new AbortController();
+const { signal } = interrupted;
+const cancel = () => interrupted.abort(new Error("Onboarding smoke interrupted"));
+
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -39,12 +43,12 @@ async function waitForHealth(baseUrl: string, timeoutMs: number): Promise<void> 
 
   while (Date.now() - startedAt < timeoutMs) {
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal });
       if (response.ok) {
         return;
       }
     } catch {
-      // Daemon may still be booting.
+      signal.throwIfAborted();
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
@@ -97,11 +101,12 @@ while IFS= read -r line; do printf 'Receipt: %s\\n' "$line"; done
 }
 
 async function checkProductionAssets(dist: string, baseUrl: string) {
-  const shell = await (await fetch(baseUrl)).text();
+  const shell = await (await fetch(baseUrl, { signal })).text();
   const match = shell.match(/src="(\/assets\/index-[\w-]+\.js)"/);
   if (!match?.[1]) throw new Error("Dashboard entrypoint missing");
   const file = Bun.file(path.join(dist, match[1]));
   const response = await fetch(baseUrl + match[1], {
+    signal,
     headers: { "Accept-Encoding": "gzip" },
     decompress: false,
   });
@@ -128,6 +133,7 @@ async function checkProductionAssets(dist: string, baseUrl: string) {
 async function checkDashboard(root: string, home: string, baseUrl: string, password: string) {
   const child = Bun.spawn(["node", "packages/web/e2e/dashboard-smoke.mjs"], {
     cwd: root,
+    signal,
     env: {
       HOME: process.env.HOME,
       TMPDIR: home,
@@ -204,9 +210,15 @@ async function run(): Promise<void> {
 
   const cleanup = async () => {
     try {
-      if (daemon.exitCode === null) {
-        daemon.kill();
-        await daemon.exited;
+      if (daemon.exitCode === null && daemon.signalCode === null) {
+        daemon.kill("SIGTERM");
+        const deadline = setTimeout(() => daemon.kill("SIGKILL"), 8000);
+        try {
+          await daemon.exited;
+          if (daemon.signalCode === "SIGKILL") fail("Dashboard daemon did not stop cleanly");
+        } finally {
+          clearTimeout(deadline);
+        }
       }
     } finally {
       if (dashboard) await stopFixtureTmux(tempDir);
@@ -231,6 +243,7 @@ async function run(): Promise<void> {
       ],
       {
         cwd: rootDir,
+        signal,
         env: { PATH: process.env.PATH, HOME: tempDir, TMPDIR: tempDir, DO_NOT_TRACK: "1" },
         stdout: "pipe",
         stderr: "ignore",
@@ -259,6 +272,7 @@ async function run(): Promise<void> {
     }
 
     const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
+      signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password }),
@@ -281,6 +295,7 @@ async function run(): Promise<void> {
 
     const mfaSetupStartedAt = Date.now();
     const mfaSetupResponse = await fetch(`${baseUrl}/api/auth/mfa/setup`, {
+      signal,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -317,6 +332,7 @@ async function run(): Promise<void> {
     const totpCode = totp.generate();
 
     const mfaVerifyResponse = await fetch(`${baseUrl}/api/auth/mfa/verify`, {
+      signal,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -343,6 +359,7 @@ async function run(): Promise<void> {
     }
 
     const statusResponse = await fetch(`${baseUrl}/api/auth/status`, {
+      signal,
       headers: {
         Cookie: `codepiper_session=${sessionToken}`,
       },
@@ -378,7 +395,15 @@ async function run(): Promise<void> {
   }
 }
 
-run().catch(async (error) => {
-  console.error("[onboarding-smoke] failed", error);
-  process.exit(1);
-});
+process.once("SIGINT", cancel);
+process.once("SIGTERM", cancel);
+try {
+  await run();
+  signal.throwIfAborted();
+} catch (error) {
+  console.error("[onboarding-smoke] failed", signal.reason ?? error);
+  process.exitCode = 1;
+} finally {
+  process.off("SIGINT", cancel);
+  process.off("SIGTERM", cancel);
+}
