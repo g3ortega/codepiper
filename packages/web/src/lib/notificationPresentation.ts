@@ -1,5 +1,6 @@
 import { isRecord } from "@codepiper/core/src/isRecord";
 import type { SessionNotificationRecord } from "@/types/api";
+import { getProviderInfo } from "./providerCapabilities";
 
 const EVENT_LABELS: Record<string, string> = {
   "session.turn_completed": "Turn completed",
@@ -9,45 +10,52 @@ const EVENT_LABELS: Record<string, string> = {
   "session.crashed": "Session crashed",
 };
 
-const PROVIDER_LABELS: Record<string, string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-};
+function parseIsoDate(value: unknown): string | null {
+  if (typeof value !== "string" && typeof value !== "number" && !(value instanceof Date))
+    return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
 
-function sentenceCase(text: string): string {
-  if (!text) {
-    return text;
+export function parseNotificationRecord(value: unknown): SessionNotificationRecord | null {
+  if (!isRecord(value)) {
+    return null;
   }
+  if (typeof value.id !== "number" || typeof value.sessionId !== "string") {
+    return null;
+  }
+  if (typeof value.title !== "string" || typeof value.eventType !== "string") {
+    return null;
+  }
+  const createdAt = parseIsoDate(value.createdAt);
+  if (!createdAt) {
+    return null;
+  }
+
+  return {
+    id: value.id,
+    sessionId: value.sessionId,
+    provider: typeof value.provider === "string" ? value.provider : "unknown",
+    eventType: value.eventType,
+    sourceEventId: typeof value.sourceEventId === "number" ? value.sourceEventId : null,
+    title: value.title,
+    body: typeof value.body === "string" ? value.body : null,
+    payload: isRecord(value.payload) ? value.payload : {},
+    createdAt,
+    readAt: parseIsoDate(value.readAt),
+    readSource: typeof value.readSource === "string" ? value.readSource : null,
+  };
+}
+
+function getNotificationEventLabel(eventType: string): string {
+  if (Object.hasOwn(EVENT_LABELS, eventType)) {
+    return EVENT_LABELS[eventType];
+  }
+  const text = eventType.replace(/[._]+/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function includesLabel(text: string, label: string): boolean {
-  return text.toLocaleLowerCase().includes(label.toLocaleLowerCase());
-}
-
-function withSessionLabelPrefix(text: string, label: string): string {
-  if (includesLabel(text, label)) {
-    return text;
-  }
-  return `${label}: ${text}`;
-}
-
-export function getNotificationEventLabel(eventType: string): string {
-  if (eventType in EVENT_LABELS) {
-    return EVENT_LABELS[eventType];
-  }
-  return sentenceCase(eventType.replace(/[._]+/g, " "));
-}
-
-export function getNotificationProviderLabel(provider: string): string {
-  return PROVIDER_LABELS[provider] ?? sentenceCase(provider.replace(/-/g, " "));
-}
-
-export function getNotificationSessionLabel(notification: SessionNotificationRecord): string {
-  return getNotificationSessionLabelWithFallback(notification);
-}
-
-export function getNotificationSessionLabelWithFallback(
+function getNotificationSessionLabel(
   notification: SessionNotificationRecord,
   resolvedSessionLabel?: string | null
 ): string {
@@ -66,43 +74,48 @@ export function getNotificationSessionLabelWithFallback(
   return `#${notification.sessionId.slice(0, 8)}`;
 }
 
-export function getNotificationDescription(
-  notification: SessionNotificationRecord,
-  resolvedSessionLabel?: string | null
-): string {
-  const sessionLabel = getNotificationSessionLabelWithFallback(notification, resolvedSessionLabel);
-
-  if (notification.eventType === "session.turn_completed") {
-    return `${sessionLabel} wrapped up a turn and is ready for your next move.`;
-  }
-  if (notification.eventType === "session.permission_required") {
-    return `${sessionLabel} needs a quick permission decision to continue.`;
-  }
-  if (notification.eventType === "session.input_required") {
-    return `${sessionLabel} is waiting for your input.`;
-  }
-
-  if (notification.eventType === "session.turn_failed" && !notification.body?.trim()) {
-    return `${sessionLabel} stopped on an API error.`;
-  }
-
-  if (notification.body?.trim()) {
-    return withSessionLabelPrefix(notification.body.trim(), sessionLabel);
-  }
-  return `${sessionLabel}: ${getNotificationEventLabel(notification.eventType)}.`;
-}
-
 export function getNotificationTitle(
   notification: SessionNotificationRecord,
   resolvedSessionLabel?: string | null
 ): string {
-  const sessionLabel = getNotificationSessionLabelWithFallback(notification, resolvedSessionLabel);
-  const normalizedTitle = notification.title.trim();
-  if (normalizedTitle.length === 0) {
-    return sessionLabel;
-  }
-  if (includesLabel(normalizedTitle, sessionLabel)) {
+  const sessionLabel = getNotificationSessionLabel(notification, resolvedSessionLabel);
+  const normalizedTitle =
+    notification.title.trim() || getNotificationEventLabel(notification.eventType);
+  if (
+    normalizedTitle === sessionLabel ||
+    normalizedTitle.startsWith(`${sessionLabel} · `) ||
+    normalizedTitle.startsWith(`${sessionLabel}: `)
+  ) {
     return normalizedTitle;
   }
   return `${sessionLabel} · ${normalizedTitle}`;
+}
+
+export function getNotificationTargetPath(sessionId: string): string {
+  return `/sessions/${encodeURIComponent(sessionId)}/terminal`;
+}
+
+export function getNotificationDetail(notification: SessionNotificationRecord) {
+  const { eventType, payload, body } = notification;
+  switch (eventType) {
+    case "session.turn_completed":
+    case "session.permission_required":
+    case "session.input_required":
+      return null;
+    case "session.crashed":
+      if (typeof payload?.exitCode === "number") return `Exit code ${payload.exitCode}`;
+      break;
+    case "session.turn_failed":
+      if (typeof payload?.error === "string" && payload.error.trim()) {
+        return `API error · ${payload.error.replaceAll("_", " ")}`;
+      }
+      break;
+  }
+  return body?.trim() || null;
+}
+
+export function getSystemNotificationBody(notification: SessionNotificationRecord) {
+  const { label } = getProviderInfo(notification.provider);
+  const detail = getNotificationDetail(notification);
+  return detail ? `${label} · ${detail}` : label;
 }

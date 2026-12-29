@@ -4,15 +4,17 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ThemeMenuButton } from "@/components/layout/ThemePicker";
 import { NotificationInboxPanel } from "@/components/notifications/NotificationInboxPanel";
+import { ProviderBadge } from "@/components/sessions/ProviderBadge";
+import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import {
-  getNotificationDescription,
-  getNotificationEventLabel,
-  getNotificationProviderLabel,
+  getNotificationDetail,
+  getNotificationTargetPath,
   getNotificationTitle,
+  getSystemNotificationBody,
 } from "@/lib/notificationPresentation";
 import { resolveNotificationSoundSource } from "@/lib/notificationSounds";
 import { cn } from "../../lib/utils";
@@ -51,24 +53,18 @@ function canShowSystemNotifications(): boolean {
   );
 }
 
-function getNotificationTargetPath(sessionId: string): string {
-  return `/sessions/${encodeURIComponent(sessionId)}/terminal`;
-}
-
 const USER_INACTIVITY_THRESHOLD_MS = 45_000;
 
 interface InAppToastState {
   id: number;
   eventType: string;
-  eventLabel: string;
-  providerLabel: string;
+  provider: string;
   title: string;
-  description: string;
+  detail: string | null;
   targetPath: string;
 }
 
 interface InAppToastTone {
-  badge: string;
   button: string;
   border: string;
 }
@@ -76,8 +72,6 @@ interface InAppToastTone {
 function getInAppToastTone(eventType: string): InAppToastTone {
   if (eventType === "session.turn_completed") {
     return {
-      badge:
-        "border border-emerald-500/25 bg-emerald-500/14 text-emerald-800 dark:text-emerald-300",
       button:
         "border border-emerald-500/55 bg-emerald-600 text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400",
       border: "border-emerald-500/28",
@@ -86,7 +80,6 @@ function getInAppToastTone(eventType: string): InAppToastTone {
 
   if (eventType === "session.turn_failed" || eventType === "session.crashed") {
     return {
-      badge: "border border-red-500/25 bg-red-500/14 text-red-800 dark:text-red-300",
       button:
         "border border-red-500/55 bg-red-600 text-white hover:bg-red-500 dark:bg-red-500 dark:text-red-950 dark:hover:bg-red-400",
       border: "border-red-500/32",
@@ -95,7 +88,6 @@ function getInAppToastTone(eventType: string): InAppToastTone {
 
   if (eventType === "session.permission_required") {
     return {
-      badge: "border border-amber-500/25 bg-amber-500/14 text-amber-800 dark:text-amber-300",
       button:
         "border border-amber-500/55 bg-amber-600 text-white hover:bg-amber-500 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400",
       border: "border-amber-500/32",
@@ -103,7 +95,6 @@ function getInAppToastTone(eventType: string): InAppToastTone {
   }
 
   return {
-    badge: "border border-cyan-500/25 bg-cyan-500/12 text-cyan-800 dark:text-cyan-300",
     button:
       "border border-cyan-500/55 bg-cyan-600 text-white hover:bg-cyan-500 dark:bg-cyan-500 dark:text-cyan-950 dark:hover:bg-cyan-400",
     border: "border-cyan-500/28",
@@ -135,21 +126,6 @@ export function Header() {
       setWsConnected(connected);
     });
   }, []);
-
-  useEffect(() => {
-    if (!inboxOpen) {
-      return;
-    }
-
-    const handleEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setInboxOpen(false);
-      }
-    };
-
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [inboxOpen]);
 
   useEffect(() => {
     const markInteraction = () => {
@@ -236,7 +212,7 @@ export function Header() {
         return false;
       }
 
-      const body = getNotificationDescription(notification, resolvedSessionLabel);
+      const body = getSystemNotificationBody(notification);
       const title = getNotificationTitle(notification, resolvedSessionLabel);
       const tag = `codepiper:notification:${notification.id}`;
       const data = {
@@ -270,7 +246,7 @@ export function Header() {
           if (typeof window.focus === "function") {
             window.focus();
           }
-          void api.markNotificationRead(notification.id, "click");
+          void api.markNotificationRead(notification.id, "click").catch(() => undefined);
           navigate(targetPath);
           browserNotification.close();
         };
@@ -286,6 +262,10 @@ export function Header() {
     if (!inAppToast) {
       return;
     }
+    if (inboxOpen) {
+      setInAppToast(null);
+      return;
+    }
 
     const timeoutId = setTimeout(() => {
       setInAppToast((current) => (current?.id === inAppToast.id ? null : current));
@@ -294,7 +274,7 @@ export function Header() {
     return () => {
       clearTimeout(timeoutId);
     };
-  }, [inAppToast]);
+  }, [inAppToast, inboxOpen]);
 
   useEffect(() => {
     if (!lastCreatedNotification) {
@@ -324,7 +304,6 @@ export function Header() {
     const targetPath = getNotificationTargetPath(lastCreatedNotification.sessionId);
     const resolvedSessionLabel = sessionDisplayNames.get(lastCreatedNotification.sessionId) ?? null;
     const shouldRenderInAppToast = documentVisible;
-    let animationTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
 
     const dispatch = async () => {
@@ -336,7 +315,6 @@ export function Header() {
       if (shouldRenderInAppToast) {
         if (!prefersReducedMotion()) {
           setBellAnimated(true);
-          animationTimer = setTimeout(() => setBellAnimated(false), 700);
           if (typeof navigator !== "undefined" && "vibrate" in navigator) {
             navigator.vibrate?.(20);
           }
@@ -345,10 +323,9 @@ export function Header() {
         setInAppToast({
           id: lastCreatedNotification.id,
           eventType: lastCreatedNotification.eventType,
-          eventLabel: getNotificationEventLabel(lastCreatedNotification.eventType),
-          providerLabel: getNotificationProviderLabel(lastCreatedNotification.provider),
+          provider: lastCreatedNotification.provider,
           title: getNotificationTitle(lastCreatedNotification, resolvedSessionLabel),
-          description: getNotificationDescription(lastCreatedNotification, resolvedSessionLabel),
+          detail: getNotificationDetail(lastCreatedNotification),
           targetPath,
         });
 
@@ -362,9 +339,6 @@ export function Header() {
 
     return () => {
       cancelled = true;
-      if (animationTimer) {
-        clearTimeout(animationTimer);
-      }
     };
   }, [
     clearLastCreatedNotification,
@@ -387,7 +361,7 @@ export function Header() {
     if (!inAppToast) {
       return;
     }
-    void api.markNotificationRead(inAppToast.id, "click");
+    void api.markNotificationRead(inAppToast.id, "click").catch(() => undefined);
     navigate(inAppToast.targetPath);
     setInAppToast(null);
   }, [inAppToast, navigate]);
@@ -397,7 +371,7 @@ export function Header() {
   }, []);
 
   const inAppToastPortal =
-    inAppToast && toastTone && typeof document !== "undefined"
+    !inboxOpen && inAppToast && toastTone && typeof document !== "undefined"
       ? createPortal(
           <div className="pointer-events-none fixed z-[500] right-[max(0.5rem,calc(env(safe-area-inset-right,0px)+0.35rem))] top-[max(0.5rem,calc(env(safe-area-inset-top,0px)+0.35rem))] w-[min(21.5rem,calc(100vw-1rem))]">
             <article
@@ -410,45 +384,32 @@ export function Header() {
               )}
               aria-live="polite"
             >
-              <div className="mb-2 flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-[0.93rem] font-semibold leading-5">
-                    {inAppToast.title}
-                  </p>
-                  <div className="mt-1 flex items-center gap-1.5">
-                    <span
-                      className={cn(
-                        "inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                        toastTone.badge
-                      )}
-                    >
-                      {inAppToast.eventLabel}
-                    </span>
-                    <span className="inline-flex rounded-full border border-border/60 bg-muted/35 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      {inAppToast.providerLabel}
-                    </span>
-                  </div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                  <ProviderBadge provider={inAppToast.provider} compact />
+                  <p className="line-clamp-3 text-sm font-semibold">{inAppToast.title}</p>
+                  {inAppToast.detail && (
+                    <p className="line-clamp-3 text-sm text-muted-foreground">
+                      {inAppToast.detail}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={handleDismissToast}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="-mr-1.5 -mt-1.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                   aria-label="Dismiss notification"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="size-4" />
                 </button>
               </div>
-
-              <p className="line-clamp-3 text-[0.79rem] leading-5 text-muted-foreground">
-                {inAppToast.description}
-              </p>
 
               <div className="mt-3 flex justify-end">
                 <button
                   type="button"
                   onClick={handleOpenToast}
                   className={cn(
-                    "h-8 rounded-full px-4 text-[0.75rem] font-semibold tracking-[0.01em] transition-colors",
+                    "min-h-11 rounded-lg px-4 text-sm font-semibold tracking-[0.01em] transition-colors",
                     toastTone.button
                   )}
                 >
@@ -522,33 +483,35 @@ export function Header() {
               />
             </div>
 
-            <div className="relative">
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                aria-label={
-                  counts.totalUnread
-                    ? `Notifications, ${counts.totalUnread} unread`
-                    : "Notifications"
-                }
-                aria-expanded={inboxOpen}
-                onClick={() => setInboxOpen((current) => !current)}
-                className="relative size-[44px] md:size-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
-                title={
-                  counts.totalUnread > 0
-                    ? `${counts.totalUnread} unread notification${counts.totalUnread === 1 ? "" : "s"}`
-                    : "No unread notifications"
-                }
-              >
-                <Bell className={cn("h-4 w-4", bellAnimated && "bell-wiggle")} />
-                {counts.totalUnread > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] rounded-full bg-amber-500 text-[9px] font-bold text-amber-950 flex items-center justify-center px-1 leading-none shadow-[0_0_8px_rgba(245,158,11,0.45)] pulse-live">
-                    {counts.totalUnread > 99 ? "99+" : counts.totalUnread}
-                  </span>
-                )}
-              </button>
-              <NotificationInboxPanel open={inboxOpen} onClose={() => setInboxOpen(false)} />
-            </div>
+            <Dialog open={inboxOpen} onOpenChange={setInboxOpen}>
+              <DialogTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={
+                    counts.totalUnread
+                      ? `Notifications, ${counts.totalUnread} unread`
+                      : "Notifications"
+                  }
+                  className="relative size-[44px] md:size-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-all duration-200"
+                  title={
+                    counts.totalUnread > 0
+                      ? `${counts.totalUnread} unread notification${counts.totalUnread === 1 ? "" : "s"}`
+                      : "No unread notifications"
+                  }
+                >
+                  <Bell
+                    className={cn("h-4 w-4", bellAnimated && "bell-wiggle")}
+                    onAnimationEnd={() => setBellAnimated(false)}
+                  />
+                  {counts.totalUnread > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] rounded-full bg-amber-500 text-[9px] font-bold text-amber-950 flex items-center justify-center px-1 leading-none shadow-[0_0_8px_rgba(245,158,11,0.45)] pulse-live">
+                      {counts.totalUnread > 99 ? "99+" : counts.totalUnread}
+                    </span>
+                  )}
+                </button>
+              </DialogTrigger>
+              <NotificationInboxPanel />
+            </Dialog>
 
             <ThemeMenuButton className="max-md:h-[44px] max-md:w-[44px]" />
 

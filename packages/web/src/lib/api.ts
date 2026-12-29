@@ -728,7 +728,8 @@ export class ApiClient {
 
   // Notifications
   async getNotifications(
-    query?: NotificationListQuery
+    query?: NotificationListQuery,
+    signal?: AbortSignal
   ): Promise<{ notifications: SessionNotificationRecord[] }> {
     const params = new URLSearchParams();
     if (query?.sessionId) params.append("sessionId", query.sessionId);
@@ -739,7 +740,7 @@ export class ApiClient {
     if (typeof query?.before === "number") params.append("before", String(query.before));
     if (typeof query?.limit === "number") params.append("limit", String(query.limit));
     const qs = params.toString();
-    return this.request(`/notifications${qs ? `?${qs}` : ""}`);
+    return this.request(`/notifications${qs ? `?${qs}` : ""}`, { signal });
   }
 
   async getNotificationCounts(): Promise<{ counts: SessionNotificationCounts }> {
