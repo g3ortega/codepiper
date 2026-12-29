@@ -221,24 +221,21 @@ export class TmuxSession {
       envArgs.push(`${key}=${value}`);
     }
 
-    await this.reserveSession();
+    const placeholder = ["-c", this.cwd, "env", "-i", "PATH=/bin:/usr/bin", "sleep", "30"];
+    const window = await this.reserveSession(placeholder);
     const target = `=${this.sessionName}:`;
-    // Set the limit on the reserved session before the provider pane starts.
     try {
-      await this.runTmux([
-        "set-option",
-        "-t",
-        target,
-        "history-limit",
-        this.historyLimit.toString(),
+      // Before 3.7, tmux applies history-limit only to panes created after it. So replace the
+      // first window. remain-on-exit captures even an immediate exit of the real command.
+      const limit = await this.runTmux([
+        ...["set-option", "-t", target, "history-limit", String(this.historyLimit), ";"],
+        ...["new-window", "-k", "-t", `${target}${window}`, ...placeholder, ";"],
+        ...["set-option", "-t", target, "remain-on-exit", "on", ";"],
+        ...["display-message", "-p", "-t", target, "#{history_limit}"],
       ]);
-    } catch {
-      // history-limit is best-effort
-    }
-
-    try {
-      // Capture even an immediate exit. The real command must never be retried.
-      await this.runTmux(["set-option", "-t", target, "remain-on-exit", "on"]);
+      if (Number(limit) < this.historyLimit)
+        console.warn(`tmux keeps only ${limit.trim()} lines of history for ${this.sessionName}.`);
+      // The real command must never be retried.
       await this.runTmux([
         "respawn-pane",
         "-k",
@@ -259,30 +256,16 @@ export class TmuxSession {
     await this.watchPane();
   }
 
-  private async reserveSession(): Promise<void> {
+  private async reserveSession(placeholder: string[]): Promise<string> {
     // A client can reach the previous server just as its final session exits.
     // A lost reply is ambiguous. Only repeat a disposable, time-limited placeholder.
     const args = [
-      "new-session",
-      "-d",
-      "-s",
-      this.sessionName,
-      "-x",
-      String(this.cols),
-      "-y",
-      String(this.rows),
-      "-c",
-      this.cwd,
-      "env",
-      "-i",
-      "PATH=/bin:/usr/bin",
-      "sleep",
-      "30",
+      ...["new-session", "-d", "-P", "-F", "#{window_index}", "-s", this.sessionName],
+      ...["-x", String(this.cols), "-y", String(this.rows), ...placeholder],
     ];
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.runTmux(args);
-        return;
+        return (await this.runTmux(args)).trim();
       } catch (error) {
         if (
           !(error instanceof TmuxCommandError) ||

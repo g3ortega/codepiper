@@ -64,6 +64,27 @@ describe("tmux stop confirmation", () => {
     restore();
   });
 
+  test("the window of the command is created after its history limit is set", async () => {
+    replies["new-session"] = { out: "3\n" };
+    replies["set-option"] = { out: "2000\n" };
+    replies["respawn-pane"] = {};
+    const warned = spyOn(console, "warn").mockImplementation(() => {});
+    await session.create();
+    expect(warned.mock.calls).toEqual([["tmux keeps only 2000 lines of history for fixture."]]);
+    warned.mockRestore();
+    const placeholder = "-c /fixture env -i PATH=/bin:/usr/bin sleep 30";
+    expect(calls.slice(0, 2)).toEqual([
+      `new-session -d -P -F #{window_index} -s fixture -x 120 -y 30 ${placeholder}`,
+      [
+        "set-option -t =fixture: history-limit 50000",
+        `new-window -k -t =fixture:3 ${placeholder}`,
+        "set-option -t =fixture: remain-on-exit on",
+        "display-message -p -t =fixture: #{history_limit}",
+      ].join(" ; "),
+    ]);
+    expect(calls[2]).toStartWith("respawn-pane -k -t =fixture: -c /fixture env -i ");
+  });
+
   test("a refused stop leaves polling and input usable, and concurrent requests share the result", async () => {
     await session.adopt();
     calls.length = 0;

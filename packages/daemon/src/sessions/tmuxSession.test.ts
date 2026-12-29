@@ -918,6 +918,21 @@ exec "$dir/real-tmux" "$@"
       expect(content).toContain("line-49");
     });
 
+    test("keeps far more history than the default of tmux", async () => {
+      const session = new TmuxSession({
+        sessionName: "long-history",
+        command: ["sh", "-c", "seq -f 'line %.0f' 1 5000; exec sleep 60"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await session.create();
+      expect(
+        await waitForCondition(async () => (await session.capturePane()).includes("line 5000"))
+      ).toBe(true);
+      expect(await session.capturePane()).toStartWith("line 1\n");
+    });
+
     test("throws error when capturing closed session", async () => {
       const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({
