@@ -119,19 +119,11 @@ describe("DaemonServer", () => {
         process.env.PATH = originalPath;
       }
 
-      // Clean up server
       if (server) {
         await server.stop();
       }
 
-      try {
-        if (fs.existsSync(socketPath)) {
-          fs.unlinkSync(socketPath);
-        }
-        fs.rmdirSync(tempDir);
-      } catch (_err) {
-        // Ignore cleanup errors
-      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
     },
     { timeout: 20_000 }
   );
