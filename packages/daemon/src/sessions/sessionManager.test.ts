@@ -594,6 +594,26 @@ describe("SessionManager", () => {
       }
     });
 
+    for (const code of [0, 1]) {
+      test(`removes a worktree only after Claude ends its background job: exit ${code}`, async () => {
+        const owner = await createCheckout();
+        const log = path.join(tempDir, "asked");
+        const answer = `echo "$* in $PWD" >> "${log}"; exit ${code}`;
+        const script = `#!/bin/sh\n[ "$1" != stop ] || { ${answer}; }\nexec sleep 60\n`;
+        fs.writeFileSync(path.join(tempDir, "bin", "claude"), script);
+        const providerSession = { mode: "resume", source: "claude-background:4535f46b" };
+        const metadata = { ...db.getSession(owner.id)?.metadata, providerSession };
+        db.updateSession(owner.id, { metadata });
+        await manager.detachAll();
+        manager = new SessionManager(db, eventBus);
+        await manager.adoptSession(owner.id);
+        const cwd = fs.realpathSync(owner.cwd);
+        await manager.stopSession(owner.id);
+        expect(fs.readFileSync(log, "utf8")).toBe(`stop 4535f46b in ${cwd}\n`);
+        expect(fs.existsSync(cwd)).toBe(code === 1);
+      });
+    }
+
     test("allows a new launch in a clean checkout after Git refuses removal", async () => {
       const owner = await createCheckout();
       const remove = spyOn(GitUtils, "removeWorktree").mockRejectedValue(new Error("busy"));
@@ -927,7 +947,10 @@ describe("SessionManager", () => {
         provider: "claude-code",
         providerResume: { mode: "fork", providerSessionId: parent },
       });
-      manager.captureClaudeConversation(id, { source: "fork", cwd: tempDir, session_id: child });
+      // Claude reports the real path. A person can open the folder through a link.
+      const link = path.join(fs.realpathSync(tempDir), "link");
+      fs.symlinkSync(tempDir, link);
+      manager.captureClaudeConversation(id, { source: "fork", cwd: link, session_id: child });
       manager.captureClaudeConversation(id, { source: "fork", session_id: crypto.randomUUID() });
       await manager.stopSession(id);
       manager = new SessionManager(db, eventBus);

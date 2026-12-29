@@ -48,6 +48,7 @@ import {
   TmuxSession,
 } from "./tmuxSession";
 import {
+  findTmuxPane,
   hasTmuxSession,
   listTmuxPanes,
   TmuxSessionMissingError,
@@ -114,6 +115,16 @@ function usesCheckout(cwd: string, root: string): boolean {
   return inside(path.resolve(cwd)) || inside(fs.realpathSync(cwd));
 }
 
+/** A provider reports the real path of a folder that a person opened through a link. */
+function sameDirectory(one: unknown, other: string): boolean {
+  if (one === other) return true;
+  try {
+    return typeof one === "string" && fs.realpathSync(one) === fs.realpathSync(other);
+  } catch {
+    return false;
+  }
+}
+
 interface ManagedSession extends SessionHandle {
   process: TmuxSession;
   /** The current permission question has been on screen. */
@@ -170,6 +181,7 @@ const INPUT_READY_MS = 60_000;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 /** Marks a conversation that a background job of Claude runs, before the name of that job. */
 const BACKGROUND_JOB = "claude-background:";
+const backgroundJob = (source?: string) => source?.split(BACKGROUND_JOB)[1];
 
 /**
  * Safe subset of daemon environment keys to forward to sessions.
@@ -225,10 +237,13 @@ export function isDangerousModeMetadata(metadata: unknown): boolean {
 }
 
 export class PromptBlockedError extends Error {
-  constructor(readonly textDelivered: boolean) {
+  constructor(
+    readonly textDelivered: boolean,
+    reason = "a question or a menu opened before Enter"
+  ) {
     super(
       textDelivered
-        ? "The text reached the terminal, but a question or a menu opened before Enter. Look at the terminal before you send anything else."
+        ? `The text reached the terminal, but ${reason}. Look at the terminal before you send anything else.`
         : "The terminal shows a question or a menu. Answer or close it in the terminal, then send this message."
     );
   }
@@ -246,6 +261,14 @@ function inputError(action: string, id: string, error: unknown) {
 
 /** The saved history still belongs to something that can write to it. */
 export class SessionInUseError extends Error {}
+
+/** A pane that a person opened beside the agent keeps the tmux session after the agent has ended. */
+async function openTerminalReason(id: string) {
+  const name = `codepiper-${id}`;
+  return (await findTmuxPane(name)) === undefined
+    ? `The agent has ended, but another pane keeps its tmux session open. Close it with: tmux kill-session -t '=${name}'`
+    : "The terminal is still running. Recover it, then stop it first.";
+}
 
 export class SessionManager {
   private readonly socketPath: string;
@@ -341,11 +364,62 @@ export class SessionManager {
     await this.pendingLaunches.get(sessionId)?.ended;
   }
 
+  /** Everything a program of this session may see. Later values win. */
+  private sessionEnvironment({
+    env = {},
+    envSetIds = [],
+    billingMode,
+  }: Pick<CreateSessionOptions, "env" | "envSetIds" | "billingMode">) {
+    const result: Record<string, string> = {};
+    const add = (key: string, value = process.env[key]) => {
+      if (value !== undefined) result[key] = value;
+    };
+    for (const key of SAFE_INHERITED_ENV_KEYS) add(key);
+    // For Git over SSH.
+    if (this.db.getDaemonSettings().forwardSshAuthSock) {
+      if (process.env.SSH_AUTH_SOCK) add("SSH_AUTH_SOCK");
+      if (process.env.SSH_AGENT_PID) add("SSH_AGENT_PID");
+    }
+    for (const [key, value] of Object.entries(env)) if (value !== undefined) result[key] = value;
+    for (const id of envSetIds) Object.assign(result, this.db.decryptEnvSetVars(id));
+    // Last, because no env set may bring the key back into a subscription session.
+    if (billingMode !== "api") delete result.ANTHROPIC_API_KEY;
+    else if (!result.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY) add("ANTHROPIC_API_KEY");
+    // Claude refuses to start inside another Claude.
+    delete result.CLAUDECODE;
+    return result;
+  }
+
+  /**
+   * A conversation that Claude moved to its background goes on without the terminal. False when
+   * it may still be working.
+   */
+  private async stopBackgroundJob(session: ManagedSession): Promise<boolean> {
+    const { providerSession, launch }: SessionMetadataShape = session.metadata ?? {};
+    const job = backgroundJob(providerSession?.source);
+    if (!job) return true;
+    try {
+      const command = Bun.spawn(["claude", "stop", job], {
+        cwd: session.cwd,
+        env: this.sessionEnvironment(launch ?? {}),
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: 10_000,
+      });
+      if ((await command.exited) === 0) return true;
+    } catch {
+      // Claude or an environment set is gone.
+    }
+    console.warn(`Could not stop job ${job} of session ${session.id}. Run: claude stop ${job}`);
+    return false;
+  }
+
   private async launchSession(
     options: CreateSessionOptions,
     sessionId: string
   ): Promise<SessionHandle> {
-    const { provider, cwd, env = {}, args = [], providerResume, reuseExistingRecord } = options;
+    const { provider, cwd, args = [], providerResume, reuseExistingRecord } = options;
     const dangerousMode = options.dangerousMode === true;
     const providerDefinition = getProviderDefinition(provider);
     const launchError = getProviderLaunchError(providerDefinition, options);
@@ -369,67 +443,14 @@ export class SessionManager {
 
     const billingMode = options.billingMode ?? "subscription";
     const daemonSettings = this.db.getDaemonSettings();
-    // Start with safe subset of process.env, then merge user-provided env
-    const sessionEnv: Record<string, string> = {};
-    for (const key of SAFE_INHERITED_ENV_KEYS) {
-      const value = process.env[key];
-      if (value !== undefined) {
-        sessionEnv[key] = value;
-      }
-    }
-
-    // Optional SSH agent forwarding for git operations inside tmux sessions.
-    if (daemonSettings.forwardSshAuthSock) {
-      const sshAuthSock = process.env.SSH_AUTH_SOCK;
-      if (sshAuthSock) {
-        sessionEnv.SSH_AUTH_SOCK = sshAuthSock;
-      }
-      const sshAgentPid = process.env.SSH_AGENT_PID;
-      if (sshAgentPid) {
-        sessionEnv.SSH_AGENT_PID = sshAgentPid;
-      }
-    }
-
-    // Merge user-provided env (overrides safe defaults)
-    for (const [key, value] of Object.entries(env)) {
-      if (value !== undefined) {
-        sessionEnv[key] = value;
-      }
-    }
-
-    // Merge env sets if provided (later sets override on key collision)
-    // NOTE: This must happen BEFORE billing-mode scrubbing so env sets
-    // cannot re-inject ANTHROPIC_API_KEY in subscription mode.
-    if (options.envSetIds && options.envSetIds.length > 0) {
-      for (const envSetId of options.envSetIds) {
-        const vars = this.db.decryptEnvSetVars(envSetId);
-        Object.assign(sessionEnv, vars);
-      }
-    }
-
-    // Handle API key based on billing mode (after env set merge)
-    if (billingMode === "api") {
-      // In API mode, preserve ANTHROPIC_API_KEY (from user env or process.env)
-      if (!sessionEnv.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY) {
-        sessionEnv.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-      }
-      if (options.requireApiKey && !sessionEnv.ANTHROPIC_API_KEY?.trim()) {
+    const sessionEnv = this.sessionEnvironment(options);
+    if (billingMode === "api" && !sessionEnv.ANTHROPIC_API_KEY?.trim()) {
+      if (options.requireApiKey)
         throw new Error(
           "Claude workflow steps require API billing. Configure ANTHROPIC_API_KEY in the daemon environment."
         );
-      }
-      if (!sessionEnv.ANTHROPIC_API_KEY) {
-        console.warn(
-          `[Session ${sessionId}] billingMode is "api" but ANTHROPIC_API_KEY is not set`
-        );
-      }
-    } else {
-      // In subscription mode, scrub API key (env sets cannot override this)
-      delete sessionEnv.ANTHROPIC_API_KEY;
+      console.warn(`[Session ${sessionId}] billingMode is "api" but ANTHROPIC_API_KEY is not set`);
     }
-
-    // Always scrub — controls session nesting, not billing
-    delete sessionEnv.CLAUDECODE;
 
     if (provider === "opencode" && !Bun.which("opencode", { PATH: sessionEnv.PATH, cwd })) {
       throw new Error("OpenCode CLI was not found on the session PATH. Run codepiper doctor.");
@@ -693,11 +714,7 @@ export class SessionManager {
 
     const present = !existing && (await hasTmuxSession(`codepiper-${sessionId}`));
     if (present === null) throw new TmuxUnavailableError();
-    if (present) {
-      throw new Error(
-        `Session ${sessionId} still has a live tmux runtime. Use recover to re-adopt it.`
-      );
-    }
+    if (present) throw new SessionInUseError(await openTerminalReason(sessionId));
 
     const provider = getProviderDefinition(dbSession.provider);
     if (provider.capabilities.interactiveOnly) {
@@ -753,7 +770,7 @@ export class SessionManager {
               providerSessionId,
               mode: "resume",
               unused,
-              backgroundJob: source?.split(BACKGROUND_JOB)[1],
+              backgroundJob: backgroundJob(source),
             },
       sessionIdOverride: sessionId,
       reuseExistingRecord: true,
@@ -1078,7 +1095,7 @@ export class SessionManager {
     // below can run until the runtime has confirmed termination.
     this.db.updateSession(id, { status: "STOPPED" });
     this.updateSessionStatus(id, "STOPPED");
-    await this.releaseCleanWorktree(session);
+    if (await this.stopBackgroundJob(session)) await this.releaseCleanWorktree(session);
     await this.cleanupExitedSession(id);
   }
 
@@ -1104,8 +1121,7 @@ export class SessionManager {
     this.checkDeletable(id);
     const present = await hasTmuxSession(`codepiper-${id}`);
     if (present === null) throw new TmuxUnavailableError();
-    if (present)
-      throw new SessionInUseError("The terminal is still running. Recover it, then stop it first.");
+    if (present) throw new SessionInUseError(await openTerminalReason(id));
     // A resume, a keep or a workflow could have claimed it while tmux answered.
     this.checkDeletable(id);
     this.db.deleteSession(id);
@@ -1242,7 +1258,12 @@ export class SessionManager {
       if (!prompt?.submit) return;
       // Some TUIs need a render turn to process pasted text before Enter.
       await Bun.sleep(20);
-      await checkScreen(true);
+      try {
+        await checkScreen(true);
+      } catch (error) {
+        if (!(error instanceof TmuxUnavailableError)) throw error;
+        throw new PromptBlockedError(true, "tmux gave no answer before Enter");
+      }
       await this.writeKeys(target, ["enter"]);
     });
   }
@@ -1442,7 +1463,7 @@ export class SessionManager {
   captureClaudeConversation(sessionId: string, data: Record<string, unknown>) {
     const session = this.sessions.get(sessionId);
     const { source, session_id: id, cwd, prompt_id: prompt } = data;
-    if (session?.provider !== "claude-code" || (cwd && cwd !== session.cwd)) return;
+    if (session?.provider !== "claude-code" || (cwd && !sameDirectory(cwd, session.cwd))) return;
     if (typeof id !== "string" || !UUID.test(id)) return;
     const parentId = forkSource(session);
     const current = parentId ?? resumeTarget(session);

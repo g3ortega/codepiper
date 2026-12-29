@@ -29,6 +29,8 @@ export async function runTmuxClient(args: string[], timeout: number, input?: Buf
 }
 
 const serverChanging = Symbol("tmux server changing");
+/** The server has no session at all. It is about to end, unless "exit-empty" keeps it. */
+const serverEmpty = Symbol("tmux server empty");
 
 async function probeOnce(args: string[], name?: string) {
   try {
@@ -46,7 +48,7 @@ async function probeOnce(args: string[], name?: string) {
     )
       return serverChanging;
     if (code !== 1) return null;
-    if (args[0] === "has-session" && reason === "no current target") return serverChanging;
+    if (reason === "no current target") return serverEmpty;
 
     // A clean host has no socket. A stale socket can instead refuse the connection.
     if (
@@ -67,12 +69,14 @@ async function probeOnce(args: string[], name?: string) {
 
 async function probe(args: string[], name?: string) {
   // The last kill can finish before the socket closes. Retry only the read.
+  let empty = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await Bun.sleep(25 * attempt);
     const result = await probeOnce(args, name);
-    if (result !== serverChanging) return result;
+    if (result !== serverChanging && result !== serverEmpty) return result;
+    empty = result === serverEmpty;
   }
-  return null;
+  return empty ? { stdout: "", missing: true } : null;
 }
 
 export async function listTmuxSessionNames(): Promise<Set<string> | null> {

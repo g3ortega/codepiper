@@ -167,6 +167,28 @@ describe("SessionManager input queue", () => {
     await expect(sessionManager.sendKeys(id, ["enter"])).rejects.toThrow("can still arrive");
   });
 
+  it("says that the text arrived when tmux gives no answer before Enter", async () => {
+    const id = "half";
+    const now = new Date();
+    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
+    const typed: string[] = [];
+    const terminal = fakeTerminal({
+      async readPaneState() {
+        if (typed.length) throw new TmuxUnavailableError();
+        return "input";
+      },
+      pastePrompt: async (text) => void typed.push(text),
+      sendKey: async (key) => void typed.push(key),
+    });
+    sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
+    const sent = sessionManager.sendText(id, "x", { submit: true });
+    await expect(sent).rejects.toMatchObject({
+      textDelivered: true,
+      message: expect.stringContaining("tmux gave no answer"),
+    });
+    expect(typed).toEqual(["x"]);
+  });
+
   it("does not press Enter after an intervening request or a workflow cancellation", async () => {
     const id = "interrupted";
     const writes: string[] = [];

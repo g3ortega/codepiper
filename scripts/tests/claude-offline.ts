@@ -36,6 +36,7 @@ const subagentTokens = 1000;
 const receipt = { verdict: "accepted", files: 2 };
 const workflowRequests: string[] = [];
 let lastModel = "";
+let lastRequest = "";
 let subagentAsked = false;
 mkdirSync(work);
 
@@ -61,6 +62,7 @@ const model = Bun.serve({
     const isWorkflow = body.tools?.length > 0 && said.includes(workflowPrompt);
     if (body.tools?.length > 0) {
       lastModel = body.model;
+      lastRequest = said;
       const last = body.messages.findLastIndex((m: { role: string }) => m.role === "assistant");
       if (JSON.stringify(body.messages.slice(last + 1)).includes(longPrompt)) await Bun.sleep(5000);
     }
@@ -142,6 +144,7 @@ writeFileSync(
 export ANTHROPIC_BASE_URL=${model.url.origin} ANTHROPIC_API_KEY=${key} NO_PROXY=127.0.0.1
 export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 DISABLE_AUTOUPDATER=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+case "$1" in stop | agents) exec "${claude}" "$@" ;; esac
 exec "${claude}" --permission-mode default "$@"
 `,
   { mode: 0o700 }
@@ -281,6 +284,32 @@ async function verifyResume() {
   await api(`/sessions/${id}/stop`, "POST");
 }
 
+/** The field shows only the end of a long message, and a named conversation changes its edge. */
+async function verifySmallPane() {
+  await start();
+  const say = async (text: string) => {
+    const previous = await completedTurns();
+    await send(text);
+    await waitFor(`${text.length} characters arrive`, () => lastRequest.includes(text));
+    await turnEnds(previous);
+  };
+  const message = (length: number) =>
+    "Explain the last row of this table. ".repeat(30).slice(0, length);
+  for (const [cols, rows] of [
+    [45, 20],
+    [45, 7],
+  ]) {
+    await api(`/sessions/${id}/resize`, "POST", { cols, rows });
+    await Bun.sleep(500);
+    for (const length of [30, 250, 600]) await say(message(length).trim());
+    if (rows === 20) {
+      await send("/rename a rather long name for this conversation");
+      await waitFor("Claude shows the name", () => / ─$/m.test(screen().toString()));
+    }
+  }
+  await api(`/sessions/${id}/stop`, "POST");
+}
+
 /** Claude moves a conversation between processes of its own, and CodePiper must follow it. */
 async function verifyMoves() {
   await ask(numberedPrompt);
@@ -300,7 +329,14 @@ async function verifyMoves() {
   await Bun.sleep(600);
   await press("escape");
   await shows("ready");
+  const jobs = () => {
+    const env = { HOME: root, TMPDIR: root, PATH: `${bin}:/usr/bin:/bin` };
+    return Bun.spawnSync(["claude", "agents", "--json"], { cwd: work, env }).stdout.toString();
+  };
+  const moved = await conversation();
+  assert(jobs().includes(moved), "Claude does not list its background job");
   await api(`/sessions/${id}/stop`, "POST");
+  assert(!jobs().includes(moved), "The background job outlived Stop");
   await reopen({});
   const reopened = () => waitFor("reopens it", () => screen().includes(filePrompt));
   await reopened();
@@ -464,6 +500,7 @@ try {
     await shows("failed");
     await api(`/sessions/${id}/stop`, "POST");
     await verifyResume();
+    await verifySmallPane();
     await verifyMoves();
     await verifySubagents();
     const { notifications } = await api("/notifications");

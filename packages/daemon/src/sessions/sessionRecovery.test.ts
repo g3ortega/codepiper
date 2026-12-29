@@ -183,10 +183,21 @@ test("no current target after Stop needs a fresh answer before reopening", async
   expect(await hasTmuxSession("codepiper-first")).toBe(false);
   replies["has-session"] = [closing, "exit 0"];
   expect(await hasTmuxSession("codepiper-first")).toBe(true);
+  // With "exit-empty off" the server stays without a session, and gives this answer for good.
   replies["has-session"] = closing;
-  await expect(manager.resumeSession("first")).rejects.toThrow(TmuxUnavailableError);
-  expect(db.getSession("first")?.status).toBe("NEEDS_PERMISSION");
+  expect(await hasTmuxSession("codepiper-first")).toBe(false);
   expect(calls).toEqual(Array(7).fill("has-session -t =codepiper-first"));
+});
+
+test("a pane that outlives the agent is named, so that a person can close it", async () => {
+  replies["has-session"] = "exit 0";
+  replies["list-panes"] = "echo %1 0";
+  const close = "tmux kill-session -t '=codepiper-first'";
+  await expect(manager.resumeSession("first")).rejects.toThrow(close);
+  db.updateSession("first", { status: "STOPPED" });
+  await expect(manager.deleteSession("first")).rejects.toThrow(close);
+  replies["list-panes"] = "echo %0 1; echo %1 0";
+  await expect(manager.deleteSession("first")).rejects.toThrow("Recover it");
 });
 
 test("a missing executable, a stalled probe or an unrelated target cannot prove absence", async () => {
