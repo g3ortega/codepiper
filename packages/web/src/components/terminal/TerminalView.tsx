@@ -1572,8 +1572,8 @@ export function TerminalView({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex flex-wrap items-center justify-between border-b border-border px-2 md:px-3 py-1 md:py-1.5 bg-card/80 backdrop-blur-sm gap-2">
-        <div className="flex flex-wrap items-center gap-2 md:gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between border-b border-border px-2 md:px-3 py-1 md:py-1.5 bg-card/80 backdrop-blur-sm gap-y-1">
+        <div className="flex flex-wrap items-center gap-1 md:gap-3 min-w-0">
           <div className="flex gap-0.5 bg-muted/40 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
