@@ -546,6 +546,15 @@ steps:
       const [jsonError] = (await check('{\n  "name": "a",\n  "steps": [}\n', "json"))
         .validationErrors;
       expect(jsonError).toMatchObject({ line: 3 });
+      const steps = '\t"steps": [\n\t\t{"name": "a", "type": "log"}\n\t]';
+      expect(
+        (await check(`{\n\t"name": "a",\n${steps}\n}`, "json")).validationErrors
+      ).toMatchObject([{ path: "steps.a.message", line: 4 }]);
+      const deep = `${"[".repeat(500)}${"]".repeat(500)}`;
+      expect(await check(`{"name": "a", "extra": ${deep}, ${steps}}`, "json")).toMatchObject({
+        status: 200,
+        validationErrors: [{ path: "steps.a.message" }],
+      });
       const bomb = `a: &a [${"x,".repeat(99)}]\nb: &b [${"*a,".repeat(99)}]\nsteps: [${"*b,".repeat(99)}]\n`;
       expect((await check(bomb, "yaml")).validationErrors[0].message).toContain("too large");
       for (const steps of ["[null]", "[{ name: a, type: if, condition: 1, then: [null] }]", "7"])

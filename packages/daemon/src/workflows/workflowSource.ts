@@ -75,7 +75,12 @@ export function withLines(
   steps: WorkflowDefinition["steps"],
   errors: WorkflowValidationError[]
 ): WorkflowValidationError[] {
-  const found = offsets(text);
+  let found: Map<string, number>;
+  try {
+    found = offsets(text);
+  } catch {
+    return errors; // JSON can be nested deeper than the YAML reader goes.
+  }
   return errors.map((error) => {
     let path = error.path ?? "";
     const index = steps

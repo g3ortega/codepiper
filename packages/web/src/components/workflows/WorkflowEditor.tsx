@@ -202,13 +202,16 @@ function DraftForm({
       return setError(
         "Use letters, numbers, underscores and hyphens in the workflow ID. The ID executions is reserved."
       );
+    if (!revision && id === originalId)
+      return setError("This workflow ID is already in use. Choose another ID.");
     setSaving(true);
     setError("");
     setOutdated(false);
-    setDraft({ ...current, sent: text });
     try {
       onSaved(await saveWorkflow(current));
     } catch (error) {
+      const unconfirmed = mayHaveArrived(error);
+      if (unconfirmed) setDraft({ ...current, sent: text });
       const stored = storedWorkflow(error);
       if (stored) onChanged(stored);
       const replaced = !!revision && error instanceof ApiError && [404, 409].includes(error.status);
@@ -218,7 +221,7 @@ function DraftForm({
           ? "The saved workflow changed or was deleted after you opened it. Nothing was saved. Edit your draft as a copy to keep both."
           : workflowError(
               error,
-              mayHaveArrived(error)
+              unconfirmed
                 ? "Could not confirm the save. Your draft is still here. Save again: this never makes a second workflow."
                 : "Could not save the workflow. Check the definition and try again."
             )
@@ -251,7 +254,9 @@ function DraftForm({
           <Input
             id="workflow-id"
             value={id}
-            onChange={(event) => edit({ ...current, id: event.target.value.trim() })}
+            onChange={(event) =>
+              edit({ ...current, id: event.target.value.trim(), sent: undefined })
+            }
             className="min-h-11 font-mono !text-base"
             disabled={saving}
             autoComplete="off"
