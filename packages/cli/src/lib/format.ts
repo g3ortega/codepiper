@@ -13,16 +13,20 @@ export const colors = {
 export function formatStatus(status: string): string {
   switch (status) {
     case "RUNNING":
+    case "OPEN":
+    case "WORKING":
       return `${colors.green}${status}${colors.reset}`;
     case "STARTING":
       return `${colors.yellow}${status}${colors.reset}`;
     case "STOPPED":
       return `${colors.gray}${status}${colors.reset}`;
     case "CRASHED":
+    case "FAILED":
       return `${colors.red}${status}${colors.reset}`;
     case "NEEDS_PERMISSION":
       return `${colors.blue}${status}${colors.reset}`;
     case "NEEDS_INPUT":
+    case "READY":
       return `${colors.cyan}${status}${colors.reset}`;
     default:
       return status;

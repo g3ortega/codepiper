@@ -9,12 +9,11 @@ import { Copy, GitBranch, GitCommitHorizontal, SquareTerminal } from "lucide-rea
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { statusLabels } from "@/components/layout/sessionOrder";
 import { ProviderBadge } from "@/components/sessions/ProviderBadge";
 import { cn } from "@/lib/utils";
 import { letter } from "./changeSet";
 import { warningStyle } from "./LaunchForm";
-import { memberStatus, outcomes } from "./runSlots";
+import { memberLabel, memberStatus, outcomes } from "./runSlots";
 
 const action =
   "inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
@@ -102,7 +101,7 @@ export function RunCard({
   base: string;
   revision: number;
 }) {
-  const { statuses } = useSessionNavigation();
+  const { sessions, statuses } = useSessionNavigation();
   const checkout = member ?? retained;
   const status = member && memberStatus(member, statuses, revision);
   const stopped = status === "STOPPED" || status === "CRASHED";
@@ -131,7 +130,7 @@ export function RunCard({
               : "text-muted-foreground"
           )}
         >
-          {status ? statusLabels[status] : outcomes[slot.state]}
+          {status ? memberLabel(member.id, status, sessions) : outcomes[slot.state]}
         </span>
       </div>
       <div className="flex flex-1 flex-col gap-2 px-4 pb-3 pt-2">

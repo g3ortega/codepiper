@@ -158,7 +158,7 @@ test("a finished turn waits from its end, and an unknown state is never called r
     "Needs permission",
     "Turn failed",
     "Working",
-    "Status unknown",
+    "Terminal open",
     "Stopped",
   ]);
   const waiting = filterSessions(rows, { status: "waiting" });

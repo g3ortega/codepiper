@@ -12,7 +12,7 @@ codepiper doctor
 codepiper daemon --web
 ```
 
-This text describes the source checkout, 0.3.0-dev.0. It needs Bun 1.5.0 or later, Node.js 24.22.1 to build the dashboard, and Claude Code 2.1.78 or later for hooks. If you already have sessions, stop the daemon and back up ~/.codepiper first.
+This text describes the source checkout, 0.3.0-dev.0. It needs Bun 1.5.0 or later, Node.js 24.22.1 to build the dashboard, and Claude Code 2.1.101 or later for hooks. If you already have sessions, stop the daemon and back up ~/.codepiper first.
 
 ```bash
 bun install --frozen-lockfile

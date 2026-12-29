@@ -182,7 +182,7 @@ export function sessionTable(
       cell(s.id.slice(0, 8), 8),
       cell(getSessionDisplayName(s, names), 26),
       cell(s.provider, 20),
-      formatStatus(cell(s.status, 20)),
+      formatStatus(cell(sessionState(s), 20)),
       ...(hasKept ? [s.kept ? "yes" : ""] : []),
       ...(showModels ? [cell(modelLabel(requestedModel(s)), 36)] : []),
       ...(showTags ? [cell(s.tags?.join(", ") ?? "", 30)] : []),
@@ -190,6 +190,12 @@ export function sessionTable(
       formatAge(s.updatedAt),
     ]);
   return table(headings, rows);
+}
+
+/** What the CLI does, when it says so. Codex and OpenCode only have an open terminal. */
+function sessionState({ status, activity }: SessionHandle) {
+  if (status !== "RUNNING" || !activity) return status;
+  return activity.state === "unknown" ? "OPEN" : activity.state.toUpperCase();
 }
 
 async function lookupLaunch(launchId: string, socket: string): Promise<SessionLaunch> {

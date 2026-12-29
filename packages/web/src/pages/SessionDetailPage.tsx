@@ -18,6 +18,7 @@ import { isActiveSession } from "@/lib/utils";
 import { HistoryView } from "../components/events/HistoryView";
 import { GitView } from "../components/git/GitView";
 import { reviewIdentity } from "../components/git/reviewDraft";
+import { useGitStatus } from "../components/git/useGitStatus";
 import { useSessionNavigation } from "../components/layout/SessionNavigation";
 import { sessionLabel, sessionVariant } from "../components/layout/sessionOrder";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
@@ -67,7 +68,7 @@ function SessionDetail() {
   const { names: sessionDisplayNames, refresh: refreshSessions } = useSessionNavigation();
   const { counts } = useNotifications();
   const [session, setSession] = useState<Session | null>(null);
-  const [branch, setBranch] = useState<string | null>(null);
+  const branch = useGitStatus(id ?? "", !!id).status?.branch;
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<string>();
   const retrySession = useRef<(() => Promise<void>) | null>(null);
@@ -156,7 +157,6 @@ function SessionDetail() {
     let cancelled = false;
     let missing = false;
     let pendingSession: AbortController | undefined;
-    let pendingBranch: AbortController | undefined;
     const fetchSession = async () => {
       if (actionInFlight.current || pendingSession) return;
       const revision = sessionRevision.current;
@@ -189,36 +189,15 @@ function SessionDetail() {
       }
     };
 
-    const fetchBranch = async () => {
-      if (pendingBranch) return;
-      const request = new AbortController();
-      pendingBranch = request;
-      const timeout = setTimeout(() => request.abort(), 15_000);
-      try {
-        const res = await api.getGitStatus(id, request.signal);
-        if (!cancelled) setBranch(res.branch || null);
-      } catch {
-        if (!cancelled) setBranch(null);
-      } finally {
-        clearTimeout(timeout);
-        pendingBranch = undefined;
-      }
-    };
-
     retrySession.current = fetchSession;
     void fetchSession();
-    void fetchBranch();
-    const interval = setInterval(() => {
-      void fetchSession();
-      void fetchBranch();
-    }, 5000);
+    const interval = setInterval(fetchSession, 5000);
 
     return () => {
       cancelled = true;
       clearInterval(interval);
       retrySession.current = null;
       pendingSession?.abort();
-      pendingBranch?.abort();
     };
   }, [id, refreshSessions]);
 

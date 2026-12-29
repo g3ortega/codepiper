@@ -101,8 +101,8 @@ describe("doctor command", () => {
     });
 
     test.each([
-      ["2.1.77 (Claude Code)", false],
-      ["2.1.78 (Claude Code)", true],
+      ["2.1.100 (Claude Code)", false],
+      ["2.1.101 (Claude Code)", true],
       ["2.1.358 (Claude Code)", true],
       ["unknown", false],
     ])("checks that %s knows the installed hooks", async (version, expected) => {

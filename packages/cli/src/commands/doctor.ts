@@ -104,8 +104,8 @@ async function checkCommand(
   }
 }
 
-/** The first release with the StopFailure hook. Older ones ignore a settings file that names it. */
-const MINIMUM_CLAUDE = "2.1.78";
+/** Older releases ignore the whole settings file when they do not know one of its hooks. */
+const MINIMUM_CLAUDE = "2.1.101";
 
 export async function checkClaudeInstallation(): Promise<ClaudeCheckResult> {
   const result = await checkCommand("claude", ["claude", "-v"]);

@@ -112,8 +112,13 @@ export async function runProvidersCommand(args: string[]): Promise<void> {
       options.format === "json"
         ? JSON.stringify(models, null, 2)
         : table(
-            ["BUNDLED MODEL", "EFFORT", "DEFAULT"],
-            models.map((model) => [model.id, model.efforts.join(", "), model.defaultEffort ?? "—"])
+            ["BUNDLED MODEL", "EFFORT", "DEFAULT", "REPLACED BY"],
+            models.map((model) => [
+              model.id,
+              model.efforts.join(", "),
+              model.defaultEffort ?? "—",
+              model.replacedBy ?? "",
+            ])
           )
     );
     return;

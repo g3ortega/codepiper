@@ -12,7 +12,7 @@ Version 0.2.1 on npm runs Claude Code and Codex. This checkout is 0.3 in develop
 - [Bun 1.5 or later](https://bun.sh), and Node 24 to build the dashboard
 - [tmux 3 or later](https://github.com/tmux/tmux/wiki/Installing)
 - Git, for worktrees and reviews
-- One of these, signed in on the same machine: [Claude Code](https://code.claude.com/docs/en/overview) 2.1.78 or later, [Codex](https://developers.openai.com/codex/), or [OpenCode](https://opencode.ai/docs/cli/) with `--standalone`
+- One of these, signed in on the same machine: [Claude Code](https://code.claude.com/docs/en/overview) 2.1.101 or later, [Codex](https://developers.openai.com/codex/), or [OpenCode](https://opencode.ai/docs/cli/) with `--standalone`
 
 ### Install from source (development checkout)
 

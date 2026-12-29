@@ -2,7 +2,7 @@
 
 Claude Code runs this command for each hook. It sends the event to the daemon and prints the daemon's answer to a permission request. People do not run it.
 
-CodePiper installs it for five events: `SessionStart`, `Notification`, `PermissionRequest`, `Stop` and `StopFailure`. [`overlaySettings.ts`](../../../providers/claude-code/src/overlaySettings.ts) writes the settings file and a script that sets these variables:
+CodePiper installs it for eight events: `SessionStart`, `UserPromptSubmit`, `Notification`, `PermissionRequest`, `Interrupt`, `Stop`, `StopFailure` and `SubagentStop`. [`overlaySettings.ts`](../../../providers/claude-code/src/overlaySettings.ts) writes the settings file and a script that sets these variables:
 
 | Variable              | Value                    |
 | --------------------- | ------------------------ |
@@ -10,7 +10,7 @@ CodePiper installs it for five events: `SessionStart`, `Notification`, `Permissi
 | `CODEPIPER_SESSION`   | The CodePiper session ID |
 | `CODEPIPER_SECRET`    | The hook secret          |
 
-Claude Code before 2.1.78 does not know `StopFailure` and then ignores every hook in the file.
+Claude Code before 2.1.101 ignores every hook in the file when it does not know one of them.
 
 ## Request
 

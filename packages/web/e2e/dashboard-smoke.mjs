@@ -83,7 +83,7 @@ try {
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await main.getByRole("list", { name: "Session overview" }).getByText("Running").waitFor();
+  await main.getByRole("list", { name: "Session overview" }).getByText("Terminal open").waitFor();
   await main.getByText(/No transcript usage recorded/).waitFor();
   await capture(page, "05-running");
   step = "edit session tags";

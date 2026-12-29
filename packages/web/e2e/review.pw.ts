@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 const head = "a".repeat(40);
@@ -42,6 +43,21 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
   const reads: string[] = [];
   const writes: string[] = [];
   const comparisons: [string | null, string | null][] = [];
+  const checks = { fail: false, count: 0 };
+  const hash = (key: string) => {
+    const text = files.get(key);
+    return text === undefined ? undefined : createHash("sha256").update(text).digest("hex");
+  };
+  const listed = (paths: string[] = []) =>
+    changes.map((change) => ({
+      ...change,
+      headHash: hash(`${head}/${change.path}`),
+      indexHash: hash(`INDEX/${change.path}`),
+      stamp: hash(`WORKING_TREE/${change.path}`),
+      ...(paths.includes(change.path) && {
+        workTreeHash: hash(`WORKING_TREE/${change.path}`) ?? null,
+      }),
+    }));
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
   await page.addInitScript(() => {
@@ -68,7 +84,8 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const { pathname, searchParams } = new URL(request.url());
-    if (request.method() !== "GET" && !pathname.includes("/notifications/")) writes.push(pathname);
+    if (request.method() !== "GET" && !/\/notifications\/|\/git\/versions$/.test(pathname))
+      writes.push(pathname);
     if (pathname === "/api/auth/logout") auth.signedIn = false;
     if (pathname === "/api/auth/login") auth.signedIn = true;
     const responses: Record<string, unknown> = {
@@ -91,7 +108,18 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
     if (pathname in responses) return route.fulfill({ json: responses[pathname] });
     const endpoint = pathname.split("/git/")[1];
     if (endpoint === "status")
-      return route.fulfill({ json: { status: changes, branch: "feature", head } });
+      return route.fulfill({ json: { status: listed(), branch: "feature", head } });
+    if (endpoint === "versions") {
+      checks.count++;
+      if (checks.fail)
+        return route.fulfill({ status: 500, json: { error: "Fixture unavailable" } });
+      const { paths } = request.postDataJSON();
+      return route.fulfill({ json: { status: listed(paths), branch: "feature", head } });
+    }
+    if (endpoint === "diff")
+      return route.fulfill({
+        json: { diff: `--- a/x\n+++ b/x\n@@ -1 +1 @@\n-before\n+after ${searchParams}\n` },
+      });
     if (endpoint === "branches")
       return route.fulfill({ json: { branches: ["feature", "main"], currentBranch: "feature" } });
     if (endpoint === "log")
@@ -133,7 +161,8 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
     if (endpoint === "file") {
       const key = `${searchParams.get("ref")}/${searchParams.get("path")}`;
       reads.push(key);
-      if (files.has(key)) return route.fulfill({ json: { content: files.get(key) } });
+      if (files.has(key))
+        return route.fulfill({ json: { content: files.get(key), hash: hash(key) } });
     }
     return route.fulfill({ status: 404, json: { error: "Fixture unavailable" } });
   });
@@ -143,6 +172,7 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
     writes,
     comparisons,
     changes,
+    checks,
     errors,
     sessions,
     send: (event: object) => socket.send(JSON.stringify({ topic: "sessions", ...event })),
@@ -238,7 +268,7 @@ test("a late file response and a missing side never become a different file's di
     if (new URL(route.request().url()).searchParams.get("ref") === head) {
       delayed = true;
       await pending;
-      return route.fulfill({ json: { content: "DO_NOT_DISPLAY" } });
+      return route.fulfill({ json: { content: "DO_NOT_DISPLAY", hash: "late" } });
     }
     return route.fallback();
   });
@@ -374,6 +404,9 @@ test.describe("phone review", () => {
     expect(await fits()).toBe(true);
     await page.getByLabel("Filter changed files").fill("mañana");
     await button(page, `Untracked ${nextPath}`).tap();
+    await expect(page.getByText("const draftValue = 400;")).toBeVisible();
+    await expect(review.locator(".monaco-diff-editor")).toHaveCount(0);
+    await button(page, "Open the diff editor").tap();
     await expect(button(page, "Split")).toBeVisible();
     await expect(button(page, "Add note")).toBeInViewport({ ratio: 1 });
     await expect
@@ -439,6 +472,8 @@ test("a magnified small phone can scroll to the review and reach the editor", as
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto("/sessions/fixture/git");
   await button(page, `Staged ${path}`).click();
+  await expect(page.getByText(/after staged=true/)).toBeVisible();
+  await button(page, "Open the diff editor").click();
   const editor = page.locator(".monaco-diff-editor");
   await expect(editor).toBeVisible();
   await page.addStyleTag({ content: "html { font-size: 200% !important }" });
@@ -513,13 +548,13 @@ test("a failed recheck never copies unverified text and recovers without losing 
   await button(page, "Notes (1)").click();
   await button(page, "Preview prompt").click();
   await expect(button(page, "Copy prompt")).toBeEnabled();
-  data.files.delete(`WORKING_TREE/${nextPath}`);
+  data.checks.fail = true;
   await button(page, "Copy prompt").click();
   await expect(page.getByText(/Could not check the latest changes/)).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Feedback prompt" })).toHaveCount(0);
   await expect(button(page, "Preview prompt")).toBeDisabled();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
-  data.files.set(`WORKING_TREE/${nextPath}`, "const draftValue = 400;\n");
+  data.checks.fail = false;
   await button(page, "Try again").click();
   await button(page, "Preview prompt").click();
   await button(page, "Copy prompt").click();
@@ -616,13 +651,13 @@ test("an interrupted edit keeps invalid fields and rechecks both versions of a p
   await page.getByLabel("Feedback for the agent").fill("An interrupted edit.");
   await interruptReview(page);
   data.files.set(`WORKING_TREE/${path}`, "const value = 3;\nconst label = 'changed';\n");
-  const reads = data.reads.length;
+  const count = data.checks.count;
   let release!: () => void;
   const hold = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/git/file?**", async (route) => {
-    if (new URL(route.request().url()).searchParams.get("ref") === "WORKING_TREE") await hold;
+  await page.route("**/git/versions", async (route) => {
+    await hold;
     return route.fallback();
   });
   await page.goBack();
@@ -631,8 +666,7 @@ test("an interrupted edit keeps invalid fields and rechecks both versions of a p
   release();
   await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
   await expect(button(page, `Staged ${path}, reviewed`)).toBeVisible();
-  expect(data.reads.slice(reads)).toContain(`WORKING_TREE/${path}`);
-  expect(data.reads.slice(reads)).toContain(`${head}/${path}`);
+  expect(data.checks.count).toBe(count + 1);
   await button(page, "Resume draft").click();
   await expect(page.getByLabel("From", { exact: true })).toHaveValue("");
   await expect(page.getByLabel("To", { exact: true })).toHaveValue("2");
@@ -893,19 +927,19 @@ test("leaving during a copy check drops the preview and cancels the clipboard wr
     release = resolve;
   });
   await page.route(
-    "**/git/file?**",
+    "**/git/versions",
     async (route) => {
       await pending;
       return route.fallback();
     },
     { times: 1 }
   );
-  const copying = page.waitForRequest("**/git/file?**");
+  const copying = page.waitForRequest("**/git/versions");
   await button(page, "Copy prompt").click();
   await copying;
   await expect(prompt).toHaveValue("");
   await interruptReview(page);
-  const complete = page.waitForResponse("**/git/file?**");
+  const complete = page.waitForResponse("**/git/versions");
   release();
   await complete;
   await page.goBack();
@@ -929,12 +963,14 @@ test("an unavailable file hides review progress on return and retry recovers the
   await feedback.fill("A private thought.");
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await expect(feedback).toHaveCount(0);
-  data.files.delete(`WORKING_TREE/${nextPath}`);
+  data.checks.fail = true;
+  data.files.set(`WORKING_TREE/${nextPath}`, "const movedValue = 401;\n");
   await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
   await expect(page.getByText(/Couldn't verify the review/)).toBeVisible();
   await expect(page.getByRole("progressbar", { name: "Review progress" })).toHaveCount(0);
   await expect(button(page, "Next to review")).toHaveCount(0);
   await expect(button(page, "Notes (1)")).toBeVisible();
+  data.checks.fail = false;
   data.files.set(`WORKING_TREE/${nextPath}`, "const draftValue = 400;\n");
   await button(page, "Check again").click();
   await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
@@ -947,5 +983,119 @@ test("an unavailable file hides review progress on return and retry recovers the
   const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
   await expect(prompt).toHaveValue(/Read this again/);
   await expect(prompt).not.toHaveValue(/private thought/);
+  expect(data.errors).toEqual([]);
+});
+
+test("an open file that changes stays on screen, cannot be staged unread, and loads on request", async ({
+  page,
+}) => {
+  const data = await fixture(page);
+  const bodies: { paths: string[]; expected: Record<string, string | null> }[] = [];
+  await page.route("**/git/stage", (route) => {
+    const body = route.request().postDataJSON();
+    bodies.push(body);
+    const now = createHash("sha256").update(data.files.get(`WORKING_TREE/${path}`) ?? "");
+    return body.expected[path] === now.digest("hex")
+      ? route.fulfill({ json: { success: true } })
+      : route.fulfill({
+          status: 409,
+          json: { error: "Some files changed after you read them.", changed: [path] },
+        });
+  });
+  await page.goto("/sessions/fixture/git");
+  const modified = page.locator(".monaco-diff-editor .modified .view-lines");
+  await button(page, `Unstaged ${path}`).click();
+  await expect(modified).toContainText("currentValue");
+  await button(page, "Mark reviewed").click();
+  await expect(page.getByText("1 of 4 reviewed")).toBeVisible();
+  const reads = data.reads.length;
+  data.files.set(`WORKING_TREE/${path}`, "const unreadValue = 301;\n");
+  await button(page, `Stage ${path}`).click();
+  await expect(page.getByText(`Some files changed after you read them. ${path}`)).toBeVisible();
+  await expect(page.getByText("This file changed after you opened it.")).toBeVisible();
+  await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
+  await expect(modified).toContainText("currentValue");
+  await expect(button(page, "Mark reviewed")).toHaveCount(0);
+  expect(data.reads.length).toBe(reads);
+  await button(page, "Load the new version").click();
+  await expect(modified).toContainText("unreadValue");
+  await button(page, `Stage ${path}`).click();
+  await expect(page.getByText("Changes staged", { exact: true })).toBeVisible();
+  expect(bodies.map((body) => body.paths)).toEqual([[path], [path]]);
+  expect(data.errors).toEqual([]);
+});
+
+test("sends the notes once, and asks before a second copy when the answer is lost", async ({
+  page,
+}) => {
+  const data = await fixture(page, true);
+  const sent: { text: string; newline: boolean }[] = [];
+  let answer: "refuse" | "lose" | "accept" = "refuse";
+  await page.route("**/api/sessions/fixture/send", (route) => {
+    sent.push(route.request().postDataJSON());
+    if (answer === "lose") return route.abort();
+    return answer === "accept"
+      ? route.fulfill({ json: { success: true } })
+      : route.fulfill({ status: 403, json: { error: "Input blocked by policy" } });
+  });
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Untracked ${nextPath}`).click();
+  await addNote(page, "Round to two digits.");
+  await button(page, "Notes (1)").click();
+  await button(page, "Preview prompt").click();
+  await button(page, "Send to this session").click();
+  await expect(page.getByText("Input blocked by policy")).toBeVisible();
+  await expect(page.getByText(/may have arrived/)).toHaveCount(0);
+  answer = "lose";
+  await button(page, "Send to this session").click();
+  await expect(page.getByText(/These notes may have arrived/)).toBeVisible();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await button(page, "Send to this session").click();
+  expect(sent).toHaveLength(2);
+  answer = "accept";
+  page.once("dialog", (dialog) => dialog.accept());
+  await button(page, "Send to this session").click();
+  await expect(page.getByText("Sent. The next prompt skips this note.")).toBeVisible();
+  await expect(button(page, "Preview prompt")).toBeDisabled();
+  expect(sent).toHaveLength(3);
+  expect(sent[2]).toMatchObject({ newline: true });
+  expect(sent[2].text).toContain("Round to two digits.");
+  await button(page, "Include again").click();
+  await expect(button(page, "Preview prompt")).toBeEnabled();
+  expect(data.errors).toEqual([]);
+});
+
+test("a failed editor download is tried again without losing the draft", async ({ page }) => {
+  const data = await fixture(page);
+  await page.route("**/assets/ReviewEditor-*.js", (route) => route.abort());
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Unstaged ${path}`).click();
+  await expect(page.getByLabel("New file contents")).toHaveValue(/currentValue/);
+  await addNote(page, "Keep me.");
+  await page.unroute("**/assets/ReviewEditor-*.js");
+  await button(page, "Try the editor again").click();
+  await expect(page.locator(".monaco-diff-editor .modified .view-lines")).toContainText(
+    "currentValue"
+  );
+  await expect(button(page, "Notes (1)")).toBeVisible();
+  expect(data.errors).toEqual([]);
+});
+
+test("a file over the limit says so and offers its patch instead of a retry", async ({ page }) => {
+  const data = await fixture(page);
+  await page.route("**/git/file?**", (route) =>
+    route.fulfill({
+      status: 413,
+      json: { error: "This file is larger than the limit of 2 MiB." },
+    })
+  );
+  await page.goto("/sessions/fixture/git");
+  await button(page, `Unstaged ${path}`).click();
+  await expect(page.getByText("This file is larger than the limit of 2 MiB.")).toBeVisible();
+  await expect(button(page, "Retry")).toHaveCount(0);
+  await button(page, "Show patch").click();
+  await expect(page.getByText(/after staged=false/)).toBeVisible();
+  await button(page, `Untracked ${nextPath}`).click();
+  await expect(button(page, "Show patch")).toHaveCount(0);
   expect(data.errors).toEqual([]);
 });

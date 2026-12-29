@@ -5,6 +5,8 @@ import type {
   ParallelMember,
   ParallelRunSlot,
 } from "@codepiper/core/src/parallel";
+import { sessionLabel, statusLabels } from "@/components/layout/sessionOrder";
+import type { Session } from "@/types/api";
 
 export const outcomes = {
   started: "Session unavailable",
@@ -23,6 +25,12 @@ export type StatusReadings = ReadonlyMap<
 export function memberStatus(member: ParallelMember, readings?: StatusReadings, revision = 0) {
   const update = readings?.get(member.id);
   return update && update.revision > revision ? update.status : member.status;
+}
+
+/** The label of the Sessions page, unless the list is older than this status. */
+export function memberLabel(id: string, status: ParallelMember["status"], sessions: Session[]) {
+  const session = sessions.find((session) => session.id === id);
+  return session?.status === status ? sessionLabel(session) : statusLabels[status];
 }
 
 export function runProgress(run: ParallelGroup, readings?: StatusReadings, revision = 0) {

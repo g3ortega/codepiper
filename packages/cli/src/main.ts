@@ -142,7 +142,7 @@ Examples:
   codepiper parallel start -p codex -p opencode          # Two isolated worktrees
   codepiper parallel list --help                         # How to look up a lost launch
   codepiper stop <session-id>                            # Stop session
-  codepiper sessions --waiting                           # Sessions that need an answer
+  codepiper sessions --waiting                           # Sessions that need you
   codepiper attach <session-id>                          # Attach to session
   codepiper policy list                                  # List all policies
   codepiper policy-set list                              # List policy sets
@@ -242,6 +242,8 @@ Options:
   --dangerous                 Bypass CodePiper policy checks for this session
   --model <id>                Model ID or alias for Claude Code or Codex
   --effort <level>            Reasoning effort for Claude Code or Codex
+  --fallback-model <ids>      Up to three models for Claude Code to try when the
+                              first is overloaded
   --env-set <id>              Environment set to apply (repeatable)
   --worktree                  Start a new isolated branch at HEAD
   --create-branch <name>      Create a new branch in worktree
@@ -365,7 +367,7 @@ the same filters to keep searching, even if the current page has no matches.
 
     sessions: `Usage: codepiper sessions [options]
 
-List sessions, those that need an answer first. With --launch-id, check one
+List sessions, those that need you first. With --launch-id, check one
 launch without starting a terminal. Other commands accept the printed ID or name.
 
 Options:
@@ -373,7 +375,8 @@ Options:
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
-  --waiting                   Only sessions that need a permission or an answer
+  --waiting                   Only sessions that need you: an open question, or a
+                              finished or failed turn
   --kept                      Only sessions protected from automatic cleanup
   --search <text>             Match a name, ID, project, requested model or tag
   --tag <name>                Match an exact tag

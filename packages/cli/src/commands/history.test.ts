@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SessionStatus } from "../../../core";
+import type { SessionActivity, SessionStatus } from "../../../core";
 import type { HistoryPage } from "../../../core/src/history";
 import { matchRecord } from "../lib/records";
 import { formatHistory, parseHistoryOptions, runHistoryCommand } from "./history";
@@ -104,6 +104,27 @@ describe("history command", () => {
     expect(lines.map((line) => line[0])).toEqual(["c", "b", "a"]);
     expect(lines.map((line) => line.trim().split(/\s+/).at(-1))).toEqual(["2h", "3m", "now"]);
     expect(lines[1]).toContain("urgent");
+  });
+
+  test("shows what a running session does, and only an open terminal when nobody knows", () => {
+    const row = (id: string, state: SessionActivity["state"], status: SessionStatus) => ({
+      id,
+      provider: "codex" as const,
+      cwd: "/work",
+      status,
+      activity: { state, since: new Date(0).toISOString() },
+      createdAt: new Date(0),
+      updatedAt: new Date(),
+    });
+    const text = sessionTable([
+      row("aaaaaaaa", "working", "RUNNING"),
+      row("bbbbbbbb", "unknown", "RUNNING"),
+      row("cccccccc", "waiting", "NEEDS_PERMISSION"),
+    ]);
+    const line = (id: string) => text.split("\n").find((line) => line.startsWith(id));
+    expect(line("aaaaaaaa")).toContain("WORKING");
+    expect(line("bbbbbbbb")).toContain("OPEN");
+    expect(line("cccccccc")).toContain("NEEDS_PERMISSION");
   });
 
   test("uses the selected socket to resolve an ID and keeps search text out of the request URL", async () => {

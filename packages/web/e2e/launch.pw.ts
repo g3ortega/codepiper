@@ -1111,7 +1111,7 @@ test("kept history can be found by model, survives live updates, and needs confi
   await main.getByRole("searchbox").clear();
   await main.getByLabel("Kept only").check();
   view.send({ type: "session_updated", session: { ...current, status: "STOPPED" } });
-  await expect(main.getByText("STOPPED", { exact: true })).toBeVisible();
+  await expect(main.getByText("Stopped", { exact: true })).toBeVisible();
   await expect(rows).toHaveCount(1);
   await more.click();
   await page.getByRole("menuitem", { name: /Stop keeping/ }).click();

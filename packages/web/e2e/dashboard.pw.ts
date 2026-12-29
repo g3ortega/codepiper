@@ -195,7 +195,10 @@ test("edits in bundled Monaco, validates duplicate IDs and saves only a new copy
     if (route.request().method() !== "POST") return route.fallback();
     const body = route.request().postDataJSON();
     posts.push(body);
-    return route.fulfill({ status: 201, json: { workflow: { ...workflow, ...body } } });
+    return route.fulfill({
+      status: 201,
+      json: { workflow: { ...workflow, ...body, name: "Review copy", revision: 1 } },
+    });
   });
 
   await page.goto("/workflows");
@@ -232,11 +235,7 @@ test("edits in bundled Monaco, validates duplicate IDs and saves only a new copy
   expect(posts).toEqual([
     {
       id: "review-copy",
-      name: "Review copy",
-      definition: {
-        name: "Review copy",
-        steps: [{ name: "report", type: "log", message: "Done" }],
-      },
+      source: { format: "json", text: expect.stringContaining('"Review copy"') },
     },
   ]);
   expect(externalScripts).toEqual([]);

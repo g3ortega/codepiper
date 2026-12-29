@@ -75,7 +75,7 @@ test("attach uses only the selected daemon and reports refused input without loc
     unix: join(home, "fixture.sock"),
     async fetch(request) {
       const path = new URL(request.url).pathname;
-      if (path === "/sessions") return Response.json({ sessions: [{ id }] });
+      if (path === "/sessions") return Response.json({ sessions: [{ id, cwd: home }] });
       if (path === `/sessions/${id}`) return Response.json({ session: { id } });
       if (path === `/sessions/${id}/output`) return Response.json({ output: current });
       if (path === `/sessions/${id}/send`) {

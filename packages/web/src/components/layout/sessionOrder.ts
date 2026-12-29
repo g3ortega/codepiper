@@ -102,7 +102,7 @@ export const activityLabels = {
   ready: "Ready",
   waiting: statusLabels.NEEDS_PERMISSION,
   failed: "Turn failed",
-  unknown: "Status unknown",
+  unknown: "Terminal open",
 } satisfies Record<SessionActivity["state"], string>;
 
 /** What the CLI does, when that is known. Otherwise whether its terminal runs. */
