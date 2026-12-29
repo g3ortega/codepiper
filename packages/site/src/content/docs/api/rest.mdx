@@ -106,7 +106,7 @@ The reply has a `state`: `starting`, `registered` (with `sessionId`), `failed` o
 | `newline` | boolean | Press Enter after the text. Defaults to `false` |
 | `raw` | boolean | Send live keys, even while the provider asks a question. Not with `newline: true` (**source**) |
 
-If Claude Code is asking for permission, the reply is `409` with `code: "waiting_for_permission"`. When `textDelivered` is `false`, answer the question and send again. When it is `true`, the text is already in the prompt, so look at the terminal first.
+While the terminal shows a question or a menu, the reply is `409` with `code: "waiting_for_permission"`. When `textDelivered` is `false`, answer the question and send again. When it is `true`, the text is already in the prompt, so look at the terminal first.
 
 If you lose the reply, look at the terminal before you send again.
 
