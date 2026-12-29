@@ -178,12 +178,9 @@ export class TmuxSession {
     return this._pid;
   }
 
-  get paneId(): string | undefined {
-    return this._paneId;
-  }
-
-  private get target(): string {
-    return this._paneId ?? `=${this.sessionName}:`;
+  /** A new tmux server gives the same pane IDs again, so the session is part of the name. */
+  get target(): string {
+    return `=${this.sessionName}:${this._paneId ? `.${this._paneId}` : ""}`;
   }
 
   get mode(): TerminalMode {
@@ -514,7 +511,7 @@ export class TmuxSession {
   private async checkSessionAlive(): Promise<void> {
     // Without its pane the provider has ended, also when a pane beside it keeps the session.
     const present = this._paneId
-      ? (await listTmuxPanes())?.has(this._paneId)
+      ? (await listTmuxPanes())?.has(this.target)
       : await hasTmuxSession(this.sessionName);
     if (present === false) await this.finishDeadPane(1);
   }
@@ -547,12 +544,16 @@ export class TmuxSession {
           "-t",
           this.target,
           "-p",
-          "#{pane_dead}:#{pane_dead_status}",
+          "#{pane_id}:#{pane_dead}:#{pane_dead_status}",
         ]);
-        const [dead, status] = info.trim().split(":");
+        const [id, dead, status] = info.trim().split(":");
+        // Without the pane, tmux answers for another one of the session.
+        if (id !== this._paneId) {
+          await this.checkSessionAlive();
+          return;
+        }
         const code = this.readPaneStatus(dead, status);
         if (code !== null) await this.finishDeadPane(code);
-        if (dead !== "1" && dead !== "0") await this.checkSessionAlive();
       } catch {
         // A missing pane can also mean the whole session has gone.
         await this.checkSessionAlive();

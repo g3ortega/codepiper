@@ -11,7 +11,7 @@ import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
 import { paneState, type TerminalCursor, TmuxSession } from "./tmuxSession";
-import { hasTmuxSession, runTmuxClient } from "./tmuxSessionProbe";
+import { hasTmuxSession, listTmuxPanes, runTmuxClient } from "./tmuxSessionProbe";
 
 // Screens recorded from Claude Code 2.1.358, Codex 0.150 and 0.180, and OpenCode 2.3.
 describe("what Enter would do in a pane", () => {
@@ -1087,13 +1087,35 @@ exec "$dir/real-tmux" "$@"
       expect(await tmux("capture-pane", "-p", "-t", other)).not.toMatch(/two|lines|typed/);
 
       await tmux("send-keys", "-t", other, "exit", "Enter");
-      expect(await waitForCondition(async () => (await panes()) === session.paneId)).toBe(true);
+      expect(await waitForCondition(async () => session.target.endsWith(`.${await panes()}`))).toBe(
+        true
+      );
       await Bun.sleep(1500);
       expect(session.closed).toBe(false);
       other = await split();
-      await tmux("kill-pane", "-t", `${session.paneId}`);
+      await tmux("kill-pane", "-t", session.target);
       expect(await waitForCondition(() => session.closed)).toBe(true);
     }, 30_000);
+
+    test("a pane of a new tmux server is not the one with the same ID before", async () => {
+      const start = async (sessionName: string) => {
+        const session = new TmuxSession({ sessionName, command: ["cat"], cwd: testDir, env: {} });
+        sessions.push(session);
+        await session.create();
+        return session;
+      };
+      const lost = await start("lost");
+      lost.setLive(false);
+      await runTmuxClient(["kill-server"], 10_000);
+      const other = await start("other");
+      expect(other.target).toBe(lost.target.replace("lost", "other"));
+
+      await expect(lost.pastePrompt("typed")).rejects.toThrow();
+      expect((await other.capturePane()).trim()).toBe("");
+      lost.checkIdle((await listTmuxPanes())?.get(lost.target));
+      expect(await waitForCondition(() => lost.closed)).toBe(true);
+      expect(other.closed).toBe(false);
+    }, 20_000);
 
     test("throws error when capturing closed session", async () => {
       const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;

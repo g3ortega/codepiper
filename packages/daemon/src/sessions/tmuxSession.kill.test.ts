@@ -13,7 +13,7 @@ async function eventually(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
-const input = (keys: string, pane = "%1") =>
+const input = (keys: string, pane = "=fixture:.%1") =>
   `if-shell -F -t ${pane} #{==:#{pane_mode},copy-mode} send-keys -t '${pane}' -X cancel if-shell -F -t '${pane}' '#{pane_in_mode}' "copy-mode -q -t '${pane}'" ; send-keys -t ${pane} ${keys}`;
 
 describe("tmux stop confirmation", () => {
@@ -33,7 +33,7 @@ describe("tmux stop confirmation", () => {
       "set-option": {},
       "list-panes": { out: "%1 1\n" },
       "capture-pane": { out: "before\n" },
-      "display-message": { out: "0:\n" },
+      "display-message": { out: "%1:0:\n" },
       "send-keys": {},
       "if-shell": {},
       "kill-session": { code: 1 },
@@ -204,7 +204,7 @@ describe("tmux stop confirmation", () => {
     replies["has-session"] = new Error("client unavailable");
     await expect(session.kill("SIGKILL")).rejects.toThrow(TmuxUnavailableError);
     expect(exits).toEqual([]);
-    replies["display-message"] = { out: "1:23\n" };
+    replies["display-message"] = { out: "%1:1:23\n" };
     replies["kill-session"] = {};
     await eventually(() => session.closed);
     await session.kill("SIGKILL");

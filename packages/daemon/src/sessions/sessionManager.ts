@@ -966,7 +966,7 @@ export class SessionManager {
     this.idleUnreachable = !panes;
     // An unreadable tmux proves nothing about its terminals.
     if (!panes) return;
-    for (const { process } of idle) process.checkIdle(panes.get(process.paneId ?? ""));
+    for (const { process } of idle) process.checkIdle(panes.get(process.target));
   }
 
   /** While tmux gives no answer, the states of the sessions are the last known ones. */

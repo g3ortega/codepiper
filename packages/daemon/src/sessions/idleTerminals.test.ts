@@ -26,17 +26,19 @@ let priorHome: string | undefined;
 let manager: SessionManager;
 let restore: () => void;
 
+const target = (id: string) => `=codepiper-${id}:.%${ids.indexOf(id)}`;
+
 function reply(command: string[]) {
   const [name] = command;
   if (name === "list-panes" && command.includes("-a"))
     return Object.entries(panes)
-      .map(([id, { dead, activity }]) => `%${ids.indexOf(id)} ${dead ? 1 : 0} ${activity} 80 24`)
+      .map(([id, pane]) => `${target(id)} ${pane.dead ? 1 : 0} ${pane.activity} 80 24`)
       .join("\n");
   if (name === "list-panes")
     return `%${ids.findIndex((id) => command.includes(`=codepiper-${id}:`))} 1\n`;
   if (name !== "capture-pane") return "";
   const marker = command.at(-1)?.split(":")[0];
-  const dead = panes[ids.find((_, index) => command.includes(`%${index}`)) ?? ""]?.dead;
+  const dead = panes[ids.find((id) => command.includes(target(id))) ?? ""]?.dead;
   return `${screen}\n${marker}:0:0:1:${dead ? 1 : 0}:${dead ?? ""}\n`;
 }
 

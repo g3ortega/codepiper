@@ -88,16 +88,17 @@ export interface PaneStatus {
   rows: number;
 }
 
-/** Every pane by its ID, with one tmux process. Null when tmux is unreadable. */
+/** Every pane by its target, with one tmux process. Null when tmux is unreadable. */
 export async function listTmuxPanes(): Promise<Map<string, PaneStatus> | null> {
-  const format = "#{pane_id} #{pane_dead} #{window_activity} #{window_width} #{window_height}";
+  const status = "#{pane_dead} #{window_activity} #{window_width} #{window_height}";
+  const format = `=#{session_name}:.#{pane_id} ${status}`;
   const result = await probe(["list-panes", "-a", "-F", format]);
   if (!result) return null;
   const panes = new Map<string, PaneStatus>();
   for (const line of result.stdout.split("\n")) {
-    const [id, dead, activity, cols, rows] = line.split(" ");
-    if (!id) continue;
-    panes.set(id, {
+    const [target, dead, activity, cols, rows] = line.split(" ");
+    if (!target) continue;
+    panes.set(target, {
       dead: dead === "1",
       activity: Number(activity),
       cols: Number(cols),
