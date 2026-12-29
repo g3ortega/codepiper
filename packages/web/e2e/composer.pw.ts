@@ -470,6 +470,41 @@ test("leaving scroll mode resizes the terminal and reads the screen once", async
   ]);
 });
 
+test("opening a session reads its state once, and a scroll is one request", async ({ page }) => {
+  const { message } = await fixture(page);
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const read = /\/fixture\/(output|terminal\/\w+)$/.exec(new URL(request.url()).pathname);
+    if (read?.[1]) reads.push(read[1]);
+  });
+  // Settings that arrive after the terminal must not build it again.
+  await page.route("**/api/settings/daemon", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await route.fulfill({
+      json: {
+        settings: {
+          terminalFeatures: { latencyProbesEnabled: true, latencyProbesCanaryPercent: 100 },
+        },
+      },
+    });
+  });
+  await page.reload();
+  await expect(message).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(reads.filter((read) => read === "terminal/info")).toHaveLength(1);
+
+  await page.route(/\/terminal\/scroll$/, (route) =>
+    route.fulfill({
+      json: { info: { mode: "scroll", scrollPosition: 10, historySize: 50 }, output: "Older" },
+    })
+  );
+  reads.length = 0;
+  await page.getByTitle("Scroll up (PageUp)").tap();
+  await expect(page.getByTitle("Exit scroll mode (Esc)")).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(reads).toEqual(["terminal/scroll"]);
+});
+
 test("scrolling the terminal keeps the message and its photos", async ({ page }) => {
   const { bar, message, picker, button } = await fixture(page);
   await page.route(/\/terminal\/scroll$/, (route) =>
