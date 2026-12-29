@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { FileComparison } from "./FileComparison";
 import { warningStyle } from "./LaunchForm";
 import { RunCard } from "./RunCard";
+import { RunTask } from "./RunTask";
 import { runSlots } from "./runSlots";
 import { useComparisonRequest } from "./useComparisonRequest";
 
@@ -97,6 +98,13 @@ export function RunReview({
           )}
         </div>
         <div className="flex flex-wrap gap-2">
+          {run && snapshot && (
+            <RunTask
+              members={run.members}
+              revision={snapshot.revision}
+              stale={!!error || loading}
+            />
+          )}
           <Button
             variant="outline"
             className="gap-2"

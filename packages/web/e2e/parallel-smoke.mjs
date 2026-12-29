@@ -143,6 +143,29 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
     );
   }
 
+  step("keep a shared task in the two composers without typing into either pane");
+  const sharedTask = "Compare rounding rules for café receipts.";
+  await action("Draft task").click();
+  const draft = page.getByRole("dialog", { name: "Draft a shared task" });
+  await draft.getByRole("textbox", { name: "Task", exact: true }).fill(sharedTask);
+  await screenshot("parallel-draft");
+  await action("Save 2 drafts").click();
+  await expect(draft).toBeHidden();
+  for (const [name, member] of [
+    ["A", first],
+    ["B", second],
+  ]) {
+    await panel(name).getByRole("link", { name: "Terminal", exact: true }).click();
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(message).toHaveValue(sharedTask);
+    await message.fill("");
+    await page.goBack();
+    await page.waitForURL(`**${comparison}`);
+    await panel(name).waitFor();
+    const { output } = await read(member.id);
+    assert(!(output.includes("Compare rounding") || output.includes("Receipt:")));
+  }
+
   step("compare two real worktrees, untracked paths and the base");
   await setText(first.cwd, "roundOnce(subtotal)");
   git(first.cwd, "commit", "-am", "Round the final value");

@@ -11,7 +11,7 @@ Each terminal gets its own branch and Git worktree, starting from the same commi
 
 ## Start a run
 
-In the dashboard, open **Parallel sessions**. Enter the repository, a name and an optional branch or commit, and choose two to four providers. You can choose one provider more than once.
+In **Sessions**, choose a project and **New parallel run**. CodePiper fills in the original repository, even when you selected a project with several worktrees. A provider selected in the filters goes in terminal A. Enter a name and an optional branch or commit, then choose two to four terminals. You can use one provider with different models.
 
 ```bash
 codepiper parallel start -d /path/to/project -p codex -p claude-code --label "Receipt totals"
@@ -24,9 +24,15 @@ codepiper parallel start -p claude-code --model sonnet --effort low \
   -p claude-code --model sonnet --effort high
 ```
 
-Then open each terminal, answer its trust question and give it the task. CodePiper does not send one for you.
-
 If you lose the reply, choose **Check run history**, or run `codepiper parallel list`, before you start again.
+
+## Give each terminal the same task
+
+1. Open the run and choose **Draft task**. Write the instructions once.
+2. Check the letters beside the providers. Clear any terminal you want to leave out, then save the drafts. Only running terminals with empty composers are available.
+3. Open each terminal in this tab. Check any trust question, edit the draft if needed and choose **Send**.
+
+Saving drafts sends nothing to the terminals. Each copy is independent. An existing message, attachment or unresolved send stays in place.
 
 ## Compare the results
 

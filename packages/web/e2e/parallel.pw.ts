@@ -122,6 +122,88 @@ test.afterEach(async ({ page }) =>
   expect((await page.pageErrors()).map((err) => err.name)).toEqual([])
 );
 
+test("a shared task fills only empty composers and reaches the terminal as an unsent draft", async ({
+  page,
+}) => {
+  const state = await setup(page);
+  const sessions = state.run.members.map((member) => ({
+    ...member,
+    createdAt: state.run.createdAt,
+    updatedAt: state.run.createdAt,
+  }));
+  await page.route("**/api/sessions", (route) => route.fulfill({ json: { sessions } }));
+  await page.route("**/api/sessions/s0", (route) =>
+    route.fulfill({ json: { session: sessions[0] } })
+  );
+  await page.route("**/api/sessions/s0/output", (route) =>
+    route.fulfill({ json: { output: "Ready" } })
+  );
+  await page.addInitScript(() => {
+    sessionStorage.setItem("codepiper:input:s0:history", "{broken");
+    sessionStorage.setItem("codepiper:input:s1", "Keep this separate");
+    sessionStorage.setItem("codepiper:input:s3:check", "1");
+  });
+  const task = "Check the rounding rule.\nUse the café receipt.";
+  await page.goto(`/parallel?run=${id}`);
+  await page.getByRole("button", { name: "Draft task" }).click();
+  const dialog = page.getByRole("dialog", { name: "Draft a shared task" });
+  await expect(dialog.getByRole("checkbox", { name: /^B / })).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: /^D .*Check previous send/ })).toBeDisabled();
+  const save = dialog.getByRole("button", { name: "Save 2 drafts" });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "Task", exact: true }).fill(task);
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await page.evaluate(() =>
+      [0, 1, 2, 3].map((n) => sessionStorage.getItem(`codepiper:input:s${n}`))
+    )
+  ).toEqual([task, "Keep this separate", task, null]);
+  expect(await page.evaluate(() => sessionStorage.getItem("codepiper:input:s3:check"))).toBe("1");
+  await page
+    .getByRole("article", { name: "Terminal A" })
+    .getByRole("link", { name: "Terminal", exact: true })
+    .click();
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(task);
+  expect(state.launches).toEqual([]);
+  expect(state.updates).toEqual([]);
+});
+
+test("a phone can choose drafts individually and skip stopped or waiting terminals", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const run = comparison();
+  run.members[1].status = "STOPPED";
+  run.members[2].status = "NEEDS_PERMISSION";
+  const state = await setup(page, run);
+  await page.goto(`/parallel?run=${id}`);
+  await page.getByRole("button", { name: "Draft task" }).click();
+  const dialog = page.getByRole("dialog", { name: "Draft a shared task" });
+  await expect(dialog.getByRole("checkbox", { name: /Stopped/ })).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: /Needs permission/ })).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /^A / }).uncheck();
+  const text = dialog.getByRole("textbox", { name: "Task", exact: true });
+  await text.fill("   ");
+  const save = dialog.getByRole("button", { name: "Save 1 draft" });
+  await expect(save).toBeDisabled();
+  await text.fill("Only the fourth");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => sessionStorage.getItem("codepiper:input:s3"))).toBeNull();
+  await page.getByRole("button", { name: "Draft task" }).click();
+  await expect(text).toHaveValue("Only the fourth");
+  await expect(dialog.getByRole("checkbox", { name: /^A / })).not.toBeChecked();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await save.click();
+  expect(
+    await page.evaluate(() =>
+      [0, 1, 2, 3].map((n) => sessionStorage.getItem(`codepiper:input:s${n}`))
+    )
+  ).toEqual([null, null, null, "Only the fourth"]);
+  expect(state.updates).toEqual([]);
+});
+
 test("recovers from a full daemon and keeps original letters for a partial launch", async ({
   page,
 }) => {

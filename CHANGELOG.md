@@ -17,12 +17,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Run Claude Code, Codex and OpenCode from the dashboard. Check installed commands with `codepiper doctor`. OpenCode runs as an interactive terminal.
 - Pick a model and effort for Claude Code and Codex. Set up to three Claude Code fallback models. Inspect what you requested and what the provider reported with `codepiper model ID`.
 - Filter by project, tag or provider and open **New Session** with the selected folder and provider. Use `codepiper sessions --project .` to include managed worktrees. The switcher shows provider logos, prioritizes waiting sessions and can include past sessions.
-- Search saved Claude Code messages and events, follow a match back to its context and delete a stopped session's history with `codepiper delete ID`. Deletion leaves files and worktrees on disk.
+- Search saved Claude Code messages and events, follow a match back to its context and export a conversation as Markdown or JSON. Delete a stopped session’s history with `codepiper delete ID`. Deletion leaves files and worktrees on disk.
 - Review a single line in the terminal with `send --draft`. Use `--` before literal option names. Find a launch by reference when a reply is lost. Opening a saved session does not start another process.
 
 ### Review and workflows
 
-- Compare two to four approaches from the same Git commit. Inspect overlapping edits and partial launches, find retained checkouts, reuse the original commit and export a ZIP of names and counts.
+- Start two to four terminals from one Git commit. Draft the same task for selected terminals and send each copy separately. Compare overlapping edits, inspect partial launches, find retained checkouts, reuse the original commit and export a ZIP of names and counts.
 - Review staged and working changes separately. Mark files reviewed, pause a note, preview feedback and send it to the session or copy it. Check the file version before staging reviewed text or sending notes.
 - Validate and edit YAML or JSON workflows. Inspect step history, timing and errors. Edit a policy with the rule preview and reorder rules by keyboard or mouse.
 - Read Prometheus metrics and export filtered analytics to CSV. Claude Code usage includes completed subagents. When a rate is missing, the dashboard shows a priced subtotal.

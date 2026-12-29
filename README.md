@@ -54,7 +54,7 @@ Each terminal gets its own Git worktree from the same commit.
 bun run cli parallel start -d /path/to/project -p codex -p claude-code --label "Rounding rules"
 ```
 
-Give each one the task, then compare the changes under **Parallel sessions**. The worktrees stay until you [remove them](docs/features/parallel-sessions.md#recovery-and-cleanup).
+Open the run under **Parallel sessions**. Choose **Draft task** to put the same text in the empty composers you select. Review and send it in each terminal, then compare their changes. The worktrees stay until you [remove them](docs/features/parallel-sessions.md#recovery-and-cleanup).
 
 ## Before you rely on it
 
