@@ -248,6 +248,7 @@ export class SessionManager {
   private readonly watchers = new Map<string, number>();
   private idleTimer?: Timer;
   private checkingIdle = false;
+  private idleUnreachable = false;
   private db: Database;
   private eventBus: EventBus;
   private wsManager?: WebSocketManager;
@@ -930,14 +931,23 @@ export class SessionManager {
     if (!idle.length) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;
+      this.idleUnreachable = false;
       return;
     }
     this.checkingIdle = true;
     const panes = await listTmuxPanes();
     this.checkingIdle = false;
+    this.idleUnreachable = !panes;
     // An unreadable tmux proves nothing about its terminals.
     if (!panes) return;
     for (const { id, process } of idle) process.checkIdle(panes.get(`codepiper-${id}`));
+  }
+
+  /** While tmux gives no answer, the states of the sessions are the last known ones. */
+  get tmuxUnavailable() {
+    return (
+      this.idleUnreachable || [...this.sessions.values()].some(({ process }) => process.unreachable)
+    );
   }
 
   async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {

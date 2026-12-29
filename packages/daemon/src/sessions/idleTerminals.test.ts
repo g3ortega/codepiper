@@ -129,13 +129,18 @@ test("a watched terminal gets its screen at once and keeps its speed until the l
 });
 
 test("an idle terminal reports its exit, and a hung tmux reports nothing", async () => {
+  expect(manager.tmuxUnavailable).toBe(false);
   hung = true;
   panes = {};
+  const release = manager.watchTerminal("a");
   await Bun.sleep(1200);
   expect(ids.map((id) => db.getSession(id)?.status)).toEqual(["RUNNING", "RUNNING", "RUNNING"]);
+  expect(manager.tmuxUnavailable).toBe(true);
   hung = false;
+  release();
   panes = { a: { dead: 3, activity: 0 }, b: { activity: 0 } };
   await eventually(() => db.getSession("a")?.status === "CRASHED", 1500);
   await eventually(() => db.getSession("c")?.status === "CRASHED", 1500);
   expect(db.getSession("b")?.status).toBe("RUNNING");
+  expect(manager.tmuxUnavailable).toBe(false);
 });
