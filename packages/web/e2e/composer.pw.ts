@@ -127,6 +127,33 @@ async function fixture(page: Page) {
   };
 }
 
+/** The wheel moves the terminal into its history and back to the live screen. */
+async function scrollable(page: Page) {
+  const screen = (mode: string, scrollPosition: number) => ({
+    json: { info: { mode, scrollPosition, historySize: 50 }, output: "Older" },
+  });
+  await page.route(/\/terminal\/scroll$/, (route) =>
+    route.fulfill(
+      route.request().postDataJSON().direction === "up"
+        ? screen("scroll", 10)
+        : screen("interactive", 0)
+    )
+  );
+  await page.route(/\/terminal\/mode$/, (route) => route.fulfill({ json: { success: true } }));
+  const exit = page.getByTitle("Exit scroll mode (Esc)");
+  return {
+    async up() {
+      await page.locator(".xterm").hover();
+      await page.mouse.wheel(0, -200);
+      await expect(exit).toBeVisible();
+    },
+    async down() {
+      await page.mouse.wheel(0, 400);
+      await expect(exit).toBeHidden();
+    },
+  };
+}
+
 test("Return adds a line and Escape can be undone before an explicit send", async ({ page }) => {
   const { message, button, bar, requests } = await fixture(page);
   await expect(message).toHaveAttribute("enterkeyhint", "enter");
@@ -558,6 +585,22 @@ test("scrolling the terminal keeps the message and its photos", async ({ page })
   await expect(button("Remove one.png")).toBeVisible();
 });
 
+test("a hardware keyboard keeps writing in the message while a tablet scrolls", async ({
+  page,
+}) => {
+  const { message, raw } = await fixture(page);
+  const scroll = await scrollable(page);
+  await message.pressSequentially("Fix the");
+  await scroll.up();
+  // Another window takes the keyboard for a moment. The field stays the active one of this page.
+  await message.dispatchEvent("focusout");
+  await page.keyboard.type(" old");
+  await scroll.down();
+  await page.keyboard.type(" bug");
+  await expect(message).toHaveValue("Fix the old bug");
+  expect(raw).toEqual([]);
+});
+
 test("a message goes out once when the composer closes during its upload", async ({ page }) => {
   const { message, picker, button, requests } = await fixture(page);
   let resume!: () => void;
@@ -649,6 +692,35 @@ test.describe("with a mouse and a keyboard", () => {
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
     await page.keyboard.type("x");
     await expect.poll(() => raw.join("")).toBe("x");
+  });
+
+  test("an image pasted while scrolled back takes the next words with it", async ({ page }) => {
+    const { bar, raw, requests } = await fixture(page);
+    const scroll = await scrollable(page);
+    await scroll.up();
+    await pasteImages(page.locator("body"), ["one.png"]);
+    await expect(bar.getByRole("img")).toHaveCount(1);
+    await page.keyboard.type("Look");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => requests)
+      .toEqual([{ text: "Look\n\n/tmp/upload/1.png", newline: true }]);
+    expect(raw).toEqual([]);
+  });
+
+  test("words typed after removing an image stay out of the terminal", async ({ page }) => {
+    const { bar, message, button, raw } = await fixture(page);
+    await pasteImages(page.locator("body"), ["one.png", "two.png"]);
+    await expect(message).toBeFocused();
+    await button("Remove one.png").click();
+    await expect(bar.getByRole("img")).toHaveCount(1);
+    await page.keyboard.type("By mouse,");
+    await expect(message).toHaveValue("By mouse,");
+    await button("Remove two.png").press("Enter");
+    await expect(bar.getByRole("img")).toHaveCount(0);
+    await page.keyboard.type(" by key");
+    await expect(message).toHaveValue("By mouse, by key");
+    expect(raw).toEqual([]);
   });
 
   test("images pasted into the terminal wait in the composer", async ({ page }) => {

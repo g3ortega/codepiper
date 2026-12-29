@@ -93,6 +93,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   const [enterSends, setEnterSends] = useState(enterSendsByDefault);
   const [composing, setComposing] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const barRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyIndexRef = useRef(-1);
   const draftRef = useRef("");
@@ -111,6 +112,11 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     !sending &&
     voice.state === "idle" &&
     !composing;
+
+  /** Before a button goes away, or the next keys would go to the live terminal. */
+  function keepFocus() {
+    if (barRef.current?.contains(document.activeElement)) inputRef.current?.focus();
+  }
 
   function editDraft(value: string) {
     if (value === text) return;
@@ -194,15 +200,23 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
 
   return (
     <section
+      ref={barRef}
       hidden={hidden}
       aria-label="Message composer"
       data-message-composer=""
       onFocus={() => onFocusChange(true)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) onFocusChange(false);
+        // In another window the field keeps its focus. Hidden, it would give the next words to the terminal.
+        const left = document.activeElement !== event.target;
+        if (left && !event.currentTarget.contains(event.relatedTarget)) onFocusChange(false);
       }}
       className="min-w-0 shrink-0 border-t border-border bg-card px-2 py-1.5"
       style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom, 0px))" }}
+      onMouseDown={(event) => {
+        // A click on a button leaves the focus in the message.
+        if (!(event.target as Element).closest("textarea, [role='alert'] span"))
+          event.preventDefault();
+      }}
       onPaste={(event) => {
         const files = extractImageFilesFromDataTransfer(event.clipboardData);
         if (!files.length) return;
@@ -230,6 +244,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             <button
               type="button"
               onClick={() => {
+                keepFocus();
                 historyIndexRef.current = -1;
                 discardInput(sessionId);
               }}
@@ -241,7 +256,10 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
             <button
               type="button"
               aria-label="Dismiss error"
-              onClick={() => setInputError(sessionId, null)}
+              onClick={() => {
+                keepFocus();
+                setInputError(sessionId, null);
+              }}
               className="grid size-11 shrink-0 place-items-center"
             >
               <X className="size-4" />
@@ -256,7 +274,10 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
               key={id}
               file={file}
               disabled={sending}
-              remove={() => removeImage(sessionId, id)}
+              remove={() => {
+                keepFocus();
+                removeImage(sessionId, id);
+              }}
             />
           ))}
         </fieldset>
