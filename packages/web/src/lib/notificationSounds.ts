@@ -10,6 +10,7 @@ export const KNOWN_NOTIFICATION_EVENT_OPTIONS: NotificationEventOption[] = [
   { key: "session.turn_failed", label: "Turn failed" },
   { key: "session.permission_required", label: "Permission required" },
   { key: "session.input_required", label: "Input required" },
+  { key: "session.crashed", label: "Session crashed" },
 ];
 
 export const MAX_NOTIFICATION_SOUND_BYTES = 512 * 1024;

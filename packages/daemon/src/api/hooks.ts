@@ -6,12 +6,13 @@
  */
 
 import * as crypto from "node:crypto";
-import { type EventBus, isRecord, type SessionStatus } from "../../../core";
+import { type EventBus, isRecord, type SessionHandle, type SessionStatus } from "../../../core";
 import { getSessionDisplayName } from "../../../core/src/sessionLibrary";
 import type { Database, UpdateSessionParams } from "../db/db";
+import { notifySession } from "../notifications/sessionNotification";
 import { getProviderDefinition, isProviderId } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
-import { claudePrompt, idleDisposition } from "../sessions/claudeWaiting";
+import { claudePrompt, fromCopy, idleDisposition } from "../sessions/claudeWaiting";
 import type { PolicyEngine } from "../sessions/policyEngine";
 import type { PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
@@ -42,6 +43,7 @@ interface PermissionDecision {
 
 const VALID_EVENT_TYPES = [
   "SessionStart",
+  "UserPromptSubmit",
   "Notification",
   "Stop",
   "StopFailure",
@@ -54,13 +56,6 @@ const PERMISSION_NOTIFICATION_EVENT_TYPE = "session.permission_required";
 const PERMISSION_NOTIFICATION_TITLE = "Permission required";
 const INPUT_REQUIRED_NOTIFICATION_EVENT_TYPE = "session.input_required";
 const INPUT_REQUIRED_NOTIFICATION_TITLE = "Input required";
-
-interface HookSessionNotificationParams {
-  eventType: string;
-  title: string;
-  body: string;
-  payload: Record<string, unknown>;
-}
 
 const textEncoder = new TextEncoder();
 
@@ -121,9 +116,15 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     return Response.json({ error: `Session not found: ${body.sessionId}` }, { status: 404 });
   }
 
-  // A provider can deliver its last queued notification after the process exits.
-  if (!isLive(session.status) && body.event !== "PermissionRequest") {
-    recordAndEmit(ctx, sessionId, event, data);
+  // The text is already in the transcript.
+  if (event === "UserPromptSubmit") delete data.prompt;
+  // A copy of the conversation goes on without this terminal, and a provider can deliver its
+  // last queued notification after the process exits. Neither says anything about this terminal.
+  const current = isLive(session.status) && !fromCopy(ctx.db, session, data);
+  if (body.event === "PermissionRequest")
+    return await handlePermissionRequest(body, ctx, session, current);
+  if (!current) {
+    recordAndEmit(ctx, sessionId, event, data, false);
     return Response.json({ success: true });
   }
   switch (body.event) {
@@ -131,8 +132,10 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
       return await handleSessionStart(body, ctx);
     case "Notification":
       return handleNotification(body, ctx);
-    case "PermissionRequest":
-      return await handlePermissionRequest(body, ctx);
+    case "UserPromptSubmit":
+      if (session.status === "NEEDS_INPUT") updateRuntime(ctx, sessionId, { status: "RUNNING" });
+      recordAndEmit(ctx, sessionId, event, data);
+      return Response.json({ success: true });
     case "Stop":
     case "StopFailure":
       // Claude reports an idle prompt only after Stop, so an earlier wait is over.
@@ -151,25 +154,14 @@ function recordAndEmit(
   ctx: HookContext,
   sessionId: string,
   type: string,
-  payload: unknown
+  payload: unknown,
+  current = true
 ): number {
-  const eventId = ctx.db.insertEvent({
-    sessionId,
-    source: "hook",
-    type,
-    payload,
-  });
-
-  ctx.eventBus.emit("session:event", {
-    id: eventId,
-    sessionId,
-    type,
-    source: "hook",
-    timestamp: new Date(),
-    payload,
-  });
-
-  return eventId;
+  const event = { sessionId, source: "hook" as const, type, timestamp: new Date(), payload };
+  const id = ctx.db.insertEvent(event);
+  if (current) ctx.sessionManager?.followClaude(sessionId, event);
+  ctx.eventBus.emit("session:event", { id, ...event });
+  return id;
 }
 
 const isLive = (status: SessionStatus) => status !== "STOPPED" && status !== "CRASHED";
@@ -233,21 +225,22 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
 
 async function handlePermissionRequest(
   { sessionId, data }: HookEventPayload,
-  ctx: HookContext
+  ctx: HookContext,
+  session: SessionHandle,
+  current: boolean
 ): Promise<Response> {
-  const session = ctx.db.getSession(sessionId);
   const tool = typeof data.tool_name === "string" ? data.tool_name : "unknown";
   const args = isRecord(data.tool_input) ? data.tool_input : {};
 
   let policyDecision: PolicyDecision;
-  if (isDangerousModeMetadata(session?.metadata)) {
+  if (isDangerousModeMetadata(session.metadata)) {
     policyDecision = {
       action: "allow",
       reason: "Dangerous mode bypassed CodePiper policy checks",
     };
   } else if (ctx.policyEngine) {
     policyDecision = await ctx.policyEngine.evaluate(
-      { sessionId, tool, args, cwd: session?.cwd ?? "/" },
+      { sessionId, tool, args, cwd: session.cwd },
       ctx.db.getEffectivePolicies(sessionId)
     );
   } else {
@@ -258,13 +251,14 @@ async function handlePermissionRequest(
   // each prompt has its own options, and "2" can mean "always allow".
   const decision = toPermissionDecision(policyDecision.action, policyDecision.reason);
   // Claude opens its question now and sends the matching Notification only seconds later.
-  if (decision.decision === "ask" && session && isLive(session.status))
-    waitForPermission(ctx, sessionId, true);
-  const eventId = recordAndEmit(ctx, sessionId, "PermissionRequest", {
-    ...data,
-    decision,
-    policyAction: policyDecision.action,
-  });
+  if (decision.decision === "ask" && current) waitForPermission(ctx, sessionId, true);
+  const eventId = recordAndEmit(
+    ctx,
+    sessionId,
+    "PermissionRequest",
+    { ...data, decision, policyAction: policyDecision.action },
+    current
+  );
   ctx.auditLogger?.logDecision({
     sessionId,
     eventId,
@@ -290,7 +284,8 @@ function handleStopFailure({ sessionId, data }: HookEventPayload, ctx: HookConte
   if (session) {
     const sessionLabel = getSessionDisplayName(session);
     const error = typeof data.error === "string" ? data.error : "unknown";
-    maybeCreateSessionNotification(ctx, session, sourceEventId, {
+    notifySession(ctx, session, {
+      sourceEventId,
       eventType: FAILURE_NOTIFICATION_EVENT_TYPE,
       title: "Turn failed",
       body: `${sessionLabel} stopped with an API error: ${error.replaceAll("_", " ")}.`,
@@ -328,7 +323,8 @@ function maybeCreateStopNotification(
     reason: typeof data.reason === "string" ? data.reason : null,
   };
 
-  maybeCreateSessionNotification(ctx, session, sourceEventId, {
+  notifySession(ctx, session, {
+    sourceEventId,
     eventType: STOP_NOTIFICATION_EVENT_TYPE,
     title: STOP_NOTIFICATION_TITLE,
     body,
@@ -364,7 +360,8 @@ function maybeCreatePromptNotification(
   };
 
   if (prompt === "permission_prompt") {
-    maybeCreateSessionNotification(ctx, session, sourceEventId, {
+    notifySession(ctx, session, {
+      sourceEventId,
       eventType: PERMISSION_NOTIFICATION_EVENT_TYPE,
       title: PERMISSION_NOTIFICATION_TITLE,
       body: `${sessionLabel} is waiting for permission approval in ${providerLabel}.`,
@@ -373,66 +370,13 @@ function maybeCreatePromptNotification(
     return;
   }
 
-  maybeCreateSessionNotification(ctx, session, sourceEventId, {
+  notifySession(ctx, session, {
+    sourceEventId,
     eventType: INPUT_REQUIRED_NOTIFICATION_EVENT_TYPE,
     title: INPUT_REQUIRED_NOTIFICATION_TITLE,
     body: `${sessionLabel} is waiting for your input in ${providerLabel}.`,
     payload: notificationPayload,
   });
-}
-
-function maybeCreateSessionNotification(
-  ctx: HookContext,
-  session: { id: string; provider: string },
-  sourceEventId: number,
-  params: HookSessionNotificationParams
-): void {
-  const settings = ctx.db.getDaemonSettings();
-  if (!settings.notificationsEnabled) {
-    return;
-  }
-
-  const sessionPrefs = ctx.db.getSessionNotificationPrefs(session.id);
-  if (sessionPrefs.enabled === false) {
-    return;
-  }
-
-  const explicitEnabled = settings.notificationEventDefaults[params.eventType];
-  const eventEnabled = explicitEnabled !== undefined ? explicitEnabled : true;
-  if (!eventEnabled) {
-    return;
-  }
-
-  const notification = ctx.db.insertSessionNotificationWithStatus({
-    sessionId: session.id,
-    provider: session.provider,
-    eventType: params.eventType,
-    sourceEventId,
-    title: params.title,
-    body: params.body,
-    payload: params.payload,
-  });
-
-  if (!notification.inserted) {
-    return;
-  }
-
-  const createdAt = new Date();
-  ctx.eventBus.emit("notification:created", {
-    id: notification.id,
-    sessionId: session.id,
-    provider: session.provider,
-    eventType: params.eventType,
-    sourceEventId,
-    title: params.title,
-    body: params.body,
-    payload: params.payload,
-    createdAt,
-    readAt: null,
-    readSource: null,
-  });
-
-  ctx.eventBus.emit("notification:counts_updated", ctx.db.getSessionNotificationCounts());
 }
 
 function toPermissionDecision(

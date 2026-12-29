@@ -1,5 +1,6 @@
 import { isModelId, launchModelError, requestedModel } from "../../../core/src/launchModel";
 import { codexCatalog } from "../providers/codexCatalog";
+import { readClaudeState } from "../sessions/claudeTurn";
 import type { RouteContext } from "./routes";
 
 const headers = { "Cache-Control": "no-store" };
@@ -73,12 +74,14 @@ export async function handleGetModel(_req: Request, ctx: Context, id: string) {
   if (!session) return missing();
   const choice = requestedModel(session);
   const requested = choice && !launchModelError(session.provider, choice);
+  const { effort } = session.observed ?? readClaudeState(ctx.db, session).observed ?? {};
   return Response.json(
     {
       provider: session.provider,
       ...(requested && { launch: choice }),
       supportsModelSwitch: false,
       ...lastModel(ctx.db, id),
+      ...(effort && { effort }),
     },
     { headers }
   );

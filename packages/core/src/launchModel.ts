@@ -1,3 +1,5 @@
+import type { ObservedModel } from "./types";
+
 export interface LaunchModel {
   model?: string;
   effort?: string;
@@ -12,6 +14,8 @@ export interface SessionModelDetails {
   source?: "transcript" | "unknown";
   observedAt?: string;
   eventId?: number;
+  /** The effort in the last hook of Claude Code. */
+  effort?: string;
   previous?: Array<{ model: string; observedAt: string; eventId: number }>;
 }
 
@@ -161,6 +165,19 @@ export function requestedModel(session: {
       ...(effort && { effort }),
       ...(fallbackModels && { fallbackModels }),
     };
+}
+
+/** What the CLI reported last, unless it is just the choice at launch. */
+export function reportedModel(
+  session: Parameters<typeof requestedModel>[0] & { observed?: ObservedModel }
+): LaunchModel | undefined {
+  const { model, effort } = session.observed ?? {};
+  const asked = requestedModel(session);
+  // Claude Code reports the full ID of an alias.
+  const alias = asked?.model?.replace("[1m]", "");
+  const moved = model && !(alias && model.includes(alias));
+  if (moved || (effort && asked?.effort && effort !== asked.effort))
+    return { ...(model && { model }), ...(effort && { effort }) };
 }
 
 export function modelLabel(choice?: LaunchModel | null) {

@@ -148,6 +148,12 @@ function Observation({ session }: { session: Session }) {
             </dd>
           )}
         </div>
+        {data?.effort && (
+          <div>
+            <dt className="text-xs text-muted-foreground">Last reported effort</dt>
+            <dd className="font-medium">{data.effort}</dd>
+          </div>
+        )}
       </dl>
       {previous.length > 0 && (
         <details className="text-sm">

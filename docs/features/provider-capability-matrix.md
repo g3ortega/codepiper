@@ -12,6 +12,7 @@
 | Dangerous mode                          | Yes                      | Yes                         | No                          |
 | Hooks                                   | Yes                      | No                          | No                          |
 | Messages, events and token usage        | Yes                      | No                          | No                          |
+| Shows whether a turn is running         | Yes                      | No                          | No                          |
 | Policies check                          | Tool permission requests | Text sent through CodePiper | Text sent through CodePiper |
 
 ## Run OpenCode

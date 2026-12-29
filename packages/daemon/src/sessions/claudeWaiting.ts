@@ -1,5 +1,5 @@
-import { type EventBus, isRecord } from "../../../core";
-import { isModelId } from "../../../core/src/launchModel";
+import { type EventBus, isRecord, type SessionHandle } from "../../../core";
+import { forkSource, resumeTarget } from "../../../core/src/providerSession";
 import type { Database, EventRecord } from "../db/db";
 import type { SessionManager } from "./sessionManager";
 import { transcriptTime } from "./transcriptUsage";
@@ -17,7 +17,12 @@ function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function* recent(db: Database, sessionId: string, source?: "hook" | "transcript", before?: number) {
+export function* recent(
+  db: Database,
+  sessionId: string,
+  source?: "hook" | "transcript",
+  before?: number
+) {
   for (;;) {
     const rows = db.getEventsBySessionId(sessionId, {
       ...(source && { source }),
@@ -31,19 +36,39 @@ function* recent(db: Database, sessionId: string, source?: "hook" | "transcript"
   }
 }
 
-/** The model and effort that Claude Code reported last, since it started in this terminal. */
-export function claudeReport(db: Database, sessionId: string) {
-  let report: { model?: string; effort?: string; at: string } | undefined;
-  for (const { payload, timestamp } of recent(db, sessionId, "hook")) {
-    if (!isRecord(payload) || payload.agent_id) continue;
-    const { model, effort, source } = payload;
-    const level = isRecord(effort) ? effort.level : undefined;
-    const at = report?.at ?? timestamp.toISOString();
-    if (!report?.model && isModelId(model)) report = { ...report, model, at };
-    if (!report?.effort && nonempty(level)) report = { ...report, effort: level, at };
-    if ((report?.model && report.effort) || source === "startup" || source === "resume") break;
-  }
-  return report;
+/**
+ * `/fork` and `/background` go on without this terminal, but their hooks still name its session.
+ * Such a copy starts without a prompt. `/branch` moves the terminal and has one.
+ */
+function startsCopy(session: SessionHandle, payload: unknown): payload is { session_id: string } {
+  return (
+    isRecord(payload) &&
+    payload.source === "fork" &&
+    !payload.prompt_id &&
+    typeof payload.session_id === "string" &&
+    !forkSource(session) &&
+    payload.session_id !== resumeTarget(session)
+  );
+}
+
+function copiesOf(db: Database, session: SessionHandle) {
+  const starts = db.getEventsBySessionId(session.id, { source: "hook", type: "SessionStart" });
+  return new Set<unknown>(
+    starts.flatMap(({ payload }) => (startsCopy(session, payload) ? payload.session_id : []))
+  );
+}
+
+/** Whether a hook comes from a copy of the conversation that this terminal does not show. */
+export function fromCopy(db: Database, session: SessionHandle, payload: Record<string, unknown>) {
+  const { session_id: id } = payload;
+  if (!id || id === resumeTarget(session)) return false;
+  return startsCopy(session, payload) || copiesOf(db, session).has(id);
+}
+
+export function* ownHooks(db: Database, session: SessionHandle, before?: number) {
+  const copies = copiesOf(db, session);
+  for (const event of recent(db, session.id, "hook", before))
+    if (!(isRecord(event.payload) && copies.has(event.payload.session_id))) yield event;
 }
 
 function reply(payload: unknown) {
@@ -157,11 +182,12 @@ export function clearWaitingOnReply({
 }): () => void {
   return eventBus.on("session:event", ({ id, sessionId, source, type, payload }) => {
     if (source !== "transcript" || type !== "user") return;
-    const status = db.getSession(sessionId)?.status;
-    if (status !== "NEEDS_PERMISSION" && status !== "NEEDS_INPUT") return;
+    const session = db.getSession(sessionId);
+    if (session?.status !== "NEEDS_PERMISSION" && session?.status !== "NEEDS_INPUT") return;
+    const { status } = session;
     const answer = reply(payload);
     if (!answer) return;
-    for (const asked of recent(db, sessionId, "hook", id)) {
+    for (const asked of ownHooks(db, session, id)) {
       if (!startsWait(asked)) continue;
       if (answer.time <= asked.timestamp) return;
       const turn = isRecord(asked.payload) ? asked.payload.prompt_id : undefined;

@@ -31,7 +31,7 @@ The daemon starts each provider in its own tmux session, `codepiper-<session-id>
 
 ## Session states
 
-A session is `STARTING`, `RUNNING`, `NEEDS_INPUT`, `NEEDS_PERMISSION`, `STOPPED` or `CRASHED`.
+A session is `STARTING`, `RUNNING`, `NEEDS_INPUT`, `NEEDS_PERMISSION`, `STOPPED` or `CRASHED`. While the terminal runs, [`activity`](/codepiper/docs/api/rest/#activity) says whether Claude Code is working, ready or waiting.
 
 When the daemon starts, it looks for terminals that still run in tmux and connects to them again. See [recovery and resume](/codepiper/docs/concepts/sessions/#recovery-and-resume).
 
@@ -40,7 +40,7 @@ When the daemon starts, it looks for terminals that still run in tmux and connec
 | Source | Data | Providers |
 | --- | --- | --- |
 | tmux | The screen | All |
-| Hooks | Session start, notifications, permission requests, end of a turn and API errors | Claude Code |
+| Hooks | Session start, new prompts, notifications, permission requests, end of a turn and API errors | Claude Code |
 | Transcript | Messages, tool calls, tokens and the model | Claude Code |
 
 ## Permission requests

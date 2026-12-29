@@ -1,5 +1,6 @@
 import type { ProviderInfo } from "../../../core";
 import {
+  CLAUDE_EFFORTS,
   isModelId,
   type LaunchModel,
   launchModelError,
@@ -64,6 +65,8 @@ export async function runModelCommand(args: string[]): Promise<void> {
   const when =
     measured && stamp && Number.isFinite(stamp.getTime()) ? ` (${stamp.toISOString()})` : "";
   console.log(`Last transcript model: ${measured ? data.model : "unknown"}${when}`);
+  if (data.effort && CLAUDE_EFFORTS.includes(data.effort))
+    console.log(`Last reported effort: ${data.effort}`);
   for (const { model, observedAt, eventId } of previousModels(data)) {
     console.log(
       `Earlier reply: ${model} (${new Date(observedAt).toISOString()}) · event ${eventId}`

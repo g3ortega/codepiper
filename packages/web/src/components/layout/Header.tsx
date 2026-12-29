@@ -84,7 +84,7 @@ function getInAppToastTone(eventType: string): InAppToastTone {
     };
   }
 
-  if (eventType === "session.turn_failed") {
+  if (eventType === "session.turn_failed" || eventType === "session.crashed") {
     return {
       badge: "border border-red-500/25 bg-red-500/14 text-red-800 dark:text-red-300",
       button:

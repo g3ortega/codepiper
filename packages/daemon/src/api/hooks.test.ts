@@ -182,6 +182,7 @@ describe("Hooks Ingestion", () => {
 
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
+        timestamp: expect.any(Date),
         source: "hook",
         type: "SessionStart",
         payload: expect.any(Object),
@@ -219,6 +220,7 @@ describe("Hooks Ingestion", () => {
       ctx.sessionManager = {
         getSession: mock(() => undefined),
         captureClaudeConversation: mock(() => {}),
+        followClaude: mock(() => {}),
         setTranscriptPath: setTranscriptPathMock,
       } as any;
 
@@ -402,6 +404,7 @@ describe("Hooks Ingestion", () => {
 
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
+        timestamp: expect.any(Date),
         source: "hook",
         type: "Stop",
         payload: expect.any(Object),

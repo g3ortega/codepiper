@@ -85,6 +85,14 @@ describe("session model", () => {
       "model-10",
       "model-9",
     ]);
+    for (const level of ["high", "max"])
+      db.insertEvent({
+        ...assistant,
+        source: "hook",
+        type: "Stop",
+        payload: { effort: { level } },
+      });
+    expect((await read()).effort).toBe("max");
   });
 
   test("no model lookup or switch for unknown sessions", async () => {

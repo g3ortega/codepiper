@@ -13,14 +13,23 @@ export interface OverlaySettingsOptions {
 // Claude Code before 2.1.78 does not know StopFailure and then ignores every hook in the file.
 const events = [
   "SessionStart",
+  "UserPromptSubmit",
   "Notification",
   "PermissionRequest",
   "Stop",
   "StopFailure",
 ] as const;
 
+interface HookCommand {
+  type: "command";
+  command: string;
+  /** Seconds. Claude goes on without an answer after that, and asks for permission itself. */
+  timeout: number;
+  async?: boolean;
+}
+
 export interface ClaudeCodeSettings {
-  hooks: Record<(typeof events)[number], { hooks: { type: "command"; command: string }[] }[]>;
+  hooks: Record<(typeof events)[number], { hooks: HookCommand[] }[]>;
 }
 
 function shellQuote(value: string): string {
@@ -62,10 +71,17 @@ export async function generateOverlaySettings(options: OverlaySettingsOptions): 
     0o700
   );
 
-  const forward = [
-    { hooks: [{ type: "command" as const, command: `sh ${shellQuote(hookScriptPath)}` }] },
-  ];
-  const settings = { hooks: Object.fromEntries(events.map((event) => [event, forward])) };
+  const command = `sh ${shellQuote(hookScriptPath)}`;
+  const forward = (event: string): HookCommand => ({
+    type: "command",
+    command,
+    timeout: 60,
+    // Every prompt waits for the hooks before it, and this one only reports.
+    ...(event === "UserPromptSubmit" && { async: true }),
+  });
+  const settings = {
+    hooks: Object.fromEntries(events.map((event) => [event, [{ hooks: [forward(event)] }]])),
+  };
   const settingsPath = join(outputDir, `${sessionId}.json`);
   writePrivateFile(settingsPath, JSON.stringify(settings, null, 2), 0o600);
   return settingsPath;

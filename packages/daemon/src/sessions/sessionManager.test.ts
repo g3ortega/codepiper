@@ -849,6 +849,14 @@ describe("SessionManager", () => {
         expect(terminal.closed).toBe(false);
 
         manager.updateSessionStatus(id, "RUNNING");
+        if (provider === "claude-code") {
+          const turn = { source: "hook", payload: { prompt_id: "a" } } as const;
+          manager.followClaude(id, { ...turn, type: "UserPromptSubmit", timestamp: new Date() });
+          await expect(
+            manager.resumeSession(id, { model: "other", restart: true })
+          ).rejects.toThrow("turn is running");
+          manager.followClaude(id, { ...turn, type: "Stop", timestamp: new Date() });
+        }
         const restarted = await manager.resumeSession(id, { model: "other", restart: true });
         expect(restarted.metadata?.launch).toMatchObject({ model: "other" });
         expect(terminal.closed).toBe(true);

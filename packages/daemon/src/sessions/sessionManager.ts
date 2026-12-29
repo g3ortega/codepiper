@@ -10,6 +10,7 @@ import type {
   BillingMode,
   EventBus,
   ProviderId,
+  SessionActivity,
   SessionHandle,
   SessionStatus,
 } from "../../../core";
@@ -22,15 +23,22 @@ import {
 } from "../../../core/src/launchModel";
 import type { ParallelSlot } from "../../../core/src/parallel";
 import { forkSource, type ProviderSession, resumeTarget } from "../../../core/src/providerSession";
-import { withSessionCustomName } from "../../../core/src/sessionLibrary";
+import { getSessionDisplayName, withSessionCustomName } from "../../../core/src/sessionLibrary";
 import type { WebSocketManager } from "../api/ws";
 import type { Database } from "../db/db";
 import { inActiveWorkflow } from "../db/retention";
 import { GitUtils } from "../git/gitUtils";
 import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
+import { notifySession } from "../notifications/sessionNotification";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
 import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
-import { claudeReport } from "./claudeWaiting";
+import {
+  type ClaudeEvent,
+  type ClaudeTurn,
+  followTurn,
+  observe,
+  readClaudeState,
+} from "./claudeTurn";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "./sessionRecovery";
 import {
   type TerminalCursor,
@@ -104,6 +112,18 @@ interface ManagedSession extends SessionHandle {
   process: TmuxSession;
   /** The current permission question has been on screen. */
   questionSeen?: boolean;
+  waitingSince?: Date;
+  turn?: ClaudeTurn;
+}
+
+function activityOf(session: ManagedSession): SessionActivity | undefined {
+  const { status, turn, createdAt, updatedAt, waitingSince = updatedAt } = session;
+  if (!ACTIVE_SESSION_STATUSES.includes(status)) return;
+  if (status === "NEEDS_PERMISSION") return { state: "waiting", since: waitingSince.toISOString() };
+  return {
+    state: turn?.state ?? "unknown",
+    since: (turn?.since ?? createdAt).toISOString(),
+  };
 }
 
 const TMUX_SPECIAL_KEY_MAP: Record<string, string> = {
@@ -679,7 +699,7 @@ export class SessionManager {
     const passed = unused ? requested : launchModelFields({ fallbackModels, ...choice });
     // Both CLIs reopen a conversation with its own model. Claude Code alone forgets the effort.
     if (provider.id === "claude-code" && before.effort && !(passed.model || passed.effort)) {
-      const effort = claudeReport(this.db, sessionId)?.effort ?? before.effort;
+      const effort = readClaudeState(this.db, dbSession).observed?.effort ?? before.effort;
       if (CLAUDE_EFFORTS.includes(effort)) passed.effort = effort;
     }
 
@@ -718,6 +738,8 @@ export class SessionManager {
     const state = await session.process.readPaneState(session.provider);
     if (state === "question" || session.status === "NEEDS_PERMISSION")
       throw new SessionInUseError("The terminal has an open question. Answer it before a restart.");
+    if (session.turn?.state === "working")
+      throw new SessionInUseError("A turn is running. Wait for it or interrupt it, then restart.");
     if (this.inputQueueBySession.has(session.id))
       throw new SessionInUseError("Text is on its way to this terminal. Try again.");
     await this.terminate(session.id, "SIGTERM");
@@ -821,11 +843,17 @@ export class SessionManager {
           : "RUNNING";
       session = {
         ...current,
+        ...(current.provider === "claude-code" && readClaudeState(this.db, current)),
         status,
         updatedAt: new Date(),
         pid: sessionProcess.pid ?? current.pid,
         process: sessionProcess,
       };
+      if (status === "NEEDS_PERMISSION") {
+        const ask = { source: "hook", type: "PermissionRequest", order: "desc", limit: 1 } as const;
+        const [asked] = this.db.getEventsBySessionId(sessionId, ask);
+        session.waitingSince = asked?.timestamp ?? current.updatedAt;
+      }
       this.db.updateSession(sessionId, { status });
       this.sessions.set(sessionId, session);
     } catch (error) {
@@ -1277,6 +1305,19 @@ export class SessionManager {
     if (session.status === status) return;
     session.status = status;
     session.updatedAt = new Date();
+    session.waitingSince = session.updatedAt;
+    this.broadcastSession(session);
+  }
+
+  /** Learn from one event of Claude Code whether a turn runs, and with which model. */
+  followClaude(sessionId: string, event: ClaudeEvent) {
+    const session = this.sessions.get(sessionId);
+    if (session?.provider !== "claude-code") return;
+    const turn = followTurn(session.turn, event);
+    const observed = event.source === "hook" ? observe(session.observed, event) : session.observed;
+    if (turn === session.turn && observed === session.observed) return;
+    session.turn = turn;
+    session.observed = observed;
     this.broadcastSession(session);
   }
 
@@ -1293,15 +1334,15 @@ export class SessionManager {
   /** Remember which conversation the terminal shows, so that Resume opens that one. */
   captureClaudeConversation(sessionId: string, data: Record<string, unknown>) {
     const session = this.sessions.get(sessionId);
-    const { source, session_id: id, cwd } = data;
+    const { source, session_id: id, cwd, prompt_id: prompt } = data;
     if (session?.provider !== "claude-code" || (cwd && cwd !== session.cwd)) return;
     if (typeof id !== "string" || !UUID.test(id)) return;
     const parent = forkSource(session);
-    // Claude also reports "fork" for a copy that leaves this terminal where it was.
-    // Trust it only when CodePiper asked for the fork.
+    // Claude also reports "fork" for a copy that leaves this terminal where it was. Trust it
+    // when CodePiper asked for the fork, or when a prompt did: /branch moves the terminal.
     const moved = parent
       ? source === "fork" || source === "resume"
-      : source === "clear" || source === "resume";
+      : source === "clear" || source === "resume" || (source === "fork" && Boolean(prompt));
     const current = parent ?? resumeTarget(session);
     if (!moved || id.toLowerCase() === current?.toLowerCase()) return;
     this.recordProviderSession(session, { id, mode: "resume", source: "claude-session-start" });
@@ -1326,8 +1367,15 @@ export class SessionManager {
   }
 
   private toHandle(session: ManagedSession): SessionHandle {
-    const { process: _, ...handle } = session;
-    return handle;
+    const {
+      process: _,
+      questionSeen: _seen,
+      waitingSince: _since,
+      turn: _turn,
+      ...handle
+    } = session;
+    const activity = activityOf(session);
+    return { ...handle, ...(activity && { activity }) };
   }
 
   private broadcastSession(
@@ -1368,7 +1416,10 @@ export class SessionManager {
       onReset: checkpoint,
       onBatch: (lines, offset, hash) => {
         const events = ingest(lines, offset, hash);
-        for (const event of events) eventBus.emit("session:event", event);
+        for (const event of events) {
+          this.followClaude(sessionId, event);
+          eventBus.emit("session:event", event);
+        }
       },
       onError: () => {
         console.error(
@@ -1505,6 +1556,7 @@ export class SessionManager {
     session.updatedAt = new Date();
     try {
       this.db.updateSession(sessionId, { status: newStatus });
+      if (newStatus === "CRASHED") this.notifyCrash(session, exitCode);
     } catch (error) {
       if (!this.isExpectedClosedDbError(error)) {
         console.warn(`Failed to persist exit status for session ${sessionId}:`, error);
@@ -1517,6 +1569,16 @@ export class SessionManager {
     // Ensure per-session resources are cleaned up and in-memory state is released.
     void this.cleanupExitedSession(sessionId).catch((error) => {
       console.warn(`Session exit cleanup failed for ${sessionId}:`, error);
+    });
+  }
+
+  private notifyCrash(session: ManagedSession, exitCode: number) {
+    const sessionLabel = getSessionDisplayName(session);
+    notifySession({ db: this.db, eventBus: this.eventBus }, session, {
+      eventType: "session.crashed",
+      title: "Session crashed",
+      body: `${sessionLabel} ended with exit code ${exitCode}.`,
+      payload: { sessionId: session.id, sessionLabel, provider: session.provider, exitCode },
     });
   }
 

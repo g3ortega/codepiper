@@ -36,11 +36,15 @@ describe("Claude settings overlay", () => {
       "SessionStart",
       "Stop",
       "StopFailure",
+      "UserPromptSubmit",
     ]);
     const command = settings.hooks.SessionStart[0]?.hooks[0]?.command;
     expect(command).toContain("session-1.hook-forward.sh");
-    for (const hooks of Object.values(settings.hooks)) {
-      expect(hooks).toEqual([{ hooks: [{ type: "command", command }] }]);
+    for (const [event, hooks] of Object.entries(settings.hooks)) {
+      const waits = event !== "UserPromptSubmit";
+      expect(hooks).toEqual([
+        { hooks: [{ type: "command", command, timeout: 60, ...(!waits && { async: true }) }] },
+      ]);
     }
     expect(await Bun.file(second).text()).toContain("session-2.hook-forward.sh");
     expect(await readdir(outputDir)).toHaveLength(4);

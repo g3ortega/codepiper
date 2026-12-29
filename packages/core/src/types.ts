@@ -47,6 +47,20 @@ export interface ProviderInfo {
 export type SessionStatus =
   "STARTING" | "RUNNING" | "NEEDS_PERMISSION" | "NEEDS_INPUT" | "STOPPED" | "CRASHED";
 
+/** What the CLI does now. `status` says whether its terminal runs. */
+export interface SessionActivity {
+  /** `unknown` means that this CLI sends no signals, or none yet. */
+  state: "working" | "ready" | "waiting" | "failed" | "unknown";
+  since: string;
+}
+
+/** What the CLI reported last, which can differ from the choice at launch. */
+export interface ObservedModel {
+  model?: string;
+  effort?: string;
+  at: string;
+}
+
 export type BillingMode = "subscription" | "api";
 
 export interface SessionHandle {
@@ -64,6 +78,9 @@ export interface SessionHandle {
   ptyCols?: number;
   transcriptPath?: string;
   metadata?: Record<string, unknown>;
+  /** Only while the terminal runs. */
+  activity?: SessionActivity;
+  observed?: ObservedModel;
 }
 
 export interface StartSessionOptions {

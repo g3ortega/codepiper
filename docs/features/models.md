@@ -10,7 +10,7 @@
 - Claude Code also takes up to three fallback models, which it tries in order when the model is overloaded. CodePiper passes them again on every resume, because the conversation does not keep them.
 - You cannot give the same setting twice, as an option and in the provider's own arguments.
 
-A provider can still choose another model than the one you asked for. **Requested at launch** is what CodePiper passed on. **Last transcript model** is what Claude Code reported with its last reply. Codex and OpenCode report nothing, so CodePiper shows `unknown`.
+A provider can still choose another model than the one you asked for. **Requested at launch** is what CodePiper passed on. **Last transcript model** is what Claude Code reported with its last reply, and **Last reported effort** comes from its last hook. Codex and OpenCode report nothing, so CodePiper shows `unknown`.
 
 ## Changing the model
 

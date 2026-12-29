@@ -6,6 +6,7 @@ const EVENT_LABELS: Record<string, string> = {
   "session.turn_failed": "Turn failed",
   "session.permission_required": "Permission required",
   "session.input_required": "Input required",
+  "session.crashed": "Session crashed",
 };
 
 const PROVIDER_LABELS: Record<string, string> = {

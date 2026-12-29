@@ -148,7 +148,9 @@ function toNotificationPayload(event: NotificationCreatedEvent): string {
           ? `${sessionLabel} stopped on an API error.`
           : event.eventType === "session.input_required"
             ? `${sessionLabel} is waiting for your input.`
-            : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
+            : event.eventType === "session.crashed"
+              ? `${sessionLabel} crashed.`
+              : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
   const body = ensureBodyIncludesSessionLabel(event.body, sessionLabel) ?? fallbackBody;
   const title = ensureTitleIncludesSessionLabel(event.title, sessionLabel);
   const payload = {

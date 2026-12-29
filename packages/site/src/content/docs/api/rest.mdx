@@ -38,6 +38,13 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 
 `stop` and `kill` return `503` when tmux cannot confirm that the terminal ended. The session stays in the list.
 
+### Activity
+
+`status` says whether the terminal runs. A live session also has these fields (**source**):
+
+- `activity.state` is `working` while a turn runs, `ready` after it, `waiting` while a permission or a question is open, and `failed` when the last turn ended with an API error. It is `unknown` for Codex and OpenCode, which do not report it. `activity.since` says when that began.
+- `observed` has the `model` and `effort` that Claude Code reported last, and the time in `at`.
+
 ### List sessions
 
 `GET /sessions` returns `{"sessions":[…]}`. Combine these filters (**source**). Each can appear once and hold up to 256 characters.
@@ -47,7 +54,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `q` | Part of the name, ID, folder, provider, requested model or a tag |
 | `tag` | An exact tag |
 | `provider` | A provider ID |
-| `status` | A status, such as `RUNNING` |
+| `status` | A status, such as `RUNNING`, an [activity](#activity), such as `working`, or `waiting` for every session that needs you |
 | `kept` | `1` for protected sessions |
 
 ### Create session
@@ -134,7 +141,7 @@ Speech to text runs a command that you choose. Set it on the daemon. Without it 
 | --- | --- |
 | `GET /providers` | Supported providers, their capabilities and launch options |
 | `GET /providers/codex/models` | Models that the installed Codex CLI knows. `503` if it cannot be read (**source**) |
-| `GET /sessions/:id/model` | The requested settings in `launch` and the last model in the transcript in `model` (**source**) |
+| `GET /sessions/:id/model` | The requested settings in `launch` and what Claude Code reported last in `model` and `effort` (**source**) |
 
 `model` is `unknown` until a Claude Code reply reports one. To change the model through the API, resume the session with another `model`.
 
@@ -233,10 +240,14 @@ With `expected`, `stage` changes nothing and returns `409` with the `changed` pa
 | `GET /workflows` | List |
 | `POST /workflows` | Create. Needs `id`, `name` and `definition` as JSON. An invalid definition returns `422` |
 | `GET`, `DELETE /workflows/:workflowId` | Read or delete one |
+| `PUT /workflows/:workflowId` | Replace one. Needs the `revision` that you read, and returns `409` when another save came first (**source**) |
+| `POST /workflows/validate` | Check a definition and save nothing. Returns `validationErrors` (**source**) |
 | `POST /workflows/:workflowId/execute` | Start a run: `{"variables":{"project":"/path"}}`. Returns `202` |
 | `GET /workflows/:workflowId/executions` | List its runs |
 | `GET /workflows/executions/:executionId` | Read a run and its steps |
 | `POST /workflows/executions/:executionId/cancel` | Cancel a run |
+
+To keep the comments of a file, send `{"id":"notes","source":{"text":"…","format":"yaml"}}` without `name` and `definition`. Each error then has its `line`. `PUT` and `validate` accept the same fields (**source**).
 
 ## Analytics
 

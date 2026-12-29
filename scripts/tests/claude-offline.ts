@@ -19,10 +19,13 @@ const work = join(root, "work");
 const made = join(work, "made.txt");
 const reason = "Example rule applied";
 const workflowPrompt = "Return the local workflow receipt";
-const slowPrompt = "Make the file slowly";
+const filePrompt = "Make the file";
+const slowPrompt = `${filePrompt} slowly`;
 const failingPrompt = "Ask the server that refuses";
+const longPrompt = "Think for a while";
 const receipt = { verdict: "accepted", files: 2 };
 const workflowRequests: string[] = [];
+let lastModel = "";
 mkdirSync(work);
 
 type Block = { type: string };
@@ -45,9 +48,15 @@ const model = Bun.serve({
       );
     // Claude also asks for a session title. That request has no tools.
     const isWorkflow = body.tools?.length > 0 && said.includes(workflowPrompt);
+    if (body.tools?.length > 0) {
+      lastModel = body.model;
+      const last = body.messages.findLastIndex((m: { role: string }) => m.role === "assistant");
+      if (JSON.stringify(body.messages.slice(last + 1)).includes(longPrompt)) await Bun.sleep(5000);
+    }
     if (isWorkflow) workflowRequests.push(body.model);
     const useTool =
-      !(isWorkflow || answered) &&
+      !answered &&
+      said.includes(filePrompt) &&
       body.tools?.some((tool: { name: string }) => tool.name === "Bash");
     const [block, delta] = useTool
       ? [
@@ -161,21 +170,75 @@ async function waitFor(label: string, check: () => unknown, seconds = 20) {
 
 let id = "";
 const screen = () => fixtureTmux(root, "capture-pane", "-p", "-t", `codepiper-${id}`).stdout;
-const status = async () => (await api(`/sessions/${id}`)).session.status;
+const session = async () => (await api(`/sessions/${id}`)).session;
+const status = async () => (await session()).status;
+const shows = (state: string, seconds?: number) =>
+  waitFor(`shows ${state}`, async () => (await session()).activity?.state === state, seconds);
 const alerts = async (): Promise<string[]> =>
   (await api(`/notifications?sessionId=${id}`)).notifications.map(
     (alert: { eventType: string }) => alert.eventType
   );
 
-async function ask(text = "Make the file") {
-  id = (await api("/sessions", "POST", { provider: "claude-code", cwd: work })).session.id;
+const send = (text: string) => api(`/sessions/${id}/send`, "POST", { text, newline: true });
+const reopen = (body: object) => api(`/sessions/${id}/resume`, "POST", body);
+
+async function atPrompt() {
+  await shows("ready");
   await waitFor("Claude is ready", () => screen().includes("❯"));
   await Bun.sleep(500);
-  await api(`/sessions/${id}/send`, "POST", { text, newline: true });
+}
+
+async function start(choice?: object) {
+  const launch = { provider: "claude-code", cwd: work, ...choice };
+  id = (await api("/sessions", "POST", launch)).session.id;
+  await atPrompt();
+}
+
+async function ask(text = filePrompt) {
+  await start();
+  await send(text);
 }
 
 const turnEnds = () =>
   waitFor("turn ends", async () => (await alerts()).includes("session.turn_completed"));
+
+const reportsEffort = () =>
+  waitFor("reports the effort", async () => (await session()).observed?.effort === "medium");
+
+/** One conversation through three terminals. Each one must use the model it should. */
+async function verifyResume() {
+  await start({ model: "opus", effort: "medium" });
+  // Nothing was said yet, so there is no conversation to reopen.
+  await reopen({ restart: true });
+  await atPrompt();
+  // A person types this in the terminal, without CodePiper.
+  fixtureTmux(root, "send-keys", "-t", `codepiper-${id}`, "-l", longPrompt);
+  await Bun.sleep(300);
+  fixtureTmux(root, "send-keys", "-t", `codepiper-${id}`, "Enter");
+  await shows("working", 4);
+  await assert.rejects(reopen({ restart: true }), /returned 409/);
+  await shows("ready");
+  assert.match(lastModel, /opus/);
+  assert.match((await session()).observed.model, /opus/);
+  await reportsEffort();
+
+  await reopen({ restart: true, model: "sonnet" });
+  await atPrompt();
+  await send("Say hello");
+  await waitFor("restart changes the model", () => /sonnet/.test(lastModel));
+  await turnEnds();
+  await api(`/sessions/${id}/stop`, "POST");
+  assert.equal((await session()).activity, undefined);
+
+  lastModel = "";
+  await reopen({});
+  await atPrompt();
+  assert.match(screen().toString(), new RegExp(longPrompt), "The conversation was not reopened");
+  await send("Say hello again");
+  await waitFor("resume keeps the model", () => /sonnet/.test(lastModel));
+  await reportsEffort();
+  await api(`/sessions/${id}/stop`, "POST");
+}
 
 async function verifyWorkflow() {
   const step = {
@@ -222,9 +285,9 @@ async function verifyWorkflow() {
   assert.equal(execution.status, "completed", execution.error ?? steps[0]?.errorMessage);
   assert.deepEqual(steps[0]?.result, receipt);
   assert.deepEqual(steps[1]?.result, { message: "accepted 2 files" });
-  const { session } = await api(`/sessions/${id}`);
-  assert.equal(session.metadata.launch.model, "sonnet");
-  assert.equal(session.metadata.launch.effort, "high");
+  const { metadata } = await session();
+  assert.equal(metadata.launch.model, "sonnet");
+  assert.equal(metadata.launch.effort, "high");
   assert.equal(workflowRequests.length, 1, "expected exactly one workflow model request");
   assert.match(workflowRequests[0] ?? "", /sonnet/);
   await api(`/sessions/${id}/stop`, "POST");
@@ -261,12 +324,15 @@ try {
     await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
     await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
     assert.equal(await status(), "NEEDS_PERMISSION");
+    await shows("waiting");
     // Claude ignores keys for a moment after the question opens.
     await Bun.sleep(600);
     await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
     await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
+    await shows("working");
     assert.equal(existsSync(made), false, "The wait ended only when the command did");
     await turnEnds();
+    await shows("ready");
     assert.equal(existsSync(made), true);
     if (process.argv.includes("--idle")) {
       await waitFor("session needs input", async () => (await status()) === "NEEDS_INPUT", 90);
@@ -281,8 +347,10 @@ try {
     await waitFor("API error raises an alert", async () =>
       (await alerts()).includes("session.turn_failed")
     );
+    await shows("failed");
     await api(`/sessions/${id}/stop`, "POST");
-    console.log("Claude follows CodePiper policies and reports when it waits.");
+    await verifyResume();
+    console.log("Claude follows CodePiper policies, reports what it does and keeps its model.");
   }
 } catch (error) {
   if (id) console.error(screen().toString());

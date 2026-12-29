@@ -40,10 +40,13 @@ The daemon checks the origin of browser writes and WebSocket connections against
 | Claude Code event   | What the daemon does                                                 |
 | ------------------- | -------------------------------------------------------------------- |
 | `SessionStart`      | Saves the conversation ID and transcript path                        |
+| `UserPromptSubmit`  | Marks the session as working. The text of the prompt is not saved    |
 | `Notification`      | Sets `NEEDS_PERMISSION` or `NEEDS_INPUT` and creates the alert       |
 | `PermissionRequest` | Checks the policies and answers `allow`, `deny` or `ask`             |
-| `Stop`              | Creates a "Turn completed" alert                                     |
+| `Stop`              | Marks the session as ready and creates a "Turn completed" alert      |
 | `StopFailure`       | Creates a "Turn failed" alert, when the turn ended with an API error |
+
+Hooks of a subagent, or of a copy that `/fork` left in the background, are saved but do not change the session.
 
 ## Notifications
 
@@ -55,7 +58,11 @@ The daemon checks the origin of browser writes and WebSocket connections against
 
 ## Workflows
 
-The body has an `id`, a `name` and a [`definition`](../../packages/daemon/src/workflows/WORKFLOW_DSL.md). A body that is not a workflow returns `400`, and invalid steps return `422` with a path for each problem. `execute` returns `202` at once, so read the execution to follow it.
+Send an `id` and a `source`, with the `text` of a [definition](../../packages/daemon/src/workflows/WORKFLOW_DSL.md) and its `format`, `yaml` or `json`. The daemon keeps that text and its comments. A `name` and a `definition` also work. Errors in the definition return `422` with a path for each problem and, for a source, its line. `POST /workflows/validate` makes the same check, saves nothing and returns `200`.
+
+`PUT /workflows/:id` replaces a workflow. It also needs the `revision` that you read. If another save came first, it returns `409`. Creating an ID that exists returns `409` too. Both replies have the saved `workflow`, so after a lost reply you can see whether your text arrived.
+
+A workflow that was saved by an older version still runs, even if this check would refuse it today. `execute` returns `202` at once, so read the execution to follow it. Its `definition` is the one that the run started with, and later edits do not change it.
 
 ## WebSocket API
 
