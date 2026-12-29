@@ -45,6 +45,26 @@ function daemon() {
 
 beforeEach(clearInputDrafts);
 
+test("bad history leaves the draft and the previous send warning intact", () => {
+  for (const [i, value] of ["{", "null", "{}", '["hello",42]'].entries()) {
+    const key = `codepiper:input:s${i}`;
+    stored.set(key, "Check this");
+    stored.set(`${key}:check`, "1");
+    stored.set(`${key}:history`, value);
+    expect(getInputDraft(`s${i}`)).toMatchObject({
+      history: [],
+      text: "Check this",
+      delivery: "check",
+    });
+  }
+});
+
+test("restore only the latest 50 messages", () => {
+  const items = Array.from({ length: 53 }, (_, i) => `message ${i}`);
+  stored.set("codepiper:input:s:history", JSON.stringify(items));
+  expect(getInputDraft("s").history).toEqual(items.slice(3));
+});
+
 test("a message goes out once and leaves no draft, also with the composer closed", async () => {
   const client = daemon();
   setInputText("s", "Compare these");

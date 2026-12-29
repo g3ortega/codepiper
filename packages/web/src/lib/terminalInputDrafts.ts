@@ -48,6 +48,20 @@ function write(key: string, value: string) {
   }
 }
 
+function readHistory(sessionId: string): string[] {
+  const raw = read(`${sessionId}:history`);
+  if (!raw) return [];
+  try {
+    const items: unknown = JSON.parse(raw);
+    if (Array.isArray(items) && items.every((item) => typeof item === "string")) {
+      return items.slice(-MAX_HISTORY);
+    }
+  } catch {
+    // Broken history must not hide the current draft or its delivery status.
+  }
+  return [];
+}
+
 export function getInputDraft(sessionId: string): InputDraft {
   let draft = drafts.get(sessionId);
   if (!draft) {
@@ -57,7 +71,7 @@ export function getInputDraft(sessionId: string): InputDraft {
       images: [],
       delivery: check ? "check" : "idle",
       error: check ? "Check the terminal before resending. Reattach any missing images." : null,
-      history: JSON.parse(read(`${sessionId}:history`) ?? "[]"),
+      history: readHistory(sessionId),
     };
     drafts.set(sessionId, draft);
   }
