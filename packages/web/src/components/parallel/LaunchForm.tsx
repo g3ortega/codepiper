@@ -1,9 +1,13 @@
 import type { KnownProviderId } from "@codepiper/core";
 import type { LaunchModel } from "@codepiper/core/src/launchModel";
 import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel";
+import { sessionProjectPath } from "@codepiper/core/src/sessionLibrary";
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import {
+  useInitialLibraryVisit,
+  useSessionNavigation,
+} from "@/components/layout/SessionNavigation";
 import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,7 +49,8 @@ export function LaunchForm({
   onBusy,
 }: LaunchProps) {
   const { sessions } = useSessionNavigation();
-  const [cwd, setCwd] = useState(from?.repoRoot ?? "");
+  const source = useInitialLibraryVisit("parallel")?.query;
+  const [cwd, setCwd] = useState(from?.repoRoot ?? source?.project ?? "");
   const [label, setLabel] = useState(from?.label ?? "");
   const [base, setBase] = useState(from?.baseCommit ?? "");
   const [selection, setSelection] = useState<KnownProviderId[] | undefined>(from?.providers);
@@ -57,7 +62,7 @@ export function LaunchForm({
   const unknown = !pending && (lost || !!launchId);
   const request = useRef<AbortController | null>(null);
   const catalog = useProviderCatalog();
-  const roster = runProviders(catalog.providers);
+  const roster = runProviders(catalog.providers, source?.provider);
   const providers = selection ?? roster.pair;
   const tools = providers.map((id) => catalog.providers.find((item) => item.id === id));
   const modelIssues = tools.map(
@@ -79,7 +84,8 @@ export function LaunchForm({
   const { data: saved } = useLaunchCheck(loadWorkspaces);
   const paths = new Set([
     ...(saved?.workspaces ?? []).map((item) => item.path),
-    ...sessions.map((session) => session.cwd),
+    ...sessions.map(sessionProjectPath),
+    ...(groups ?? []).map((group) => group.repoRoot),
   ]);
   const check = useMemo(
     () =>

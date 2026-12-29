@@ -4,10 +4,13 @@ import {
   libraryOrder,
   type SessionListQuery,
 } from "@codepiper/core/src/sessionLibrary";
-import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
+import { ChevronLeft, ChevronRight, GitFork, Monitor, Tags } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import {
+  useInitialLibraryVisit,
+  useSessionNavigation,
+} from "@/components/layout/SessionNavigation";
 import { sessionLabel, sessionVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
@@ -42,7 +45,7 @@ export function SessionsPage() {
   } = useSessionNavigation();
   const { counts } = useNotifications();
   const { key } = useLocation();
-  const [visit] = useState(() => (libraryVisit.current?.key === key ? libraryVisit.current : null));
+  const visit = useInitialLibraryVisit();
   const [query, setQuery] = useState<SessionListQuery>(visit?.query ?? {});
   const [edit, setEdit] = useState<TagEdit | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -50,7 +53,7 @@ export function SessionsPage() {
   const list = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
-    if (loading || !visit) return;
+    if (loading || !visit?.id) return;
     const row = list.current?.querySelector<HTMLAnchorElement>(
       `[data-session-link="${CSS.escape(visit.id)}"]`
     );
@@ -85,6 +88,10 @@ export function SessionsPage() {
 
   const totalPages = Math.max(1, Math.ceil(filteredSessions.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
+  useEffect(() => {
+    libraryVisit.current = { key, query, page: safePage };
+  }, [key, libraryVisit, query, safePage]);
+
   const start = (safePage - 1) * PAGE_SIZE;
   const paginatedSessions = filteredSessions.slice(start, start + PAGE_SIZE);
   const providerOptions = useMemo(() => {
@@ -114,8 +121,17 @@ export function SessionsPage() {
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto">
       <div className="flex flex-wrap gap-2 justify-between items-center mb-4 md:mb-6">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Sessions</h1>
+        <div className="max-sm:w-full">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 sm:justify-start">
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Sessions</h1>
+            <Link
+              to="/parallel?run=new"
+              state={{ fromSessions: key }}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <GitFork size={16} aria-hidden /> New parallel run
+            </Link>
+          </div>
           <p className="text-sm text-muted-foreground mt-1 hidden sm:block">
             Waiting sessions come first. Use Keep history in a session’s menu to skip automatic
             cleanup.
@@ -123,10 +139,7 @@ export function SessionsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
           <FindLaunch />
-          <CreateSessionDialog
-            initialDirectory={query.project}
-            initialProvider={query.provider || undefined}
-          />
+          <CreateSessionDialog />
         </div>
       </div>
 

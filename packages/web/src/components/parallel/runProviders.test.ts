@@ -32,3 +32,12 @@ test("keeps a legacy daemon usable and omits unsupported providers", () => {
   expect(subset.pair).toEqual(["claude-code", "claude-code"]);
   expect(subset.choices.filter((item) => item.blocked)).toHaveLength(2);
 });
+
+test("keeps the chosen provider visible even when its command needs attention", () => {
+  const ready = installed("tmux", "codex", "opencode");
+  expect(runProviders(ready, "opencode").pair).toEqual(["opencode", "codex"]);
+  const blocked = runProviders(ready, "claude-code");
+  expect(blocked.pair).toEqual(["claude-code", "codex"]);
+  expect(blocked.choices.find((option) => option.id === blocked.pair[0])?.blocked).toBeTruthy();
+  expect(runProviders(ready, "unknown").pair).toEqual(["codex", "opencode"]);
+});

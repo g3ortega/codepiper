@@ -10,7 +10,7 @@ import { useProviderCatalog } from "../../lib/hooks/useProviderCatalog";
 import { chooseProvider, providerBlocker } from "../../lib/providerAvailability";
 import { cn } from "../../lib/utils";
 import type { ProviderId, Session } from "../../types/api";
-import { useSessionNavigation } from "../layout/SessionNavigation";
+import { useInitialLibraryVisit, useSessionNavigation } from "../layout/SessionNavigation";
 import { sessionPath } from "../layout/sessionOrder";
 import { Button } from "../ui/button";
 import {
@@ -47,7 +47,6 @@ import {
 
 interface CreateSessionDialogProps {
   initialProvider?: ProviderId;
-  initialDirectory?: string;
   resumeFrom?: Session;
   onOpenChange?: (open: boolean) => void;
   onSessionCreated?: () => void;
@@ -62,7 +61,6 @@ const loadEnvironments = (signal: AbortSignal) => api.getEnvSets(signal);
 export function CreateSessionDialog({
   children,
   initialProvider,
-  initialDirectory,
   resumeFrom,
   onOpenChange,
   onSessionCreated,
@@ -109,7 +107,6 @@ export function CreateSessionDialog({
         open && (
           <SessionForm
             initialProvider={resumeFrom?.provider ?? initialProvider}
-            initialDirectory={initialDirectory}
             resumeFrom={resumeFrom}
             creating={creating}
             setCreating={setCreating}
@@ -126,14 +123,12 @@ export function CreateSessionDialog({
 
 function SessionForm({
   initialProvider,
-  initialDirectory = "",
   resumeFrom,
   creating,
   setCreating,
   onSessionCreated,
 }: {
   initialProvider?: ProviderId;
-  initialDirectory?: string;
   resumeFrom?: Session;
   creating: boolean;
   setCreating: (busy: boolean) => void;
@@ -142,9 +137,12 @@ function SessionForm({
   const navigate = useNavigate();
   const { sessions, refresh } = useSessionNavigation();
   const { launch } = useSessionLaunch();
-  const [explicitProvider, setExplicitProvider] = useState(initialProvider);
+  const query = useInitialLibraryVisit()?.query;
+  const [explicitProvider, setExplicitProvider] = useState(
+    initialProvider ?? (query?.provider || undefined)
+  );
   const [typedPath, setTypedPath] = useState(
-    resumeFrom ? (resumeFrom.metadata?.worktree ? "" : resumeFrom.cwd) : initialDirectory
+    resumeFrom ? (resumeFrom.metadata?.worktree ? "" : resumeFrom.cwd) : (query?.project ?? "")
   );
   const [workspaceId, setWorkspaceId] = useState("");
   const [options, setOptions] = useState<LaunchOptions>(

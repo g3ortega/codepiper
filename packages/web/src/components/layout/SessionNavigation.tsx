@@ -80,12 +80,12 @@ function useNavigationModel() {
   const tab = route?.params["*"];
   const { key } = useLocation();
   const [open, setOpen] = useState(false);
-  // Only Browser Back to the same list entry restores its filters. Keep searches out of storage and URLs.
+  // Keep project paths and search terms out of browser storage and URLs.
   const libraryVisit = useRef<{
     key: string;
     query: SessionListQuery;
     page: number;
-    id: string;
+    id?: string;
   } | null>(null);
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   const openedAt = useRef(key);
@@ -137,4 +137,15 @@ export function useSessionNavigation() {
   const navigation = useContext(NavigationContext);
   if (!navigation) throw new Error("Session navigation requires SessionNavigationProvider");
   return navigation;
+}
+
+// Only an explicit link from the library can pass its filters to a new run.
+export function useInitialLibraryVisit(destination: "sessions" | "parallel" = "sessions") {
+  const location = useLocation();
+  const key = destination === "parallel" ? location.state?.fromSessions : location.key;
+  const { libraryVisit } = useSessionNavigation();
+  const [visit] = useState(() =>
+    key && libraryVisit.current?.key === key ? libraryVisit.current : null
+  );
+  return visit;
 }

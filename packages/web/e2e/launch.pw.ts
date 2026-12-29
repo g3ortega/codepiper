@@ -158,12 +158,86 @@ test("New Session uses the selected project and provider without reusing a workt
   await view.cwd.fill("/git/my own folder");
   await expect(view.summary).toContainText("/git/my own folder");
   await page.keyboard.press("Escape");
+
+  const sidebar = page.getByRole("complementary").getByRole("button", { name: "New Session" });
+  await sidebar.click();
+  await expect(view.cwd).toHaveValue(root);
+  await expect(view.dialog.getByRole("button", { name: "OpenCode", pressed: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  const add = nav.getByRole("button", { name: "New Session" });
+  await add.click();
+  await expect(view.cwd).toHaveValue(root);
+  await expect(view.dialog.getByRole("button", { name: "OpenCode", pressed: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await nav.getByRole("link", { name: "Home" }).click();
+  await expect(page).toHaveURL("/");
+  await add.click();
+  await expect(view.cwd).toHaveValue("");
+  await expect(view.dialog.getByRole("button", { name: "Codex", pressed: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.goBack();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(project).toHaveValue(root);
+  await expect(provider).toHaveValue("opencode");
   await project.selectOption("");
   await provider.selectOption("");
-  await view.open.click();
+  await sidebar.click();
   await expect(view.cwd).toHaveValue("");
   await expect(view.dialog.getByRole("button", { name: "Codex", pressed: true })).toBeVisible();
   await expect(view.create).toBeDisabled();
+  expect(view.posts).toHaveLength(0);
+});
+
+test("New parallel run uses the selected project and first provider without inheriting the worktree", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  const starts: string[] = [];
+  await page.route("**/api/parallel", (route) => {
+    if (route.request().method() !== "GET") starts.push(route.request().method());
+    return route.fulfill({ json: { groups: [] } });
+  });
+  await page.goto("/sessions");
+  await expect.poll(view.subscribed).toBe(1);
+  view.send({ type: "session_created", session: demo });
+  const root = "/git/Store front";
+  const checkout = "/scratch/feature-b";
+  view.send({
+    type: "session_created",
+    session: {
+      ...demo,
+      id: "slot-b",
+      provider: "opencode",
+      cwd: checkout,
+      metadata: { worktree: { repoRoot: root, branch: "feature-b" } },
+    },
+  });
+  await page.getByRole("combobox", { name: "Project" }).selectOption(root);
+  await page.getByRole("combobox", { name: "Provider" }).selectOption("opencode");
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("link", { name: "New parallel run" }).click();
+  await expect(page).toHaveURL("/parallel?run=new");
+  await expect(page.getByLabel("Repository directory")).toHaveValue(root);
+  await expect(page.getByLabel("Provider A")).toHaveValue("opencode");
+  await expect(page.getByLabel("Provider B")).toHaveValue("codex");
+  await expect(page.getByLabel("Branch or commit")).toHaveValue("");
+  const suggestions = page.locator("#parallel-paths option");
+  expect(
+    await suggestions.evaluateAll((rows) => rows.map((row) => row.getAttribute("value")))
+  ).toEqual([demo.cwd, root]);
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(root);
+  await page.getByLabel("Repository directory").fill("/git/other");
+  await page.getByLabel("Provider A").selectOption("codex");
+  await page.goBack();
+  await expect(page.getByRole("combobox", { name: "Project" })).toHaveValue(root);
+  await page.goto("/parallel?run=new");
+  await expect(page.getByLabel("Repository directory")).toHaveValue("");
+  await expect(page.getByLabel("Provider A")).toHaveValue("codex");
+  expect(starts).toEqual([]);
   expect(view.posts).toHaveLength(0);
 });
 
