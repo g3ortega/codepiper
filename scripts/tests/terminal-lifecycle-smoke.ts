@@ -1,6 +1,6 @@
 /**
  * Run from the repository root with bun --no-install --no-env-file scripts/tests/terminal-lifecycle-smoke.ts.
- * The default mode uses only local shell fixtures. --opencode-offline opts into a real macOS TUI.
+ * The default mode uses only local shell fixtures. The offline flags opt into native macOS TUIs.
  */
 import { Database } from "bun:sqlite";
 import { strict as assert } from "node:assert";
@@ -39,7 +39,11 @@ const load = process.argv.includes("--load");
 const parallel = process.argv.includes("--parallel");
 const models = process.argv.includes("--models");
 const retentionOnly = process.argv.includes("--retention");
-const offlineOpenCode = process.argv.includes("--opencode-offline");
+const offlineProvider = process.argv.includes("--codex-offline")
+  ? "codex"
+  : process.argv.includes("--opencode-offline")
+    ? "opencode"
+    : undefined;
 const env = {
   PATH: `${bin}:/usr/bin:/bin`,
   HOME: root,
@@ -55,28 +59,48 @@ const env = {
   CODEPIPER_WS_PORT: "0",
 };
 
-function installOfflineOpenCode() {
+function installOfflineProvider(provider: "opencode" | "codex") {
   assert(process.platform === "darwin", "This optional check uses the macOS sandbox.");
   assert(existsSync("/usr/bin/sandbox-exec"), "The macOS sandbox is unavailable.");
-  const executable = Bun.which("opencode");
-  assert(executable, "Install the native OpenCode CLI first.");
-  const copy = join(bin, "opencode-local");
+  const executable = Bun.which(provider);
+  assert(executable, `Install the standalone ${provider} executable first.`);
+  const copy = join(bin, `${provider}-local`);
   copyFileSync(realpathSync(executable), copy);
   chmodSync(copy, 0o700);
-  // Use a disposable home and allow IP traffic only to the local standalone server.
+  mkdirSync(join(root, "tmp"));
+  const codex = provider === "codex";
+  if (codex) {
+    mkdirSync(join(root, ".codex"));
+    writeFileSync(
+      join(root, ".codex/config.toml"),
+      `model = "fixture-codex"
+model_provider = "fixture"
+check_for_update_on_startup = false
+
+[model_providers.fixture]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+
+[projects."${root}/project 0"]
+trust_level = "trusted"
+`
+    );
+  }
+  // OpenCode needs its own loopback server. Codex runs with all outbound IP traffic blocked.
   writeFileSync(
-    join(bin, "opencode"),
+    join(bin, provider),
     `#!/bin/sh
 set -eu
-[ "$#" = 1 ] && [ "$1" = --standalone ] && [ -t 0 ] && [ -t 1 ] || exit 2
-exec /usr/bin/env -i HOME="${root}" TMPDIR="${root}/" XDG_CONFIG_HOME="${root}/config" \\
-  XDG_DATA_HOME="${root}/data" XDG_STATE_HOME="${root}/state" XDG_CACHE_HOME="${root}/cache" \\
+${codex ? '[ "$#" = 0 ]' : '[ "$#" = 1 ] && [ "$1" = --standalone ]'} && [ -t 0 ] && [ -t 1 ] || exit 2
+exec /usr/bin/env -i HOME="${root}" TMPDIR="${root}/tmp/" CODEX_HOME="${root}/.codex" \\
+  XDG_CONFIG_HOME="${root}/config" XDG_DATA_HOME="${root}/data" XDG_STATE_HOME="${root}/state" XDG_CACHE_HOME="${root}/cache" \\
   SHELL=/bin/sh TERM=xterm-256color PATH=/usr/bin:/bin DO_NOT_TRACK=1 \\
   /usr/bin/sandbox-exec -p '(version 1)
     (allow default)
     (deny network-outbound (remote ip "*:*"))
-    (allow network-outbound (remote ip "localhost:*"))
-    (deny file-read* file-write* (subpath "/Users"))' "${copy}" "$@"
+    ${codex ? "" : '(allow network-outbound (remote ip "localhost:*"))'}
+    (deny file-read* file-write* (subpath "/Users"))' "${copy}" ${codex ? "--no-daemon" : '"$@"'}
 `,
     { mode: 0o700 }
   );
@@ -84,7 +108,7 @@ exec /usr/bin/env -i HOME="${root}" TMPDIR="${root}/" XDG_CONFIG_HOME="${root}/c
 
 function installFixtures() {
   installFixtureTmux(root);
-  if (offlineOpenCode) return installOfflineOpenCode();
+  if (offlineProvider) return installOfflineProvider(offlineProvider);
   for (const provider of providers) {
     const name = provider === "claude-code" ? "claude" : provider;
     writeFileSync(
@@ -289,7 +313,8 @@ async function createSession(provider: (typeof providers)[number], index: number
   assert.equal(session.provider, provider);
   assert.equal(session.cwd, cwd);
   assert(session.pid && session.pid > 0);
-  if (offlineOpenCode) await expectOutput(session, "Ask anything");
+  if (offlineProvider)
+    await expectOutput(session, provider === "codex" ? "fixture-codex" : "Ask anything");
   else await expectOutput(session, `ready ${provider} ${session.pid}`);
   return session;
 }
@@ -347,7 +372,7 @@ async function answerPrompt(session: SessionHandle, round: 2 | 3) {
 }
 
 async function exchange(session: SessionHandle, round: 1 | 2 | 3) {
-  if (offlineOpenCode) {
+  if (offlineProvider) {
     // Enter is never sent. The same unsent draft must survive daemon recovery.
     if (round === 1) {
       const draft = await fixtureCommand("send", session.id, "--draft", "checkpoint");
@@ -366,7 +391,7 @@ async function exchange(session: SessionHandle, round: 1 | 2 | 3) {
 
 function seedWaitingSessions(sessions: SessionHandle[]) {
   const waiting = new Map<string, SessionHandle["status"]>();
-  if (offlineOpenCode) return waiting;
+  if (offlineProvider) return waiting;
   const [first, second] = sessions.filter((session) => session.provider === "claude-code");
   assert(first && second);
   waiting.set(first.id, "NEEDS_PERMISSION");
@@ -505,7 +530,7 @@ async function loadSessions() {
 
 async function smoke() {
   installFixtures();
-  const checkSeparateDatabase = !(parallel || models || offlineOpenCode);
+  const checkSeparateDatabase = !(parallel || models || offlineProvider);
   const other = "codepiper-other-database";
   if (checkSeparateDatabase) {
     const created = fixtureTmux(root, "new-session", "-d", "-s", other, "sleep 90");
@@ -562,13 +587,13 @@ async function smoke() {
     await waitForFixtureExit(root);
     return 4;
   }
-  const sessions = offlineOpenCode
-    ? [await createSession("opencode", 0)]
+  const sessions = offlineProvider
+    ? [await createSession(offlineProvider, 0)]
     : await together([...providers, ...providers].map(createSession));
   assert.equal(new Set(sessions.map((s) => s.pid)).size, sessions.length);
   const panes = livePanes(sessions);
-  const receiver = sessions.find((session) => session.provider === "codex");
-  if (!offlineOpenCode) assert(receiver);
+  const receiver = !offlineProvider && sessions.find((session) => session.provider === "codex");
+  if (!offlineProvider) assert(receiver);
   await together(
     sessions.map((session) =>
       session === receiver ? verifyLiteralInput(session) : exchange(session, 1)
@@ -590,7 +615,7 @@ async function smoke() {
   );
   assert.deepEqual(livePanes(sessions), panes);
   await assertSessions(sessions, "RUNNING", waiting);
-  if (!offlineOpenCode) {
+  if (!offlineProvider) {
     await verifyInventoryOutage(sessions, waiting);
     const first = sessions[0];
     assert(first && waiting.get(first.id) === "NEEDS_PERMISSION");
@@ -712,6 +737,9 @@ process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
 let count = 0;
 try {
+  if (offlineProvider) {
+    assert.equal(process.argv.slice(2).length, 1, "Use one offline check at a time.");
+  }
   if (load) {
     await loadSessions();
   } else if (retentionOnly) {
@@ -754,9 +782,9 @@ if (load) {
   console.log(
     "[parallel] pass: 4 isolated terminals, crash recovery and clean restart, frozen Git base, no auto-submit, native diff and ZIP, 4 single-worktree teardown cases, 0 panes left"
   );
-} else if (offlineOpenCode) {
+} else if (offlineProvider) {
   console.log(
-    "[opencode-offline] pass: standalone TUI, draft preserved, 1 restart, unchanged PID, no submit, 0 panes left"
+    `[${offlineProvider}-offline] pass: standalone TUI, draft preserved, 1 restart, unchanged PID, no submit, 0 panes left`
   );
 } else {
   console.log(
