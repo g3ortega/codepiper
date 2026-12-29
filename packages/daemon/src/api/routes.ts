@@ -5,7 +5,7 @@ import type { EventBus, SessionHandle } from "../../../core";
 import { isRecord, SessionNotFoundError } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
 import { filterSessions, withSessionCustomName } from "../../../core/src/sessionLibrary";
-import type { Database, EventSource } from "../db/db";
+import type { Database } from "../db/db";
 import { validateGitRef } from "../git/gitUtils";
 import { CheckoutRestoreError, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { PushNotifier } from "../notifications/pushNotifier";
@@ -49,6 +49,8 @@ import {
   validateKeys,
   validateText,
 } from "./validation";
+
+export { handleGetEvents } from "./historyRoutes";
 
 export interface RouteContext {
   sessionManager: SessionManager;
@@ -679,48 +681,6 @@ export async function handleClaudeHook(req: Request, ctx: RouteContext): Promise
     auditLogger: ctx.auditLogger,
     hookSecret: ctx.hookSecret,
   });
-}
-
-export async function handleGetEvents(
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  const url = new URL(req.url);
-  const since = url.searchParams.get("since");
-  const before = url.searchParams.get("before");
-  const limit = url.searchParams.get("limit");
-  const source = url.searchParams.get("source");
-  const type = url.searchParams.get("type");
-  const order = url.searchParams.get("order");
-
-  try {
-    const parsedLimit = limit ? parseInt(limit, 10) : undefined;
-    const parsedSource: EventSource | undefined =
-      source === "pty" || source === "hook" || source === "transcript" || source === "statusline"
-        ? source
-        : undefined;
-
-    const events = ctx.db.getEventsBySessionId(sessionId, {
-      source: parsedSource,
-      type: type || undefined,
-      since: since ? parseInt(since, 10) : undefined,
-      before: before ? parseInt(before, 10) : undefined,
-      limit: parsedLimit ? parsedLimit + 1 : undefined,
-      order: order === "asc" || order === "desc" ? order : undefined,
-    });
-
-    // Determine hasMore by checking if we got more than the requested limit
-    let hasMore = false;
-    if (parsedLimit && events.length > parsedLimit) {
-      hasMore = true;
-      events.pop();
-    }
-
-    return Response.json({ events, hasMore });
-  } catch (error) {
-    return errorResponse(error);
-  }
 }
 
 export async function handleGetSessionPolicy(

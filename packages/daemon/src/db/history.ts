@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import {
   HISTORY_PAGE_SIZE,
   type HistoryEntry,
@@ -9,11 +9,14 @@ import {
   messageText,
   readMessage,
 } from "../../../core/src/history";
-import { transcriptUsage } from "../sessions/transcriptUsage";
+import { isRecord } from "../../../core/src/isRecord";
+import { transcriptTime, transcriptUsage } from "../sessions/transcriptUsage";
+import type { EventRecord, GetEventsOptions } from "./db";
 
 const SCAN_ROWS = 1000;
 const SCAN_BYTES = 4 * 1024 * 1024;
 const PREVIEW_LENGTH = 8192;
+const EVENT_BYTES = 1024 * 1024;
 
 interface Row {
   id: number;
@@ -23,15 +26,25 @@ interface Row {
   payload_json: string;
 }
 
-function transcript(row: Row) {
-  // Attachments are many and large. Only this kind holds something that a person typed.
-  if (row.type === "attachment" && !row.payload_json.includes('"queued_command"')) return;
-  let payload: unknown;
+function parsePayload(row: Row): unknown {
   try {
-    payload = JSON.parse(row.payload_json);
+    return JSON.parse(row.payload_json);
   } catch {
     return;
   }
+}
+
+/** When it was said. Older builds stored the time at which they read the line. */
+function saidAt(row: Row, payload: unknown) {
+  const said =
+    row.source === "transcript" && isRecord(payload) && transcriptTime(payload.timestamp);
+  return said || new Date(row.ts);
+}
+
+function transcript(row: Row) {
+  // Attachments are many and large. Only this kind holds something that a person typed.
+  if (row.type === "attachment" && !row.payload_json.includes('"queued_command"')) return;
+  const payload = parsePayload(row);
   const message = readMessage(row.type, payload);
   const text = message && messageText(message);
   if (text) return { ...message, text, payload };
@@ -82,7 +95,7 @@ function asEntry(
     message?.role === "assistant" ? usageOf(db, sessionId, row, message.payload) : undefined;
   return {
     id: row.id,
-    timestamp: new Date(row.ts).toISOString(),
+    timestamp: saidAt(row, message?.payload ?? parsePayload(row)).toISOString(),
     type: row.type,
     source: row.source,
     ...(message && { role: message.role }),
@@ -156,4 +169,40 @@ export function readHistory(
     scan("older", query.before ?? Number.MAX_SAFE_INTEGER, limit);
   }
   return result;
+}
+
+/** One page of whole events. It ends early after 1 MiB, so one reply cannot hold up the daemon. */
+export function readEvents(
+  db: Database,
+  sessionId: string,
+  { since, before, source, type, order, limit }: GetEventsOptions & { limit: number }
+) {
+  const filters: [string, SQLQueryBindings | undefined][] = [
+    ["session_id = ?", sessionId],
+    ["id > ?", since],
+    ["id < ?", before],
+    ["source = ?", source],
+    ["type = ?", type],
+  ];
+  const used = filters.filter(([, value]) => value !== undefined);
+  const rows = db.query<Row, SQLQueryBindings[]>(`
+    SELECT id, ts, source, type, payload_json FROM events
+    WHERE ${used.map(([sql]) => sql).join(" AND ")}
+    ORDER BY id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?
+  `);
+  const events: EventRecord[] = [];
+  let bytes = 0;
+  let hasMore = false;
+  for (const row of rows.iterate(...used.map(([, value]) => value ?? null), limit + 1)) {
+    if (events.length === limit || bytes >= EVENT_BYTES) {
+      hasMore = true;
+      break;
+    }
+    bytes += Buffer.byteLength(row.payload_json);
+    const { id, source, type } = row;
+    // An unreadable payload stays in the list, so that its ID can be a cursor.
+    const payload = parsePayload(row) ?? {};
+    events.push({ id, sessionId, timestamp: saidAt(row, payload), source, type, payload });
+  }
+  return { events, hasMore };
 }

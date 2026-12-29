@@ -148,7 +148,7 @@ Speech to text runs a command that you choose. Set it on the daemon. Without it 
 
 ## Events and history
 
-`GET /sessions/:id/events` returns `{"events":[…],"hasMore":false}`. Parameters: `source`, `type`, `since` and `before` (event IDs), `order` (`asc` or `desc`) and `limit`. To read the next page, pass the last ID in `since`, or in `before` with `order=desc`.
+`GET /sessions/:id/events` returns `{"events":[…],"hasMore":false}`. Parameters: `source`, `type`, `since` and `before` (event IDs), `order` (`asc` or `desc`) and `limit` (1 to 500, 500 by default). A page ends early after 1 MiB. While `hasMore` is `true`, pass the last ID in `since`, or in `before` with `order=desc`.
 
 ### Search session history
 

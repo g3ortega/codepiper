@@ -611,16 +611,19 @@ Examples:
 
     logs: `Usage: codepiper logs <session-id> [options]
 
-View event logs for a session.
+Print the stored events of a session, oldest first, and follow new ones. To
+search or go back through messages, use codepiper history.
 
 Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --follow                Follow mode (stream new events)
-  -n, --tail <count>          Number of events to show (default: 100)
-  --since <event-id>          Show events after this ID
+  -n, --tail <count>          Newest events to show (default: 100)
+  --since <event-id>          Read forward from this ID, up to --tail events.
+                              With --follow, without a limit
   --source <source>           Only hook or transcript events
   --type <type>               Only events of this type
-  --format <format>           Output format (pretty, json) (default: pretty)
+  -m, --messages              Only the words of the person and the assistant
+  --format <format>           pretty, text (same as --messages) or json
 
 Examples:
   codepiper logs abc123de

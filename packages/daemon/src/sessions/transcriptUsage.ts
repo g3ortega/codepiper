@@ -11,7 +11,8 @@ export function transcriptTime(value: unknown) {
   )
     return;
   const date = new Date(value);
-  if (Number.isFinite(date.getTime())) return date;
+  // A date in the future is a wrong clock. The caller then uses the time of reading.
+  if (date.getTime() <= Date.now() + 60_000) return date;
 }
 
 export function transcriptUsage(payload: unknown) {

@@ -114,13 +114,12 @@ export function parseLogsOptions(args: string[]): LogsOptions {
 
 async function readPage(
   options: LogsOptions,
-  order: "asc" | "desc",
-  limit: number,
-  since?: string,
+  query: { order: "asc" | "desc"; limit: number; since?: string; before?: string },
   signal?: AbortSignal
 ) {
-  const params = new URLSearchParams({ order, limit: String(limit) });
-  if (since !== undefined) params.set("since", since);
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) params.set(key, String(value));
   if (options.source) params.set("source", options.source);
   if (options.type) params.set("type", options.type);
   return daemonJson<{ events: LogEvent[]; hasMore?: boolean }>(
@@ -129,10 +128,27 @@ async function readPage(
   );
 }
 
-export async function fetchLogs(options: LogsOptions, signal?: AbortSignal): Promise<LogEvent[]> {
-  if (options.tail === 0) return [];
-  const { events } = await readPage(options, "desc", options.tail, options.since, signal);
-  return events.reverse();
+/** Reads up to `tail` events: the first ones after `since`, or else the newest. */
+export async function fetchLogs(options: LogsOptions, signal?: AbortSignal) {
+  const events: LogEvent[] = [];
+  const forward = options.since !== undefined;
+  let cursor = options.since;
+  let more = true;
+  while (more && events.length < options.tail) {
+    const page = await readPage(
+      options,
+      {
+        order: forward ? "asc" : "desc",
+        limit: options.tail - events.length,
+        ...(cursor !== undefined && { [forward ? "since" : "before"]: cursor }),
+      },
+      signal
+    );
+    events.push(...page.events);
+    more = !!page.hasMore && page.events.length > 0;
+    cursor = String(events.at(-1)?.id);
+  }
+  return { events: forward ? events : events.reverse(), more };
 }
 
 function conversation(options: LogsOptions) {
@@ -169,18 +185,21 @@ export async function followLogs(options: LogsOptions, signal: AbortSignal): Pro
     if (line !== undefined) console.log(line);
   };
   try {
-    // A zero-length tail still needs the last matching ID to start at the live edge.
-    const initial = await fetchLogs({ ...options, tail: Math.max(1, options.tail) }, signal);
-    let since = String(initial.at(-1)?.id ?? options.since ?? "0");
-    if (options.tail) {
-      for (const event of initial) {
+    let since = options.since;
+    if (since === undefined) {
+      // A zero-length tail still needs the last matching ID to start at the live edge.
+      const tail = Math.max(1, options.tail);
+      const { events } = await fetchLogs({ ...options, tail }, signal);
+      since = String(events.at(-1)?.id ?? 0);
+      for (const event of options.tail ? events : []) {
         if (signal.aborted) return;
         write(event);
       }
     }
     while (!signal.aborted) {
-      const { events, hasMore } = await readPage(options, "asc", 200, since, signal);
-      const previous = since;
+      const query = { order: "asc" as const, limit: 200, since };
+      const { events, hasMore } = await readPage(options, query, signal);
+      const previous: string = since;
       for (const event of events) {
         if (signal.aborted) return;
         if (event.id <= Number(since)) continue;
@@ -211,7 +230,9 @@ export async function runLogsCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const events = await fetchLogs(options);
+  const { events, more } = await fetchLogs(options);
+  if (options.since !== undefined && more && events.length)
+    console.error(`More events follow. Continue with --since ${events.at(-1)?.id}.`);
   if (options.format === "json") {
     console.log(JSON.stringify(events, null, 2));
     return;

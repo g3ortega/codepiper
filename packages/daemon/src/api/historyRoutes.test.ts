@@ -268,6 +268,43 @@ describe("session history", () => {
     expect((await history({ after: id })).entries[0].id).toBe(newer);
   });
 
+  test("events come in bounded pages, with bad filters and unknown sessions refused", async () => {
+    const get = (query: string, id = "saved") =>
+      fetch(`http://localhost/sessions/${id}/events?${query}`, { unix: socket });
+    for (let i = 0; i < 501; i++) add("Stop", { step: i }, "hook");
+    const page = async (query: string) => {
+      const res = await get(query);
+      expect(res.status).toBe(200);
+      return (await res.json()) as { events: { id: number }[]; hasMore: boolean };
+    };
+    for (const query of ["", "limit=9999"]) {
+      const { events, hasMore } = await page(query);
+      expect([events.length, hasMore]).toEqual([500, true]);
+    }
+    const large = [1, 2, 3].map(() => add("user", { content: "a".repeat(700_000) }));
+    const first = await page("source=transcript");
+    expect(first).toMatchObject({ events: [{ id: large[0] }, { id: large[1] }], hasMore: true });
+    const rest = await page(`source=transcript&since=${large[1]}`);
+    expect(rest).toMatchObject({ events: [{ id: large[2] }], hasMore: false });
+    for (const query of ["limit=0", "limit=abc", "limit=-5", "since=1.5", "before=x"])
+      expect((await get(query)).status).toBe(400);
+    for (const query of ["source=transcripts", "order=newest"])
+      expect((await get(query)).status).toBe(400);
+    expect((await get("", "missing")).status).toBe(404);
+  });
+
+  test("shows when a message was said, not when the line was read", async () => {
+    const said = "2026-01-02T03:04:05.000Z";
+    add("user", { timestamp: said, content: "Good morning" });
+    add("user", { timestamp: "2999-01-01T00:00:00Z", content: "Wrong clock" });
+    const read = new Date(1).toISOString();
+    const res = await fetch("http://localhost/sessions/saved/events", { unix: socket });
+    const { events } = (await res.json()) as { events: { timestamp: string }[] };
+    expect(events.map((event) => event.timestamp)).toEqual([said, read]);
+    for (const view of ["logs", "events"] as const)
+      expect((await history({ view })).entries.map((e) => e.timestamp)).toEqual([read, said]);
+  });
+
   test("validates cursors, view and filters without echoing request data", async () => {
     for (const body of [
       "bad JSON",

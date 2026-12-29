@@ -132,11 +132,12 @@ describe("logs command", () => {
           const result = rows.filter(
             (row) =>
               row.id > Number(q.get("since") ?? 0) &&
+              row.id < Number(q.get("before") ?? Number.MAX_SAFE_INTEGER) &&
               (!q.has("source") || row.source === q.get("source")) &&
               (!q.has("type") || row.type === q.get("type"))
           );
           if (q.get("order") === "desc") result.reverse();
-          const limit = Number(q.get("limit") ?? result.length);
+          const limit = Math.min(500, Number(q.get("limit") ?? 500));
           return Response.json({ events: result.slice(0, limit), hasMore: result.length > limit });
         },
       });
@@ -183,15 +184,55 @@ describe("logs command", () => {
         "-n",
         "50",
       ]);
-      expect(await fetchLogs(options)).toEqual([rows[2]]);
+      expect(await fetchLogs(options)).toEqual({ events: [rows[2]], more: false });
       expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
         since: "1",
-        order: "desc",
+        order: "asc",
         source: "transcript",
         type: "user",
         limit: "50",
       });
-      expect(await fetchLogs({ ...options, since: "4" })).toEqual([]);
+      expect((await fetchLogs({ ...options, since: "4" })).events).toEqual([]);
+    });
+
+    test("--since reads forward without a gap, and says when more events follow", async () => {
+      rows = Array.from({ length: 1300 }, (_, i) => event(i + 1));
+      const read = async (...flags: string[]) => {
+        using log = output();
+        const notice = spyOn(console, "error").mockImplementation(() => {});
+        await runLogsCommand([sessionId, "-s", socket, "--format", "json", ...flags]);
+        const ids = (JSON.parse(log.lines.join("\n")) as { id: number }[]).map((row) => row.id);
+        const notices = notice.mock.calls.flat();
+        notice.mockRestore();
+        return { from: ids[0], to: ids.at(-1), count: ids.length, notices };
+      };
+      expect(await read("--since", "100")).toEqual({
+        from: 101,
+        to: 200,
+        count: 100,
+        notices: ["More events follow. Continue with --since 200."],
+      });
+      expect(await read("--since", "100", "-n", "5000")).toEqual({
+        from: 101,
+        to: 1300,
+        count: 1200,
+        notices: [],
+      });
+      expect(await read("-n", "1200")).toMatchObject({ from: 101, to: 1300, notices: [] });
+    });
+
+    test("--follow --since starts with the first event after that ID", async () => {
+      rows = Array.from({ length: 450 }, (_, i) => event(i + 1));
+      const controller = new AbortController();
+      const ids: number[] = [];
+      using _log = output((line) => {
+        ids.push((JSON.parse(line) as { id: number }).id);
+        if (ids.at(-1) === 450) controller.abort();
+      });
+      const args = [sessionId, "-s", socket, "-f", "--since", "20", "--format", "json"];
+      const options = parseLogsOptions(args);
+      await followLogs(options, AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]));
+      expect(ids).toEqual(Array.from({ length: 430 }, (_, i) => i + 21));
     });
 
     test("reports a missing session and a disconnected socket", async () => {
@@ -326,7 +367,7 @@ describe("logs command", () => {
           "0",
           "--messages",
         ]);
-        expect(await fetchLogs(options)).toEqual([]);
+        expect((await fetchLogs(options)).events).toEqual([]);
         await followLogs(options, AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]));
         expect(log.lines).toHaveLength(1);
         expect(log.lines[0]).toContain("assistant");
