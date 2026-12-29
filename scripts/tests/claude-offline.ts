@@ -8,7 +8,12 @@
 import { strict as assert } from "node:assert";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fixtureTmux, installFixtureTmux, stopFixtureTmux } from "./fixture-tmux";
+import {
+  fixtureTmux,
+  installFixtureTmux,
+  stopFixtureTmux,
+  waitForFixtureExit,
+} from "./fixture-tmux";
 
 const claude = Bun.which("claude");
 assert(claude, "Install the Claude CLI first.");
@@ -207,8 +212,10 @@ async function ask(text = filePrompt) {
   await send(text);
 }
 
-const turnEnds = () =>
-  waitFor("turn ends", async () => (await alerts()).includes("session.turn_completed"));
+const completedTurns = async () =>
+  (await alerts()).filter((event) => event === "session.turn_completed").length;
+const turnEnds = (previous = 0) =>
+  waitFor("turn ends", async () => (await completedTurns()) > previous);
 
 const reportsEffort = () =>
   waitFor("reports the effort", async () => (await session()).observed?.effort === "medium");
@@ -238,18 +245,23 @@ async function verifyResume() {
 
   await reopen({ restart: true, model: "sonnet" });
   await atPrompt();
+  // The same session ID still has alerts from the previous process.
+  const beforeHello = await completedTurns();
   await send("Say hello");
   await waitFor("restart changes the model", () => /sonnet/.test(lastModel));
-  await turnEnds();
+  await turnEnds(beforeHello);
   await api(`/sessions/${id}/stop`, "POST");
   assert.equal((await session()).activity, undefined);
+  await waitForFixtureExit(root);
 
   lastModel = "";
   await reopen({});
   await atPrompt();
   assert.match(screen().toString(), new RegExp(longPrompt), "The conversation was not reopened");
+  const beforeReply = await completedTurns();
   await send("Say hello again");
   await waitFor("resume keeps the model", () => /sonnet/.test(lastModel));
+  await turnEnds(beforeReply);
   await reportsEffort();
   await api(`/sessions/${id}/stop`, "POST");
 }
