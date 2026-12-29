@@ -33,10 +33,10 @@ codepiper daemon --web
 | --- | --- |
 | `CODEPIPER_ALLOWED_ORIGINS` | Addresses that may use the dashboard, separated by commas |
 | `CODEPIPER_FORCE_SECURE_COOKIES` | `1` sends the sign-in cookie only over HTTPS |
-| `CODEPIPER_TRUST_PROXY_HEADERS` | `1` reads the client's address from `X-Forwarded-For` |
+| `CODEPIPER_TRUST_PROXY_HEADERS` | `1` reads the client's address from the end of `X-Forwarded-For` |
 
 Failed sign-ins lock the client's address. Without `CODEPIPER_TRUST_PROXY_HEADERS`, all clients of a proxy share one address, so one person's mistakes can lock everyone out for a while.
 
-Set it to `1` only when your proxy **replaces** the header that a client sends. Caddy, Tailscale Serve and the [Nginx example](/codepiper/docs/guides/remote-access/nginx/) do. Cloudflare and ngrok add to it, so there a client could send a false address and avoid the lock.
+Set it to `1` only when your proxy writes this header, as Caddy, Tailscale Serve, Cloudflare, ngrok and the [Nginx example](/codepiper/docs/guides/remote-access/nginx/) do. Otherwise a client could send a false address and avoid the lock. The daemon reads the last address, so with two proxies in a row all clients share the address of the first one.
 
 If the page loads but the terminal stays empty, see [troubleshooting](/codepiper/docs/guides/troubleshooting/#the-dashboard-does-not-load).

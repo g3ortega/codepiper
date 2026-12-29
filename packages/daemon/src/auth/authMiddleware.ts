@@ -261,7 +261,8 @@ export function isImageBodyTooLarge(req: Request): boolean {
 
 /**
  * Extract client IP from request.
- * Only trusts X-Forwarded-For when explicitly configured with a trusted proxy.
+ * Only trusts X-Forwarded-For when explicitly configured with a trusted proxy, and then only the
+ * last address. The proxy added that one. A client can send any others.
  * Falls back to connection IP or "127.0.0.1".
  */
 export function getClientIp(
@@ -269,17 +270,9 @@ export function getClientIp(
   _server?: { requestIP?: (req: Request) => { address: string } | null }
 ): string {
   if (process.env.CODEPIPER_TRUST_PROXY_HEADERS === "1") {
-    const xForwardedFor = req.headers.get("X-Forwarded-For");
-    const forwardedCandidate = xForwardedFor ? (xForwardedFor.split(",")[0] ?? null) : null;
-    const forwardedIp = normalizeProxyIpCandidate(forwardedCandidate);
-    if (forwardedIp) {
-      return forwardedIp;
-    }
-
-    const xRealIp = normalizeProxyIpCandidate(req.headers.get("X-Real-IP"));
-    if (xRealIp) {
-      return xRealIp;
-    }
+    const added = req.headers.get("X-Forwarded-For")?.split(",").at(-1) ?? null;
+    const forwardedIp = normalizeProxyIpCandidate(added);
+    if (forwardedIp) return forwardedIp;
   }
 
   // Use the actual connection IP when available (Bun.serve provides this)

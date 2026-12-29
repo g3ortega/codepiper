@@ -40,6 +40,6 @@ To start it at boot, run `sudo cloudflared service install`.
 
 ## Start the daemon
 
-Use the [daemon environment](/codepiper/docs/guides/remote-access/overview/#daemon-environment) with your address. Leave out `CODEPIPER_TRUST_PROXY_HEADERS`, because Cloudflare [adds to the `X-Forwarded-For`](https://developers.cloudflare.com/fundamentals/reference/http-headers/) that a client sends.
+Use the [daemon environment](/codepiper/docs/guides/remote-access/overview/#daemon-environment) with your address and `CODEPIPER_TRUST_PROXY_HEADERS=1`. Cloudflare [adds the client's address](https://developers.cloudflare.com/fundamentals/reference/http-headers/) at the end of `X-Forwarded-For`, which is the one the daemon reads.
 
 Then open `https://codepiper.example.com`, sign in and check that a terminal shows its output.

@@ -20,6 +20,6 @@ CODEPIPER_FORCE_SECURE_COOKIES=1 \
 codepiper daemon --web
 ```
 
-If the address changes, restart the daemon with the new one. Leave out `CODEPIPER_TRUST_PROXY_HEADERS`, because ngrok [adds to the `X-Forwarded-For`](https://ngrok.com/docs/gateway/endpoints/http) that a client sends.
+If the address changes, restart the daemon with the new one. You can add `CODEPIPER_TRUST_PROXY_HEADERS=1`: ngrok [adds the client's address](https://ngrok.com/docs/gateway/endpoints/http) at the end of `X-Forwarded-For`, which is the one the daemon reads.
 
 Everyone with the address can open the sign-in page. Stop ngrok when you finish.
