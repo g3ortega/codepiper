@@ -1,5 +1,16 @@
 import { constants } from "node:fs";
-import { copyFile, lstat, open, readlink, realpath, rename, rm } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  open,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import * as path from "node:path";
 
 export interface GitStatusEntry {
@@ -700,11 +711,21 @@ export const GitUtils = {
     );
     // Work on a copy that is also Git's own lock, so neither Git nor a person sees unread text staged.
     const lock = `${index}.lock`;
-    await copyFile(index, lock, constants.COPYFILE_EXCL).catch((error) => {
+    await writeFile(lock, "", { flag: "wx" }).catch((error) => {
       if (error.code === "EEXIST") throw new Error("Another Git command is running. Try again.");
-      if (error.code !== "ENOENT") throw error;
+      throw error;
     });
     try {
+      const saved = await stat(index).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (saved) {
+        await copyFile(index, lock);
+        // Git reads a file again when it is not older than the index. A copy with a new time
+        // would hide an edit that was made in the second of the last staging.
+        const second = Math.floor(saved.mtimeMs / 1000);
+        await utimes(lock, second, second);
+      } else await rm(lock);
       await add({ GIT_INDEX_FILE: lock });
       const changed: string[] = [];
       for (const [file, hash] of read)

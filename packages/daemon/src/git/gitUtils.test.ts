@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -298,6 +298,55 @@ describe("GitUtils", () => {
       const result = GitUtils.getWorktreePath("/home/user/repo", sessionId);
       expect(result).toBe("/home/user/repo-worktrees/sess-789");
     });
+  });
+});
+
+describe("reviewing a checkout", () => {
+  let dir: string;
+  const at = (file: string) => path.join(dir, file);
+  const write = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+    fs.writeFileSync(at(file), text);
+  };
+  const git = (...args: string[]) => {
+    const author = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    const result = Bun.spawnSync(["git", "-C", dir, ...author, ...args]);
+    if (result.exitCode) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  const commit = (files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    git("add", ".");
+    git("commit", "-qm", "saved");
+  };
+  const hash = async (file: string) =>
+    (await GitUtils.getFileAtRef(dir, "WORKING_TREE", file)).hash;
+
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitutils-review-")));
+    git("init", "-qb", "main");
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test("staging a file keeps an edit listed that was made in the second of the last staging", async () => {
+    commit({ "early.txt": "0\n", "read.txt": "old\n" });
+    git("config", "core.trustctime", "false");
+    const second = 1_700_000_000;
+    const edit = (text: string) => {
+      write("early.txt", text);
+      fs.utimesSync(at("early.txt"), second, second);
+    };
+    edit("1\n");
+    git("add", "early.txt");
+    edit("2\n");
+    fs.utimesSync(at(".git/index"), second, second);
+    write("read.txt", "new\n");
+    // Without this option, `git status` would repair the index before the test.
+    const status = git("--no-optional-locks", "status", "--porcelain");
+    expect(status).toBe("MM early.txt\n M read.txt\n");
+
+    await GitUtils.stageFiles(dir, ["read.txt"], { "read.txt": await hash("read.txt") });
+    expect(git("status", "--porcelain")).toBe("MM early.txt\nM  read.txt\n");
   });
 });
 
