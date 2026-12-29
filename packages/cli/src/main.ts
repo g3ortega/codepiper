@@ -413,6 +413,7 @@ Examples:
     attach: `Usage: codepiper attach <session-id> [options]
 
 Attach to a running session for interactive use or to follow output.
+Ctrl+C goes to the program. The first line says how to detach.
 
 Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)

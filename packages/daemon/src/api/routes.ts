@@ -109,7 +109,7 @@ export async function handleHealth(_req: Request, ctx: RouteContext): Promise<Re
   return Response.json({
     status: "ok",
     zombieSessionCount,
-    tmuxUnavailable: names === null || undefined,
+    tmuxUnavailable: names === null || ctx.sessionManager.tmuxUnavailable || undefined,
   });
 }
 
@@ -198,7 +198,7 @@ export async function handleListSessions(req: Request, ctx: RouteContext): Promi
   );
   return Response.json({
     sessions: filterSessions(sessions, query),
-    tmuxUnavailable: tmuxUnavailable || undefined,
+    tmuxUnavailable: tmuxUnavailable || ctx.sessionManager.tmuxUnavailable || undefined,
   });
 }
 
@@ -403,7 +403,7 @@ export async function handleGetSession(
   sessionId: string
 ): Promise<Response> {
   const live = ctx.sessionManager.getSession(sessionId);
-  if (live) return sessionSnapshot(ctx, live);
+  if (live) return sessionSnapshot(ctx, live, ctx.sessionManager.tmuxUnavailable);
   const session = ctx.db.getSession(sessionId);
   if (!session) return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   if (!ACTIVE_SESSION_STATUSES.includes(session.status)) return sessionSnapshot(ctx, session);

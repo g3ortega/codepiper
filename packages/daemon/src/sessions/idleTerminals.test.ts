@@ -3,6 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus } from "@codepiper/core";
+import {
+  handleGetSession,
+  handleHealth,
+  handleListSessions,
+  type RouteContext,
+} from "../api/routes";
 import type { WebSocketManager } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
@@ -136,7 +142,14 @@ test("an idle terminal reports its exit, and a hung tmux reports nothing", async
   await Bun.sleep(1200);
   expect(ids.map((id) => db.getSession(id)?.status)).toEqual(["RUNNING", "RUNNING", "RUNNING"]);
   release();
-  expect(manager.tmuxUnavailable).toBe(true);
+  const request = new Request("http://localhost");
+  const ctx = { db, sessionManager: manager } as unknown as RouteContext;
+  for (const reply of await Promise.all([
+    handleHealth(request, ctx),
+    handleListSessions(request, ctx),
+    handleGetSession(request, ctx, "b"),
+  ]))
+    expect(await reply.json()).toMatchObject({ tmuxUnavailable: true });
   hung = false;
   panes = { a: { dead: 3, activity: 0 }, b: { activity: 0 } };
   await eventually(() => db.getSession("a")?.status === "CRASHED", 1500);
