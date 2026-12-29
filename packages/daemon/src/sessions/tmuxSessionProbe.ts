@@ -7,24 +7,34 @@ export class TmuxUnavailableError extends Error {
 
 export class TmuxSessionMissingError extends Error {}
 
+/** Run one tmux command. Null when it got no answer in time. */
+export async function runTmuxClient(args: string[], timeout: number, input?: Buffer) {
+  // Inherit the environment, so that every command uses the same socket.
+  const proc = Bun.spawn(["tmux", ...args], {
+    stdin: input ?? "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout,
+    killSignal: "SIGKILL",
+  });
+  const output = Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]).catch(() => ["", ""] as const);
+  const code = await proc.exited;
+  // The server holds the pipes of its client too. While it hangs, they never end.
+  if (proc.signalCode) return null;
+  const [stdout, stderr] = await output;
+  return { code, stdout, stderr };
+}
+
 const serverChanging = Symbol("tmux server changing");
 
 async function probeOnce(args: string[], name?: string) {
   try {
-    // Inherit the same environment as TmuxSession.runTmux so probes use the same socket.
-    const proc = Bun.spawn(["tmux", ...args], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 1500,
-      killSignal: "SIGKILL",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    if (proc.signalCode) return null;
+    const result = await runTmuxClient(args, 1500);
+    if (!result) return null;
+    const { code, stdout, stderr } = result;
     if (code === 0) return stderr.trim() ? null : { stdout, missing: false };
     if (stdout.length > 0) return null;
     const reason = stderr.trim();
@@ -78,17 +88,16 @@ export interface PaneStatus {
   rows: number;
 }
 
-/** The visible pane of every CodePiper terminal, with one tmux process. Null when tmux is unreadable. */
+/** Every pane by its ID, with one tmux process. Null when tmux is unreadable. */
 export async function listTmuxPanes(): Promise<Map<string, PaneStatus> | null> {
-  const format =
-    "#{window_active}#{pane_active} #{pane_dead} #{window_activity} #{window_width} #{window_height} #{session_name}";
+  const format = "#{pane_id} #{pane_dead} #{window_activity} #{window_width} #{window_height}";
   const result = await probe(["list-panes", "-a", "-F", format]);
   if (!result) return null;
   const panes = new Map<string, PaneStatus>();
   for (const line of result.stdout.split("\n")) {
-    const [visible, dead, activity, cols, rows, name] = line.split(" ");
-    if (visible !== "11" || !name?.startsWith("codepiper-")) continue;
-    panes.set(name, {
+    const [id, dead, activity, cols, rows] = line.split(" ");
+    if (!id) continue;
+    panes.set(id, {
       dead: dead === "1",
       activity: Number(activity),
       cols: Number(cols),
@@ -96,6 +105,19 @@ export async function listTmuxPanes(): Promise<Map<string, PaneStatus> | null> {
     });
   }
   return panes;
+}
+
+/**
+ * The pane of the provider. Every CodePiper version has started it with "env -i", which a pane
+ * that a person opened beside it does not have. Undefined when it is gone, null when tmux is
+ * unreadable.
+ */
+export async function findTmuxPane(name: string): Promise<string | undefined | null> {
+  const format = "#{pane_id} #{m:*env -i *,#{pane_start_command}}";
+  // The colon makes tmux name a missing session, not a missing window.
+  const result = await probe(["list-panes", "-s", "-t", `=${name}:`, "-F", format], name);
+  if (!result) return null;
+  return result.stdout.match(/^(%\d+) 1$/m)?.[1];
 }
 
 export async function hasTmuxSession(name: string): Promise<boolean | null> {

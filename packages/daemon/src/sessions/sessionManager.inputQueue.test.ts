@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
-import type { TmuxSession } from "./tmuxSession";
+import type { PaneState, TmuxSession } from "./tmuxSession";
+import { TmuxUnavailableError } from "./tmuxSessionProbe";
 
 function fakeTerminal(parts: Partial<TmuxSession>) {
   return {
@@ -117,6 +118,53 @@ describe("SessionManager input queue", () => {
     await prompt();
     expect(writes).toEqual(["next", "Enter"]);
     expect(db.getSession(id)?.status).toBe("RUNNING");
+  });
+
+  it("never answers a question that only the screen shows with a composed prompt", async () => {
+    const id = "approval";
+    const typed: string[] = [];
+    let pane: PaneState = "question";
+    let next: PaneState = "field";
+    const terminal = fakeTerminal({
+      readPaneState: async () => pane,
+      write: (text) => void typed.push(text),
+      // Codex would take an Enter right after typed text as a new line.
+      async pastePrompt(text) {
+        typed.push(`paste ${text}`);
+        pane = next;
+      },
+      sendKey: async (key) => void typed.push(key),
+    });
+    const now = new Date();
+    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
+    sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
+    const prompt = () => sessionManager.sendText(id, "2", { submit: true });
+    await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
+    pane = "menu";
+    await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
+    // A person at the live terminal can answer.
+    await sessionManager.sendText(id, "y");
+    expect(typed).toEqual(["y"]);
+    pane = "field";
+    next = "question";
+    await expect(prompt()).rejects.toMatchObject({ textDelivered: true });
+    expect(typed).toEqual(["y", "paste 2"]);
+    pane = next = "field";
+    await prompt();
+    expect(typed.slice(2)).toEqual(["paste 2", "Enter"]);
+  });
+
+  it("warns that input can still arrive when tmux gives no answer", async () => {
+    const id = "hung";
+    const now = new Date();
+    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
+    const flush = () => Promise.reject(new TmuxUnavailableError());
+    sessionManager.registerSession(
+      { ...saved, status: "RUNNING" },
+      fakeTerminal({ flush, sendKey: flush })
+    );
+    await expect(sessionManager.sendText(id, "x")).rejects.toThrow("can still arrive");
+    await expect(sessionManager.sendKeys(id, ["enter"])).rejects.toThrow("can still arrive");
   });
 
   it("does not press Enter after an intervening request or a workflow cancellation", async () => {

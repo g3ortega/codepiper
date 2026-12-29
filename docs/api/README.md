@@ -50,7 +50,9 @@ The daemon checks the origin of browser writes and WebSocket connections against
 | `Interrupt`         | Marks the session as ready. Claude Code 2.1.335 and later send it    |
 | `SubagentStop`      | Adds the tokens of a subagent to the session's usage                 |
 
-Hooks of a subagent, or of a copy that `/fork` left in the background, are saved but do not change the session.
+A subagent can ask for permission while the main turn ends. The session then waits until its question is answered.
+
+Hooks of a copy that `/fork` left in the background are saved but do not change the session. When a person opens that copy in the terminal, its next prompt makes it the conversation of the session.
 
 ## Notifications
 

@@ -28,6 +28,8 @@ export interface ProviderResumeTarget {
   mode?: ProviderResumeMode;
   /** The CLI reserved this ID but saved nothing under it. */
   unused?: boolean;
+  /** Claude's own background job that still runs the conversation. */
+  backgroundJob?: string;
 }
 
 export interface ProviderBuildCommandArgs extends LaunchModel {

@@ -90,12 +90,13 @@ describe("Hooks Integration", () => {
       } as any);
       const fork = { mode: "fork", parentId };
       const at = (id?: string) => ({ id, mode: "resume", source: "claude-session-start" });
+      const forked = { ...at(child), parentId };
       for (const [source, id, expected, cwd = session.cwd] of [
         ["fork", parentId, fork],
-        ["fork", child, at(child)],
+        ["fork", child, forked],
         // Claude reports the copy that /fork leaves in the background the same way.
-        ["fork", copy, at(child)],
-        ["compact", child, at(child)],
+        ["fork", copy, forked],
+        ["compact", child, forked],
         ["resume", picked, at(picked)],
         ["resume", copy, at(picked), "/another/project"],
         ["clear", "not-an-id", at(picked)],

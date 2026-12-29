@@ -67,7 +67,10 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
         command.push("--settings", args.settingsPath);
       }
       command.push(...launchModelArgs("claude-code", args), ...args.providerArgs);
-      return command;
+      if (!resume?.backgroundJob) return command;
+      // Claude refuses to resume a conversation that a job of its own still runs.
+      const script = 'claude stop "$0" >/dev/null 2>&1; exec "$@"';
+      return ["/bin/sh", "-c", script, resume.backgroundJob, ...command];
     },
   },
   codex: {

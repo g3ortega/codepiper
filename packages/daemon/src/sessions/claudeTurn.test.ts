@@ -3,7 +3,9 @@ import { EventBus } from "@codepiper/core";
 import { handleHookEvent } from "../api/hooks";
 import { Database } from "../db/db";
 import { readClaudeState } from "./claudeTurn";
+import { clearWaitingOnReply } from "./claudeWaiting";
 import { SessionManager } from "./sessionManager";
+import type { PaneState } from "./tmuxSession";
 
 // Hook order and fields recorded from Claude Code 2.1.358.
 describe("what a Claude Code session does now", () => {
@@ -11,8 +13,12 @@ describe("what a Claude Code session does now", () => {
   let db: Database;
   let eventBus: EventBus;
   let manager: SessionManager;
+  let pane: PaneState;
+  let screen: string;
 
   beforeEach(async () => {
+    pane = undefined;
+    screen = "";
     db = new Database(":memory:");
     await db.init();
     eventBus = new EventBus();
@@ -24,7 +30,12 @@ describe("what a Claude Code session does now", () => {
 
   function register(session: string, provider: string) {
     db.createSession({ id: session, provider, cwd: "/work", status: "RUNNING" });
-    const terminal = { closed: false, write() {}, readPaneState: async () => undefined };
+    const terminal = {
+      closed: false,
+      write() {},
+      readPaneState: async () => pane,
+      captureVisiblePane: async () => screen,
+    };
     manager.registerSession(db.getSession(session) as any, terminal as any);
   }
 
@@ -176,6 +187,90 @@ describe("what a Claude Code session does now", () => {
     expect(state()).toBe("ready");
     expect(now()?.metadata?.providerSession).toMatchObject({ id: branch.session_id });
     await manager.stopTranscriptTailer(id);
+  });
+
+  test("the conversation that the left arrow moves to the background stays this session's", async () => {
+    const start = { source: "startup", transcript_path: "/tmp/main.jsonl" };
+    await hook("SessionStart", start);
+    await hook("UserPromptSubmit", { prompt_id: "a" });
+    const moved = { session_id: crypto.randomUUID(), transcript_path: "/tmp/moved.jsonl" };
+    const move = { type: "continued-in", continuedInSessionId: moved.session_id };
+    db.insertEvent({ sessionId: id, source: "transcript", type: move.type, payload: move });
+    await hook("SessionStart", { ...moved, source: "fork" });
+    // Claude keeps a process ready for the next task of its list.
+    await hook("SessionStart", {
+      ...start,
+      session_id: crypto.randomUUID(),
+      transcript_path: "/tmp/spare.jsonl",
+      agent_type: "claude",
+    });
+    const job = `claude-background:${moved.session_id.slice(0, 8)}`;
+    expect(now()?.metadata?.providerSession).toEqual({
+      id: moved.session_id,
+      parentId: id,
+      mode: "resume",
+      source: job,
+    });
+    expect(db.getSession(id)?.transcriptPath).toBe(moved.transcript_path);
+    await hook("PermissionRequest", { ...moved, tool_name: "Bash", tool_input: {} });
+    expect(state()).toBe("waiting");
+    const cleared = { session_id: crypto.randomUUID(), source: "clear" };
+    await hook("SessionStart", cleared);
+    // The job keeps its name, and only that name stops it.
+    expect(now()?.metadata?.providerSession).toMatchObject({ id: cleared.session_id, source: job });
+    await manager.stopTranscriptTailer(id);
+  });
+
+  test("a copy that a person opens counts once its prompt or its question is on the screen", async () => {
+    const [copy, other] = Array.from({ length: 2 }, () => ({ session_id: crypto.randomUUID() }));
+    const prompt = { ...copy, prompt: "Go on with the first\nand the second", prompt_id: "c" };
+    for (const each of [copy, other]) await hook("SessionStart", { ...each, source: "fork" });
+    const shown = () => (now()?.metadata?.providerSession as { id?: string } | undefined)?.id;
+    screen = "❯ \u001b[1m✻ Go on with the first\u001b[0m\n";
+    await hook("UserPromptSubmit", prompt);
+    expect(shown()).toBeUndefined();
+    screen = "\u001b[2m❯\u00a0\u001b[0mGo on with the first\n  and the second\n";
+    await hook("UserPromptSubmit", prompt);
+    expect(shown()).toBe(copy.session_id);
+    expect(state()).toBe("working");
+
+    const asks = { ...other, notification_type: "permission_prompt" };
+    await hook("Notification", asks);
+    expect(state()).toBe("working");
+    pane = "question";
+    await hook("Notification", asks);
+    expect(state()).toBe("waiting");
+    expect(db.listSessionNotifications({ sessionId: id })).toHaveLength(1);
+    expect(shown()).toBe(copy.session_id);
+  });
+
+  test("the question of a subagent outlasts the main turn", async () => {
+    clearWaitingOnReply({ db, eventBus, sessionManager: manager });
+    await hook("UserPromptSubmit", { prompt_id: "a" });
+    pane = "question";
+    await hook("PermissionRequest", { agent_id: "helper", tool_name: "Bash", tool_input: {} });
+    await hook("Stop", { prompt_id: "a", background_tasks: [{ type: "subagent" }] });
+    expect(state()).toBe("waiting");
+    await hook("Notification", { notification_type: "idle_prompt", prompt_id: "a" });
+    expect(state()).toBe("waiting");
+    const timestamp = new Date(Date.now() + 1000);
+    const message = { role: "user", content: "next" };
+    const payload = { type: "user", timestamp: timestamp.toISOString(), promptId: "b", message };
+    const reply = {
+      sessionId: id,
+      source: "transcript" as const,
+      type: "user",
+      timestamp,
+      payload,
+    };
+    const emit = () => eventBus.emit("session:event", { id: db.insertEvent(reply), ...reply });
+    emit();
+    await Bun.sleep(2);
+    expect(state()).toBe("waiting");
+    pane = "input";
+    emit();
+    await Bun.sleep(2);
+    expect(now()?.status).toBe("RUNNING");
   });
 
   test("a CLI without signals is unknown, and a stopped one has no activity", async () => {

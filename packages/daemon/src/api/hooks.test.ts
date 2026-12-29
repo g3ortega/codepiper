@@ -177,8 +177,8 @@ describe("Hooks Ingestion", () => {
 
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         transcriptPath: "/tmp/transcripts/test-session-123.jsonl",
-        status: "RUNNING",
       });
+      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", { status: "RUNNING" });
 
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
@@ -219,6 +219,7 @@ describe("Hooks Ingestion", () => {
 
       ctx.sessionManager = {
         getSession: mock(() => undefined),
+        launched: mock(async () => {}),
         captureClaudeConversation: mock(() => {}),
         followClaude: mock(() => {}),
         setTranscriptPath: setTranscriptPathMock,

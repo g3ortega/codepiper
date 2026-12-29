@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus, type ProviderId } from "@codepiper/core";
+import { handleHookEvent } from "../api/hooks";
 import { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
 import { getProviderDefinition } from "../providers/registry";
@@ -932,6 +933,46 @@ describe("SessionManager", () => {
       manager = new SessionManager(db, eventBus);
       const reopened = await manager.resumeSession(id);
       expect(reopened.metadata?.providerSession).toMatchObject({ id: child, mode: "resume" });
+    });
+
+    test("a Claude fork without a prompt is made again from its parent", async () => {
+      const parent = crypto.randomUUID();
+      const child = crypto.randomUUID();
+      const { id, metadata } = await manager.createSession({
+        cwd: tempDir,
+        provider: "claude-code",
+        providerResume: { mode: "fork", providerSessionId: parent },
+      });
+      manager.captureClaudeConversation(id, { source: "fork", session_id: child });
+      // Claude names the file at once and writes it with the first prompt.
+      db.updateSession(id, { transcriptPath: path.join(tempDir, `${child}.jsonl`) });
+      await manager.stopSession(id);
+      const reopened = await manager.resumeSession(id);
+      expect(reopened.metadata?.providerSession).toEqual(metadata?.providerSession);
+      expect(reopened.metadata?.providerSession).toMatchObject({ mode: "fork", parentId: parent });
+    });
+
+    test("the first hook of a launch waits until the session is saved", async () => {
+      const id = crypto.randomUUID();
+      const transcript_path = path.join(tempDir, `${id}.jsonl`);
+      const start = async () => {
+        const data = { session_id: id, source: "startup", transcript_path };
+        const body = JSON.stringify({ sessionId: id, event: "SessionStart", data });
+        const request = new Request("http://localhost/hooks/claude", { method: "POST", body });
+        return (await handleHookEvent(request, { db, eventBus, sessionManager: manager })).status;
+      };
+      const options = { cwd: tempDir, provider: "claude-code" as const, sessionIdOverride: id };
+      const launch = manager.createSession(options);
+      expect(await start()).toBe(200);
+      await launch;
+      expect(manager.getSession(id)).toMatchObject({ status: "RUNNING" });
+      expect(db.getSession(id)?.transcriptPath).toBe(transcript_path);
+      await manager.stopSession(id);
+      const resumed = manager.resumeSession(id);
+      while (!(manager as any).pendingLaunches.has(id)) await Bun.sleep(1);
+      expect(await start()).toBe(200);
+      await resumed;
+      expect(manager.getSession(id)?.status).toBe("RUNNING");
     });
 
     test("a managed checkout that has been replaced cannot be reopened", async () => {

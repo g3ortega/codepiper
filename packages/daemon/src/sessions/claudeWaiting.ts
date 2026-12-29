@@ -37,14 +37,16 @@ export function* recent(
 }
 
 /**
- * `/fork` and `/background` go on without this terminal, but their hooks still name its session.
- * Such a copy starts without a prompt. `/branch` moves the terminal and has one.
+ * `/fork`, `/background` and the tasks of Claude's own list go on without this terminal, but their
+ * hooks still name its session. A copy starts without a prompt, a task as an agent. `/branch`
+ * moves the terminal and has a prompt.
  */
 function startsCopy(session: SessionHandle, payload: unknown): payload is { session_id: string } {
   return (
     isRecord(payload) &&
-    payload.source === "fork" &&
-    !payload.prompt_id &&
+    (payload.source === "fork"
+      ? !payload.prompt_id
+      : payload.source === "startup" && Boolean(payload.agent_type)) &&
     typeof payload.session_id === "string" &&
     !forkSource(session) &&
     payload.session_id !== resumeTarget(session)
@@ -61,7 +63,7 @@ function copiesOf(db: Database, session: SessionHandle) {
 /** Whether a hook comes from a copy of the conversation that this terminal does not show. */
 export function fromCopy(db: Database, session: SessionHandle, payload: Record<string, unknown>) {
   const { session_id: id } = payload;
-  if (!id || id === resumeTarget(session)) return false;
+  if (!id || id === resumeTarget(session) || payload.source === "resume") return false;
   return startsCopy(session, payload) || copiesOf(db, session).has(id);
 }
 
@@ -202,10 +204,20 @@ export function clearWaitingOnReply({
         if (!toolsAnswered(db, asked, id, answer.ids)) return;
       } else if (nonempty(turn) && answer.promptId === turn) return;
 
-      db.updateSession(sessionId, { status: "RUNNING" });
-      if (sessionManager?.getSession(sessionId)) {
-        sessionManager.updateSessionStatus(sessionId, "RUNNING");
-      }
+      const clear = () => {
+        if (db.getSession(sessionId)?.status !== status) return;
+        db.updateSession(sessionId, { status: "RUNNING" });
+        if (sessionManager?.getSession(sessionId))
+          sessionManager.updateSessionStatus(sessionId, "RUNNING");
+      };
+      // The main conversation goes on while a subagent in the background waits for its answer.
+      if (status === "NEEDS_PERMISSION" && sessionManager?.getSession(sessionId))
+        void sessionManager
+          .showsQuestion(sessionId)
+          .then((open) => open || clear())
+          // The daemon can close its database in between.
+          .catch(() => undefined);
+      else clear();
       return;
     }
   });

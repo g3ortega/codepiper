@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { getProviderDefinition, isProviderId, listSupportedProviders } from "./registry";
 
 describe("provider registry command builders", () => {
@@ -57,6 +60,26 @@ describe("provider registry command builders", () => {
       "--model",
       "opus",
     ]);
+  });
+
+  test("stops the job of Claude that still runs a conversation before it resumes it", () => {
+    const command = getProviderDefinition("claude-code").buildCommand({
+      sessionId: "session-1",
+      providerArgs: [],
+      dangerousMode: false,
+      providerResume: { providerSessionId: "moved", backgroundJob: "4535f46b" },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "codepiper-claude-"));
+    try {
+      const log = join(dir, "log");
+      writeFileSync(join(dir, "claude"), '#!/bin/sh\necho "$@" >>"$LOG"\nexit 1\n', {
+        mode: 0o755,
+      });
+      Bun.spawnSync(command, { env: { PATH: `${dir}:/usr/bin:/bin`, LOG: log } });
+      expect(readFileSync(log, "utf8")).toBe("stop 4535f46b\n--resume moved\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("builds claude resume command", () => {

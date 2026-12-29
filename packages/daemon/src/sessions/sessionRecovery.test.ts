@@ -20,6 +20,8 @@ const req = new Request("http://localhost/sessions");
 const denied = "echo 'error connecting to /fixture/socket (Permission denied)' >&2; exit 1";
 const listed = "echo codepiper-first; echo codepiper-second";
 const missing = 'echo "can\'t find session: codepiper-first" >&2; exit 1';
+const findPane =
+  "list-panes -s -t =codepiper-first: -F #{pane_id} #{m:*env -i *,#{pane_start_command}}";
 const metadata = { ui: { customName: "Check me" }, providerSession: { id: "conversation" } };
 let db: Database;
 let manager: SessionManager;
@@ -31,7 +33,7 @@ let calls: string[];
 beforeEach(async () => {
   // Exercise real client exit codes and pipes without ever starting or contacting tmux.
   calls = [];
-  replies = { "list-sessions": denied, "has-session": denied };
+  replies = { "list-sessions": denied, "has-session": denied, "list-panes": denied };
   const fixtureSpawn = new Proxy(Bun.spawn, {
     apply(target, receiver, args) {
       const cmd = args[0];
@@ -98,7 +100,7 @@ test("an unreadable inventory preserves waiting sessions through startup, health
       error: "Could not verify the tmux session. Check tmux access and try again.",
     });
   }
-  expect(calls.slice(3)).toEqual(Array(3).fill("has-session -t =codepiper-first"));
+  expect(calls.slice(3)).toEqual([findPane, findPane, "has-session -t =codepiper-first"]);
   expect(db.listSessions()).toEqual(before);
 });
 
@@ -107,13 +109,13 @@ test("a failed check after a good inventory can be retried without duplicate att
   await reconcileSessions(db, manager);
   const list = await (await handleListSessions(req, ctx)).json();
   expect(list.tmuxUnavailable).toBe(true);
-  expect(calls.filter((c) => c.startsWith("has-session"))).toHaveLength(2);
+  expect(calls.filter((c) => c.startsWith("list-panes"))).toHaveLength(2);
   expect(db.getSession("first")?.status).toBe("NEEDS_PERMISSION");
   expect(db.getSession("second")?.status).toBe("NEEDS_INPUT");
 
-  replies["has-session"] = "exit 0";
   replies["set-option"] = "exit 0";
-  replies["list-panes"] = "echo 9876";
+  replies["list-panes"] = "echo %0 1";
+  replies["display-message"] = "echo 9876";
   const responses = await Promise.all([
     handleGetSession(req, ctx, "first"),
     handleRecoverSession(req, ctx, "first"),
@@ -129,7 +131,8 @@ test("a failed check after a good inventory can be retried without duplicate att
       pid: 9876,
     });
   }
-  expect(calls.filter((c) => c.startsWith("list-panes"))).toHaveLength(1);
+  // Both requests shared one attachment.
+  expect(calls.filter((c) => c === findPane)).toHaveLength(2);
 });
 
 test("clean no-server responses and a successful empty inventory confirm absence", async () => {
@@ -148,7 +151,7 @@ test("clean no-server responses and a successful empty inventory confirm absence
     zombieSessionCount: 2,
   });
   expect(db.getSession("first")?.status).toBe("NEEDS_PERMISSION");
-  replies["has-session"] = missing;
+  replies["list-panes"] = missing;
   expect(await (await handleGetSession(req, ctx, "first")).json()).toMatchObject({
     session: { status: "STOPPED", metadata },
   });
@@ -210,9 +213,9 @@ test("an older inventory cannot overwrite a newer status", () => {
 });
 
 function beginRecovery() {
-  replies["has-session"] = "exit 0";
   replies["set-option"] = "exit 0";
-  replies["list-panes"] = "echo 9876";
+  replies["list-panes"] = "echo %0 1";
+  replies["display-message"] = "echo 9876";
   return manager.adoptSession("first");
 }
 
@@ -298,8 +301,8 @@ for (const [name, action] of [
     const before = db.getSession("first");
     expect((await action(req, ctx, "first")).status).toBe(503);
     expect(db.getSession("first")).toEqual(before);
-    expect(calls).toEqual(["has-session -t =codepiper-first"]);
-    replies["has-session"] = missing;
+    expect(calls).toEqual([findPane]);
+    replies["list-panes"] = missing;
     expect((await action(req, ctx, "first")).status).toBe(200);
     expect(db.getSession("first")?.status).toBe("STOPPED");
     expect(calls.filter((call) => call.startsWith("kill-session"))).toHaveLength(0);

@@ -11,24 +11,53 @@ import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
 import { paneState, type TerminalCursor, TmuxSession } from "./tmuxSession";
+import { hasTmuxSession, runTmuxClient } from "./tmuxSessionProbe";
 
-test("tells the editable row from a question that uses the same chevron", () => {
-  const claude = "Claude\n❯\u00a0\n─\n";
-  const codex = "Codex\n› What should we work on?\n";
-  expect(paneState("claude-code", `${claude}1:0:0:1:2\n`)).toBe("input");
-  expect(paneState("codex", `${codex}1:0:0:1:2\n`)).toBe("input");
-  // tmux before 3.7 leaves the first field empty.
-  expect(paneState("claude-code", `${claude}:0:0:1:2`)).toBe("input");
-  expect(paneState("claude-code", `${codex}1:0:0:1:2`)).toBeUndefined();
-  expect(paneState("opencode", `${claude}1:0:0:1:2`)).toBeUndefined();
-  expect(paneState("claude-code", "Trust folder?\n❯ 1. Yes\n\n1:0:0:2:0")).toBe("question");
-  for (const x of [0, 1, 2, 4])
-    expect(paneState("claude-code", `Proceed?\n  ❯ 1. Yes\n    2. No\n1:0:0:1:${x}`)).toBe(
-      "question"
+// Screens recorded from Claude Code 2.1.358, Codex 0.150 and 0.180, and OpenCode 2.3.
+describe("what Enter would do in a pane", () => {
+  const rule = "─".repeat(40);
+  const past = "1. Fix the total\n  2. Add a test\n\n⏺ Done.\n";
+  const field = (text: string) => `${rule}\n${text}\n${rule}\n  ? for shortcuts\n`;
+  const state = (provider: string, screen: string, row: number, x: number, cursor = 1) =>
+    paneState(provider, `${screen}1:0:${cursor}:${row}:${x}\n`);
+  const claude = (screen: string, row: number, x: number) =>
+    state("claude-code", screen, row, x, 0);
+
+  test("finds the message field below numbered prompts, and in one that is being sent", () => {
+    expect(claude(field("❯\u00a0"), 1, 2)).toBe("input");
+    expect(claude(`❯ ${past}${field("❯\u00a0")}`, 5, 2)).toBe("input");
+    expect(claude(field("❯ 1. Fix the total\n  2. Add a test"), 2, 15)).toBe("field");
+    expect(claude(field("! ls -la"), 1, 8)).toBe("field");
+    expect(claude(`${field("❯\u00a0")}${rule}\n  my status line\n`, 1, 2)).toBe("input");
+    expect(state("codex", `› ${past}${field("› Ask Codex to do anything")}`, 5, 2)).toBe("input");
+    expect(state("codex", `› ${past}\n› Ask Codex\n\n  gpt-5.5\n`, 5, 2)).toBe("input");
+    expect(state("codex", "\n› 1. Fix the total\n  2. Add a test\n\n", 2, 15)).toBe("field");
+    expect(state("opencode", "  ┃\n  ┃  Ask anything\n  ╹▀▀▀▀▀▀▀▀\n  ~/work\n", 1, 5)).toBe(
+      "field"
     );
-  for (const state of ["", "0:0:0:1:2", "1:1:0:1:2", "1:0:1:1:2", "1:0:0:2:2", "1:0:0:1:12"]) {
-    expect(paneState("claude-code", claude + state)).toBeUndefined();
-  }
+    // tmux before 3.7 leaves the first value empty, and a program can still be starting.
+    expect(paneState("claude-code", `${field("❯\u00a0")}:0:0:1:2`)).toBe("input");
+    expect(paneState("claude-code", `${field("❯\u00a0")}0:0:0:1:2`)).toBeUndefined();
+  });
+
+  test("tells a question or a menu from the message field that it replaces", () => {
+    const approval = "Proceed?\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n";
+    expect(claude("Trust folder?\n❯ 1. Yes\n  2. No\n\n", 3, 0)).toBe("question");
+    expect(claude(`❯ ${past}${rule}\n Bash command\n ❯ 1. Yes\n   2. No\n`, 7, 1)).toBe("question");
+    expect(claude("  Resume session\n\n  ❯ Fix the total\n", 2, 2)).toBe("menu");
+    expect(state("codex", approval, 5, 1, 0)).toBe("question");
+    // Codex can take a note for a question. The cursor is then in a field of the question.
+    const notes = `› ASK\n\n  › 1. One\n    2. Two\n  ${rule}\n  › Add notes\n  ${rule}\n`;
+    expect(state("codex", notes, 5, 4)).toBe("question");
+    const permission = "  ┃  △ Permission required\n  ┃   Allow once   Reject\n";
+    expect(state("opencode", permission, 0, 2, 0)).toBe("menu");
+  });
+
+  test("says nothing about a pane that is dead, unread or shows another program", () => {
+    for (const status of ["", "1:1:0:1:2"])
+      expect(paneState("claude-code", field("❯\u00a0") + status)).toBeUndefined();
+    expect(state("codex", "ready\nack 1\n", 2, 0)).toBeUndefined();
+  });
 });
 
 async function waitForCondition(
@@ -153,6 +182,30 @@ exec "$dir/real-tmux" "$@"
       expect(commands.filter((action) => action === "new-session")).toHaveLength(2);
       expect(commands.filter((action) => action === "respawn-pane")).toHaveLength(1);
     });
+
+    test("gives up on a server that hangs, and reads it again once it answers", async () => {
+      const session = new TmuxSession({
+        sessionName: "hangs",
+        command: ["sleep", "60"],
+        cwd: testDir,
+        env: {},
+      });
+      sessions.push(session);
+      await session.create();
+      const info = await runTmuxClient(["display-message", "-p", "#{pid}"], 10_000);
+      const server = Number(info?.stdout);
+      expect(server).toBeGreaterThan(1);
+      process.kill(server, "SIGSTOP");
+      try {
+        const began = performance.now();
+        expect(await runTmuxClient(["list-sessions"], 300)).toBeNull();
+        expect(await hasTmuxSession("hangs")).toBeNull();
+        expect(performance.now() - began).toBeLessThan(10_000);
+      } finally {
+        process.kill(server, "SIGCONT");
+      }
+      expect(await waitForCondition(() => hasTmuxSession("hangs").then(Boolean))).toBe(true);
+    }, 30_000);
 
     test("bounds retries if no server can reserve a pane", async () => {
       const calls = await traceTmux("always");
@@ -971,37 +1024,73 @@ exec "$dir/real-tmux" "$@"
       expect(live.cursor?.visible).toBe(true);
     });
 
-    test("input reaches the program when a person left the terminal in copy-mode", async () => {
-      const session = new TmuxSession({
-        sessionName: "copy-mode",
-        command: ["cat"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-      await session.create();
-      const copyMode = async () =>
-        expect(await Bun.spawn(["tmux", "copy-mode", "-t", "copy-mode"]).exited).toBe(0);
-      await copyMode();
-      session.write("first");
-      await session.flush();
-      await copyMode();
-      await session.sendKey("Enter");
-      const typed = async () => (await session.captureVisiblePane()).trim();
-      expect(await waitForCondition(async () => (await typed()) === "first\nfirst")).toBe(true);
-      await copyMode();
-      await session.pastePrompt("two\nlines");
-      await session.sendKey("Enter");
-      // The terminal shows it once and cat repeats it.
-      expect(await waitForCondition(async () => (await typed()).split("lines").length === 3)).toBe(
-        true
-      );
+    for (const mode of ["copy-mode", "choose-tree", "clock-mode"])
+      test(`input reaches the program when a person left the terminal in ${mode}`, async () => {
+        const session = new TmuxSession({
+          sessionName: "modes",
+          command: ["cat"],
+          cwd: testDir,
+          env: {},
+        });
+        sessions.push(session);
+        await session.create();
+        const open = async () =>
+          expect(await Bun.spawn(["tmux", mode, "-t", "modes"]).exited).toBe(0);
+        await open();
+        session.write("first");
+        await session.flush();
+        await open();
+        await session.sendKey("Enter");
+        const typed = async () => (await session.captureVisiblePane()).trim();
+        expect(await waitForCondition(async () => (await typed()) === "first\nfirst")).toBe(true);
+        await open();
+        await session.pastePrompt("two\nlines");
+        await session.sendKey("Enter");
+        // The terminal shows it once and cat repeats it.
+        expect(
+          await waitForCondition(async () => (await typed()).split("lines").length === 3)
+        ).toBe(true);
 
-      await session.enterScrollMode();
-      await Bun.spawn(["tmux", "send-keys", "-t", "copy-mode", "-X", "cancel"]).exited;
-      await session.exitScrollMode();
-      expect(session.mode).toBe("interactive");
-    });
+        await session.enterScrollMode();
+        await Bun.spawn(["tmux", "send-keys", "-t", "modes", "-X", "cancel"]).exited;
+        await session.exitScrollMode();
+        expect(session.mode).toBe("interactive");
+      }, 20_000);
+
+    test("a pane that a person opens beside the program gets no input and can close", async () => {
+      const options = { sessionName: "split", command: ["cat"], cwd: testDir, env: {} };
+      const tmux = async (...args: string[]) =>
+        (await runTmuxClient(args, 10_000))?.stdout.trim() ?? "";
+      const split = () => tmux("split-window", "-t", "=split:", "-P", "-F", "#{pane_id}", "sh");
+      const panes = () => tmux("list-panes", "-t", "=split:", "-F", "#{pane_id}");
+      const first = new TmuxSession(options);
+      sessions.push(first);
+      await first.create();
+      let other = await split();
+      await first.pastePrompt("two\nlines");
+      first.detach();
+
+      // A daemon that starts later has no saved pane, and the active one is the other.
+      const session = new TmuxSession(options);
+      sessions.push(session);
+      await session.adopt();
+      session.write("typed");
+      await session.flush();
+      await session.sendKey("Enter");
+      expect(
+        await waitForCondition(async () => (await session.capturePane()).includes("typed"))
+      ).toBe(true);
+      expect(await session.capturePane()).toContain("two\nlines");
+      expect(await tmux("capture-pane", "-p", "-t", other)).not.toMatch(/two|lines|typed/);
+
+      await tmux("send-keys", "-t", other, "exit", "Enter");
+      expect(await waitForCondition(async () => (await panes()) === session.paneId)).toBe(true);
+      await Bun.sleep(1500);
+      expect(session.closed).toBe(false);
+      other = await split();
+      await tmux("kill-pane", "-t", `${session.paneId}`);
+      expect(await waitForCondition(() => session.closed)).toBe(true);
+    }, 30_000);
 
     test("throws error when capturing closed session", async () => {
       const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;

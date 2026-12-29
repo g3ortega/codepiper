@@ -29,10 +29,12 @@ export interface HookContext {
   hookSecret?: string;
 }
 
+type HookData = Record<string, any>;
+
 interface HookEventPayload {
   sessionId: string;
   event: string;
-  data: Record<string, any>;
+  data: HookData;
 }
 
 interface PermissionDecision {
@@ -114,6 +116,14 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     );
   }
 
+  const manager = ctx.sessionManager;
+  if (event === "SessionStart") {
+    // Claude can start faster than the daemon saves the session that it started for.
+    await manager?.launched(sessionId);
+    manager?.captureClaudeConversation(sessionId, data);
+  }
+  const opened =
+    event === "UserPromptSubmit" && (await manager?.captureShownConversation(sessionId, data));
   const session = ctx.db.getSession(body.sessionId);
   if (!session) {
     return Response.json({ error: `Session not found: ${body.sessionId}` }, { status: 404 });
@@ -123,21 +133,30 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
   if (event === "UserPromptSubmit") delete data.prompt;
   // A copy of the conversation goes on without this terminal, and a provider can deliver its
   // last queued notification after the process exits. Neither says anything about this terminal.
-  const current = isLive(session.status) && !fromCopy(ctx.db, session, data);
+  const live = isLive(session.status);
+  let current = live && !fromCopy(ctx.db, session, data);
+  const waiting = session.status === "NEEDS_PERMISSION";
+  // A person can open a copy when its question is already there, or before it asks.
+  const asks = event === "Notification" && claudePrompt(data) === "permission_prompt";
+  if (live && !current && !waiting && asks)
+    current = (await manager?.showsQuestion(sessionId)) ?? false;
   if (body.event === "PermissionRequest")
     return await handlePermissionRequest(body, ctx, session, current);
   if (!current) {
     recordAndEmit(ctx, sessionId, event, data, false);
     return Response.json({ success: true });
   }
+  // The question of a subagent in the background stays open when the main turn ends.
+  const asking = waiting && ((await manager?.showsQuestion(sessionId)) ?? false);
   switch (body.event) {
     case "SessionStart":
-      return await handleSessionStart(body, ctx);
+      return await handleSessionStart(body, ctx, asking);
     case "Notification":
-      return handleNotification(body, ctx);
+      return handleNotification(body, ctx, asking);
     case "UserPromptSubmit":
       if (session.status === "NEEDS_INPUT") updateRuntime(ctx, sessionId, { status: "RUNNING" });
       recordAndEmit(ctx, sessionId, event, data);
+      if (opened) await followTranscript(ctx, sessionId, data);
       return Response.json({ success: true });
     case "Interrupt":
       recordAndEmit(ctx, sessionId, event, data);
@@ -153,7 +172,7 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     case "Stop":
     case "StopFailure":
       // Claude reports an idle prompt only after Stop, so an earlier wait is over.
-      if (session.status === "NEEDS_PERMISSION" || session.status === "NEEDS_INPUT")
+      if ((waiting && !asking) || session.status === "NEEDS_INPUT")
         updateRuntime(ctx, sessionId, { status: "RUNNING" });
       return body.event === "Stop" ? handleStop(body, ctx) : handleStopFailure(body, ctx);
     default:
@@ -194,33 +213,33 @@ function waitForPermission(ctx: HookContext, id: string, opening: boolean) {
   if (ctx.sessionManager?.getSession(id)) ctx.sessionManager.permissionAsked(id, opening);
 }
 
-async function handleSessionStart(payload: HookEventPayload, ctx: HookContext): Promise<Response> {
-  const { sessionId, data } = payload;
-
-  const update: UpdateSessionParams & { status: SessionStatus } = {
-    status: "RUNNING",
-  };
-
-  if (data.transcript_path) {
-    update.transcriptPath = data.transcript_path;
-  }
-
-  updateRuntime(ctx, sessionId, update);
-  ctx.sessionManager?.captureClaudeConversation(sessionId, data);
+async function handleSessionStart(
+  { sessionId, data }: HookEventPayload,
+  ctx: HookContext,
+  asking: boolean
+): Promise<Response> {
+  if (!asking) updateRuntime(ctx, sessionId, { status: "RUNNING" });
   recordAndEmit(ctx, sessionId, "SessionStart", data);
-
-  if (data.transcript_path && ctx.sessionManager?.getSession(sessionId)) {
-    try {
-      await ctx.sessionManager.setTranscriptPath(sessionId, data.transcript_path);
-    } catch (error) {
-      console.error(`Failed to start transcript tailer for session ${sessionId}:`, error);
-    }
-  }
-
+  await followTranscript(ctx, sessionId, data);
   return Response.json({ success: true });
 }
 
-function handleNotification(payload: HookEventPayload, ctx: HookContext): Response {
+async function followTranscript(ctx: HookContext, id: string, { transcript_path: path }: HookData) {
+  if (!path) return;
+  ctx.db.updateSession(id, { transcriptPath: path });
+  if (!ctx.sessionManager?.getSession(id)) return;
+  try {
+    await ctx.sessionManager.setTranscriptPath(id, path);
+  } catch (error) {
+    console.error(`Failed to start transcript tailer for session ${id}:`, error);
+  }
+}
+
+function handleNotification(
+  payload: HookEventPayload,
+  ctx: HookContext,
+  asking: boolean
+): Response {
   const { sessionId, data } = payload;
 
   const prompt = claudePrompt(data);
@@ -229,7 +248,7 @@ function handleNotification(payload: HookEventPayload, ctx: HookContext): Respon
   if (idle === "stale") return Response.json({ success: true });
   if (prompt) {
     if (prompt === "permission_prompt") waitForPermission(ctx, sessionId, false);
-    else updateRuntime(ctx, sessionId, { status: "NEEDS_INPUT" });
+    else if (!asking) updateRuntime(ctx, sessionId, { status: "NEEDS_INPUT" });
   }
 
   const sourceEventId = recordAndEmit(ctx, sessionId, "Notification", data);

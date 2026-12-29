@@ -168,6 +168,8 @@ const MAX_CONCURRENT_SESSIONS = 50;
 /** A busy computer can need this long to start a CLI and its first hook. */
 const INPUT_READY_MS = 60_000;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+/** Marks a conversation that a background job of Claude runs, before the name of that job. */
+const BACKGROUND_JOB = "claude-background:";
 
 /**
  * Safe subset of daemon environment keys to forward to sessions.
@@ -226,10 +228,20 @@ export class PromptBlockedError extends Error {
   constructor(readonly textDelivered: boolean) {
     super(
       textDelivered
-        ? "The text reached the terminal. A permission request appeared before Enter. Inspect the terminal before sending anything else."
-        : "The terminal is waiting for permission. Answer in the terminal before sending this message."
+        ? "The text reached the terminal, but a question or a menu opened before Enter. Look at the terminal before you send anything else."
+        : "The terminal shows a question or a menu. Answer or close it in the terminal, then send this message."
     );
   }
+}
+
+function inputError(action: string, id: string, error: unknown) {
+  const detail =
+    error instanceof TmuxUnavailableError
+      ? "tmux gave no answer. The input can still arrive, so look at the terminal before you send it again."
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return new Error(`Failed to ${action} to session ${id}: ${detail}`);
 }
 
 /** The saved history still belongs to something that can write to it. */
@@ -238,7 +250,7 @@ export class SessionInUseError extends Error {}
 export class SessionManager {
   private readonly socketPath: string;
   private sessions = new Map<string, ManagedSession>();
-  private readonly pendingLaunches = new Map<string, string>();
+  private readonly pendingLaunches = new Map<string, { cwd: string; ended: Promise<void> }>();
   private readonly removingWorktrees = new Set<string>();
   private readonly terminations = new Map<string, Promise<void>>();
   private readonly pendingAdoptions = new Map<string, Promise<SessionHandle>>();
@@ -314,12 +326,19 @@ export class SessionManager {
     ) {
       throw new Error("This session is already starting or running.");
     }
-    this.pendingLaunches.set(sessionId, options.cwd);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.pendingLaunches.set(sessionId, { cwd: options.cwd, ended: promise });
     try {
       return await this.launchSession(options, sessionId);
     } finally {
       this.pendingLaunches.delete(sessionId);
+      resolve();
     }
+  }
+
+  /** Wait until a session that is starting is saved, or its launch has failed. */
+  async launched(sessionId: string) {
+    await this.pendingLaunches.get(sessionId)?.ended;
   }
 
   private async launchSession(
@@ -706,6 +725,7 @@ export class SessionManager {
     const requested = choice.model
       ? launchModelFields({ fallbackModels, ...choice })
       : { ...before, ...choice };
+    const { parentId, source } = metadata.providerSession ?? {};
     const unused = this.neverPrompted(dbSession, providerSessionId);
     const passed = unused ? requested : launchModelFields({ fallbackModels, ...choice });
     // Both CLIs reopen a conversation with its own model. Claude Code alone forgets the effort.
@@ -724,11 +744,17 @@ export class SessionManager {
       billingMode: launch?.billingMode ?? "subscription",
       dangerousMode: isDangerousModeMetadata(metadata),
       envSetIds: launch?.envSetIds ?? [],
-      providerResume: {
-        providerSessionId,
-        mode: "resume",
-        unused,
-      },
+      providerResume:
+        // Claude saves a fork, or a conversation in its background, only with the next prompt.
+        // Until then the parent has everything.
+        unused && parentId
+          ? { providerSessionId: parentId, mode: "fork" }
+          : {
+              providerSessionId,
+              mode: "resume",
+              unused,
+              backgroundJob: source?.split(BACKGROUND_JOB)[1],
+            },
       sessionIdOverride: sessionId,
       reuseExistingRecord: true,
     });
@@ -940,7 +966,7 @@ export class SessionManager {
     this.idleUnreachable = !panes;
     // An unreadable tmux proves nothing about its terminals.
     if (!panes) return;
-    for (const { id, process } of idle) process.checkIdle(panes.get(`codepiper-${id}`));
+    for (const { process } of idle) process.checkIdle(panes.get(process.paneId ?? ""));
   }
 
   /** While tmux gives no answer, the states of the sessions are the last known ones. */
@@ -962,7 +988,7 @@ export class SessionManager {
   }
 
   private checkoutInUse(root: string, ownerId: string) {
-    const directories = new Set(this.pendingLaunches.values());
+    const directories = new Set(Array.from(this.pendingLaunches.values(), ({ cwd }) => cwd));
     for (const id of this.pendingAdoptions.keys()) {
       if (id === ownerId) continue;
       const saved = this.db.getSession(id);
@@ -1184,16 +1210,26 @@ export class SessionManager {
         await Bun.sleep(100);
       }
     }
+    // Only Claude Code reports its questions, and only those of the conversation it shows. Enter
+    // would accept whatever is open, so look at the screen itself.
+    const checkScreen = async (delivered: boolean) => {
+      check(delivered);
+      if (!prompt) return;
+      const state = await terminal.readPaneState(target.provider, !delivered);
+      check(delivered);
+      if (state === "question" || state === "menu") throw new PromptBlockedError(delivered);
+      if (prompt.initial && !delivered && state !== "input")
+        throw new Error("The input prompt changed. No workflow text was sent.");
+    };
     await this.enqueueInputOperation(sessionId, async () => {
       check(false);
       await this.autoExitScrollMode(target);
       check(false);
       if (prompt?.beforeWrite) await prompt.beforeWrite();
-      if (prompt?.initial && (await terminal.readPaneState(target.provider)) !== "input")
-        throw new Error("The input prompt changed. No workflow text was sent.");
-      check(false);
+      await checkScreen(false);
       try {
-        if (prompt && /[\r\n]/.test(text)) {
+        // Codex takes an Enter soon after quickly typed text as a new line, but not after a paste.
+        if (prompt && (target.provider === "codex" || /[\r\n]/.test(text))) {
           await terminal.pastePrompt(text);
         } else {
           terminal.write(text);
@@ -1201,15 +1237,22 @@ export class SessionManager {
         }
         target.updatedAt = new Date();
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`Failed to send text to session ${sessionId}: ${detail}`);
+        throw inputError("send text", sessionId, error);
       }
       if (!prompt?.submit) return;
       // Some TUIs need a render turn to process pasted text before Enter.
       await Bun.sleep(20);
-      check(true);
+      await checkScreen(true);
       await this.writeKeys(target, ["enter"]);
     });
+  }
+
+  /** Whether a question is on the screen now. An unreadable screen shows none. */
+  async showsQuestion(sessionId: string): Promise<boolean> {
+    const target = this.sessions.get(sessionId);
+    if (!target || target.process.closed) return false;
+    const state = target.process.readPaneState(target.provider);
+    return (await state.catch(() => undefined)) === "question";
   }
 
   /** Claude draws its question only after the permission hook has ended. */
@@ -1231,7 +1274,7 @@ export class SessionManager {
     const state = await terminal.readPaneState(target.provider);
     if (this.sessions.get(id) !== target || target.status !== "NEEDS_PERMISSION") return;
     if (state === "question") target.questionSeen = true;
-    if (state !== "input" || !target.questionSeen) return;
+    if (!((state === "input" || state === "field") && target.questionSeen)) return;
     this.db.updateSession(id, { status: "RUNNING" });
     this.updateSessionStatus(id, "RUNNING");
   }
@@ -1254,8 +1297,7 @@ export class SessionManager {
       }
       session.updatedAt = new Date();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to send keys to session ${session.id}: ${detail}`);
+      throw inputError("send keys", session.id, error);
     }
   }
 
@@ -1402,15 +1444,72 @@ export class SessionManager {
     const { source, session_id: id, cwd, prompt_id: prompt } = data;
     if (session?.provider !== "claude-code" || (cwd && cwd !== session.cwd)) return;
     if (typeof id !== "string" || !UUID.test(id)) return;
-    const parent = forkSource(session);
+    const parentId = forkSource(session);
+    const current = parentId ?? resumeTarget(session);
+    if (id.toLowerCase() === current?.toLowerCase()) return;
+    // The left arrow moves the conversation to a background job of Claude under a new ID. Before
+    // the first prompt that is a plain start. Later the transcript names the new conversation.
+    const starts = source === "startup" && !data.agent_type;
+    const continues = source === "fork" && !prompt && this.continuesIn(sessionId, id);
     // Claude also reports "fork" for a copy that leaves this terminal where it was. Trust it
     // when CodePiper asked for the fork, or when a prompt did: /branch moves the terminal.
-    const moved = parent
+    const moved = parentId
       ? source === "fork" || source === "resume"
       : source === "clear" || source === "resume" || (source === "fork" && Boolean(prompt));
-    const current = parent ?? resumeTarget(session);
-    if (!moved || id.toLowerCase() === current?.toLowerCase()) return;
-    this.recordProviderSession(session, { id, mode: "resume", source: "claude-session-start" });
+    if (!parentId && (starts || continues))
+      this.recordBackgroundJob(session, id, continues ? current : undefined);
+    else if (moved) {
+      // A job keeps the name of its first conversation.
+      const { providerSession }: SessionMetadataShape = session.metadata ?? {};
+      const saved = providerSession?.source;
+      this.recordProviderSession(session, {
+        id,
+        ...(parentId && { parentId }),
+        mode: "resume",
+        source: saved?.startsWith(BACKGROUND_JOB) ? saved : "claude-session-start",
+      });
+    }
+  }
+
+  /**
+   * A person can open another conversation from Claude's own list. Claude does not report that,
+   * but the next prompt of that conversation is then on the screen of this terminal too.
+   */
+  async captureShownConversation(sessionId: string, data: Record<string, unknown>) {
+    const session = this.sessions.get(sessionId);
+    const { session_id: id, prompt } = data;
+    if (session?.provider !== "claude-code" || forkSource(session)) return false;
+    if (typeof id !== "string" || !UUID.test(id) || id === resumeTarget(session)) return false;
+    const [line = ""] = typeof prompt === "string" ? prompt.trim().split("\n", 1) : [];
+    if (!line) return false;
+    const row = `❯ ${Array.from(line).slice(0, 20).join("")}`;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await Bun.sleep(250);
+      const screen = await session.process.captureVisiblePane().catch(() => "");
+      const rows = Bun.stripANSI(screen).replaceAll("\u00a0", " ").split("\n");
+      if (!rows.some((shown) => shown.startsWith(row))) continue;
+      if (this.sessions.get(sessionId) !== session) return false;
+      this.recordBackgroundJob(session, id);
+      return true;
+    }
+    return false;
+  }
+
+  private continuesIn(sessionId: string, id: string) {
+    this.drainTranscript(sessionId);
+    const moves = { source: "transcript", type: "continued-in", order: "desc", limit: 1 } as const;
+    const [move] = this.db.getEventsBySessionId(sessionId, moves);
+    return isRecord(move?.payload) && move.payload.continuedInSessionId === id;
+  }
+
+  private recordBackgroundJob(session: ManagedSession, id: string, parentId?: string) {
+    const source = BACKGROUND_JOB + id.slice(0, 8);
+    this.recordProviderSession(session, {
+      id,
+      ...(parentId && { parentId }),
+      mode: "resume",
+      source,
+    });
   }
 
   async setTranscriptPath(sessionId: string, transcriptPath: string): Promise<void> {

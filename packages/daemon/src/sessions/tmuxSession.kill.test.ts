@@ -13,8 +13,8 @@ async function eventually(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
-const input = (keys: string) =>
-  `if-shell -F -t =fixture: #{pane_in_mode} send-keys -t '=fixture:' -X cancel ; send-keys -t =fixture: ${keys}`;
+const input = (keys: string, pane = "%1") =>
+  `if-shell -F -t ${pane} #{==:#{pane_mode},copy-mode} send-keys -t '${pane}' -X cancel if-shell -F -t '${pane}' '#{pane_in_mode}' "copy-mode -q -t '${pane}'" ; send-keys -t ${pane} ${keys}`;
 
 describe("tmux stop confirmation", () => {
   let replies: Record<string, Reply>;
@@ -31,7 +31,7 @@ describe("tmux stop confirmation", () => {
     replies = {
       "has-session": {},
       "set-option": {},
-      "list-panes": { out: "1234\n" },
+      "list-panes": { out: "%1 1\n" },
       "capture-pane": { out: "before\n" },
       "display-message": { out: "0:\n" },
       "send-keys": {},
@@ -73,7 +73,7 @@ describe("tmux stop confirmation", () => {
 
   test("the window of the command is created after its history limit is set", async () => {
     replies["new-session"] = { out: "3\n" };
-    replies["set-option"] = { out: "2000\n" };
+    replies["set-option"] = { out: "%1 2000\n" };
     replies["respawn-pane"] = {};
     const warned = spyOn(console, "warn").mockImplementation(() => {});
     await session.create();
@@ -85,8 +85,8 @@ describe("tmux stop confirmation", () => {
       [
         "set-option -t =fixture: history-limit 50000",
         `new-window -k -t =fixture:3 ${placeholder}`,
-        "set-option -t =fixture: remain-on-exit on",
-        "display-message -p -t =fixture: #{history_limit}",
+        "set-option -p -t =fixture: remain-on-exit on",
+        "display-message -p -t =fixture: #{pane_id} #{history_limit}",
       ].join(" ; "),
     ]);
     expect(calls[2]).toStartWith("respawn-pane -k -t =fixture: -c /fixture env -i ");
@@ -147,7 +147,7 @@ describe("tmux stop confirmation", () => {
     );
     expect(commands).toEqual([
       input("-l -- queued"),
-      "send-keys -t =fixture: -- C-c",
+      input("-- C-c"),
       "kill-session -t =fixture",
       "has-session -t =fixture",
     ]);
@@ -187,11 +187,11 @@ describe("tmux stop confirmation", () => {
   });
 
   test("a lost reply after a graceful exit succeeds only after confirming absence", async () => {
-    replies["send-keys"] = new Error("terminal already gone");
+    replies["if-shell"] = new Error("terminal already gone");
     replies["has-session"] = { code: 1, error: "no server running on /fixture/socket" };
     await session.kill("SIGTERM");
     expect(calls).toEqual([
-      "send-keys -t =fixture: -- C-c",
+      input("-- C-c", "=fixture:"),
       "kill-session -t =fixture",
       "has-session -t =fixture",
     ]);

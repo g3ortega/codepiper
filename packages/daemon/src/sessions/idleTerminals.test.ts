@@ -28,16 +28,15 @@ let restore: () => void;
 
 function reply(command: string[]) {
   const [name] = command;
-  const id = ids.find((each) => command.some((part) => part.includes(`codepiper-${each}`))) ?? "";
   if (name === "list-panes" && command.includes("-a"))
     return Object.entries(panes)
-      .map(([each, { dead, activity }]) => `11 ${dead ? 1 : 0} ${activity} 80 24 codepiper-${each}`)
+      .map(([id, { dead, activity }]) => `%${ids.indexOf(id)} ${dead ? 1 : 0} ${activity} 80 24`)
       .join("\n");
-  if (name === "list-panes") return "42:80:24:0\n";
-  if (name === "has-session") return panes[id] ? "" : undefined;
+  if (name === "list-panes")
+    return `%${ids.findIndex((id) => command.includes(`=codepiper-${id}:`))} 1\n`;
   if (name !== "capture-pane") return "";
   const marker = command.at(-1)?.split(":")[0];
-  const dead = panes[id]?.dead;
+  const dead = panes[ids.find((_, index) => command.includes(`%${index}`)) ?? ""]?.dead;
   return `${screen}\n${marker}:0:0:1:${dead ? 1 : 0}:${dead ?? ""}\n`;
 }
 
@@ -59,13 +58,11 @@ beforeEach(async () => {
         const [tmux, ...command] = args[0];
         if (tmux !== "tmux") return Reflect.apply(target, receiver, args);
         calls.push(command[0]);
-        const out = reply(command);
-        const id = command.at(-1).slice(1);
         return {
-          exited: Promise.resolve(out === undefined ? 1 : 0),
+          exited: Promise.resolve(0),
           signalCode: hung ? "SIGKILL" : null,
-          stdout: new Response(out).body,
-          stderr: new Response(out === undefined ? `can't find session: ${id}` : "").body,
+          stdout: new Response(reply(command)).body,
+          stderr: new Response("").body,
         };
       },
     })

@@ -8,8 +8,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  findTmuxPane,
   hasTmuxSession,
+  listTmuxPanes,
   type PaneStatus,
+  runTmuxClient,
   TmuxSessionMissingError,
   TmuxUnavailableError,
 } from "./tmuxSessionProbe";
@@ -124,6 +127,8 @@ export class TmuxSession {
   private _closed = false;
   private _exitCallbackFired = false;
   private _pid?: number;
+  /** A person can split the window in tmux itself. Only this pane belongs to the provider. */
+  private _paneId?: string;
   private _mode: TerminalMode = "interactive";
   private onModeChangeCallback?: (mode: TerminalMode) => void;
   private pollCount = 0;
@@ -171,6 +176,14 @@ export class TmuxSession {
 
   get pid(): number | undefined {
     return this._pid;
+  }
+
+  get paneId(): string | undefined {
+    return this._paneId;
+  }
+
+  private get target(): string {
+    return this._paneId ?? `=${this.sessionName}:`;
   }
 
   get mode(): TerminalMode {
@@ -241,18 +254,19 @@ export class TmuxSession {
 
     const placeholder = ["-c", this.cwd, "env", "-i", "PATH=/bin:/usr/bin", "sleep", "30"];
     const window = await this.reserveSession(placeholder);
-    const target = `=${this.sessionName}:`;
+    const { target } = this;
     try {
       // Before 3.7, tmux applies history-limit only to panes created after it. So replace the
       // first window. remain-on-exit captures even an immediate exit of the real command.
-      const limit = await this.runTmux([
+      const created = await this.runTmux([
         ...["set-option", "-t", target, "history-limit", String(this.historyLimit), ";"],
         ...["new-window", "-k", "-t", `${target}${window}`, ...placeholder, ";"],
-        ...["set-option", "-t", target, "remain-on-exit", "on", ";"],
-        ...["display-message", "-p", "-t", target, "#{history_limit}"],
+        ...["set-option", "-p", "-t", target, "remain-on-exit", "on", ";"],
+        ...["display-message", "-p", "-t", target, "#{pane_id} #{history_limit}"],
       ]);
+      const [paneId = "", limit = ""] = created.trim().split(" ");
       if (Number(limit) < this.historyLimit)
-        console.warn(`tmux keeps only ${limit.trim()} lines of history for ${this.sessionName}.`);
+        console.warn(`tmux keeps only ${limit} lines of history for ${this.sessionName}.`);
       // The real command must never be retried.
       await this.runTmux([
         "respawn-pane",
@@ -266,6 +280,7 @@ export class TmuxSession {
         ...envArgs,
         ...this.command,
       ]);
+      this._paneId = paneId || undefined;
     } catch (error) {
       await this.killTmuxSession().catch(() => 1);
       throw error;
@@ -304,15 +319,16 @@ export class TmuxSession {
    * Starts output polling and exit monitoring without creating a new tmux session.
    */
   async adopt(): Promise<void> {
-    const present = await hasTmuxSession(this.sessionName);
-    if (present === null) throw new TmuxUnavailableError();
-    if (!present) {
+    const pane = await findTmuxPane(this.sessionName);
+    if (pane === null) throw new TmuxUnavailableError();
+    if (!pane) {
       throw new TmuxSessionMissingError(`Tmux session ${this.sessionName} is no longer running`);
     }
+    this._paneId = pane;
 
     // Ensure remain-on-exit is set for adopted sessions too
     try {
-      await this.runTmux(["set-option", "-t", this.sessionName, "remain-on-exit", "on"]);
+      await this.runTmux(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
     } catch {
       // best-effort
     }
@@ -323,14 +339,13 @@ export class TmuxSession {
   private async watchPane() {
     try {
       const pane = await this.runTmux([
-        "list-panes",
+        "display-message",
+        "-p",
         "-t",
-        this.sessionName,
-        "-F",
+        this.target,
         "#{pane_pid}:#{window_width}:#{window_height}:#{pane_in_mode}",
       ]);
-      const [first = ""] = pane.trim().split("\n", 1);
-      const [pid, cols, rows, inMode] = first.split(":").map(Number);
+      const [pid, cols, rows, inMode] = pane.trim().split(":").map(Number);
       if (pid && pid > 0) this._pid = pid;
       if (cols && cols > 0) this.cols = cols;
       if (rows && rows > 0) this.rows = rows;
@@ -497,9 +512,11 @@ export class TmuxSession {
    * Called from polling error path for faster detection of externally killed sessions.
    */
   private async checkSessionAlive(): Promise<void> {
-    if ((await hasTmuxSession(this.sessionName)) === false && !this.pendingExit) {
-      this.handleSessionExit(1, null);
-    }
+    // Without its pane the provider has ended, also when a pane beside it keeps the session.
+    const present = this._paneId
+      ? (await listTmuxPanes())?.has(this._paneId)
+      : await hasTmuxSession(this.sessionName);
+    if (present === false) await this.finishDeadPane(1);
   }
 
   private async finishDeadPane(exitCode: number): Promise<void> {
@@ -528,7 +545,7 @@ export class TmuxSession {
         const info = await this.runTmux([
           "display-message",
           "-t",
-          this.sessionName,
+          this.target,
           "-p",
           "#{pane_dead}:#{pane_dead_status}",
         ]);
@@ -606,10 +623,12 @@ export class TmuxSession {
     return write;
   }
 
-  async readPaneState(provider: string) {
+  /** Input leaves the modes of tmux itself, so a prompt that is about to come leaves them first. */
+  async readPaneState(provider: string, beforeInput = false): Promise<PaneState> {
     if (this._closed || this.pendingExit) throw new TmuxUnavailableError();
-    const target = `=${this.sessionName}:`;
+    const { target } = this;
     const raw = await this.runTmux([
+      ...(beforeInput ? [...this.leaveMode(), ";"] : []),
       "capture-pane",
       "-p",
       "-t",
@@ -619,7 +638,7 @@ export class TmuxSession {
       "-p",
       "-t",
       target,
-      "#{bracket_paste_flag}:#{pane_in_mode}:#{pane_dead}:#{cursor_y}:#{cursor_x}",
+      "#{bracket_paste_flag}:#{pane_dead}:#{cursor_flag}:#{cursor_y}:#{cursor_x}",
     ]);
     return paneState(provider, raw);
   }
@@ -631,7 +650,6 @@ export class TmuxSession {
   }
 
   private async writeLiteral(data: string, prompt = false): Promise<void> {
-    const target = `=${this.sessionName}:`;
     // tmux parses a final semicolon as a command separator, even after "--".
     if (!prompt && Buffer.byteLength(data) <= 4096 && !data.endsWith(";") && !data.includes("\0")) {
       await this.sendKeys("-l", "--", data);
@@ -653,18 +671,21 @@ export class TmuxSession {
           name,
           "-",
           ";",
+          ...this.leaveMode(),
+          ";",
           "paste-buffer",
           prompt ? `${this.pasteFlags}p` : this.pasteFlags,
           "-b",
           name,
           "-t",
-          target,
+          this.target,
         ],
         Buffer.from(data)
       );
     } catch (error) {
       // If the pane vanished before paste-buffer -d, only our buffer may remain.
-      await this.runTmux(["delete-buffer", "-b", name]).catch(() => undefined);
+      const removed = this.runTmux(["delete-buffer", "-b", name]).catch(() => undefined);
+      if (error instanceof TmuxCommandError) await removed;
       throw error;
     }
   }
@@ -679,15 +700,20 @@ export class TmuxSession {
   }
 
   private sendKeys(...keys: string[]) {
-    const target = `=${this.sessionName}:`;
-    return this.runTmux([...this.leaveCopyMode(), ";", "send-keys", "-t", target, ...keys]);
+    return this.runTmux([...this.leaveMode(), ";", "send-keys", "-t", this.target, ...keys]);
   }
 
-  /** A person can open copy-mode in tmux itself. It takes input as its own commands. */
-  private leaveCopyMode() {
-    const target = `=${this.sessionName}:`;
-    const cancel = `send-keys -t '${target}' -X cancel`;
-    return ["if-shell", "-F", "-t", target, "#{pane_in_mode}", cancel];
+  /**
+   * A person can open copy-mode, a tree of sessions or a clock in tmux itself. They take input as
+   * their own commands. tmux before 3.1b can leave only copy-mode.
+   */
+  private leaveMode() {
+    const { target } = this;
+    return [
+      ...["if-shell", "-F", "-t", target, "#{==:#{pane_mode},copy-mode}"],
+      `send-keys -t '${target}' -X cancel`,
+      `if-shell -F -t '${target}' '#{pane_in_mode}' "copy-mode -q -t '${target}'"`,
+    ];
   }
 
   /**
@@ -709,7 +735,7 @@ export class TmuxSession {
     await this.runTmux([
       "resize-window",
       "-t",
-      this.sessionName,
+      this.target,
       "-x",
       cols.toString(),
       "-y",
@@ -737,7 +763,7 @@ export class TmuxSession {
     await this.flush().catch(() => undefined);
     if (signal === "SIGTERM") {
       try {
-        await this.runTmux(["send-keys", "-t", `=${this.sessionName}:`, "--", "C-c"]);
+        await this.sendKeys("--", "C-c");
         await Bun.sleep(500);
       } catch {
         // The terminal may have exited while its last input was being delivered.
@@ -805,7 +831,7 @@ export class TmuxSession {
       ";",
       "display-message",
       "-t",
-      this.sessionName,
+      this.target,
       "-p",
       `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}:#{pane_dead}:#{pane_dead_status}:${INFO_FORMAT}`,
     ]);
@@ -859,7 +885,7 @@ export class TmuxSession {
     const args = [
       "capture-pane",
       "-t",
-      this.sessionName,
+      this.target,
       "-p", // Print to stdout
       "-e", // Include escape sequences (colors)
       // Join wrapped lines so historical output isn't "stuck" to an older
@@ -874,7 +900,7 @@ export class TmuxSession {
           ...(command ? [...command, ";"] : []),
           "display-message",
           "-t",
-          this.sessionName,
+          this.target,
           "-p",
           "#{scroll_position}:#{pane_height}",
         ]);
@@ -906,7 +932,7 @@ export class TmuxSession {
   }
 
   private copyMode(...command: string[]): Promise<TerminalScreen> {
-    return this.readTerminal(["send-keys", "-t", this.sessionName, "-X", ...command]);
+    return this.readTerminal(["send-keys", "-t", this.target, "-X", ...command]);
   }
 
   /**
@@ -921,7 +947,7 @@ export class TmuxSession {
     return await this.runTmux([
       "capture-pane",
       "-t",
-      this.sessionName,
+      this.target,
       "-p", // Print to stdout
       "-S",
       "-", // Start from beginning of scrollback
@@ -944,7 +970,7 @@ export class TmuxSession {
     // resize-window resets scroll position, so we must block it before copy-mode.
     this._mode = "scroll";
     try {
-      await this.runTmux(["copy-mode", "-t", this.sessionName]);
+      await this.runTmux(["copy-mode", "-t", this.target]);
     } catch (e) {
       await this.returnToInput();
       throw e;
@@ -959,7 +985,7 @@ export class TmuxSession {
     if (this._closed) throw new Error("Cannot exit scroll mode on closed session");
     if (this._mode === "interactive") return;
 
-    await this.runTmux(this.leaveCopyMode());
+    await this.runTmux(this.leaveMode());
     await this.returnToInput();
   }
 
@@ -1057,7 +1083,7 @@ export class TmuxSession {
     if (this._closed) throw new Error("Cannot get info from closed session");
 
     return this.applyInfo(
-      await this.runTmux(["display-message", "-t", this.sessionName, "-p", INFO_FORMAT])
+      await this.runTmux(["display-message", "-t", this.target, "-p", INFO_FORMAT])
     );
   }
 
@@ -1090,41 +1116,60 @@ export class TmuxSession {
    * Centralizes error handling for all tmux subprocess calls.
    */
   private async runTmux(args: string[], input?: Buffer): Promise<string> {
-    const proc = Bun.spawn(["tmux", ...args], {
-      stdin: input ?? "ignore",
-      timeout: TMUX_TIMEOUT_MS,
-      killSignal: "SIGKILL",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-
-    const [exitCode, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-
-    if (proc.signalCode) throw new TmuxUnavailableError();
-    if (exitCode !== 0) {
-      throw new TmuxCommandError(args[0] ?? "", exitCode, stderr.trim());
+    const result = await runTmuxClient(args, TMUX_TIMEOUT_MS, input);
+    if (!result) throw new TmuxUnavailableError();
+    if (result.code !== 0) {
+      throw new TmuxCommandError(args[0] ?? "", result.code, result.stderr.trim());
     }
-
-    return stdout;
+    return result.stdout;
   }
 }
 
 const MENU_ROW = /^\s*[❯›]\s*\d+[.)]\s/;
+/** The marked row of a tall question can be outside the pane. The keys below it are not. */
+const MENU_HINT = /^\s*[❯›┃]|\b(?:enter|esc)\b/i;
 
-/** Whether the pane shows the editable row or a numbered question. Both use the same chevron. */
-export function paneState(provider: string, raw: string): "input" | "question" | undefined {
+export type PaneState = "input" | "field" | "question" | "menu" | undefined;
+
+const isRule = (line = "") => /^─{10}/.test(line);
+
+/** The rows from the start of the message field to its end. Recorded from the current CLIs. */
+function messageField(provider: string, lines: string[], cursorRow: number) {
+  // Codex shows the cursor only in a text field.
+  if (provider === "codex") {
+    const start = lines
+      .map((line, row) => row <= cursorRow && /^[›!]/.test(line))
+      .lastIndexOf(true);
+    return start < 0 ? undefined : { start, end: start };
+  }
+  if (provider === "opencode") {
+    const end = lines.map((line) => /^\s*╹▀{5}/.test(line)).lastIndexOf(true);
+    return end < 0 ? undefined : { start: end, end };
+  }
+  // The person's own status line comes below and can have rules too.
+  const start = lines
+    .map((line, row) => /^[❯!]/.test(line) && isRule(lines[row - 1]))
+    .lastIndexOf(true);
+  const end = lines.findIndex((line, row) => row > start && isRule(line));
+  return start < 0 || end < 0 ? undefined : { start, end };
+}
+
+/**
+ * What Enter would do in the pane: "input" is the empty message field and "field" one with text.
+ * "question" is a numbered choice and "menu" any other screen without the field. Undefined says
+ * that the pane cannot be read, or does not show one of these CLIs.
+ */
+export function paneState(provider: string, raw: string): PaneState {
   const lines = raw.trimEnd().split("\n");
-  const [paste, inMode, dead, y, x] = (lines.pop() ?? "").split(":");
-  if (inMode !== "0" || dead !== "0" || !y || !x) return;
-  if (lines.some((line) => MENU_ROW.test(line))) return "question";
+  const [paste, dead, visible, y, x] = (lines.pop() ?? "").split(":");
+  if (dead !== "0" || !y || !x) return;
+  const field = messageField(provider, lines, visible === "1" ? Number(y) : -1);
+  // An earlier prompt above the field, or the text in it, can start with a number too.
+  if (lines.slice(field ? field.end + 1 : 0).some((line) => MENU_ROW.test(line))) return "question";
+  if (!field) return lines.some((line) => MENU_HINT.test(line)) ? "menu" : undefined;
   // tmux before 3.7 has no bracket_paste_flag and prints nothing for it.
   if (paste === "0") return;
-  const marker = provider === "claude-code" ? "❯" : provider === "codex" ? "›" : undefined;
-  if (!(marker && lines[Number(y)]?.trimStart().startsWith(marker))) return;
   // Both CLIs can display a suggested prompt after the insertion point.
-  if (Number(x) >= 1 && Number(x) <= 4) return "input";
+  const empty = Number(y) === field.start && Number(x) >= 1 && Number(x) <= 4;
+  return empty && provider !== "opencode" ? "input" : "field";
 }
