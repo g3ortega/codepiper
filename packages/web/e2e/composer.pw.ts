@@ -868,6 +868,18 @@ test.describe("with a mouse and a keyboard", () => {
     expect(raw).toEqual(["y"]);
   });
 
+  test("a reload that loses an image opens the composer and says so", async ({ page }) => {
+    const { bar, button } = await fixture(page);
+    await pasteImages(page.locator("body"), ["one.png"]);
+    await expect(button("Remove one.png")).toBeVisible();
+    await page.reload();
+    await expect(bar.getByRole("alert")).toContainText("Reattach any missing images.");
+    await button("Dismiss error").click();
+    await page.reload();
+    await expect(page.getByTitle("Write a message, with images")).toBeVisible();
+    await expect(bar).toBeHidden();
+  });
+
   test("images pasted into the terminal wait in the composer", async ({ page }) => {
     const { bar, message, uploads, requests } = await fixture(page);
     await expect(bar).toBeHidden();

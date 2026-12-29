@@ -76,7 +76,9 @@ export function getInputDraft(sessionId: string): InputDraft {
     const left = read(`${sessionId}:outgoing`);
     const error = check
       ? "Check the terminal before resending. Reattach any missing images."
-      : left && "This message was not sent. Reattach any missing images.";
+      : left
+        ? "This message was not sent. Reattach any missing images."
+        : read(`${sessionId}:images`) && "The page was reloaded. Reattach any missing images.";
     draft = {
       text: read(sessionId) ?? "",
       images: [],
@@ -99,6 +101,7 @@ function update(sessionId: string, change: Partial<InputDraft>) {
   const next = hasContent(draft);
   write(sessionId, (next ? draft : (draft.outgoing ?? draft)).text);
   write(`${sessionId}:outgoing`, (next && draft.outgoing?.text) || "");
+  write(`${sessionId}:images`, draft.images.length || draft.outgoing?.images.length ? "1" : "");
   listeners.get(sessionId)?.();
 }
 
@@ -111,7 +114,7 @@ export function watchInputDraft(sessionId: string, listener: () => void) {
 
 export function hasInputDraft(sessionId: string) {
   const draft = getInputDraft(sessionId);
-  return hasContent(draft) || draft.delivery !== "idle";
+  return hasContent(draft) || draft.delivery !== "idle" || draft.error !== null;
 }
 
 /** A refused message can go out with Enter again once it is another message. */

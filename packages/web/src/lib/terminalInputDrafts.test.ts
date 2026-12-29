@@ -78,6 +78,7 @@ test("a message goes out once and leaves the text that was typed meanwhile", asy
   expect(Object.fromEntries(stored)).toEqual({
     "codepiper:input:s": "typed during the upload",
     "codepiper:input:s:outgoing": "Compare these",
+    "codepiper:input:s:images": "1",
   });
   await first;
   expect(client.sent).toEqual(["Compare these\n\n/tmp/a.png\n/tmp/b.png"]);
@@ -91,6 +92,19 @@ test("a message goes out once and leaves the text that was typed meanwhile", asy
   });
   setInputText("s", "");
   expect([...stored.keys()]).toEqual(["codepiper:input:s:history"]);
+});
+
+test("the page says once that a reload lost the images", async () => {
+  stageImages("s", [photo("a.png")]);
+  expect([...stored]).toEqual([["codepiper:input:s:images", "1"]]);
+  stored.set("codepiper:input:reloaded:images", "1");
+  expect(getInputDraft("reloaded").error).toContain("Reattach any missing images");
+  expect(hasInputDraft("reloaded")).toBe(true);
+  setInputText("reloaded", "Without it");
+  expect(getInputDraft("reloaded").error).toBeNull();
+  await sendInput("s", daemon());
+  removeImage("reloaded", 0);
+  expect([...stored.keys()]).toEqual(["codepiper:input:reloaded"]);
 });
 
 test("a message that fails after the next one was begun stays apart until it is sent", async () => {
