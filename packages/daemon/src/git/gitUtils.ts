@@ -303,13 +303,15 @@ const WORKTREE_STATUS = [
 ];
 
 // "1 XY sub mH mI mW hH hI path", "2 … hI score path NUL origPath",
-// "u XY sub m1 m2 m3 mW h1 h2 h3 path", "? path" and "! path"
+// "u XY sub m1 m2 m3 mW h1 h2 h3 path", "? path" and "! path". A "#" record is not about a file:
+// status.showStash adds "# stash N".
 function parseStatus(output: string): GitStatusEntry[] {
   const entries: GitStatusEntry[] = [];
   const records = output.split("\0");
   for (let i = 0; i < records.length - 1; i++) {
     const record = records[i] ?? "";
     const kind = record.slice(0, 1);
+    if (kind === "#") continue;
     if (kind === "?" || kind === "!") {
       entries.push({
         path: record.slice(2),
@@ -468,7 +470,7 @@ export const GitUtils = {
   // Git can remove ignored files from an otherwise clean checkout.
   /** Whether removing this worktree could lose something, also in files that Git was told to skip. */
   async hasWorktreeFiles(repoPath: string): Promise<boolean> {
-    if ((await runGitOrThrow(WORKTREE_STATUS, repoPath)).length) return true;
+    if (parseStatus(await runGitOrThrow(WORKTREE_STATUS, repoPath)).length) return true;
     const listed = await runGit(["ls-files", "-v", "-z"], repoPath, 64 * 1024 * 1024);
     if (listed.exitCode !== 0) throw new Error("Failed to list files");
     // "S" is skip-worktree and a lower-case letter assume-unchanged. A sparse checkout skips

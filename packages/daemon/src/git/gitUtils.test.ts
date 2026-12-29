@@ -348,6 +348,18 @@ describe("reviewing a checkout", () => {
     await GitUtils.stageFiles(dir, ["read.txt"], { "read.txt": await hash("read.txt") });
     expect(git("status", "--porcelain")).toBe("MM early.txt\nM  read.txt\n");
   });
+
+  test("a stash that the user shows in git status is not a changed file", async () => {
+    commit({ "a.txt": "1\n" });
+    write("a.txt", "2\n");
+    git("stash");
+    git("config", "status.showStash", "true");
+    expect(await GitUtils.getStatus(dir)).toEqual([]);
+    expect(await GitUtils.hasWorktreeFiles(dir)).toBe(false);
+    write("a.txt", "3\n");
+    expect(await GitUtils.getStatus(dir)).toMatchObject([{ path: "a.txt", workTreeStatus: "M" }]);
+    expect(await GitUtils.hasWorktreeFiles(dir)).toBe(true);
+  });
 });
 
 describe("validateGitRef", () => {
