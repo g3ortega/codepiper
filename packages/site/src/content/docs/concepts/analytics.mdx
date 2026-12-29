@@ -5,21 +5,21 @@ section: concepts
 order: 5
 ---
 
-Token and cost data comes from Claude Code transcripts. Codex and OpenCode sessions count as sessions, without tokens or cost.
+CodePiper reads token counts from Claude Code transcripts. Codex and OpenCode appear in the session count. Their tokens and costs are unavailable.
 
-In the source checkout, the tokens of a subagent are added when it finishes. Older versions did not count them, and the page shows from when they are.
+In the [source checkout](/codepiper/docs/getting-started/installation/#from-source), each subagent’s tokens appear when it finishes. If you upgraded from a version that skipped subagents, **Analytics** shows when counting began.
 
-Deleting a session deletes its usage. The page then shows from which date the numbers are complete. A conversation that you open in a second session counts once.
+Opening a conversation in a second session counts its usage once. Deleting a session removes its usage. If your date range includes deleted sessions, check the date above the charts before comparing totals.
 
 ## Cost estimation
 
-CodePiper multiplies the recorded tokens by the API rates it has for each model on the day of use. It is an estimate of API cost, not your bill, and it says nothing about a subscription.
+CodePiper estimates API cost using the model and token rates for the day of each request. If a transcript omits a cache write’s duration, CodePiper uses the five-minute rate and shows how many tokens that affects. Your subscription or API bill may differ.
 
-**Unknown** means that at least one request used a model without a known rate. The **priced subtotal** then covers only the other requests, and the report shows how many have no price. This needs the source checkout.
+If a model shows **Unknown**, CodePiper lacks a rate for at least one request. Those tokens still count toward usage. The **priced subtotal** covers only requests with a known rate. See **Tokens by Model** for the breakdown.
 
 ## Token counts
 
-**Tokens used** is input plus output. **Total tokens including cache** adds cache reads and writes. The cache hit rate is:
+**Tokens used** is input plus output. **Total tokens including cache** adds cache reads and writes. The cache hit rate measures how much input came from the cache.
 
 ```text
 cache reads / (input + cache writes + cache reads)

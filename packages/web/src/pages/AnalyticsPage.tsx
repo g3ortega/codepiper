@@ -118,7 +118,7 @@ export function AnalyticsPage() {
   );
 }
 
-function day(time: string) {
+function localDateTime(time: string) {
   return new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
@@ -200,10 +200,10 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
             </p>
           )}
           <p>
-            Estimates use the standard Claude API rates of each day
+            Estimates use the standard Claude API rates for the day of each request
             {overview.pricingDate ? `, checked on ${overview.pricingDate}` : ""}.
             {overview.cacheUnspecifiedTokens
-              ? ` We assumed five minutes for ${formatNumber(overview.cacheUnspecifiedTokens)} cache write tokens with no duration.`
+              ? ` We used the five-minute rate for ${formatNumber(overview.cacheUnspecifiedTokens)} cache write tokens with no recorded duration.`
               : ""}{" "}
             Your plan and routing can change what you pay.
           </p>
@@ -214,14 +214,14 @@ function AnalyticsResults({ report }: { report: AnalyticsReport }) {
         <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
           {overview.completeFrom && (
             <p>
-              Complete from {day(overview.completeFrom)}. Some older sessions were deleted, and
-              their usage went with them.
+              Usage is complete from {localDateTime(overview.completeFrom)}. Earlier totals omit
+              deleted sessions.
             </p>
           )}
           {overview.subagentsFrom && (
             <p>
-              The tokens of subagents are counted from {day(overview.subagentsFrom)}, when each one
-              finishes.
+              Subagent usage is available from {localDateTime(overview.subagentsFrom)}. Each
+              subagent’s tokens appear when it finishes.
             </p>
           )}
         </div>

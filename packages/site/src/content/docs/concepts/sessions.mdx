@@ -74,9 +74,16 @@ When the daemon stops, the **Session Preservation** setting decides whether the 
 
 ## Export a conversation
 
-This needs the source checkout. Choose **Export conversation…** in the menu of a Claude Code session, or run `codepiper export <session-id>`. Markdown is for reading and leaves thinking out. JSON has every transcript row.
+In the [source checkout](/codepiper/docs/getting-started/installation/#from-source), choose **Export conversation…** in a Claude Code session’s menu. Use Markdown for a readable copy that omits thinking, or JSON for every transcript row.
 
-The file has all messages, commands and tool output, so it can contain passwords and keys. Read it before you share it.
+From a shell, replace `9d032c12` with the ID from `codepiper sessions`. The CLI leaves existing files untouched.
+
+```bash
+codepiper export 9d032c12 --output review.md
+codepiper export 9d032c12 --format json --output transcript.json
+```
+
+Both formats can include commands, tool output and credentials. Read the file before sharing it.
 
 ## Cleanup
 
