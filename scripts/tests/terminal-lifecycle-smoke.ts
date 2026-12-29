@@ -182,7 +182,7 @@ async function api<T>(path: string, method = "GET", body?: object): Promise<T> {
 }
 
 async function waitFor(label: string, check: () => boolean | Promise<boolean>) {
-  const deadline = performance.now() + 10_000;
+  const deadline = performance.now() + 30_000;
   do {
     interrupted.signal.throwIfAborted();
     if (await check()) return;

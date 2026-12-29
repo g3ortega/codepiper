@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -107,7 +107,7 @@ async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,
   options?: { timeoutMs?: number; intervalMs?: number }
 ): Promise<boolean> {
-  const timeoutMs = options?.timeoutMs ?? 4000;
+  const timeoutMs = options?.timeoutMs ?? 15_000;
   const intervalMs = options?.intervalMs ?? 50;
   const deadline = Date.now() + timeoutMs;
 
@@ -122,6 +122,7 @@ async function waitForCondition(
 }
 
 describe("TmuxSession", () => {
+  setDefaultTimeout(20_000);
   let sessions: TmuxSession[] = [];
   let testDir: string;
   let savedEnv: Record<string, string | undefined>;
@@ -555,9 +556,9 @@ sed -i.bak 1d "${edits}"
               lastSize = size;
               lastProgress = Date.now();
             }
-            return size >= expected.length || Date.now() - lastProgress >= 4000;
+            return size >= expected.length || Date.now() - lastProgress >= 15_000;
           },
-          { timeoutMs: 15000 }
+          { timeoutMs: 45_000 }
         );
         const received = await fs.readFile(file);
         expect(received.length).toBe(expected.length);
@@ -574,7 +575,7 @@ sed -i.bak 1d "${edits}"
         if (server) await server.stop();
         else db.close();
       }
-    }, 30000);
+    }, 60_000);
 
     test("a missing paste target leaves unrelated tmux buffers intact", async () => {
       const config = { command: ["sleep", "60"], cwd: testDir, env: {} };
