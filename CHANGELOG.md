@@ -37,6 +37,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Keep terminal input in order after reconnects. Bound the queue for slow clients and poll unwatched terminals less often. Honor the selected socket for CLI commands and provider callbacks.
 - Cancel nested workflow steps, retries and waits. Reject missing variables in prompts, working directories and conditions before using them.
 - Clear private drafts on sign-out across open tabs. Leave an active review open until the user accepts a dashboard update.
+- Keep text entered with an input method in Firefox. Release the microphone and cancel pending transcription when you leave a terminal.
 - Install without workspace links or lifecycle scripts. Verify the archive, compressed dashboard assets and provider SVGs before release. Load the editor only when needed.
 
 ## [0.2.1] - 2026-02-21

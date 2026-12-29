@@ -160,6 +160,27 @@ test("Enter is optional on a hardware keyboard and never submits an IME candidat
   expect(requests).toEqual([{ text: "first\nsecond", newline: true }]);
 });
 
+test("the composer preserves committed text when composition ends before the last input event", async ({
+  page,
+}) => {
+  const { message, button, requests, raw } = await fixture(page);
+  await message.pressSequentially("Review toukyou");
+  await message.dispatchEvent("compositionstart");
+  await expect(button("Send")).toBeDisabled();
+  await message.evaluate((field: HTMLTextAreaElement) => {
+    field.setRangeText("東京", "Review ".length, field.value.length, "end");
+    field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "東京" }));
+  });
+  await message.dispatchEvent("input", { inputType: "insertCompositionText", data: "東京" });
+  await expect(message).toHaveValue("Review 東京");
+  await expect(button("Send")).toBeEnabled();
+  expect(requests).toEqual([]);
+  expect(raw).toEqual([]);
+  await button("Send").tap();
+  await expect(message).toHaveValue("");
+  expect(requests).toEqual([{ text: "Review 東京", newline: true }]);
+});
+
 test("picking and pasting images stages them, then retries just the failed upload", async ({
   page,
 }) => {
@@ -376,6 +397,7 @@ test("dictation keeps the final words on Stop and drops them on leaving the term
   });
   const { button, message, requests } = await fixture(page);
   await message.fill("Keep");
+  await expect(message).toHaveValue("Keep");
   await button("Start voice input").tap();
   await button("Stop voice input").tap();
   await expect(message).toHaveValue("Keep final words");
@@ -428,6 +450,7 @@ test("leaving a recording releases the microphone and cancels pending transcript
   });
   const { button, message, requests, bar } = await fixture(page);
   await message.fill("Original");
+  await expect(message).toHaveValue("Original");
   await button("Start voice input").tap();
   await button("Stop voice input").tap();
   await expect(button("Transcribing")).toBeDisabled();

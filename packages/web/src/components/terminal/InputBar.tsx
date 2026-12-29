@@ -111,6 +111,13 @@ export function InputBar({ sessionId, hidden, inputRef }: InputBarProps) {
     voice.state === "idle" &&
     !composing;
 
+  function editDraft(value: string) {
+    if (value === text) return;
+    setInputText(sessionId, value);
+    setCleared(false);
+    historyIndexRef.current = -1;
+  }
+
   function handleSend() {
     if (!canSend) return;
     if (
@@ -257,13 +264,13 @@ export function InputBar({ sessionId, hidden, inputRef }: InputBarProps) {
           enterKeyHint={enterSends ? "send" : "enter"}
           placeholder={images.length ? "Add a message (optional)" : "Message"}
           value={text}
-          onChange={(event) => {
-            setInputText(sessionId, event.target.value);
-            setCleared(false);
-            historyIndexRef.current = -1;
-          }}
+          onChange={(event) => editDraft(event.currentTarget.value)}
           onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
+          onCompositionEnd={(event) => {
+            // Firefox can commit the text here and deliver the final input event after React renders.
+            editDraft(event.currentTarget.value);
+            setComposing(false);
+          }}
           onKeyDown={handleKeyDown}
           readOnly={sending}
           className="block w-full resize-none overflow-y-auto bg-transparent font-mono text-base leading-5 outline-none"
