@@ -18,6 +18,7 @@ test("counts each reply of a subagent once, and reads only the session's own fol
     db.createSession({ id, provider: "claude-code", cwd: root, status: "RUNNING" });
     db.updateSession(id, { transcriptPath: join(project, `${id}.jsonl`) });
 
+    const messageText = "This reply belongs only in the subagent transcript.";
     const reply = (message: string, output: number) =>
       JSON.stringify({
         type: "assistant",
@@ -26,7 +27,7 @@ test("counts each reply of a subagent once, and reads only the session's own fol
         message: {
           id: message,
           model: "claude-haiku-4-5",
-          content: [{ type: "text", text: "private" }],
+          content: [{ type: "text", text: messageText }],
           usage: { input_tokens: 10, output_tokens: output },
         },
       });
@@ -35,7 +36,7 @@ test("counts each reply of a subagent once, and reads only the session's own fol
       const data = {
         agent_id: "one",
         agent_transcript_path: path,
-        last_assistant_message: "private",
+        last_assistant_message: messageText,
       };
       const body = JSON.stringify({ sessionId: id, event: "SubagentStop", data });
       const request = new Request("http://localhost/hooks/claude", { method: "POST", body });
@@ -54,7 +55,10 @@ test("counts each reply of a subagent once, and reads only the session's own fol
       replies: 3,
     });
     expect(db.db.query("SELECT COUNT(*) AS n FROM token_usage").get()).toEqual({ n: 3 });
-    expect(JSON.stringify(db.getEventsBySessionId(id))).not.toContain("private");
+    const events = db.getEventsBySessionId(id);
+    expect(events).toHaveLength(3);
+    for (const event of events) expect(event.payload).not.toHaveProperty("last_assistant_message");
+    expect(JSON.stringify(events)).not.toContain(messageText);
   } finally {
     db.close();
     rmSync(root, { recursive: true, force: true });

@@ -1022,13 +1022,13 @@ exec "$dir/real-tmux" "$@"
   });
 
   describe("Output Logging", () => {
-    test("writes output to log file when outputLogPath provided", async () => {
+    test("writes the program's response to the configured log file", async () => {
       const sessionName = `test-log-${randomUUID().slice(0, 8)}`;
       const logPath = path.join(testDir, `${sessionName}.log`);
 
       const session = new TmuxSession({
         sessionName,
-        command: ["bash"],
+        command: ["sh", "-c", 'read -r line; echo "logged:$line"; read -r end'],
         cwd: testDir,
         env: {},
         outputLogPath: logPath,
@@ -1037,16 +1037,14 @@ exec "$dir/real-tmux" "$@"
       sessions.push(session);
 
       await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      await session.sendKey("echo logged-output-test");
+      await session.sendKey("output-test");
       await session.sendKey("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 1000));
 
-      // Check log file exists and contains output
-      const logContent = await fs.readFile(logPath, "utf-8");
-      expect(logContent).toContain("logged-output-test");
-    });
+      await waitForCondition(async () =>
+        (await fs.readFile(logPath, "utf-8")).includes("logged:output-test")
+      );
+      expect(await fs.readFile(logPath, "utf-8")).toContain("logged:output-test");
+    }, 10000);
   });
 
   describe("Cleanup and Resource Management", () => {
@@ -1082,7 +1080,7 @@ exec "$dir/real-tmux" "$@"
       await session.sendKey("Enter");
       expect(await waitForCondition(() => session.closed)).toBe(true);
       expect(events).toEqual(["finished", "exit 27"]);
-    });
+    }, 15000);
 
     test("cleans up all timers on exit", async () => {
       const sessionName = `test-cleanup-${randomUUID().slice(0, 8)}`;
