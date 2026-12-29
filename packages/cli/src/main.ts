@@ -345,8 +345,8 @@ may expire on the next cleanup if CODEPIPER_RETENTION_HOURS is set. List protect
 
     delete: `Usage: codepiper delete <session-id> [-y, --yes] [-s, --socket <path>]
 
-Delete the messages, events, usage and tags of one stopped session. Asks first
-unless you pass --yes. Refuses a running or kept session and one that an
+Delete the messages, events, usage and tags of one stopped session, and what
+finished workflow runs read from it. Asks first unless you pass --yes. Refuses a running or kept session and one that an
 unfinished workflow uses. Git worktrees and the provider's own files stay.`,
 
     history: `Usage: codepiper history <session-id> [options]

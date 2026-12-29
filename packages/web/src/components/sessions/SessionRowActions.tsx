@@ -187,7 +187,7 @@ export function SessionRowActions({
           </DialogTitle>
           <DialogDescription>
             {confirm === "delete"
-              ? "This removes its messages, events and usage from CodePiper, and cannot be undone. Worktrees and the conversation files Claude, Codex or OpenCode saved stay on disk."
+              ? "This removes its messages, events and usage from CodePiper, with what finished workflow runs read from it. It cannot be undone. Worktrees and the conversation files Claude, Codex or OpenCode saved stay on disk."
               : "If this daemon has a cleanup cutoff and the session is older, the next cleanup deletes its messages and events. It won’t stop a running terminal."}
           </DialogDescription>
           <div className="flex flex-wrap justify-end gap-2">

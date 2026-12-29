@@ -233,6 +233,8 @@ describe("Workflow Logs Command", () => {
             {
               stepName: "step1",
               status: "running",
+              result: { note: "\u009b2J" },
+              errorMessage: "\u001b[2Jgone",
             },
           ],
         }),
@@ -256,6 +258,9 @@ describe("Workflow Logs Command", () => {
     expect(output).toContain("Execution: exec-123");
     expect(output).toContain("Status: running");
     expect(output).toContain("[step1] running");
+    // Text of a model must not reach the terminal as a command.
+    expect(output).toContain('{"note":"\\u009b2J"}');
+    expect(output).toContain("Error: [2Jgone");
   });
 
   test("runs a workflow by its name", async () => {

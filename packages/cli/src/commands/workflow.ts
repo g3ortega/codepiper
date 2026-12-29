@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { terminalJson } from "../../../core/src/history";
 import {
   daemonFetch,
   daemonJson,
@@ -9,6 +10,7 @@ import {
   responseErrorMessage,
 } from "../lib/api";
 import { commandValue, socketPositionals } from "../lib/args";
+import { terminalText } from "../lib/format";
 import { findRecord } from "../lib/records";
 
 export interface WorkflowCreateOptions {
@@ -380,7 +382,7 @@ export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise
   }
 
   if (data.execution.errorMessage) {
-    console.log(`Error: ${data.execution.errorMessage}`);
+    console.log(`Error: ${terminalText(data.execution.errorMessage)}`);
   }
 
   if (data.steps && data.steps.length > 0) {
@@ -391,7 +393,7 @@ export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise
         console.log(`    Session: ${step.sessionId}`);
       }
       if (step.errorMessage) {
-        console.log(`    Error: ${step.errorMessage}`);
+        console.log(`    Error: ${terminalText(step.errorMessage)}`);
       }
     }
   }
@@ -434,10 +436,10 @@ function printWorkflowExecution(data: WorkflowExecutionView): void {
         console.log(`  Completed: ${new Date(step.completedAt).toLocaleString()}`);
       }
       if (step.result !== undefined) {
-        console.log(`  Result: ${JSON.stringify(step.result)}`);
+        console.log(`  Result: ${terminalJson(step.result)}`);
       }
       if (step.errorMessage) {
-        console.log(`  Error: ${step.errorMessage}`);
+        console.log(`  Error: ${terminalText(step.errorMessage)}`);
       }
       console.log("");
     }

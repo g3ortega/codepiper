@@ -346,6 +346,8 @@ export class ApiClient {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${this.baseUrl}/sessions/${sessionId}/upload-image`, true);
       xhr.responseType = "json";
+      // Keys for this terminal wait for the upload, so it must end.
+      xhr.timeout = 120_000;
 
       xhr.onload = () => {
         const { response, status, statusText } = xhr;
@@ -359,6 +361,7 @@ export class ApiClient {
       };
 
       xhr.onerror = () => reject(new ApiError("Network error during upload", 0));
+      xhr.ontimeout = () => reject(new ApiError("The upload took too long", 0));
 
       xhr.send(formData);
     });

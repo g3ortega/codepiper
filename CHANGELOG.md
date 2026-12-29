@@ -12,9 +12,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Use Bun 1.5.0 or later. Building the dashboard requires Node 24. Claude Code hooks require 2.1.101 or later. OpenCode needs `--standalone`.
 - Interactive `attach` passes Ctrl+C to the running program. Detach with the keys printed on connection. Use Ctrl+] through the daemon or the tmux prefix followed by `d` in native tmux. Ctrl+C still exits `attach --follow`.
 - Interrupted workflow runs now show as failed after a restart. Startup protects their sessions before marking the runs failed. A later cleanup can remove those sessions. Use `codepiper keep ID` to retain one.
+- A saved `allow` rule without a condition no longer approves anything. Write `"tool": "*"` to allow every tool.
+- `codepiper env-set update --var` changes the variables you name and keeps the others. Add `--replace` for the old behavior. The dashboard no longer empties the values you did not retype.
+- Token and cost totals can be lower than before. Each reply, prompt and tool call counts once, on the day it was said.
+- Behind a proxy, sign-in limits use the last address in `X-Forwarded-For` and ignore `X-Real-IP`.
+- `GET /sessions/:id/events` returns up to 500 events per page. Follow `hasMore` for the rest.
+- Removed `codepiper slash` (use `send`), `GET /sessions/:id/transcript/events` (use the history routes) and `CODEPIPER_WS_PTY_BINARY`.
 
 ### Sessions
 
+- See whether Claude Code works, waits for you, is ready or failed. Codex and OpenCode report none of this, so CodePiper says that their terminal is open. Filter by **Waiting** to get the longest wait first.
+- Commands accept a session’s name or the first characters of its ID. `resume`, `rename`, `tag` and `keep` are new, and `sessions --waiting` lists what needs you.
+- Resume a conversation with the model it used last, or restart it with another one from the model details or `resume --model ID --restart`.
 - Run Claude Code, Codex and OpenCode from the dashboard. Check installed commands with `codepiper doctor`. OpenCode runs as an interactive terminal.
 - Pick a model and effort for Claude Code and Codex. Set up to three Claude Code fallback models. Inspect what you requested and what the provider reported with `codepiper model ID`.
 - Filter by project, tag or provider and open **New Session** with the selected folder and provider. Use `codepiper sessions --project .` to include managed worktrees. The switcher shows provider logos, prioritizes waiting sessions and can include past sessions.
@@ -25,16 +34,20 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - Start two to four terminals from one Git commit. Draft the same task for selected terminals and send each copy separately. Compare overlapping edits, inspect partial launches, find retained checkouts, reuse the original commit and export a ZIP of names and counts.
 - Review staged and working changes separately. Mark files reviewed, pause a note, preview feedback and send it to the session or copy it. Check the file version before staging reviewed text or sending notes.
-- Validate and edit YAML or JSON workflows. Inspect step history, timing and errors. Edit a policy with the rule preview and reorder rules by keyboard or mouse.
+- Validate and edit YAML or JSON workflows. Inspect step history, timing and errors. Edit a policy with the rule preview and reorder rules by keyboard or mouse. A workflow keeps its comments, and an older draft never replaces a newer save.
 - Read Prometheus metrics and export filtered analytics to CSV. Claude Code usage includes completed subagents. When a rate is missing, the dashboard shows a priced subtotal.
 
 ### Fixes
 
+- Never send a message into an open question or menu. This covers Claude Code, Codex and OpenCode. Keys you type yourself always pass.
+- Write the next message while one is on its way. A failed message waits beside it. Keep a draft through scrolling, history recall and a lost connection.
+- Follow a Claude conversation after `←` or `/fork`. Keep a subagent's question visible until you answer it.
+- Report a tmux that stops answering instead of waiting for it. Send prompts only to the agent's own pane, also when the window is split.
 - Reject mistyped daemon commands before opening SQLite. Wait for listeners and the PID file before cleanup. Roll back a failed cleanup and usage backfill together.
 - Resume incomplete transcript reads from the last committed record. Store each event, its usage and the next offset together. Credit missing usage to the original event time.
 - Preserve edits and shared checkouts during teardown. Recover live panes and waiting states after an outage. Never resume a fork as its parent when its ID is unknown.
 - Answer Claude Code permission requests using the hook response. Rules only see requests where Claude would ask. Reject unknown policy fields and skip saved allow rules without conditions.
-- Keep terminal input in order after reconnects. Bound the queue for slow clients and poll unwatched terminals less often. Honor the selected socket for CLI commands and provider callbacks.
+- Keep terminal input in order after reconnects. Bound the queue for slow clients and read terminals that nobody watches with one tmux call per second. Honor the selected socket for CLI commands and provider callbacks.
 - Cancel nested workflow steps, retries and waits. Reject missing variables in prompts, working directories and conditions before using them.
 - Clear private drafts on sign-out across open tabs. Leave an active review open until the user accepts a dashboard update.
 - Keep text entered with an input method in Firefox. Release the microphone and cancel pending transcription when you leave a terminal.
