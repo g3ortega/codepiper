@@ -1341,6 +1341,12 @@ describe("DaemonServer", () => {
       expect(text).toBe("safe file");
     });
 
+    test("lets the dashboard itself, and nobody else, ask for the microphone", async () => {
+      const response = await fetch(`http://127.0.0.1:${server.httpPort}/sessions/one`);
+      expect(await response.text()).toContain("<body>ok</body>");
+      expect(response.headers.get("Permissions-Policy")).toContain("microphone=(self)");
+    });
+
     test("blocks raw path traversal to sibling directories", async () => {
       const siblingName = path.basename(siblingDir);
       const response = await rawHttpGet(server.httpPort, `/../${siblingName}/secret.txt`);

@@ -187,7 +187,11 @@ export function addSecurityHeaders(response: Response): Response {
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   // Permissions-Policy: restrict access to sensitive browser APIs
-  headers.set("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=(), usb=()");
+  // The composer dictates with the microphone.
+  headers.set(
+    "Permissions-Policy",
+    "geolocation=(), microphone=(self), camera=(), payment=(), usb=()"
+  );
   headers.set(
     "Content-Security-Policy",
     [

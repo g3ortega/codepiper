@@ -27,7 +27,7 @@ From source, write `bun run cli` in place of `codepiper`.
 
 Open http://127.0.0.1:3000. Sign in with the password that the first start printed, set up an authenticator app and change the password in Settings. If you have no password, run `codepiper auth reset-password --generate` on the host.
 
-From another computer, use `ssh -N -L 3000:localhost:3000 user@host`. Behind an HTTPS proxy, set CODEPIPER_ALLOWED_ORIGINS to the dashboard's address and CODEPIPER_FORCE_SECURE_COOKIES=1. Set CODEPIPER_TRUST_PROXY_HEADERS=1 only when the proxy replaces the X-Forwarded-For header of the client. Nginx with $remote_addr, Caddy and Tailscale Serve do. Cloudflare and ngrok do not.
+From another computer, use `ssh -N -L 3000:localhost:3000 user@host`. Behind an HTTPS proxy, set CODEPIPER_ALLOWED_ORIGINS to the dashboard's address and CODEPIPER_FORCE_SECURE_COOKIES=1. Set CODEPIPER_TRUST_PROXY_HEADERS=1 only when the proxy writes the X-Forwarded-For header, as Nginx, Caddy, Tailscale Serve, Cloudflare and ngrok can. The daemon reads its last address.
 
 ## Sessions
 
