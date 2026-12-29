@@ -72,6 +72,12 @@ If tmux does not answer, choose **Recheck terminals** before you start another s
 
 When the daemon stops, the **Session Preservation** setting decides whether the terminals keep running.
 
+## Export a conversation
+
+This needs the source checkout. Choose **Export conversation…** in the menu of a Claude Code session, or run `codepiper export <session-id>`. Markdown is for reading and leaves thinking out. JSON has every transcript row.
+
+The file has all messages, commands and tool output, so it can contain passwords and keys. Read it before you share it.
+
 ## Cleanup
 
 The source checkout keeps history until you delete it. Releases up to 0.2.1 delete stopped and crashed sessions after 24 hours, at startup.

@@ -29,8 +29,9 @@ import * as analyticsRoutes from "./analyticsRoutes";
 import { enforceRequestBodyLimit } from "./bodyLimit";
 import { dashboardAsset } from "./dashboardAssets";
 import * as envSetRoutes from "./envSetRoutes";
+import { handleExportSession } from "./exportRoutes";
 import * as gitRoutes from "./gitRoutes";
-import { handleHistory } from "./historyRoutes";
+import { handleGetEvents, handleHistory } from "./historyRoutes";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
 import * as modelRoutes from "./modelRoutes";
 import * as notificationRoutes from "./notificationRoutes";
@@ -506,12 +507,17 @@ export async function createServer(
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/history$/,
       handler: handleHistory,
     },
+    {
+      method: "GET",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/export$/,
+      handler: handleExportSession,
+    },
 
     // Session events (all sources, or filtered by ?source=hook|transcript)
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/events$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetEvents(req, ctx, sessionId),
+      handler: handleGetEvents,
     },
 
     // Session notification preferences

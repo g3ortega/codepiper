@@ -276,6 +276,22 @@ test("a finished conversation opens at its first message, and a message links to
   await expect(page).toHaveURL(/\/logs$/);
 });
 
+test("the session menu offers the conversation as a file, with a warning", async ({ page }) => {
+  await page.goto("/sessions");
+  await page.getByRole("button", { name: "More actions for session saved" }).click();
+  await page.getByRole("menuitem", { name: "Export conversation…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("passwords");
+  for (const [name, format] of [
+    ["Save Markdown", "md"],
+    ["Save JSON", "json"],
+  ])
+    await expect(dialog.getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/api/sessions/saved/export?format=${format}`
+    );
+});
+
 test("a stale search cannot replace newer results", async ({ page }) => {
   let delayed: Route | undefined;
   await history(page, async (route, query) => {

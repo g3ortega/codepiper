@@ -11,6 +11,7 @@ import { runDaemonCommand } from "./commands/daemon";
 import { runDeleteCommand } from "./commands/delete";
 import { runDoctorCommand } from "./commands/doctor";
 import { runEnvSetCommand } from "./commands/env-set";
+import { runExportCommand } from "./commands/export";
 import { runHistoryCommand } from "./commands/history";
 import { runHookForwardCommand } from "./commands/hook-forward";
 import { runKeepCommand } from "./commands/keep";
@@ -44,6 +45,7 @@ const COMMANDS = {
   resize: runResizeCommand,
   sessions: runSessionsCommand,
   history: runHistoryCommand,
+  export: runExportCommand,
   rename: runRenameCommand,
   tag: runTagCommand,
   keep: runKeepCommand,
@@ -105,6 +107,7 @@ Commands:
   resize        Resize a session terminal
   sessions      List sessions or look up a launch
   history       Search saved messages or events
+  export        Save a conversation as Markdown or JSON
   rename        Name a session
   tag           Show or change the tags of a session
   keep          Keep a session through automatic cleanup
@@ -121,7 +124,7 @@ Commands:
   analytics     View analytics (overview, sessions, tools, tokens, activity)
   workspace     Manage workspaces (list, get, create, update, delete)
   env-set       Manage environment sets (list, get, create, update, delete)
-  logs          View event logs for a session
+  logs          Print and follow the events of a session
   doctor        Run diagnostics and health checks
   workflow      Manage and execute workflows
 
@@ -364,6 +367,19 @@ something. Follow the printed cursor with the same filters for the next page.
 
   codepiper history 7b90a45c --role assistant --search "retry"
   codepiper history 7b90a45c --events --around 482`,
+
+    export: `Usage: codepiper export <session-id> [options]
+
+Save the whole conversation of a Claude Code session. Markdown leaves thinking
+out. JSON has every transcript row. The file can contain secrets, so only you
+can read it. An existing file is never replaced.
+
+  --format <format>           md or json (default: md)
+  -o, --output <file>         Default: codepiper-<id>.md in this folder
+  -s, --socket <path>         Daemon socket path
+
+  codepiper export 7b90a45c
+  codepiper export 7b90a45c --format json --output conversation.json`,
 
     sessions: `Usage: codepiper sessions [options]
 

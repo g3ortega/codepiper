@@ -1,8 +1,12 @@
-import { Bookmark, BookmarkMinus, MoreHorizontal, Trash2 } from "lucide-react";
+import { Bookmark, BookmarkMinus, Download, MoreHorizontal, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
-import { canResumeProviderSession } from "../../lib/providerCapabilities";
+import {
+  canResumeProviderSession,
+  getProviderInfo,
+  supportsSessionHistoryViews,
+} from "../../lib/providerCapabilities";
 import { isActiveSession } from "../../lib/utils";
 import type { Session } from "../../types/api";
 import { Button } from "../ui/button";
@@ -30,6 +34,7 @@ export function SessionRowActions({
 }: SessionRowActionsProps) {
   const [loading, setLoading] = useState(false);
   const [confirm, setConfirm] = useState<"release" | "delete">();
+  const [exporting, setExporting] = useState(false);
   const { id, kept } = session;
   const short = id.slice(0, 8);
 
@@ -101,6 +106,15 @@ export function SessionRowActions({
             )}
             {kept ? "Stop keeping history…" : "Keep history"}
           </DropdownMenuItem>
+          {supportsSessionHistoryViews(getProviderInfo(session.provider).capabilities) && (
+            <DropdownMenuItem
+              onSelect={() => setExporting(true)}
+              className="min-h-11 gap-2 text-sm"
+            >
+              <Download className="size-4" aria-hidden />
+              Export conversation…
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {canResume && (
             <DropdownMenuItem onSelect={() => void perform("resume")} className="min-h-11 text-sm">
@@ -138,6 +152,34 @@ export function SessionRowActions({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <Dialog open={exporting} onOpenChange={setExporting}>
+        <DialogContent className="w-[calc(100%-2rem)] max-w-md rounded-xl">
+          <DialogTitle>Export the conversation of {short}?</DialogTitle>
+          <DialogDescription>
+            The file has every message, command and tool output, so it can contain passwords and
+            keys. Read it before you share it. Markdown is for reading and leaves thinking out. JSON
+            has the whole transcript.
+          </DialogDescription>
+          <div className="flex flex-wrap justify-end gap-2">
+            <DialogClose asChild>
+              <Button className="min-h-11" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            {(["json", "md"] as const).map((format) => (
+              <DialogClose key={format} asChild>
+                <a
+                  href={api.exportUrl(id, format)}
+                  download
+                  className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  {format === "md" ? "Save Markdown" : "Save JSON"}
+                </a>
+              </DialogClose>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={!!confirm} onOpenChange={(open) => !open && setConfirm(undefined)}>
         <DialogContent className="w-[calc(100%-2rem)] max-w-md rounded-xl">
           <DialogTitle>

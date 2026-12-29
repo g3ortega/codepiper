@@ -438,6 +438,10 @@ export class ApiClient {
     return page;
   }
 
+  exportUrl(id: string, format: "md" | "json") {
+    return `${this.baseUrl}/sessions/${encodeURIComponent(id)}/export?format=${format}`;
+  }
+
   async getEvents(
     id: string,
     query?: EventsQuery,

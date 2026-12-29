@@ -50,8 +50,6 @@ import {
   validateText,
 } from "./validation";
 
-export { handleGetEvents } from "./historyRoutes";
-
 export interface RouteContext {
   sessionManager: SessionManager;
   db: Database;

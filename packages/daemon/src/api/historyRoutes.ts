@@ -36,11 +36,11 @@ export async function handleHistory(
   return Response.json(page, { headers: { "Cache-Control": "no-store" } });
 }
 
-export function handleGetEvents(
+export async function handleGetEvents(
   req: Request,
   { db }: Pick<RouteContext, "db">,
   sessionId: string
-): Response {
+): Promise<Response> {
   const params = new URL(req.url).searchParams;
   const numbers: { since?: number; before?: number; limit?: number } = {};
   for (const name of ["since", "before", "limit"] as const) {

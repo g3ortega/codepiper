@@ -107,6 +107,16 @@ function asEntry(
   };
 }
 
+export function lastEventId(db: Database, sessionId: string) {
+  return (
+    db
+      .query<{ id: number }, [string]>(
+        "SELECT id FROM events WHERE session_id = ? ORDER BY id DESC LIMIT 1"
+      )
+      .get(sessionId)?.id ?? 0
+  );
+}
+
 export function readHistory(
   db: Database,
   id: string,
@@ -114,12 +124,7 @@ export function readHistory(
 ): HistoryPage | undefined {
   const limit = query.limit ?? HISTORY_PAGE_SIZE;
   const match = query.q ? historyNeedle(query.q, query.view === "events") : undefined;
-  const head =
-    db
-      .query<{ id: number }, [string]>(
-        "SELECT id FROM events WHERE session_id = ? ORDER BY id DESC LIMIT 1"
-      )
-      .get(id)?.id ?? 0;
+  const head = lastEventId(db, id);
   const result: HistoryPage = { entries: [], older: null, newer: null, scanned: 0, head };
 
   let bytes = 0;

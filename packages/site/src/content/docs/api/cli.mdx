@@ -223,6 +223,14 @@ codepiper history <session-id> --events --source hook --limit 10 --json
 
 A search ignores case and accents, and reads back until it finds something. Ctrl+C stops it. Replace `184` with an entry ID from a result. `--before` and `--after` open other pages. Your shell may save the search text in its own history.
 
+### `export`
+
+**Source.** Saves the conversation of a Claude Code session in a file that only you can read. It never replaces a file.
+
+```bash
+codepiper export <session-id> [--format md|json] [--output <file>]
+```
+
 ### `logs`
 
 ```bash
