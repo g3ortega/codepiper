@@ -1,46 +1,10 @@
-# AGENTS.md (cli commands)
+# CLI commands
 
-Local guidance for `packages/cli/src/commands/*`.
+Follow the root [AGENTS.md](../../../../AGENTS.md) first.
 
-## Scope
+- Commands talk to the daemon through `lib/api.ts`. Resolve a session with `resolveSessionId` and other records with `recordId`, so every ID and name that a list prints also works as input.
+- `hook-forward` prints a decision only for `allow` and `deny`, and exits 0 for both. It prints nothing for `ask` or for other events, because Claude Code can add hook output to the conversation.
+- Follow mode in `logs` must neither skip nor repeat an event.
+- Never print a secret, a prompt or a token in an error.
 
-- Applies to CLI command behavior, daemon API integration, output/error UX, and command-level compatibility.
-- Follow root `AGENTS.md` first; this file adds command-surface constraints.
-
-## Local Invariants
-
-- Preserve CLI/API contract compatibility for existing commands and flags unless intentionally changed.
-- Keep daemon Unix-socket interaction behavior stable (error handling, connection failures, response parsing).
-- `hook-forward` invariants:
-  - require expected `CODEPIPER_*` environment variables,
-  - preserve permission decision normalization (`allow|deny|ask` + legacy compatibility),
-  - keep stdout behavior strict (no noisy output; `ask` should remain silent),
-  - preserve deny exit-code semantics.
-- `logs` invariants:
-  - keep query parameter compatibility with daemon routes,
-  - preserve follow/tail behavior and output format expectations.
-- Never print secrets in CLI logs/errors.
-
-## Change Expectations
-
-1. Reproduce command behavior change with exact command examples.
-2. Make the smallest safe fix.
-3. Add/update command tests in the same change.
-4. If API contract assumptions change, coordinate updates in `packages/daemon/src/api/*` and docs.
-
-## Verification (Minimum)
-
-- `bun test packages/cli/src/commands`
-
-## Verification (When Relevant)
-
-- Hook-forward changes:
-  - `bun test packages/cli/src/commands/hook-forward.test.ts`
-- Logs changes:
-  - `bun test packages/cli/src/commands/logs.test.ts`
-- Session I/O command changes:
-  - `bun test packages/cli/src/commands/send.test.ts`
-  - `bun test packages/cli/src/commands/keys.test.ts`
-  - `bun test packages/cli/src/commands/start.test.ts`
-  - `bun test packages/cli/src/commands/attach.test.ts`
-  - `bun test packages/cli/src/commands/sessions.test.ts`
+Run `bun test packages/cli/src/commands` after a change.

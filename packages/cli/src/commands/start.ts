@@ -22,6 +22,7 @@ import {
 } from "../lib/api";
 import { commandValue } from "../lib/args";
 import { colors, formatStatus } from "../lib/format";
+import { findRecord } from "../lib/records";
 import { checkLaunchModels } from "./model";
 
 export interface StartOptions extends LaunchModel {
@@ -211,7 +212,7 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   const cwd = options.workspaceId
     ? (
         await daemonJson<{ workspace: { path: string } }>(
-          `/workspaces/${encodeURIComponent(options.workspaceId)}`,
+          `/workspaces/${encodeURIComponent(await findRecord("workspace", options.workspaceId, options.socket))}`,
           connection
         )
       ).workspace.path
@@ -241,7 +242,10 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   };
   if (options.billingMode) payload.billingMode = options.billingMode;
   if (options.dangerous) payload.dangerousMode = true;
-  if (options.envSetIds) payload.envSetIds = options.envSetIds;
+  if (options.envSetIds)
+    payload.envSetIds = await Promise.all(
+      options.envSetIds.map((ref) => findRecord("env set", ref, options.socket))
+    );
   if (worktree) payload.worktree = worktree;
 
   const lookup = `Check the same daemon with codepiper sessions --launch-id ${launchId}`;

@@ -1,6 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
-import { getFlag, getOption, getPositional, getSocket } from "../lib/args";
+import { getFlag, getOption, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
+import { recordId } from "../lib/records";
 
 interface PolicySet {
   id: string;
@@ -35,8 +36,7 @@ async function listPolicySets(args: string[]): Promise<void> {
 
 async function getPolicySet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy-set ID is required");
+  const id = await recordId("policy set", args);
 
   const data = await daemonJson<{ policySet: PolicySet }>(`/policy-sets/${id}`, { socket });
   const ps = data.policySet;
@@ -86,8 +86,7 @@ async function createPolicySet(args: string[]): Promise<void> {
 
 async function updatePolicySet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy-set ID is required");
+  const id = await recordId("policy set", args);
 
   const body: Record<string, unknown> = {};
   const name = getOption(args, "name");
@@ -114,8 +113,7 @@ async function updatePolicySet(args: string[]): Promise<void> {
 
 async function deletePolicySet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy-set ID is required");
+  const id = await recordId("policy set", args);
 
   await daemonFetch(`/policy-sets/${id}`, { method: "DELETE", socket });
 
@@ -124,24 +122,22 @@ async function deletePolicySet(args: string[]): Promise<void> {
 
 async function addPolicyToSet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const setId = getPositional(args, 0);
-  const policyId = getPositional(args, 1);
+  const setId = await recordId("policy set", args);
+  const policyId = await recordId("policy", args, 1);
 
-  if (!setId) throw new Error("policy-set ID is required");
-  if (!policyId) throw new Error("policy ID is required");
-
-  await daemonPost(`/policy-sets/${setId}/policies`, { policyId }, { socket });
+  await daemonPost(
+    `/policy-sets/${setId}/policies`,
+    { policyId: decodeURIComponent(policyId) },
+    { socket }
+  );
 
   success(`Policy #${policyId} added to set #${setId}`);
 }
 
 async function removePolicyFromSet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const setId = getPositional(args, 0);
-  const policyId = getPositional(args, 1);
-
-  if (!setId) throw new Error("policy-set ID is required");
-  if (!policyId) throw new Error("policy ID is required");
+  const setId = await recordId("policy set", args);
+  const policyId = await recordId("policy", args, 1);
 
   await daemonFetch(`/policy-sets/${setId}/policies/${policyId}`, {
     method: "DELETE",

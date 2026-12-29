@@ -1,6 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
-import { getOption, getPositional, getRequiredValue, getSocket } from "../lib/args";
+import { getAllOptions, getFlag, getOption, getRequiredValue, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
+import { recordId } from "../lib/records";
 
 interface EnvSet {
   id: string;
@@ -51,8 +52,7 @@ async function listEnvSets(args: string[]): Promise<void> {
 
 async function getEnvSet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("env-set ID is required");
+  const id = await recordId("env set", args);
 
   const data = await daemonJson<{ envSet: EnvSet }>(`/env-sets/${id}`, { socket });
   const e = data.envSet;
@@ -98,20 +98,22 @@ async function createEnvSet(args: string[]): Promise<void> {
 
 async function updateEnvSet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("env-set ID is required");
+  const id = await recordId("env set", args);
 
   const body: Record<string, unknown> = {};
   const name = getOption(args, "name");
   const description = getOption(args, "description");
   const variables = parseVars(args);
+  const unset = getAllOptions(args, "unset");
 
   if (name) body.name = name;
   if (description) body.description = description;
-  if (Object.keys(variables).length > 0) body.vars = variables;
+  if (getFlag(args, "replace")) body.vars = variables;
+  else if (Object.keys(variables).length > 0) body.set = variables;
+  if (unset.length > 0) body.unset = unset;
 
   if (Object.keys(body).length === 0) {
-    throw new Error("at least one field to update is required (--name, --description, --var)");
+    throw new Error("Nothing to update. Use --name, --description, --var, --unset or --replace.");
   }
 
   await daemonFetch(`/env-sets/${id}`, {
@@ -126,8 +128,7 @@ async function updateEnvSet(args: string[]): Promise<void> {
 
 async function deleteEnvSet(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("env-set ID is required");
+  const id = await recordId("env set", args);
 
   await daemonFetch(`/env-sets/${id}`, { method: "DELETE", socket });
 

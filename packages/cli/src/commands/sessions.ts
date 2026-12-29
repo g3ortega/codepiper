@@ -5,12 +5,14 @@ import {
   buildSessionDisplayNameMap,
   filterSessions,
   getSessionDisplayName,
+  isWaiting,
+  libraryOrder,
   MAX_SESSION_QUERY_LENGTH,
   normalizeSessionTags,
 } from "../../../core/src/sessionLibrary";
 import { daemonFetch, daemonJson, getSocketPath, readJson } from "../lib/api";
 import { commandValue } from "../lib/args";
-import { formatStatus, table, terminalText, truncate } from "../lib/format";
+import { formatAge, formatStatus, table, terminalText, truncate } from "../lib/format";
 
 export interface SessionsOptions {
   socket: string;
@@ -18,6 +20,7 @@ export interface SessionsOptions {
   provider?: ProviderId;
   status?: SessionStatus;
   kept?: boolean;
+  waiting?: boolean;
   q?: string;
   tag?: string;
   launchId?: string;
@@ -31,6 +34,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   let launchId: string | undefined;
   let json = false;
   let kept = false;
+  let waiting = false;
   let q: string | undefined;
   let tag: string | undefined;
   const lookup = args.some((arg) => arg === "--launch-id" || arg.startsWith("--launch-id="));
@@ -63,6 +67,8 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
     } else if (arg === "--kept") {
       if (kept) throw new Error("Supply --kept only once.");
       kept = true;
+    } else if (arg === "--waiting") {
+      waiting = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg === "--socket" || arg === "-s") {
@@ -86,7 +92,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       throw new Error("Unknown argument. Check sessions --help.");
     }
   }
-  if (lookup && kept) throw new Error("Use --launch-id without --kept.");
+  if (lookup && (kept || waiting)) throw new Error("Use --launch-id without filters.");
   if (lookup && (!launchId || provider !== undefined || status !== undefined))
     throw new Error("Use --launch-id without provider or status filters.");
   if (json && format === "table") throw new Error("Choose --json or --format table.");
@@ -96,6 +102,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   };
   if (launchId) options.launchId = launchId;
   if (kept) options.kept = true;
+  if (waiting) options.waiting = true;
   if (q) options.q = q;
   if (tag) options.tag = tag;
   if (provider !== undefined) {
@@ -135,7 +142,7 @@ async function readLibrary(options: SessionsOptions) {
   return {
     names,
     sessions: filterSessions(
-      rows,
+      options.waiting ? rows.filter(isWaiting) : rows,
       { ...(options.q && { q: options.q }), ...(options.tag && { tag: options.tag }) },
       names
     ),
@@ -157,6 +164,7 @@ export function sessionTable(
   if (!sessions.length) return "No sessions found.";
   const hasKept = sessions.some((s) => s.kept);
   const showModels = sessions.some((s) => requestedModel(s));
+  const showTags = sessions.some((s) => s.tags?.length);
   const headings = [
     "ID",
     "NAME",
@@ -164,19 +172,23 @@ export function sessionTable(
     "STATUS",
     ...(hasKept ? ["KEPT"] : []),
     ...(showModels ? ["REQUESTED"] : []),
+    ...(showTags ? ["TAGS"] : []),
     "DIRECTORY",
-    "CREATED",
+    "UPDATED",
   ];
-  const rows = sessions.map((s) => [
-    cell(s.id.slice(0, 8), 8),
-    cell(getSessionDisplayName(s, names), 26),
-    cell(s.provider, 20),
-    formatStatus(cell(s.status, 20)),
-    ...(hasKept ? [s.kept ? "yes" : ""] : []),
-    ...(showModels ? [cell(modelLabel(requestedModel(s)), 36)] : []),
-    cell(s.cwd, 35),
-    s.createdAt.toLocaleString(),
-  ]);
+  const rows = [...sessions]
+    .sort(libraryOrder)
+    .map((s) => [
+      cell(s.id.slice(0, 8), 8),
+      cell(getSessionDisplayName(s, names), 26),
+      cell(s.provider, 20),
+      formatStatus(cell(s.status, 20)),
+      ...(hasKept ? [s.kept ? "yes" : ""] : []),
+      ...(showModels ? [cell(modelLabel(requestedModel(s)), 36)] : []),
+      ...(showTags ? [cell(s.tags?.join(", ") ?? "", 30)] : []),
+      cell(s.cwd, 35),
+      formatAge(s.updatedAt),
+    ]);
   return table(headings, rows);
 }
 

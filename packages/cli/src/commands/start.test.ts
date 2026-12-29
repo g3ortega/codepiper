@@ -101,7 +101,10 @@ describe("start command", () => {
       const called: string[] = [];
       globalThis.fetch = mock(async (url: string, init: RequestInit) => {
         called.push(url);
-        if (url.endsWith("/workspaces/w")) return Response.json({ workspace: { path: "/saved" } });
+        if (url.endsWith("/workspaces"))
+          return Response.json({ workspaces: [{ id: "7d3f", name: "Work tree" }] });
+        if (url.endsWith("/workspaces/7d3f"))
+          return Response.json({ workspace: { path: "/saved" } });
         expect(JSON.parse(String(init.body))).toEqual({
           cwd: "/saved",
           branch: "topic",
@@ -113,14 +116,15 @@ describe("start command", () => {
         "-p",
         "codex",
         "--workspace",
-        "w",
+        "work tree",
         "--branch",
         "topic",
         "--validate",
       ]);
       await expect(startSession(args)).rejects.toThrow("Already checked out");
       expect(called).toEqual([
-        "http://localhost/workspaces/w",
+        "http://localhost/workspaces",
+        "http://localhost/workspaces/7d3f",
         "http://localhost/sessions/validate-git",
       ]);
     });
@@ -185,6 +189,7 @@ describe("start command", () => {
           header: new Headers(init.headers).get("X-CodePiper-Launch-ID"),
           ...(init.body && { body: JSON.parse(String(init.body)) }),
         });
+        if (path === "/workspaces") return Response.json({ workspaces: [{ id: "demo" }] });
         if (path === "/workspaces/demo") return Response.json({ workspace: { path: "/saved" } });
         if (path.endsWith("validate") || path.endsWith("validate-git"))
           return Response.json({ valid: true, errors: [], warnings: [] });
@@ -204,6 +209,7 @@ describe("start command", () => {
       const checkout = { branch: "topic", createBranch: false };
       const payload = { provider: "codex", cwd: "/saved" };
       expect(calls).toEqual([
+        { path: "/workspaces", header: null },
         { path: "/workspaces/demo", header: null },
         { path: "/sessions/validate-git", header: null, body: { cwd: "/saved", ...checkout } },
         {
@@ -211,6 +217,7 @@ describe("start command", () => {
           header: launchId,
           body: { ...payload, worktree: checkout, args: ["--launch-id", "provider-value"] },
         },
+        { path: "/workspaces", header: null },
         { path: "/workspaces/demo", header: null },
         { path: "/sessions/validate", header: null, body: { cwd: "/saved" } },
         { path: "/sessions", header: launchId, body: payload },
@@ -249,7 +256,9 @@ describe("start command", () => {
           [new Response("private-error", { status: 201 }), "Could not confirm"],
           [new Error("private-error"), "Could not confirm"],
         ] as const) {
-          const send = mock(async () => {
+          const send = mock(async (url: string) => {
+            if (url.endsWith("/env-sets"))
+              return Response.json({ envSets: [{ id: "private-env" }] });
             if (reply instanceof Error) throw reply;
             return reply;
           });
@@ -258,7 +267,7 @@ describe("start command", () => {
             () => "",
             (error) => String(error.message)
           );
-          expect(send).toHaveBeenCalledTimes(1);
+          expect(send).toHaveBeenCalledTimes(2);
           expect(failure).toContain(hint);
           if (hint !== "capacity") expect(failure).toContain(lookup);
           else expect(failure).not.toContain("already recorded");

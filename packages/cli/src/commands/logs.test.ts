@@ -123,7 +123,8 @@ describe("logs command", () => {
           const url = new URL(req.url);
           requests.push(url);
           if (req.method !== "GET") return new Response(null, { status: 405 });
-          if (url.pathname === "/sessions") return Response.json({ sessions: [{ id: sessionId }] });
+          if (url.pathname === "/sessions")
+            return Response.json({ sessions: [{ id: sessionId, cwd: "/work" }] });
           if (url.pathname !== `/sessions/${sessionId}/events`)
             return Response.json({ error: "Session not found" }, { status: 404 });
           const q = url.searchParams;

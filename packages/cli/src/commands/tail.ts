@@ -2,8 +2,8 @@ import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { matchRecord } from "../lib/records";
 import { lastLines, terminalScreen } from "../lib/screen";
-import { matchSessionId, sessionReference, shortId } from "../lib/sessionId";
 
 export function parseTailOptions(args: string[]) {
   const { values, positionals } = parseArgs({
@@ -17,7 +17,7 @@ export function parseTailOptions(args: string[]) {
   if (!(/^\d+$/.test(count) && Number.isSafeInteger(Number(count))))
     throw new Error("--lines requires a non-negative integer.");
   return {
-    sessionId: sessionReference(positionals[0]),
+    sessionId: positionals[0],
     follow: !!values.follow,
     lines: Number(count),
   };
@@ -26,7 +26,8 @@ export function parseTailOptions(args: string[]) {
 export async function runTailCommand(args: string[]) {
   const { sessionId, lines, follow } = parseTailOptions(args);
   const root = join(process.env.HOME || homedir(), ".codepiper", "sessions");
-  const id = shortId.test(sessionId) ? matchSessionId(sessionId, await readdir(root)) : sessionId;
+  const saved = (await readdir(root)).map((id) => ({ id }));
+  const id = matchRecord("saved screen", sessionId, saved);
   const path = join(root, id, "output.log");
   const read = () => Bun.file(path).text();
   if (!follow) {

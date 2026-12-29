@@ -623,7 +623,12 @@ export class ApiClient {
 
   async updateEnvSet(
     id: string,
-    params: { name?: string; description?: string; vars?: Record<string, string> }
+    params: {
+      name?: string;
+      description?: string;
+      set?: Record<string, string>;
+      unset?: string[];
+    }
   ): Promise<{ envSet: EnvSet }> {
     return this.request(`/env-sets/${id}`, {
       method: "PUT",

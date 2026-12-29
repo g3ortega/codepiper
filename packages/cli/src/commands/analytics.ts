@@ -1,20 +1,9 @@
 import { type CostEstimate, displayCost } from "../../../core/src/costEstimate";
 import { daemonJson } from "../lib/api";
-import { getOption, getSocket } from "../lib/args";
+import { getOption, getPositional, getSocket } from "../lib/args";
 import { colors, info, table } from "../lib/format";
 
-function daysToRange(days: string): string {
-  switch (days) {
-    case "1":
-      return "today";
-    case "30":
-      return "30d";
-    case "0":
-      return "all";
-    default:
-      return "7d";
-  }
-}
+const ranges: Record<string, string> = { 1: "today", 7: "7d", 30: "30d", 0: "all" };
 
 async function showOverview(socket: string, range: string): Promise<void> {
   const data = await daemonJson<
@@ -144,9 +133,9 @@ async function showSessions(socket: string, range: string): Promise<void> {
 
 export async function runAnalyticsCommand(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const days = getOption(args, "days") || "7";
-  const range = daysToRange(days);
-  const subcommand = args.find((a) => !a.startsWith("-")) || "overview";
+  const range = ranges[getOption(args, "days") ?? "7"];
+  if (!range) throw new Error("--days accepts 1, 7, 30 or 0 for all time.");
+  const subcommand = getPositional(args, 0) ?? "overview";
 
   switch (subcommand) {
     case "overview":

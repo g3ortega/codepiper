@@ -24,8 +24,8 @@ import { runProvidersCommand } from "./commands/providers";
 import { runResizeCommand } from "./commands/resize";
 import { runRetentionCommand } from "./commands/retention";
 import { runSendCommand } from "./commands/send";
+import { runRenameCommand, runResumeCommand, runTagCommand } from "./commands/session";
 import { runSessionsCommand } from "./commands/sessions";
-import { runSlashCommand } from "./commands/slash";
 import { runStartCommand } from "./commands/start";
 import { runKillCommand, runStopCommand } from "./commands/stop";
 import { runTailCommand } from "./commands/tail";
@@ -40,15 +40,17 @@ const COMMANDS = {
   parallel: runParallelCommand,
   stop: runStopCommand,
   kill: runKillCommand,
+  resume: runResumeCommand,
   resize: runResizeCommand,
   sessions: runSessionsCommand,
   history: runHistoryCommand,
+  rename: runRenameCommand,
+  tag: runTagCommand,
   keep: runKeepCommand,
   delete: runDeleteCommand,
   attach: runAttachCommand,
   send: runSendCommand,
   keys: runKeysCommand,
-  slash: runSlashCommand,
   tail: runTailCommand,
   model: runModelCommand,
   providers: runProvidersCommand,
@@ -99,22 +101,24 @@ Commands:
   parallel      Launch isolated worktrees and compare the results
   stop          Stop a session gracefully
   kill          Force kill a session
+  resume        Reopen a stopped session
   resize        Resize a session terminal
   sessions      List sessions or look up a launch
   history       Search saved messages or events
+  rename        Name a session
+  tag           Show or change the tags of a session
   keep          Keep a session through automatic cleanup
   delete        Delete the saved history of a stopped session
   attach        Attach to a session (interactive or follow mode)
   send          Send text to a session
   keys          Send key sequences to a session
-  slash         Execute a slash command in a session
   tail          Read the latest local screen
   model         Show requested and last observed model
   providers     List supported providers and capabilities
   policy        Manage permission policies (list, get, create, update, delete, toggle, default)
   policy-set    Manage policy sets (list, get, create, update, delete, add-policy, remove-policy)
   audit         View policy decision audit log
-  analytics     View analytics (overview, sessions, tools, costs, activity)
+  analytics     View analytics (overview, sessions, tools, tokens, activity)
   workspace     Manage workspaces (list, get, create, update, delete)
   env-set       Manage environment sets (list, get, create, update, delete)
   logs          View event logs for a session
@@ -138,7 +142,7 @@ Examples:
   codepiper parallel start -p codex -p opencode          # Two isolated worktrees
   codepiper parallel list --help                         # How to look up a lost launch
   codepiper stop <session-id>                            # Stop session
-  codepiper sessions                                     # List sessions
+  codepiper sessions --waiting                           # Sessions that need an answer
   codepiper attach <session-id>                          # Attach to session
   codepiper policy list                                  # List all policies
   codepiper policy-set list                              # List policy sets
@@ -146,7 +150,8 @@ Examples:
   codepiper workspace list                               # List workspaces
   codepiper audit --session <id>                         # View audit log
 
-For more information, visit: https://github.com/codepiper/codepiper
+Commands take a session ID, the first characters of it, or its name.
+For more information, visit https://github.com/g3ortega/codepiper
 `);
 }
 
@@ -296,6 +301,37 @@ Options:
 Examples:
   codepiper resize abc123de 120 40`,
 
+    resume: `Usage: codepiper resume <session> [options]
+
+Reopen a stopped or crashed session in its folder. A Claude Code or Codex
+conversation continues where it ended.
+
+Options:
+  --model <id>                Continue with another model
+  --effort <level>            Continue with another reasoning effort
+  --restart                   Stop the terminal first if it still runs
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
+
+Examples:
+  codepiper resume abc123de
+  codepiper resume api --model opus --restart`,
+
+    rename: `Usage: codepiper rename <session> <name> | --clear
+
+Name a session. The other commands and the dashboard accept the new name.
+
+Examples:
+  codepiper rename abc123de api refactor
+  codepiper rename abc123de --clear`,
+
+    tag: `Usage: codepiper tag <session> [tag...] [--remove <tag>]
+
+Show the tags of a session, or add and remove some.
+
+Examples:
+  codepiper tag abc123de backend urgent
+  codepiper tag abc123de --remove urgent`,
+
     keep: `Usage: codepiper keep <session-id> [--off] [-s, --socket <path>]
 
 Keep a session and its history through automatic cleanup. Applies to every
@@ -329,14 +365,15 @@ the same filters to keep searching, even if the current page has no matches.
 
     sessions: `Usage: codepiper sessions [options]
 
-List sessions or check one launch without starting a terminal. Use the displayed
-eight-character ID for session commands. If IDs collide, use a full ID from --json.
+List sessions, those that need an answer first. With --launch-id, check one
+launch without starting a terminal. Other commands accept the printed ID or name.
 
 Options:
   -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
+  --waiting                   Only sessions that need a permission or an answer
   --kept                      Only sessions protected from automatic cleanup
   --search <text>             Match a name, ID, project, requested model or tag
   --tag <name>                Match an exact tag
@@ -350,7 +387,7 @@ before starting again.
 Examples:
   codepiper sessions
   codepiper sessions --launch-id <uuid-v4> --json
-  codepiper sessions --format json
+  codepiper sessions --waiting
   codepiper sessions --provider claude-code --status RUNNING`,
 
     attach: `Usage: codepiper attach <session-id> [options]
@@ -384,6 +421,7 @@ Examples:
   codepiper send abc123de -i https://example.com/diagram.png "Explain this"
   codepiper send abc123de "partial text" --no-newline
   codepiper send abc123de --draft -- "- revisar café --help"
+  codepiper send abc123de /compact
 
 Drafts reach the running terminal immediately. Inspect the line before pressing Enter.
 Draft mode rejects line breaks, control characters and images. Put options before --.`,
@@ -402,18 +440,6 @@ Examples:
   codepiper keys abc123de ctrl+c
   codepiper keys abc123de enter
   codepiper keys abc123de up up enter`,
-
-    slash: `Usage: codepiper slash <session-id> <command> [args...] [options]
-
-Execute a slash command in a session.
-
-Options:
-  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
-
-Examples:
-  codepiper slash abc123de status
-  codepiper slash abc123de help
-  codepiper slash abc123de clear`,
 
     model: `Usage: codepiper model <session-id> [-s|--socket <path>]
 
@@ -448,6 +474,7 @@ Subcommands:
   update <id>   Update a policy
   delete <id>   Delete a policy
   toggle <id>   Toggle policy enabled/disabled
+  default       Show or set what happens when no rule matches (ask or deny)
 
 Options:
   --session <id>    Filter by or assign to session
@@ -459,9 +486,10 @@ Options:
 Examples:
   codepiper policy list
   codepiper policy list --session abc123de
-  codepiper policy get 1
+  codepiper policy get "Allow reads"
   codepiper policy create --name "Allow reads" --rules '[{"tool":"Read","action":"allow"}]'
-  codepiper policy toggle 1`,
+  codepiper policy toggle "Allow reads"
+  codepiper policy default deny`,
 
     "policy-set": `Usage: codepiper policy-set <subcommand> [options]
 
@@ -484,7 +512,7 @@ Options:
 Examples:
   codepiper policy-set list
   codepiper policy-set create --name "Production" --default
-  codepiper policy-set add-policy 1 5`,
+  codepiper policy-set add-policy Production "Allow reads"`,
 
     audit: `Usage: codepiper audit [options]
 
@@ -508,16 +536,16 @@ Subcommands:
   overview      Summary statistics (default)
   sessions      Session metrics
   tools         Tool usage breakdown
-  costs         Token costs and billing
+  tokens        Tokens and estimated cost by model
   activity      Activity timeline
 
 Options:
-  --days <n>        Time range in days (default: 7)
+  --days <n>        1, 7 (default), 30, or 0 for all time
   -s, --socket <path>  Daemon socket path
 
 Examples:
   codepiper analytics
-  codepiper analytics costs --days 30
+  codepiper analytics tokens --days 30
   codepiper analytics tools`,
 
     workspace: `Usage: codepiper workspace <subcommand> [options]
@@ -534,12 +562,11 @@ Subcommands:
 Options:
   --name <name>         Workspace name
   --path <path>         Workspace directory path
-  --description <desc>  Workspace description
 
 Examples:
   codepiper workspace list
   codepiper workspace create --name "Backend" --path /opt/repos/backend
-  codepiper workspace get 1`,
+  codepiper workspace get Backend`,
 
     "env-set": `Usage: codepiper env-set <subcommand> [options]
 
@@ -555,12 +582,15 @@ Subcommands:
 Options:
   --name <name>         Set name
   --description <desc>  Set description
-  --var KEY=VALUE       Add a variable (repeatable)
+  --var KEY=VALUE       Set a variable (repeatable)
+  --unset KEY           Remove a variable (update only, repeatable)
+  --replace             Remove every variable that --var does not name (update only)
 
 Examples:
   codepiper env-set list
   codepiper env-set create --name "Production" --var API_KEY=xxx --var DB_HOST=prod-db
-  codepiper env-set get 1`,
+  codepiper env-set update Production --var API_KEY=yyy --unset DB_HOST
+  codepiper env-set get Production`,
 
     tail: `Usage: codepiper tail <session-id> [options]
 
@@ -584,6 +614,8 @@ Options:
   -f, --follow                Follow mode (stream new events)
   -n, --tail <count>          Number of events to show (default: 100)
   --since <event-id>          Show events after this ID
+  --source <source>           Only hook or transcript events
+  --type <type>               Only events of this type
   --format <format>           Output format (pretty, json) (default: pretty)
 
 Examples:
@@ -599,7 +631,7 @@ Run diagnostics to check the health of the codepiper installation.
 Checks:
   - tmux, Claude Code, Codex CLI and OpenCode CLI installations and versions
   - OpenCode support for --standalone
-  - Environment variables (ANTHROPIC_API_KEY warning)
+  - Whether ANTHROPIC_API_KEY is set
   - Daemon status
 
 Options:

@@ -10,7 +10,6 @@ import { parseProvidersOptions } from "./providers";
 import { runResizeCommand } from "./resize";
 import { parseSendOptions } from "./send";
 import { parseSessionsOptions } from "./sessions";
-import { parseSlashOptions } from "./slash";
 import { parseStartOptions } from "./start";
 import { runKillCommand, runStopCommand } from "./stop";
 import {
@@ -29,7 +28,6 @@ const parsers: [string, (args: string[]) => { socket: string }, string[]][] = [
   ["start", parseStartOptions, ["-p", "codex"]],
   ["sessions", parseSessionsOptions, []],
   ["attach", parseAttachOptions, ["abc", "--follow"]],
-  ["slash", parseSlashOptions, ["abc", "status"]],
   ["logs", parseLogsOptions, ["abc"]],
   ["providers", parseProvidersOptions, []],
   ["doctor", parseDoctorOptions, []],
@@ -78,6 +76,7 @@ describe("selected daemon", () => {
     expect(getSocket(args)).toBe(override);
     expect(getPositional(args, 0)).toBe("one");
     expect(getPositional(args, 1)).toBe("two");
+    expect(getPositional(["--days", "30", "--default", "tokens"], 0)).toBe("tokens");
     expect(getSocket(["show", "--", "-s", "literal"])).toBe(envSocket);
     expect(() => getSocket(["abc", "--socket"])).toThrow("requires a value");
     expect(() => getSocket(["abc", "--socket", "--follow"])).toThrow("requires a value");
@@ -112,7 +111,7 @@ describe("selected daemon", () => {
     });
   });
 
-  test("a provider or slash payload can contain literal socket options", () => {
+  test("a provider payload can contain literal socket options", () => {
     const payload = ["--socket", "literal", "-s", "--", "-1"];
     expect(parseStartOptions(["-p", "codex", "--", ...payload])).toMatchObject({
       socket: envSocket,
@@ -120,31 +119,26 @@ describe("selected daemon", () => {
     });
     expect(parseAttachOptions(["abc", "--", ...payload]).socket).toBe(envSocket);
     expect(parseLogsOptions(["abc", "--", ...payload]).socket).toBe(envSocket);
-    expect(parseSlashOptions(["abc", "-s", override, "explain", "--", ...payload])).toEqual({
-      sessionId: "abc",
-      command: "explain",
-      socket: override,
-      args: payload,
-    });
   });
 
   test("stop, kill and resize separate the session ID and dimensions from socket values", async () => {
+    const id = "7d3f7f0a-9a44-4d6f-9c1c-2f1c5a1f0e01";
     using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
     using _output = spyOn(console, "log").mockImplementation(() => {});
-    await runStopCommand(["-s", override, "abc"]);
-    await runKillCommand(["--socket", override, "abc"]);
-    await runResizeCommand(["abc", "120", "-s", override, "40"]);
-    await runStopCommand(["abc"]);
+    await runStopCommand(["-s", override, id]);
+    await runKillCommand(["--socket", override, id]);
+    await runResizeCommand([id, "120", "-s", override, "40"]);
+    await runStopCommand([id]);
     const requests = request.mock.calls.map(([url, init]) => [
       url,
       init && "unix" in init ? init.unix : undefined,
       init?.body && JSON.parse(String(init.body)),
     ]);
     expect(requests).toEqual([
-      ["http://localhost/sessions/abc/stop", override, undefined],
-      ["http://localhost/sessions/abc/kill", override, undefined],
-      ["http://localhost/sessions/abc/resize", override, { cols: 120, rows: 40 }],
-      ["http://localhost/sessions/abc/stop", envSocket, undefined],
+      [`http://localhost/sessions/${id}/stop`, override, undefined],
+      [`http://localhost/sessions/${id}/kill`, override, undefined],
+      [`http://localhost/sessions/${id}/resize`, override, { cols: 120, rows: 40 }],
+      [`http://localhost/sessions/${id}/stop`, envSocket, undefined],
     ]);
   });
 

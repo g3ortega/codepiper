@@ -96,7 +96,7 @@ describe("CLI launch models", () => {
   test("does not trust an old model cache as a transcript reading", async () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     globalThis.fetch = mock(async () => Response.json({ model: "stale" })) as typeof fetch;
-    await runModelCommand(["id"]);
+    await runModelCommand(["7d3f7f0a-9a44-4d6f-9c1c-2f1c5a1f0e01"]);
     const output = log.mock.calls.flat().join("\n");
     expect(output).toContain("unknown");
     expect(output).not.toContain("stale");
@@ -118,7 +118,7 @@ describe("CLI launch models", () => {
         ],
       })
     ) as typeof fetch;
-    await runModelCommand(["id"]);
+    await runModelCommand(["7d3f7f0a-9a44-4d6f-9c1c-2f1c5a1f0e01"]);
     const output = log.mock.calls.flat().join("\n");
     expect(output).toContain(`Earlier reply: opus (${observedAt})`);
     expect(output).not.toContain("private");

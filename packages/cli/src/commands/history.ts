@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { type HistoryPage, historyProblem } from "../../../core/src/history";
 import { daemonPost, getSocketPath } from "../lib/api";
 import { terminalText } from "../lib/format";
-import { resolveSessionId, sessionReference } from "../lib/sessionId";
+import { resolveSessionId } from "../lib/sessionId";
 
 const numeric = ["before", "after", "around", "limit"] as const;
 
@@ -47,7 +47,7 @@ export function parseHistoryOptions(args: string[]) {
   }
   const problem = historyProblem(query);
   if (problem) throw new Error(problem);
-  return { id: sessionReference(positionals[0]), socket, json, query };
+  return { id: positionals[0], socket, json, query };
 }
 
 export function formatHistory({ entries, scanned, older, newer }: HistoryPage) {

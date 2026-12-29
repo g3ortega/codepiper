@@ -2,8 +2,9 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SessionStatus } from "../../../core";
 import type { HistoryPage } from "../../../core/src/history";
-import { matchSessionId } from "../lib/sessionId";
+import { matchRecord } from "../lib/records";
 import { formatHistory, parseHistoryOptions, runHistoryCommand } from "./history";
 import { listSessions, parseSessionsOptions, sessionTable } from "./sessions";
 import { runStopCommand } from "./stop";
@@ -31,7 +32,6 @@ describe("history command", () => {
       [id, "--before", "1", "--after", "0"],
       [id, "--before", "1", "--before", "2"],
       [id, "--search", "x".repeat(257)],
-      ["not/an/id"],
     ])
       expect(() => parseHistoryOptions(args)).toThrow();
     expect(
@@ -68,10 +68,42 @@ describe("history command", () => {
     expect(line).not.toContain("\u001b");
     expect(line).not.toContain("\u202e");
   });
-  test("rejects missing and ambiguous IDs", () => {
-    expect(() => matchSessionId(short, [])).toThrow("No session");
-    expect(() => matchSessionId(short, [id, `${id.slice(0, -1)}a`])).toThrow("More than one");
-    expect(matchSessionId(short, [id])).toBe(id);
+  test("finds one session by the start of its ID or by its name, and never guesses", () => {
+    const other = `${id.slice(0, -1)}a`;
+    const rows = [
+      { id, name: "API" },
+      { id: other, name: "web" },
+    ];
+    expect(matchRecord("session", id.slice(0, 4), rows.slice(0, 1))).toBe(id);
+    expect(matchRecord("session", other.toUpperCase(), rows)).toBe(other);
+    expect(matchRecord("session", " api ", rows)).toBe(id);
+    expect(() => matchRecord("session", short, rows)).toThrow("More than one");
+    expect(() => matchRecord("session", "web", [...rows, { id: "x", name: "Web" }])).toThrow(
+      "More than one"
+    );
+    for (const ref of [id.slice(0, 3), "ap", ""])
+      expect(() => matchRecord("session", ref, rows)).toThrow("No session");
+  });
+
+  test("lists sessions that need an answer first, the longest wait at the top", () => {
+    const row = (key: string, status: SessionStatus, minutes: number) => ({
+      id: `${key}-0000000`,
+      provider: "codex" as const,
+      cwd: `/work/${key}`,
+      status,
+      tags: key === "b" ? ["urgent"] : [],
+      createdAt: new Date(0),
+      updatedAt: new Date(Date.now() - minutes * 60_000),
+    });
+    const text = sessionTable([
+      row("a", "RUNNING", 0),
+      row("b", "NEEDS_INPUT", 3),
+      row("c", "NEEDS_PERMISSION", 150),
+    ]);
+    const lines = text.split("\n").slice(2);
+    expect(lines.map((line) => line[0])).toEqual(["c", "b", "a"]);
+    expect(lines.map((line) => line.trim().split(/\s+/).at(-1))).toEqual(["2h", "3m", "now"]);
+    expect(lines[1]).toContain("urgent");
   });
 
   test("uses the selected socket to resolve an ID and keeps search text out of the request URL", async () => {

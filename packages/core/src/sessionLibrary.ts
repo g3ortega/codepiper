@@ -1,6 +1,6 @@
 import { isRecord } from "./isRecord";
 import { requestedModel } from "./launchModel";
-import type { SessionHandle } from "./types";
+import type { SessionHandle, SessionStatus } from "./types";
 
 // The daemon uses Date objects and the dashboard receives ISO strings.
 type Session = Pick<
@@ -86,6 +86,34 @@ export function filterSessions<T extends Session>(
       ...(session.tags ?? []),
     ].some((value) => searchText(value).includes(search));
   });
+}
+
+export const isWaiting = ({ status }: Pick<Session, "status">) =>
+  status === "NEEDS_PERMISSION" || status === "NEEDS_INPUT";
+
+const statusOrder: Record<SessionStatus, number> = {
+  NEEDS_PERMISSION: 0,
+  NEEDS_INPUT: 0,
+  RUNNING: 1,
+  STARTING: 2,
+  STOPPED: 3,
+  CRASHED: 4,
+};
+
+type Dated = Session & { updatedAt: Date | string };
+
+export function waitingOrder(a: Dated, b: Dated) {
+  return Number(new Date(a.updatedAt)) - Number(new Date(b.updatedAt)) || a.id.localeCompare(b.id);
+}
+
+/** Sessions that need an answer come first, the longest wait at the top. */
+export function libraryOrder(a: Dated, b: Dated) {
+  const rank = statusOrder[a.status] ?? 5;
+  const diff = rank - (statusOrder[b.status] ?? 5);
+  if (diff) return diff;
+  return rank === 0
+    ? waitingOrder(a, b)
+    : Number(new Date(b.createdAt)) - Number(new Date(a.createdAt)) || a.id.localeCompare(b.id);
 }
 
 function normalizeLabel(value: string): string | null {

@@ -68,8 +68,23 @@ describe("Env Set API Routes", () => {
     });
     const res = await handleUpdateEnvSet(req, ctx, envSet.id);
     expect(res.status).toBe(422);
+  });
 
-    const body = await res.json();
-    expect(body.error).toContain("At least one field");
+  test("changes some variables and keeps the others", async () => {
+    db.createEnvSet({ id: "api", name: "api", vars: { KEEP: "1", CHANGE: "2", DROP: "3" } });
+    const update = (body: object) =>
+      handleUpdateEnvSet(
+        new Request("http://localhost/env-sets/api", { method: "PUT", body: JSON.stringify(body) }),
+        ctx,
+        "api"
+      );
+    expect((await update({ name: "renamed" })).status).toBe(200);
+    expect((await update({ set: { CHANGE: "4", ADD: "5" }, unset: ["DROP"] })).status).toBe(200);
+    expect(db.decryptEnvSetVars("api")).toEqual({ KEEP: "1", CHANGE: "4", ADD: "5" });
+
+    for (const body of [{ set: { A: 1 } }, { unset: "KEEP" }, { set: { A: "1" }, vars: {} }])
+      expect((await update(body)).status).toBe(400);
+    expect((await update({ vars: { ONLY: "6" } })).status).toBe(200);
+    expect(db.decryptEnvSetVars("api")).toEqual({ ONLY: "6" });
   });
 });

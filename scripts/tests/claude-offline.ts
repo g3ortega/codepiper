@@ -261,6 +261,8 @@ try {
     await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
     await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
     assert.equal(await status(), "NEEDS_PERMISSION");
+    // Claude ignores keys for a moment after the question opens.
+    await Bun.sleep(600);
     await api(`/sessions/${id}/keys`, "POST", { keys: ["1"] });
     await waitFor("answer clears the wait", async () => (await status()) === "RUNNING");
     assert.equal(existsSync(made), false, "The wait ended only when the command did");

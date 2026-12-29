@@ -1,5 +1,8 @@
 import { getSocketPath } from "./api";
 
+/** Options without a value. The word after any other option belongs to it. */
+const switches = new Set(["--default", "--replace"]);
+
 export function getFlag(args: string[], flag: string): boolean {
   return args.includes(`--${flag}`);
 }
@@ -39,10 +42,6 @@ export function getAllOptions(args: string[], flag: string): string[] {
     }
   }
   return values;
-}
-
-export function getSubcommand(args: string[]): string | undefined {
-  return getPositional(args, 0);
 }
 
 export function getPositional(args: string[], index: number): string | undefined {
@@ -97,6 +96,7 @@ function parseSocketArgs(
     } else if (arg.startsWith("-")) {
       if (otherFlags === "reject")
         throw new Error("Unknown option. Check the command's --help for supported options.");
+      if (!switches.has(arg)) i++;
     } else {
       positionals.push(arg);
     }

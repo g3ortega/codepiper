@@ -115,6 +115,8 @@ describe("CLI entry point", () => {
     const server = Bun.serve({
       unix: socket,
       async fetch(request) {
+        if (request.method === "GET")
+          return Response.json({ sessions: [{ id: "demo", cwd: "/work" }] });
         received.push({ path: new URL(request.url).pathname, body: await request.json() });
         return Response.json({ success: true });
       },

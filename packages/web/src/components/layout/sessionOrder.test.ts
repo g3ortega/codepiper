@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { libraryOrder } from "@codepiper/core/src/sessionLibrary";
 import { buildSessionDisplayNameMap } from "../../lib/sessionPresentation";
 import type { Session } from "../../types/api";
 import {
-  libraryOrder,
   matchLiveSessions,
   nextWaiting,
   orderLiveSessions,

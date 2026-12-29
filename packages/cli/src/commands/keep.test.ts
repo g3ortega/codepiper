@@ -16,7 +16,8 @@ describe("kept sessions", () => {
     const edits: unknown[] = [];
     globalThis.fetch = mock(async (url: string, options: RequestInit & { unix: string }) => {
       expect(options.unix).toBe(socket);
-      if (url === "http://localhost/sessions") return Response.json({ sessions: [{ id }] });
+      if (url === "http://localhost/sessions")
+        return Response.json({ sessions: [{ id, cwd: "/work" }] });
       expect(url).toBe(`http://localhost/sessions/${id}/keep`);
       expect(options.method).toBe("PUT");
       const body = JSON.parse(String(options.body));
@@ -34,7 +35,6 @@ describe("kept sessions", () => {
     for (const args of [
       [],
       [id, "extra"],
-      ["../id"],
       [id, "--off", "--off"],
       [id, "-s", ""],
       [id, "--unknown"],
@@ -45,7 +45,12 @@ describe("kept sessions", () => {
     expect(send).not.toHaveBeenCalled();
     await expect(runKeepCommand([id])).rejects.toThrow("confirm");
     globalThis.fetch = mock(async () =>
-      Response.json({ sessions: [{ id }, { id: `${id.slice(0, 8)}-extra` }] })
+      Response.json({
+        sessions: [
+          { id, cwd: "/work" },
+          { id: `${id.slice(0, 8)}-extra`, cwd: "/work" },
+        ],
+      })
     ) as typeof fetch;
     await expect(runKeepCommand([id.slice(0, 8)])).rejects.toThrow("More than one");
   });

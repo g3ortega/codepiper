@@ -194,19 +194,15 @@ export async function forwardHook(
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  const responseData = await readJson<PermissionResponse>(response);
+  if (eventName === "PermissionRequest") {
+    const decision = await readJson<PermissionResponse>(response);
 
-  // Handle PermissionRequest response
-  const isPermissionRequest = eventName === "PermissionRequest";
-  if (isPermissionRequest) {
-    const decision = responseData as PermissionResponse;
-
-    // Normalize decision across daemon versions.
+    // Older daemons answer with allow instead of decision.
     const normalizedDecision =
       decision.decision ??
       (decision.allow === false ? "deny" : decision.allow === true ? "allow" : "ask");
 
-    // For "ask", emit no output and let Claude Code show interactive prompt.
+    // Without output Claude Code asks the person.
     if (normalizedDecision === "ask") {
       return { exitCode: 0 };
     }
@@ -224,19 +220,13 @@ export async function forwardHook(
     return { exitCode: 0, output: JSON.stringify(output) };
   }
 
-  // For other events, exit successfully without output
-  // (Per CLAUDE.md: hook stdout can inject context, so we output nothing)
+  // Claude Code can add hook output to the conversation, so print nothing.
   return { exitCode: 0 };
 }
 
 export async function runHookForwardCommand(): Promise<void> {
   const result = await forwardHook();
 
-  // Output to stdout if needed (PermissionRequest)
-  if (result.output) {
-    console.log(result.output);
-  }
-
-  // Exit with appropriate code
+  if (result.output) console.log(result.output);
   process.exit(result.exitCode);
 }

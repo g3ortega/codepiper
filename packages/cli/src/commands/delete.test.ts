@@ -15,7 +15,7 @@ beforeEach(() => {
     expect(options.unix).toBe(socket);
     calls.push(`${options.method ?? "GET"} ${new URL(url).pathname}`);
     if (options.method === "DELETE") return reply();
-    if (url.endsWith("/sessions")) return Response.json({ sessions: [{ id }] });
+    if (url.endsWith("/sessions")) return Response.json({ sessions: [{ id, cwd: "/work" }] });
     return Response.json({ session: { id, provider: "codex", cwd: "/tmp", status: "STOPPED" } });
   }) as typeof fetch;
 });
@@ -46,7 +46,7 @@ test("skips the question with --yes and never guesses an answer without a termin
 });
 
 test("rejects bad arguments before any request and reports the daemon's refusal", async () => {
-  for (const args of [[], [id, "extra"], ["../id"], [id, "--force"], [id, "-y", "--yes"]])
+  for (const args of [[], [id, "extra"], [id, "--force"], [id, "-y", "--yes"]])
     await expect(runDeleteCommand(args)).rejects.toThrow();
   expect(calls).toEqual([]);
   reply = () => Response.json({ error: "This history is kept." }, { status: 409 });

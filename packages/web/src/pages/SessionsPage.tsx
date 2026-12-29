@@ -1,10 +1,14 @@
 import { modelLabel, requestedModel } from "@codepiper/core/src/launchModel";
-import { filterSessions, type SessionListQuery } from "@codepiper/core/src/sessionLibrary";
+import {
+  filterSessions,
+  libraryOrder,
+  type SessionListQuery,
+} from "@codepiper/core/src/sessionLibrary";
 import { ChevronLeft, ChevronRight, Monitor, Tags } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
-import { libraryOrder, statusVariant } from "@/components/layout/sessionOrder";
+import { statusVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";

@@ -33,6 +33,14 @@ export function formatDate(iso: string): string {
   return new Date(iso).toLocaleString();
 }
 
+export function formatAge(date: Date, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - date.getTime()) / 60_000));
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1440)}d`;
+}
+
 export function truncate(str: string, maxLen: number): string {
   if (str.length <= maxLen) return str;
   return `...${str.slice(-(maxLen - 3))}`;

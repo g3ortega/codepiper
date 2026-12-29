@@ -1,6 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
 import { getOption, getPositional, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
+import { recordId } from "../lib/records";
 import { resolveSessionId } from "../lib/sessionId";
 
 interface Policy {
@@ -42,8 +43,7 @@ async function listPolicies(args: string[]): Promise<void> {
 
 async function getPolicy(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy ID is required");
+  const id = await recordId("policy", args);
 
   const data = await daemonJson<{ policy: Policy }>(`/policies/${id}`, { socket });
   const p = data.policy;
@@ -99,8 +99,7 @@ async function createPolicy(args: string[]): Promise<void> {
 
 async function updatePolicy(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy ID is required");
+  const id = await recordId("policy", args);
 
   const body: Record<string, unknown> = {};
   const name = getOption(args, "name");
@@ -137,8 +136,7 @@ async function updatePolicy(args: string[]): Promise<void> {
 
 async function deletePolicy(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy ID is required");
+  const id = await recordId("policy", args);
 
   await daemonFetch(`/policies/${id}`, { method: "DELETE", socket });
 
@@ -147,8 +145,7 @@ async function deletePolicy(args: string[]): Promise<void> {
 
 async function togglePolicy(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("policy ID is required");
+  const id = await recordId("policy", args);
 
   const data = await daemonJson<{ policy: Policy }>(`/policies/${id}`, { socket });
   const newEnabled = !data.policy.enabled;
