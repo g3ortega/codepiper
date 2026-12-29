@@ -403,6 +403,21 @@ describe("reviewing a checkout", () => {
     );
     expect(staged?.indexHash).toEndWith("+x");
   }, 15000);
+
+  test("an untracked repository inside the checkout can be read and staged", async () => {
+    commit({ "a.txt": "1\n" });
+    write("a.txt", "2\n");
+    git("init", "-q", "nested");
+    git("-C", "nested", "commit", "--allow-empty", "-qm", "inside");
+    const head = git("-C", "nested", "rev-parse", "HEAD").trim();
+    const status = await GitUtils.getStatus(dir, ["nested"]);
+    expect(status).toMatchObject([{ path: "a.txt" }, { path: "nested", workTreeHash: head }]);
+    const { content, hash } = await GitUtils.getFileAtRef(dir, "WORKING_TREE", "nested");
+    expect(content).toBe(`Subproject commit ${head}\n`);
+    const paths = status.map((entry) => entry.path);
+    await GitUtils.stageFiles(dir, paths, { nested: hash });
+    expect(git("status", "--porcelain")).toBe("M  a.txt\nA  nested\n");
+  });
 });
 
 describe("validateGitRef", () => {

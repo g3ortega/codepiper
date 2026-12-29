@@ -213,7 +213,7 @@ async function workingFile(cwd: string, file: string, max: number): Promise<GitF
     ),
     readsMode: readsFileMode(cwd),
   });
-  if (!listed.split("\0").includes(file)) throw missing;
+  if (!listed.split("\0").some((name) => name === file || name === `${file}/`)) throw missing;
   const found = await openWorking(cwd, file);
   if (found?.target) {
     const hash = diskHasher(true).update(found.target).digest("hex");
@@ -347,7 +347,8 @@ function parseStatus(output: string): GitStatusEntry[] {
     if (kind === "#") continue;
     if (kind === "?" || kind === "!") {
       entries.push({
-        path: record.slice(2),
+        // Git ends the name of an untracked repository in "/", and drops it once it is staged.
+        path: record.slice(2).replace(/\/$/, ""),
         indexStatus: kind,
         workTreeStatus: kind,
         isUntracked: kind === "?",
