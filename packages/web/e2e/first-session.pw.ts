@@ -206,3 +206,47 @@ test("a narrow session library offers a labeled action without empty search cont
     "true"
   );
 });
+
+test("provider logos load locally on the dashboard, in the picker and on a phone", async ({
+  page,
+}) => {
+  const state = await setup(page);
+  await page.goto("/");
+  const main = page.getByRole("main");
+  const tools = main.getByRole("list", { name: "Provider commands" });
+  const marks = [
+    ["Claude Code", "claude"],
+    ["Codex", "codex"],
+    ["OpenCode", "opencode"],
+  ];
+  for (const [name, slug] of marks) {
+    const image = tools.getByRole("listitem").filter({ hasText: name }).locator("img");
+    await expect(image).toHaveAttribute("src", new RegExp(`^/assets/${slug}-.+\\.svg$`));
+    await expect(image).toHaveAttribute("alt", "");
+    await expect
+      .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+  }
+
+  await page.setViewportSize({ width: 320, height: 660 });
+  await main.getByRole("button", { name: "Start with OpenCode" }).click();
+  const dialog = page.getByRole("dialog");
+  for (const [name, slug] of marks) {
+    const choice = dialog.getByRole("button", { name, exact: true });
+    await expect(choice.locator(`img[src^="/assets/${slug}-"]`)).toBeInViewport();
+  }
+
+  state.sessions = state.catalog.map(({ id }, i) => ({
+    ...session,
+    id: `fixture-${i}`,
+    provider: id,
+  }));
+  await page.goto("/sessions");
+  const list = main.getByRole("list", { name: "Sessions" });
+  for (const [name, slug] of marks) {
+    const row = list.getByRole("listitem").filter({ hasText: name });
+    await expect(row.locator(`img[src^="/assets/${slug}-"]`)).toBeVisible();
+  }
+  expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(state.writes).toEqual([]);
+});

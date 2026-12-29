@@ -107,3 +107,33 @@ test("the phone guide explains how to recover a message after an upload", async 
   await expect(guide).toContainText("check whether the message arrived");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+test("the three local SVGs lead from the first screen to the provider comparison", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+  await page.goto("./");
+  const compare = page.getByRole("link", { name: /Compare Claude Code/ });
+  const table = page.getByRole("table", { name: /Provider capabilities/ });
+  for (const [name, slug] of [
+    ["Claude Code", "claude"],
+    ["Codex CLI", "codex"],
+    ["OpenCode", "opencode"],
+  ]) {
+    const mark = compare.locator(`img[src*="/${slug}"]`);
+    await expect(mark).toBeInViewport();
+    await expect(mark).toHaveAttribute("src", /^\/codepiper\/.+\.svg$/);
+    await expect(mark).toHaveAttribute("alt", "");
+    await expect
+      .poll(() => mark.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+    await expect(table.getByRole("columnheader", { name }).locator("img")).toHaveAttribute(
+      "src",
+      (await mark.getAttribute("src")) ?? ""
+    );
+  }
+  await compare.click();
+  await expect(table).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

@@ -12,6 +12,7 @@ import { sessionLabel, sessionVariant } from "@/components/layout/sessionOrder";
 import { FindLaunch } from "@/components/sessions/FindLaunch";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { useNotifications } from "@/contexts/NotificationContext";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
 import { ProviderBadge } from "../components/sessions/ProviderBadge";
 import { SessionFilters } from "../components/sessions/SessionFilters";
@@ -19,7 +20,6 @@ import { SessionRowActions } from "../components/sessions/SessionRowActions";
 import { SessionTagEditor, type TagEdit } from "../components/sessions/SessionTagEditor";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { getProviderPresentation } from "../lib/providerPresentation";
 import { getSessionDisplayName } from "../lib/sessionPresentation";
 import { cn, formatRelativeTime } from "../lib/utils";
 
@@ -59,7 +59,7 @@ export function SessionsPage() {
     if (query.provider) providers.add(query.provider);
     return Array.from(providers)
       .sort((a, b) => a.localeCompare(b))
-      .map((provider) => ({ value: provider, label: getProviderPresentation(provider).label }));
+      .map((provider) => ({ value: provider, label: getProviderInfo(provider).label }));
   }, [sessions, query.provider]);
   const tagOptions = useMemo(() => {
     const tags = new Set(sessions.flatMap((session) => session.tags ?? []));

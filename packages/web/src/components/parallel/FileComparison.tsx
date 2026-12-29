@@ -9,7 +9,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import { getProviderPresentation } from "@/lib/providerPresentation";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { cn } from "@/lib/utils";
 import { changedFiles, comparisonCheckouts, type FileRow, initialSides, letter } from "./changeSet";
 import { selectStyle, warningStyle } from "./LaunchForm";
@@ -97,7 +97,7 @@ function DiffPanel({ run, row }: { run: ParallelComparison; row: FileRow }) {
   const { data: patch, error, loading } = useComparisonRequest(load);
   const option = (member: ParallelRetainedCandidate) => (
     <option key={member.id} value={member.id} disabled={!available.has(member.id)}>
-      {letter(member.index)} · {getProviderPresentation(member.provider).label}
+      {letter(member.index)} · {getProviderInfo(member.provider).label}
     </option>
   );
   return (

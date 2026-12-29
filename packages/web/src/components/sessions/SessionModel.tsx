@@ -9,7 +9,7 @@ import { ChevronDown, RefreshCw, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
-import { getProviderPresentation } from "@/lib/providerPresentation";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { isActiveSession } from "@/lib/utils";
 import type { ProviderInfo, Session } from "@/types/api";
 import { Button } from "../ui/button";
@@ -35,7 +35,7 @@ interface Reopen {
 
 export function SessionModel({ session, ...actions }: { session: Session } & Reopen) {
   const [open, setOpen] = useState(false);
-  const label = getProviderPresentation(session.provider).label;
+  const label = getProviderInfo(session.provider).label;
   const reopenable = !!actions.provider.launchHints?.model && !!resumeTarget(session);
   return (
     <Dialog open={open} onOpenChange={setOpen}>

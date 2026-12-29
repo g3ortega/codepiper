@@ -14,12 +14,13 @@ import { sessionLabel, sessionPath, sessionVariant } from "@/components/layout/s
 import { RecentRuns } from "@/components/parallel/RecentRuns";
 import { CreateSessionDialog } from "@/components/sessions/CreateSessionDialog";
 import { FirstSession } from "@/components/sessions/FirstSession";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { SessionFeedWarning } from "@/components/sessions/SessionFeedWarning";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatNumber } from "@/lib/formatting";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
-import { getProviderPresentation } from "@/lib/providerPresentation";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { cn, formatRelativeTime, isActiveSession } from "@/lib/utils";
 
 const card = "min-w-0 overflow-hidden rounded-xl border bg-card";
@@ -51,19 +52,12 @@ function SessionOverview() {
       </header>
       <ul aria-label="Session overview" className="divide-y">
         {recent.map((session) => {
-          const { label, icon: Icon, className } = getProviderPresentation(session.provider);
+          const { label } = getProviderInfo(session.provider);
           const active = isActiveSession(session);
           return (
             <li key={session.id}>
               <Link to={sessionPath(session)} className={row}>
-                <span
-                  className={cn(
-                    "grid size-9 place-items-center rounded-lg border max-sm:hidden",
-                    className
-                  )}
-                >
-                  <Icon size={16} aria-hidden />
-                </span>
+                <ProviderLogo provider={session.provider} size={22} />
                 <div className="min-w-0 flex-1 basis-28">
                   <div className="flex items-center gap-2">
                     {pins.has(session.id) && active && (

@@ -4,12 +4,13 @@ import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, LaunchOutcomeUnknown } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 import { useProviderCatalog } from "@/lib/hooks/useProviderCatalog";
-import { getProviderPresentation } from "@/lib/providerPresentation";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { newReference } from "@/lib/sessionAttempt";
 import { cn } from "@/lib/utils";
 import { ModelPicker, useModelPicker } from "../sessions/ModelPicker";
@@ -316,7 +317,6 @@ export function LaunchForm({
             </p>
           ) : (
             providers.map((provider, i) => {
-              const { icon: Icon, className } = getProviderPresentation(provider);
               const letter = positions[i];
               const info = tools[i];
               return (
@@ -331,14 +331,7 @@ export function LaunchForm({
                       )}
                     />
                     <span className="font-mono text-xs text-muted-foreground">{letter}</span>
-                    <span
-                      className={cn(
-                        "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-                        className
-                      )}
-                    >
-                      <Icon size={16} aria-hidden />
-                    </span>
+                    <ProviderLogo provider={provider} size={22} />
                     <select
                       className={selectStyle}
                       aria-label={`Provider ${letter}`}
@@ -354,7 +347,7 @@ export function LaunchForm({
                     >
                       {roster.choices.map(({ id, blocked }) => (
                         <option key={id} value={id} disabled={!!blocked}>
-                          {getProviderPresentation(id).label}
+                          {getProviderInfo(id).label}
                           {blocked && " · unavailable"}
                         </option>
                       ))}

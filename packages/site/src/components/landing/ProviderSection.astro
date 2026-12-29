@@ -1,9 +1,5 @@
 ---
-const providers = [
-  { name: "Claude Code", style: "text-amber bg-amber/10 border-amber/20" },
-  { name: "Codex CLI", style: "text-primary bg-primary/10 border-primary/20" },
-  { name: "OpenCode", style: "text-secondary bg-secondary/10 border-secondary/20" },
-];
+import { providers } from "@/providers";
 
 const rows = [
   ["Interactive tmux terminal", "Yes", "Yes", "Yes"],
@@ -17,7 +13,7 @@ const rows = [
 ];
 ---
 
-<section class="py-24 px-4 reveal">
+<section id="providers" class="py-24 px-4 reveal">
   <div class="max-w-4xl mx-auto">
     <div class="text-center mb-12">
       <h2 class="text-h2 font-bold tracking-tight text-foreground">
@@ -33,9 +29,10 @@ const rows = [
         <thead>
           <tr class="border-b border-border">
             <th scope="col" class="text-left px-3 sm:px-5 py-3 text-muted-foreground font-medium">Capability</th>
-            {providers.map(({ name, style }) => (
+            {Object.values(providers).map(({ name, logo }) => (
               <th scope="col" class="text-center px-2 sm:px-5 py-3">
-                <span class:list={["inline-block rounded border px-2 py-0.5 font-semibold text-xs", style]}>
+                <span class="inline-flex flex-col sm:flex-row items-center justify-center gap-2 text-sm font-semibold text-foreground">
+                  <img src={logo} alt="" width="22" height="22" />
                   {name}
                 </span>
               </th>

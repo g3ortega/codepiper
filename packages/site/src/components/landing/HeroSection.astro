@@ -1,4 +1,5 @@
 ---
+import { providers } from "@/providers";
 import HeroTerminal from "@/components/interactive/HeroTerminal";
 import { checkoutVersion, installCommand, publishedVersion } from "@/release";
 import CopyButton from "./CopyButton.astro";
@@ -11,14 +12,14 @@ import CopyButton from "./CopyButton.astro";
   </div>
 
   <div class="relative z-10 max-w-4xl mx-auto text-center">
-    <div class="mb-12 flex justify-center">
+    <div class="mb-7 flex justify-center">
       <div class="relative">
         <div class="absolute inset-0 rounded-full bg-primary/12 blur-[40px] scale-[1.8]"></div>
         <img
           src="/codepiper/logo-128.png"
           alt=""
-          width="128"
-          height="128"
+          width="96"
+          height="96"
           class="relative drop-shadow-[0_0_40px_rgba(6,182,212,0.3)]"
         />
       </div>
@@ -33,11 +34,25 @@ import CopyButton from "./CopyButton.astro";
     </h1>
 
     <p class="mt-6 text-lg md:text-xl text-muted max-w-2xl mx-auto leading-relaxed">
-      Start Claude Code or Codex in tmux on your machine. Close the browser and return
-      to the same prompt while the host stays awake.
+      Start a session in tmux on your machine. Close the browser and return to the
+      same prompt from your phone or laptop while the host stays awake.
     </p>
 
-    <div class="mt-10 flex flex-wrap items-center justify-center gap-4">
+    <a
+      href="#providers"
+      aria-label="Compare Claude Code, Codex CLI and OpenCode in the source checkout"
+      class="mt-6 inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-3 rounded-lg py-2 text-sm font-medium text-foreground hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary sm:gap-x-7"
+    >
+      {Object.values(providers).map(({ name, logo }) => (
+        <span class="inline-flex flex-col items-center gap-2 sm:flex-row">
+          <img src={logo} alt="" width="26" height="26" />
+          {name}
+        </span>
+      ))}
+    </a>
+    <p class="mt-1 text-sm text-muted">OpenCode requires the source checkout.</p>
+
+    <div class="mt-7 flex flex-wrap items-center justify-center gap-4">
       <a
         href="/codepiper/docs/"
         class="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 transition-colors"

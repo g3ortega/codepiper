@@ -1,7 +1,9 @@
 import { isWaiting } from "@codepiper/core/src/sessionLibrary";
-import { Monitor, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { useNotifications } from "@/contexts/NotificationContext";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { resolveBuildId } from "@/lib/serviceWorker";
 import { cn } from "../../lib/utils";
 import { CreateSessionDialog } from "../sessions/CreateSessionDialog";
@@ -136,6 +138,7 @@ export function Sidebar() {
             <div className="w-5 border-t border-emerald-500/20 mb-0.5" />
             {recentActive.map((s) => {
               const displayName = names.get(s.id);
+              const { label } = getProviderInfo(s.provider);
               const isAttention = isWaiting(s);
               const isViewing = currentId === s.id;
               const unreadCount = counts.bySession[s.id] ?? 0;
@@ -143,24 +146,22 @@ export function Sidebar() {
                 <NavLink
                   key={s.id}
                   to={sessionPath(s)}
-                  aria-label={`${displayName} · ${sessionLabel(s)}${pins.has(s.id) ? " · Pinned" : ""}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
+                  aria-label={`${displayName} · ${label} · ${sessionLabel(s)}${pins.has(s.id) ? " · Pinned" : ""}${unreadCount ? ` · ${unreadCount} unread` : ""}`}
                   className={cn(
-                    "group relative flex items-center justify-center w-10 h-8 rounded-lg transition-all duration-200",
-                    isViewing ? "bg-emerald-500/[0.12]" : "hover:bg-emerald-500/10"
+                    "group relative flex items-center justify-center w-10 h-9 rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
+                    isViewing ? "bg-accent" : "hover:bg-accent/60"
                   )}
                 >
                   {isViewing && (
                     <div className="absolute -left-[6px] top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-gradient-to-b from-emerald-400 to-emerald-600 shadow-[0_0_8px_rgba(16,185,129,0.4)]" />
                   )}
-                  <Monitor
-                    className={cn(
-                      "h-4 w-4 transition-all duration-200",
-                      isAttention
-                        ? "text-amber-400 drop-shadow-[0_0_4px_rgba(251,191,36,0.6)]"
-                        : "text-emerald-400 drop-shadow-[0_0_4px_rgba(16,185,129,0.5)]",
-                      isAttention && "pulse-live"
-                    )}
-                  />
+                  <ProviderLogo provider={s.provider} size={18} />
+                  {isAttention && (
+                    <span
+                      aria-hidden
+                      className="absolute bottom-1 left-1 size-2 rounded-full bg-amber-500 ring-2 ring-card"
+                    />
+                  )}
                   {unreadCount > 0 && (
                     <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] rounded-full bg-amber-500 text-[9px] font-bold text-amber-950 flex items-center justify-center px-1 leading-none shadow-[0_0_8px_rgba(245,158,11,0.45)]">
                       {unreadCount > 99 ? "99+" : unreadCount}
@@ -169,7 +170,7 @@ export function Sidebar() {
                   <span className="absolute left-full ml-2.5 px-2.5 py-1.5 rounded-md bg-popover border border-border text-xs text-popover-foreground whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-events-none transition-opacity duration-150 z-50 shadow-lg shadow-black/20 max-w-[200px]">
                     <bdi className="block truncate font-medium">{displayName}</bdi>
                     <span className="block text-[11px]">
-                      {sessionLabel(s)}
+                      {label} · {sessionLabel(s)}
                       {pins.has(s.id) && " · Pinned"}
                     </span>
                     {unreadCount > 0 && (

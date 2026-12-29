@@ -11,7 +11,6 @@ import {
   getSessionDetailTabsForProvider,
   supportsSessionHistoryViews,
 } from "./providerCapabilities";
-import { getProviderPresentation } from "./providerPresentation";
 
 describe("providerCapabilities", () => {
   test("uses fallback provider definitions when API metadata is unavailable", () => {
@@ -27,7 +26,6 @@ describe("providerCapabilities", () => {
   test("offers OpenCode as an interactive terminal with live recovery only", () => {
     const provider = getProviderInfo("opencode");
     expect(provider.label).toBe("OpenCode");
-    expect(getProviderPresentation(provider.id).label).toBe(provider.label);
     expect(provider.capabilities).toEqual({
       interactiveOnly: true,
       nativeHooks: false,

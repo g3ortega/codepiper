@@ -1,7 +1,7 @@
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { availability, providerBlocker } from "../../lib/providerAvailability";
 import { describeProvider, getProviderCapabilityLabels } from "../../lib/providerCapabilities";
-import { getProviderPresentation } from "../../lib/providerPresentation";
 import { cn } from "../../lib/utils";
 import type {
   ProviderId,
@@ -65,7 +65,6 @@ export function ProviderChoice({
       <legend className="mb-2 text-sm font-semibold">Provider</legend>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,5rem),1fr))] gap-2">
         {options.map((option) => {
-          const { icon: Icon, className } = getProviderPresentation(option.id);
           const state = availability(option);
           const active = selected?.id === option.id;
           const label = pending ? "Checking…" : labels[state];
@@ -82,9 +81,7 @@ export function ProviderChoice({
                 active ? "border-primary bg-primary/5" : "hover:bg-muted"
               )}
             >
-              <span className={cn("rounded-lg border p-1.5", className)}>
-                <Icon aria-hidden className="size-4" />
-              </span>
+              <ProviderLogo provider={option.id} size={24} />
               <span className="flex min-h-8 items-center sm:min-h-0">{option.label}</span>
               {active && (
                 <CheckCircle2

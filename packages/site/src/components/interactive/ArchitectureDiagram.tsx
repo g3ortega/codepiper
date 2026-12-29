@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { providers } from "@/providers";
 
 interface NodeDef {
   x: number;
   y: number;
   label: string;
-  icon: string;
+  icon?: string;
+  logo?: string;
   group: "user" | "interface" | "core" | "runtime" | "provider" | "storage";
 }
 
@@ -41,22 +43,22 @@ const NODES: Record<string, NodeDef> = {
   claude: {
     x: 860,
     y: 100,
-    label: "Claude Code",
-    icon: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l4 2",
+    label: providers.claude.name,
+    logo: providers.claude.logo,
     group: "provider",
   },
   codex: {
     x: 860,
     y: 340,
-    label: "Codex CLI",
-    icon: "M16 18l2-2-2-2M8 18l-2-2 2-2M13.5 6l-3 12",
+    label: providers.codex.name,
+    logo: providers.codex.logo,
     group: "provider",
   },
   opencode: {
     x: 860,
     y: 220,
-    label: "OpenCode",
-    icon: "M4 4h16v16H4zM8 9l3 3-3 3M13 15h3",
+    label: providers.opencode.name,
+    logo: providers.opencode.logo,
     group: "provider",
   },
   sqlite: {
@@ -429,7 +431,7 @@ export default function ArchitectureDiagram() {
         {Object.entries(NODES).map(([id, node]) => {
           const colors = GROUP_COLORS[node.group];
           const isDaemon = id === "daemon";
-          const isProvider = NODES[id]?.group === "provider";
+          const isProvider = node.group === "provider";
           const w = isDaemon ? daemonW : isProvider ? providerW : nodeW;
           const h = isDaemon ? daemonH : nodeH;
 
@@ -471,18 +473,27 @@ export default function ArchitectureDiagram() {
                 strokeWidth={isDaemon ? 1.5 : 1}
               />
 
-              {/* Icon */}
-              <g
-                transform={`translate(${node.x - w / 2 + 12}, ${node.y - 7}) scale(0.58)`}
-                fill="none"
-                stroke={colors.text}
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity="0.7"
-              >
-                <path d={node.icon} />
-              </g>
+              {node.logo ? (
+                <image
+                  href={node.logo}
+                  x={node.x - w / 2 + 10}
+                  y={node.y - 9}
+                  width={18}
+                  height={18}
+                />
+              ) : (
+                <g
+                  transform={`translate(${node.x - w / 2 + 12}, ${node.y - 7}) scale(0.58)`}
+                  fill="none"
+                  stroke={colors.text}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.7"
+                >
+                  <path d={node.icon} />
+                </g>
+              )}
 
               {/* Label */}
               <text

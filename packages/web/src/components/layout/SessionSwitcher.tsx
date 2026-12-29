@@ -8,7 +8,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, GitBranch, GitFork, Pin, Search, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { getProviderPresentation } from "@/lib/providerPresentation";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
+import { getProviderInfo } from "@/lib/providerCapabilities";
 import { cn } from "@/lib/utils";
 import type { Session } from "@/types/api";
 import { useSessionNavigation } from "./SessionNavigation";
@@ -78,7 +79,7 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
   const name = names.get(session.id);
   const label = `${name} (${session.id.slice(0, 8)})`;
   const pinned = pins.has(session.id);
-  const provider = getProviderPresentation(session.provider);
+  const provider = getProviderInfo(session.provider);
   const requested = modelLabel(requestedModel(session));
   const { root, run } = sessionProject(session);
   return (
@@ -112,7 +113,7 @@ function SessionResult({ session, heading }: { session: Session; heading?: strin
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-[8px] text-xs text-muted-foreground">
             <span className="inline-flex max-w-full items-center gap-1">
-              <provider.icon className="size-[14px] shrink-0" aria-hidden="true" />
+              <ProviderLogo provider={session.provider} size={16} />
               <bdi className="truncate">{provider.label}</bdi>
             </span>
             {requested && (

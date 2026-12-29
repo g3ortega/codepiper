@@ -6,10 +6,10 @@ import {
   RefreshCw,
   SquareTerminal,
 } from "lucide-react";
+import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { Button } from "@/components/ui/button";
 import { useProviderCatalog } from "@/lib/hooks/useProviderCatalog";
 import { availability } from "@/lib/providerAvailability";
-import { getProviderPresentation } from "@/lib/providerPresentation";
 import { cn } from "@/lib/utils";
 import type { ProviderInfo } from "@/types/api";
 import { CreateSessionDialog } from "./CreateSessionDialog";
@@ -20,7 +20,6 @@ function ProviderRow({ provider, onOpenChange }: SessionOpener & { provider: Pro
   const state = availability(provider);
   const detected = state === "ready";
   const blocked = !detected && state !== "unknown";
-  const { icon: Icon, className } = getProviderPresentation(provider.id);
   const Status = detected ? CheckCircle2 : blocked ? CircleMinus : CircleHelp;
   const missing =
     state === "both"
@@ -35,9 +34,7 @@ function ProviderRow({ provider, onOpenChange }: SessionOpener & { provider: Pro
       : "Terminal with input checks";
   const row = (
     <>
-      <span className={cn("grid size-10 shrink-0 place-items-center rounded-lg border", className)}>
-        <Icon size={19} aria-hidden />
-      </span>
+      <ProviderLogo provider={provider.id} size={26} />
       <span className="min-w-0 flex-1">
         <span className="block break-words text-sm font-semibold">{provider.label}</span>
         <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{description}</span>
