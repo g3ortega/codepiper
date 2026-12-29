@@ -13,6 +13,7 @@ import {
   parseWorkflowRunOptions,
   parseWorkflowShowOptions,
   parseWorkflowStatusOptions,
+  runWorkflow,
   showWorkflowLogs,
 } from "./workflow";
 
@@ -255,6 +256,30 @@ describe("Workflow Logs Command", () => {
     expect(output).toContain("Execution: exec-123");
     expect(output).toContain("Status: running");
     expect(output).toContain("[step1] running");
+  });
+
+  test("runs a workflow by its name", async () => {
+    console.log = mock(() => {}) as any;
+    const urls: string[] = [];
+    globalThis.fetch = mock((url: string) => {
+      urls.push(url);
+      return Response.json(
+        url.endsWith("/workflows")
+          ? { workflows: [{ id: "wf-9f2c", name: "Nightly review" }] }
+          : { execution: { id: "exec-1", status: "pending" } }
+      );
+    }) as any;
+
+    await runWorkflow({
+      workflowId: "nightly review",
+      variables: {},
+      socket: "/tmp/codepiper.sock",
+    });
+
+    expect(urls).toEqual([
+      "http://localhost/workflows",
+      "http://localhost/workflows/wf-9f2c/execute",
+    ]);
   });
 
   test("follows logs until execution reaches terminal state", async () => {

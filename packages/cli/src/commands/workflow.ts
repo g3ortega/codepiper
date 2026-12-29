@@ -10,6 +10,7 @@ import {
   responseErrorMessage,
 } from "../lib/api";
 import { commandValue, socketPositionals } from "../lib/args";
+import { findRecord } from "../lib/records";
 
 export interface WorkflowCreateOptions {
   file: string;
@@ -341,7 +342,8 @@ export async function listWorkflows(options: WorkflowListOptions): Promise<void>
 }
 
 export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
-  const data = await daemonJson<WorkflowShowResponse>(`/workflows/${options.workflowId}`, {
+  const id = await findRecord("workflow", options.workflowId, options.socket);
+  const data = await daemonJson<WorkflowShowResponse>(`/workflows/${encodeURIComponent(id)}`, {
     socket: options.socket,
   });
 
@@ -357,8 +359,9 @@ export async function showWorkflow(options: WorkflowShowOptions): Promise<void> 
 }
 
 export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
+  const id = await findRecord("workflow", options.workflowId, options.socket);
   const data = await daemonPost<WorkflowRunResponse>(
-    `/workflows/${options.workflowId}/execute`,
+    `/workflows/${encodeURIComponent(id)}/execute`,
     { variables: options.variables },
     { socket: options.socket }
   );

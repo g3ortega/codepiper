@@ -656,7 +656,7 @@ Subcommands:
 Examples:
   codepiper workflow create workflow.yaml
   codepiper workflow list
-  codepiper workflow run <workflow-id>
+  codepiper workflow run "Nightly review" --var project=/path
   codepiper workflow status <execution-id>`,
 
     "hook-forward": `Usage: codepiper hook-forward

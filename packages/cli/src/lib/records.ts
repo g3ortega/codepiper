@@ -11,6 +11,7 @@ const lists = {
   "policy set": ["/policy-sets", "policySets"],
   workspace: ["/workspaces", "workspaces"],
   "env set": ["/env-sets", "envSets"],
+  workflow: ["/workflows", "workflows"],
 } as const;
 
 /** Find one row by its ID, at least four characters from the start of it, or its name. */
