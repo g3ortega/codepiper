@@ -16,7 +16,7 @@ export function installFixtureTmux(home: string): string {
       "#!/bin/sh",
       `bin=\${0%/*}`,
       'if [ -e "$bin/inventory-offline" ]; then',
-      '  case "$1" in list-sessions|has-session) echo "tmux access unavailable" >&2; exit 1 ;; esac',
+      '  case "$1" in list-sessions|list-panes|has-session) echo "tmux access unavailable" >&2; exit 1 ;; esac',
       "fi",
       'exec "$bin/real-tmux" -f /dev/null -S "$bin/tmux.sock" "$@"',
       "",
