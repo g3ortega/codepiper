@@ -211,7 +211,7 @@ function DraftForm({
       onSaved(await saveWorkflow(current));
     } catch (error) {
       const unconfirmed = mayHaveArrived(error);
-      if (unconfirmed) setDraft({ ...current, sent: text });
+      if (unconfirmed) setDraft({ ...current, sent: [...(current.sent ?? []), text] });
       const stored = storedWorkflow(error);
       if (stored) onChanged(stored);
       const replaced = !!revision && error instanceof ApiError && [404, 409].includes(error.status);

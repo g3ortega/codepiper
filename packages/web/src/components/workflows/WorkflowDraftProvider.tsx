@@ -6,8 +6,8 @@ export interface WorkflowDraft extends DefinitionSource {
   originalId?: string;
   /** Set when the draft replaces a saved workflow: the revision that it started from. */
   revision?: number;
-  /** The text of a save whose reply was lost. The daemon can have it under this ID. */
-  sent?: string;
+  /** The texts of the saves whose reply was lost. The daemon can have any of them under this ID. */
+  sent?: string[];
 }
 
 interface DraftState {

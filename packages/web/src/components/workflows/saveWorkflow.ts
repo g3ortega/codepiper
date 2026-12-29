@@ -9,8 +9,8 @@ export function storedWorkflow(error: unknown): Workflow | undefined {
 }
 
 /**
- * Saves a draft once. When the reply to an earlier save was lost, the daemon already has the text
- * that was sent then, so this save replaces it and does not make a second workflow.
+ * Saves a draft once. When the replies to earlier saves were lost, the daemon can have one of the
+ * texts that were sent then, so this save replaces it and does not make a second workflow.
  */
 export async function saveWorkflow({
   id,
@@ -29,7 +29,7 @@ export async function saveWorkflow({
     const stored = storedWorkflow(error);
     if (!stored?.source) throw error;
     if (stored.source.text === text) return stored;
-    if (stored.source.text !== sent) throw error;
+    if (!sent?.includes(stored.source.text)) throw error;
     return (await api.updateWorkflow(id, stored.revision, source)).workflow;
   }
 }
