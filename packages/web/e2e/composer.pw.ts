@@ -47,13 +47,17 @@ async function fixture(page: Page) {
   const failures: ResponseFailure[] = [];
   let failUpload = 0;
   const raw: string[] = [];
+  /** Everything that reached the terminal, in order. */
+  const order: string[] = [];
   const topic = `session:${session.id}:events`;
   let events: WebSocketRoute | undefined;
   await page.routeWebSocket("**/ws", (socket) => {
     socket.onMessage((message) => {
       const frame = JSON.parse(String(message));
       if (frame.op === "subscribe" && frame.topic === topic) events = socket;
-      if (/^pty_(input|paste|key)$/.test(frame.op)) raw.push(frame.key ?? frame.data ?? frame.op);
+      if (!/^pty_(input|paste|key)$/.test(frame.op)) return;
+      raw.push(frame.key ?? frame.data ?? frame.op);
+      order.push(frame.key ?? frame.data ?? frame.op);
     });
   });
   await page.route("https://**", (route) => route.abort());
@@ -73,6 +77,7 @@ async function fixture(page: Page) {
     }
     if (pathname.endsWith("/send")) {
       requests.push(request.postDataJSON());
+      order.push(request.postDataJSON().text);
       const failure = failures.shift();
       if (failure)
         return failure.status
@@ -112,6 +117,7 @@ async function fixture(page: Page) {
     uploads,
     failures,
     raw,
+    order,
     async changeMode(mode: "scroll" | "search" | "interactive") {
       await expect.poll(() => !!events).toBe(true);
       events?.send(
@@ -125,6 +131,19 @@ async function fixture(page: Page) {
       failUpload = i;
     },
   };
+}
+
+/** Requests to `url` wait until the test lets them go. */
+async function hold(page: Page, url: string) {
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(url, async (route) => {
+    await stalled;
+    await route.fallback();
+  });
+  return release;
 }
 
 /** The wheel moves the terminal into its history and back to the live screen. */
@@ -721,6 +740,47 @@ test.describe("with a mouse and a keyboard", () => {
     await page.keyboard.type(" by key");
     await expect(message).toHaveValue("By mouse, by key");
     expect(raw).toEqual([]);
+  });
+
+  test("keys wait for a message with an image, except the two that stop a program", async ({
+    page,
+  }) => {
+    const { bar, order } = await fixture(page);
+    const release = await hold(page, "**/upload-image");
+    await pasteImages(page.locator("body"), ["one.png"]);
+    await expect(bar.getByRole("img")).toHaveCount(1);
+    await page.keyboard.type("Earlier");
+    await page.keyboard.press("Enter");
+    await page.locator(".xterm").click();
+    await page.keyboard.type("y");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => order).toEqual(["escape", "ctrl+c"]);
+    release();
+    await expect
+      .poll(() => order)
+      .toEqual(["escape", "ctrl+c", "Earlier\n\n/tmp/upload/1.png", "y", "enter"]);
+  });
+
+  test("keys typed after a message that was refused do not reach the terminal", async ({
+    page,
+  }) => {
+    const { bar, order, failures } = await fixture(page);
+    failures.push({ status: 409, error: "Answer the terminal first.", textDelivered: false });
+    const release = await hold(page, "**/upload-image");
+    await pasteImages(page.locator("body"), ["one.png"]);
+    await expect(bar.getByRole("img")).toHaveCount(1);
+    await page.keyboard.type("Earlier");
+    await page.keyboard.press("Enter");
+    await page.locator(".xterm").click();
+    await page.keyboard.type("y");
+    release();
+    await expect(bar.getByRole("alert")).toContainText("Answer the terminal first.");
+    await expect(page.getByText("Some input could not be confirmed.")).toBeVisible();
+    await page.locator(".xterm").click();
+    await page.keyboard.type("n");
+    await expect.poll(() => order).toEqual(["Earlier\n\n/tmp/upload/1.png", "n"]);
   });
 
   test("images pasted into the terminal wait in the composer", async ({ page }) => {

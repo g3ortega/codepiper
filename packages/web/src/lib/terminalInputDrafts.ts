@@ -4,6 +4,7 @@ import {
   MAX_IMAGE_ATTACHMENTS_PER_BATCH,
   validateImageAttachment,
 } from "@/components/terminal/attachmentUtils";
+import { orderedInput } from "@/components/terminal/orderedInput";
 import { ApiError, api, mayHaveArrived } from "./api";
 
 const inputPrefix = "codepiper:input:";
@@ -156,6 +157,11 @@ export function discardInput(sessionId: string) {
   update(sessionId, { text: "", images: [], delivery: "idle", error: null });
 }
 
+export function isUploading(sessionId: string) {
+  const { delivery, images } = getInputDraft(sessionId);
+  return delivery === "sending" && images.some(({ path }) => !path);
+}
+
 /** Sends the draft once, also when the composer closes before the end. */
 export async function sendInput(
   sessionId: string,
@@ -175,43 +181,46 @@ export async function sendInput(
   };
 
   update(sessionId, { delivery: "sending", error: null });
-  try {
-    for (const image of images) {
-      image.path ??= (await client.uploadImage(sessionId, image.file)).path;
-      if (signedOut()) return;
+  const notSent = delivery === "check" ? "check" : "retry";
+  const reached = await orderedInput.enqueue(sessionId, "", async () => {
+    try {
+      for (const image of images) {
+        image.path ??= (await client.uploadImage(sessionId, image.file)).path;
+        if (signedOut()) return;
+      }
+    } catch (error) {
+      fail(notSent, `${describeAttachmentUploadError(error)} No message was sent.`);
+      return false;
     }
-  } catch (error) {
-    fail(
-      delivery === "check" ? "check" : "retry",
-      `${describeAttachmentUploadError(error)} No message was sent.`
-    );
-    return;
-  }
 
-  write(`${sessionId}:check`, "1");
-  try {
-    await client.sendText(sessionId, {
-      text: [text.trim() && text, images.map(({ path }) => path).join("\n")]
-        .filter(Boolean)
-        .join("\n\n"),
-      newline: true,
-    });
-    if (!signedOut()) discardInput(sessionId);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not confirm delivery.";
-    const refused = error instanceof ApiError && error.status > 0 && error.status < 500;
-    fail(
-      mayHaveArrived(error) ? "check" : "retry",
-      refused
-        ? message
-        : `${message} The message may have arrived. Check the terminal before retrying.`
-    );
-  }
+    write(`${sessionId}:check`, "1");
+    try {
+      await client.sendText(sessionId, {
+        text: [text.trim() && text, images.map(({ path }) => path).join("\n")]
+          .filter(Boolean)
+          .join("\n\n"),
+        newline: true,
+      });
+      if (!signedOut()) discardInput(sessionId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not confirm delivery.";
+      const refused = error instanceof ApiError && error.status > 0 && error.status < 500;
+      fail(
+        mayHaveArrived(error) ? "check" : "retry",
+        refused
+          ? message
+          : `${message} The message may have arrived. Check the terminal before retrying.`
+      );
+      return false;
+    }
+  });
+  if (!reached) fail(notSent, "Earlier input did not reach the terminal. No message was sent.");
 }
 
 export function clearInputDrafts() {
   draftGeneration++;
   drafts.clear();
+  orderedInput.clear();
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);

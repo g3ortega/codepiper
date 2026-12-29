@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { orderedInput } from "@/components/terminal/orderedInput";
 import { ApiError } from "./api";
 import {
   clearInputDrafts,
@@ -122,6 +123,16 @@ test("a message that may have arrived stays marked through edits, until it is kn
     error: "Answer the question first.",
   });
   expect(stored.has("codepiper:input:s:check")).toBe(false);
+});
+
+test("a message comes back when the paste before it did not arrive", async () => {
+  const client = daemon();
+  void orderedInput.enqueue("s", "pasted", () => Promise.reject(new Error("No receipt")));
+  setInputText("s", "Explain this");
+  await sendInput("s", client);
+  expect(client.sent).toEqual([]);
+  expect(getInputDraft("s")).toMatchObject({ text: "Explain this", delivery: "retry" });
+  expect(getInputDraft("s").error).toContain("No message was sent");
 });
 
 test("signing out during an upload stops the message", async () => {

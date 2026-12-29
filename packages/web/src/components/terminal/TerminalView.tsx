@@ -25,7 +25,7 @@ import { FindInConversation } from "@/components/events/HistoryView";
 import { useTheme } from "@/contexts/ThemeContext";
 import { api } from "@/lib/api";
 import { getTerminalFeatureFlags } from "@/lib/terminalFeatureFlags";
-import { hasInputDraft, stageImages } from "@/lib/terminalInputDrafts";
+import { hasInputDraft, isUploading, stageImages } from "@/lib/terminalInputDrafts";
 import { websocketManager } from "@/lib/websocket";
 import type {
   DaemonTerminalFeaturesSettings,
@@ -47,7 +47,7 @@ import {
   resolveKeyboardInput,
   type TerminalKeyboardDispatch,
 } from "./inputMapping";
-import { OrderedInput } from "./orderedInput";
+import { orderedInput, reportUndelivered } from "./orderedInput";
 import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
 import { type ReopenActions, SessionEndedSplash } from "./SessionEndedSplash";
 
@@ -58,14 +58,6 @@ interface TerminalViewProps extends ReopenActions {
 }
 
 type ViewMode = "terminal" | "conversation" | "attach";
-
-function reportUndelivered(sessionId: string) {
-  toast.error(
-    `Check terminal ${sessionId.slice(0, 8)}. Some input could not be confirmed. Verify it before retrying.`,
-    { id: `delivery-${sessionId}` }
-  );
-}
-const orderedInput = new OrderedInput(reportUndelivered);
 
 const TERMINAL_LATENCY_SAMPLE_LIMIT = 120;
 
@@ -1072,7 +1064,7 @@ export function TerminalView({
       if (isEnded) return;
       const text = dispatch.kind === "key" ? dispatch.key : dispatch.text;
       if (!text) return;
-      orderedInput.enqueue(sessionId, text, async () => {
+      const send = async () => {
         await ensureInteractiveForLiveInput();
         const unavailable = () => reportUndelivered(sessionId);
         const callbacks = { onDispatchError: unavailable, onUnknown: unavailable };
@@ -1102,7 +1094,11 @@ export function TerminalView({
           if (websocketManager.sendPtyInput(sessionId, text, callbacks)) return;
         }
         await api.sendText(sessionId, { text, raw: true });
-      });
+      };
+      // These two stop a program, so they do not wait for the images of a message.
+      const stops = dispatch.kind === "key" && (text === "ctrl+c" || text === "escape");
+      if (stops && isUploading(sessionId)) send().catch(() => reportUndelivered(sessionId));
+      else void orderedInput.enqueue(sessionId, text, send);
     },
     [
       isEnded,
