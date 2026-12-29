@@ -140,8 +140,10 @@ describe("SessionManager", () => {
         },
       });
 
-      expect(session).toBeDefined();
       expect(session.id).toBeDefined();
+      // It can be a secret.
+      const shown = [session, manager.listSessions(), db.getSession(session.id)];
+      expect(JSON.stringify(shown)).not.toContain("test-value");
     });
 
     test("should accept custom args", async () => {
@@ -594,23 +596,35 @@ describe("SessionManager", () => {
       }
     });
 
-    for (const code of [0, 1]) {
-      test(`removes a worktree only after Claude ends its background job: exit ${code}`, async () => {
+    for (const scenario of ["ended", "not confirmed", "another job"] as const) {
+      test(`removes a worktree only when no background job of Claude can use it: ${scenario}`, async () => {
         const owner = await createCheckout();
+        const cwd = fs.realpathSync(owner.cwd);
         const log = path.join(tempDir, "asked");
-        const answer = `echo "$* in $PWD" >> "${log}"; exit ${code}`;
-        const script = `#!/bin/sh\n[ "$1" != stop ] || { ${answer}; }\nexec sleep 60\n`;
-        fs.writeFileSync(path.join(tempDir, "bin", "claude"), script);
+        const other = { cwd: scenario === "another job" ? path.join(cwd, "src") : tempDir };
+        fs.writeFileSync(
+          path.join(tempDir, "bin", "claude"),
+          `#!/bin/sh
+case "$1" in
+  stop) echo "$* in $PWD" >> "${log}"; exit ${scenario === "not confirmed" ? 1 : 0} ;;
+  agents) echo '${JSON.stringify([{ cwd: "/gone" }, other])}'; exit ;;
+esac
+exec sleep 60
+`
+        );
         const providerSession = { mode: "resume", source: "claude-background:4535f46b" };
-        const metadata = { ...db.getSession(owner.id)?.metadata, providerSession };
-        db.updateSession(owner.id, { metadata });
+        const saved = db.getSession(owner.id)?.metadata;
+        db.updateSession(owner.id, { metadata: { ...saved, providerSession, claudeJobs: true } });
         await manager.detachAll();
         manager = new SessionManager(db, eventBus);
         await manager.adoptSession(owner.id);
-        const cwd = fs.realpathSync(owner.cwd);
-        await manager.stopSession(owner.id);
+        const stop = manager.stopSession(owner.id);
+        if (scenario === "not confirmed") await expect(stop).rejects.toThrow("job 4535f46b");
+        else await stop;
+        expect(db.getSession(owner.id)?.status).toBe("STOPPED");
+        expect(manager.getSession(owner.id)).toBeUndefined();
         expect(fs.readFileSync(log, "utf8")).toBe(`stop 4535f46b in ${cwd}\n`);
-        expect(fs.existsSync(cwd)).toBe(code === 1);
+        expect(fs.existsSync(cwd)).toBe(scenario !== "ended");
       });
     }
 

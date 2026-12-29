@@ -108,6 +108,8 @@ interface SessionMetadataShape extends Record<string, unknown> {
   };
   worktree?: Record<string, unknown>;
   parallel?: ParallelSlot;
+  /** Claude has moved conversations of this session to its own background. */
+  claudeJobs?: true;
 }
 
 function usesCheckout(cwd: string, root: string): boolean {
@@ -127,6 +129,8 @@ function sameDirectory(one: unknown, other: string): boolean {
 
 interface ManagedSession extends SessionHandle {
   process: TmuxSession;
+  /** Variables given at the launch. They can be secret, so they are never saved or sent. */
+  env?: CreateSessionOptions["env"];
   /** The current permission question has been on screen. */
   questionSeen?: boolean;
   waitingSince?: Date;
@@ -390,29 +394,38 @@ export class SessionManager {
     return result;
   }
 
-  /**
-   * A conversation that Claude moved to its background goes on without the terminal. False when
-   * it may still be working.
-   */
-  private async stopBackgroundJob(session: ManagedSession): Promise<boolean> {
-    const { providerSession, launch }: SessionMetadataShape = session.metadata ?? {};
-    const job = backgroundJob(providerSession?.source);
-    if (!job) return true;
+  /** Runs a command of Claude that ends by itself. Undefined when it fails. */
+  private async askClaude(session: ManagedSession, ...args: string[]) {
+    const { launch }: SessionMetadataShape = session.metadata ?? {};
     try {
-      const command = Bun.spawn(["claude", "stop", job], {
+      const command = Bun.spawn(["claude", ...args], {
         cwd: session.cwd,
-        env: this.sessionEnvironment(launch ?? {}),
+        env: this.sessionEnvironment({ ...launch, env: session.env }),
         stdin: "ignore",
-        stdout: "ignore",
         stderr: "ignore",
         timeout: 10_000,
+        killSignal: "SIGKILL",
       });
-      if ((await command.exited) === 0) return true;
+      const output = new Response(command.stdout).text();
+      if ((await command.exited) !== 0) return;
+      // Claude can leave a process of its own behind, which would hold the pipe.
+      return await Promise.race([output, Bun.sleep(1000)]);
     } catch {
       // Claude or an environment set is gone.
     }
-    console.warn(`Could not stop job ${job} of session ${session.id}. Run: claude stop ${job}`);
-    return false;
+  }
+
+  /** Jobs in Claude's own background go on without the terminal, and one can work in this folder. */
+  private async claudeJobsUse(session: ManagedSession, root: string): Promise<boolean> {
+    if (!session.metadata?.claudeJobs) return false;
+    try {
+      const jobs: { cwd: string }[] = JSON.parse(
+        (await this.askClaude(session, "agents", "--json")) ?? ""
+      );
+      return jobs.some(({ cwd }) => fs.existsSync(cwd) && usesCheckout(cwd, root));
+    } catch {
+      return true;
+    }
   }
 
   private async launchSession(
@@ -574,6 +587,7 @@ export class SessionManager {
       ...(prior.ui && { ui: prior.ui }),
       ...(prior.worktree && { worktree: prior.worktree }),
       ...(prior.parallel && { parallel: prior.parallel }),
+      ...(prior.claudeJobs && { claudeJobs: true }),
     };
     if (options.parallel) metadata.parallel = options.parallel;
     metadata.launch = {
@@ -630,6 +644,7 @@ export class SessionManager {
       updatedAt: now,
       pid: sessionProcess.pid,
       process: sessionProcess,
+      env: options.env,
       metadata: sessionMetadata,
     };
 
@@ -1029,6 +1044,7 @@ export class SessionManager {
     if (typeof info.repoRoot !== "string" || typeof info.worktreePath !== "string") return;
     if (info.worktreePath !== GitUtils.getWorktreePath(info.repoRoot, session.id)) return;
     try {
+      if (await this.claudeJobsUse(session, fs.realpathSync(info.worktreePath))) return;
       const verified = await verifySessionWorktree(session);
       if (!verified || verified.branch !== info.branch || verified.branch === "HEAD") return;
       const [dirty, head] = await Promise.all([
@@ -1095,8 +1111,15 @@ export class SessionManager {
     // below can run until the runtime has confirmed termination.
     this.db.updateSession(id, { status: "STOPPED" });
     this.updateSessionStatus(id, "STOPPED");
-    if (await this.stopBackgroundJob(session)) await this.releaseCleanWorktree(session);
+    const { providerSession }: SessionMetadataShape = session.metadata ?? {};
+    const job = backgroundJob(providerSession?.source);
+    const ended = !job || (await this.askClaude(session, "stop", job)) !== undefined;
+    if (ended) await this.releaseCleanWorktree(session);
     await this.cleanupExitedSession(id);
+    if (!ended)
+      throw new Error(
+        `The terminal is closed, but Claude did not confirm that its background job ${job} has ended. Check it with: claude agents`
+      );
   }
 
   private checkDeletable(id: string) {
@@ -1525,6 +1548,7 @@ export class SessionManager {
 
   private recordBackgroundJob(session: ManagedSession, id: string, parentId?: string) {
     const source = BACKGROUND_JOB + id.slice(0, 8);
+    session.metadata = { ...session.metadata, claudeJobs: true };
     this.recordProviderSession(session, {
       id,
       ...(parentId && { parentId }),
@@ -1554,6 +1578,7 @@ export class SessionManager {
   private toHandle(session: ManagedSession): SessionHandle {
     const {
       process: _,
+      env: _env,
       questionSeen: _seen,
       waitingSince: _since,
       turn: _turn,

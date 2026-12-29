@@ -64,7 +64,7 @@ To search inside a conversation, use [history search](/codepiper/docs/getting-st
 
 ## Recovery and resume
 
-- **Stop** ends the terminal. If Claude moved the conversation to its own background list, Stop ends it there too. You can still resume it.
+- **Stop** ends the terminal. If Claude moved the conversation to its own background list, Stop ends it there too. You can still resume it. Other conversations in that list go on, and CodePiper keeps a worktree that one of them uses.
 - **Recover** reconnects CodePiper to a terminal that is still running in tmux. It works for every provider.
 - **Resume** starts a new process with a saved Claude Code or Codex conversation. Use it after a reboot, which ends every terminal. The conversation keeps the model it used last. If Claude still runs it in its own background list, Resume stops it there first.
 - **Resume by ID** creates a session from a conversation ID that you paste. Use it when CodePiper does not know the ID, for example for a fork whose new ID it could not confirm.
