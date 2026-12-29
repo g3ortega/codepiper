@@ -11,7 +11,12 @@ import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
 import { paneState, type TerminalCursor, TmuxSession } from "./tmuxSession";
-import { hasTmuxSession, listTmuxPanes, runTmuxClient } from "./tmuxSessionProbe";
+import {
+  hasTmuxSession,
+  listTmuxPanes,
+  runTmuxClient,
+  TmuxUnavailableError,
+} from "./tmuxSessionProbe";
 
 // Screens recorded from Claude Code 2.1.358, Codex 0.150 and 0.180, and OpenCode 2.3.
 describe("what Enter would do in a pane", () => {
@@ -194,6 +199,34 @@ exec "$dir/real-tmux" "$@"
     process.env.PATH = `${testDir}:${process.env.PATH}`;
     return async () => (await fs.readFile(path.join(testDir, "calls"), "utf8")).trim().split("\n");
   }
+
+  test("reads the screen again when tmux leaves out the end of its answer", async () => {
+    const session = new TmuxSession({
+      sessionName: "cut-off",
+      command: ["sh", "-c", "echo Press enter; exec sleep 60"],
+      cwd: testDir,
+      env: {},
+    });
+    sessions.push(session);
+    await session.create();
+    const state = () => session.readPaneState("claude-code");
+    expect(await waitForCondition(async () => (await state()) === "menu")).toBe(true);
+    const cuts = path.join(testDir, "cuts");
+    const real = Bun.which("tmux");
+    // The cursor is missing for as long as there are lines in the file.
+    const wrapper = `#!/bin/sh
+case "$*" in *cursor_y*) test -s "${cuts}" || exec "${real}" "$@" ;; *) exec "${real}" "$@" ;; esac
+sed -i.bak 1d "${cuts}"
+"${real}" "$@" | sed -E '$s/[0-9]+:[0-9]+$//'
+`;
+    await fs.writeFile(path.join(testDir, "tmux"), wrapper, { mode: 0o700 });
+    process.env.PATH = `${testDir}:${process.env.PATH}`;
+    await fs.writeFile(cuts, "1\n2\n");
+    expect(await state()).toBe("menu");
+    expect(await fs.readFile(cuts, "utf8")).toBe("");
+    await fs.writeFile(cuts, "1\n2\n3\n");
+    await expect(state()).rejects.toThrow(TmuxUnavailableError);
+  });
 
   describe("Session Creation", () => {
     test("retries a retiring server before launching an immediate command exactly once", async () => {

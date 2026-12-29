@@ -612,18 +612,26 @@ esac
 exec sleep 60
 `
         );
-        const providerSession = { mode: "resume", source: "claude-background:4535f46b" };
+        const id = "4535f46b-0000-4000-8000-000000000000";
+        const providerSession = { id, mode: "resume", source: "claude-background:4535f46b" };
         const saved = db.getSession(owner.id)?.metadata;
         db.updateSession(owner.id, { metadata: { ...saved, providerSession, claudeJobs: true } });
         await manager.detachAll();
         manager = new SessionManager(db, eventBus);
         await manager.adoptSession(owner.id);
+        if (scenario === "not confirmed") {
+          // The new terminal asks Claude again, so a restart goes on.
+          await manager.resumeSession(owner.id, { restart: true });
+          expect(db.getSession(owner.id)?.metadata?.claudeJobs).toBe(true);
+          const session_id = crypto.randomUUID().replace(/^.{8}/, "4535f46b");
+          manager.captureClaudeConversation(owner.id, { source: "startup", session_id });
+        }
         const stop = manager.stopSession(owner.id);
         if (scenario === "not confirmed") await expect(stop).rejects.toThrow("job 4535f46b");
         else await stop;
         expect(db.getSession(owner.id)?.status).toBe("STOPPED");
         expect(manager.getSession(owner.id)).toBeUndefined();
-        expect(fs.readFileSync(log, "utf8")).toBe(`stop 4535f46b in ${cwd}\n`);
+        expect(fs.readFileSync(log, "utf8")).toStartWith(`stop 4535f46b in ${cwd}\n`);
         expect(fs.existsSync(cwd)).toBe(scenario !== "ended");
       });
     }

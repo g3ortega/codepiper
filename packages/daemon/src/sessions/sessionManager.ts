@@ -279,7 +279,7 @@ export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
   private readonly pendingLaunches = new Map<string, { cwd: string; ended: Promise<void> }>();
   private readonly removingWorktrees = new Set<string>();
-  private readonly terminations = new Map<string, Promise<void>>();
+  private readonly terminations = new Map<string, Promise<string | undefined>>();
   private readonly pendingAdoptions = new Map<string, Promise<SessionHandle>>();
   private tailers = new Map<string, TranscriptTailer>();
   private inputQueueBySession = new Map<string, Promise<void>>();
@@ -409,7 +409,7 @@ export class SessionManager {
       const output = new Response(command.stdout).text();
       if ((await command.exited) !== 0) return;
       // Claude can leave a process of its own behind, which would hold the pipe.
-      return await Promise.race([output, Bun.sleep(1000)]);
+      return (await Promise.race([output, Bun.sleep(1000)])) ?? "";
     } catch {
       // Claude or an environment set is gone.
     }
@@ -813,6 +813,7 @@ export class SessionManager {
       throw new SessionInUseError("A subagent is running. Wait for it, or stop the session.");
     if (this.inputQueueBySession.has(session.id))
       throw new SessionInUseError("Text is on its way to this terminal. Try again.");
+    // The new terminal ends a background job of Claude itself, before it reopens the conversation.
     await this.terminate(session.id, "SIGTERM");
   }
 
@@ -1073,13 +1074,22 @@ export class SessionManager {
   }
 
   stopSession(sessionId: string): Promise<void> {
-    return this.terminate(sessionId, "SIGTERM");
+    return this.endSession(sessionId, "SIGTERM");
   }
 
   killSession(sessionId: string): Promise<void> {
-    return this.terminate(sessionId, "SIGKILL");
+    return this.endSession(sessionId, "SIGKILL");
   }
 
+  private async endSession(sessionId: string, signal: "SIGTERM" | "SIGKILL") {
+    const job = await this.terminate(sessionId, signal);
+    if (job)
+      throw new Error(
+        `The terminal is closed, but Claude did not confirm that its background job ${job} has ended. Check it with: claude agents`
+      );
+  }
+
+  /** Returns the background job of Claude that can still be working. */
   private async terminate(sessionId: string, signal: "SIGTERM" | "SIGKILL") {
     const pending = this.terminations.get(sessionId);
     if (pending) return pending;
@@ -1088,7 +1098,7 @@ export class SessionManager {
     const task = Promise.resolve().then(() => this.closeSession(session, signal));
     this.terminations.set(sessionId, task);
     try {
-      await task;
+      return await task;
     } finally {
       this.terminations.delete(sessionId);
     }
@@ -1116,10 +1126,7 @@ export class SessionManager {
     const ended = !job || (await this.askClaude(session, "stop", job)) !== undefined;
     if (ended) await this.releaseCleanWorktree(session);
     await this.cleanupExitedSession(id);
-    if (!ended)
-      throw new Error(
-        `The terminal is closed, but Claude did not confirm that its background job ${job} has ended. Check it with: claude agents`
-      );
+    if (!ended) return job;
   }
 
   private checkDeletable(id: string) {

@@ -40,7 +40,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixes
 
-- Never send a message into an open question or menu. This covers Claude Code, Codex and OpenCode. Keys you type yourself always pass.
+- Refuse a message while the screen shows a question or menu that CodePiper recognizes. This covers Claude Code, Codex and OpenCode, also in phone-sized terminals. Keys you type yourself always pass.
 - Write the next message while one is on its way. A failed message waits beside it. Keep a draft through scrolling, history recall and a lost connection.
 - Follow a Claude conversation after `←` or `/fork`, and end its background job with Stop. Keep a subagent's question visible until you answer it.
 - Report a tmux that stops answering instead of waiting for it. Send prompts only to the agent's own pane, also when the window is split.

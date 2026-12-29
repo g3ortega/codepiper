@@ -172,17 +172,21 @@ describe("SessionManager input queue", () => {
     const now = new Date();
     const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
     const typed: string[] = [];
+    let readable = false;
     const terminal = fakeTerminal({
       async readPaneState() {
-        if (typed.length) throw new TmuxUnavailableError();
+        if (typed.length || !readable) throw new TmuxUnavailableError();
         return "input";
       },
       pastePrompt: async (text) => void typed.push(text),
       sendKey: async (key) => void typed.push(key),
     });
     sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
-    const sent = sessionManager.sendText(id, "x", { submit: true });
-    await expect(sent).rejects.toMatchObject({
+    const send = () => sessionManager.sendText(id, "x", { submit: true });
+    await expect(send()).rejects.toThrow(TmuxUnavailableError);
+    expect(typed).toEqual([]);
+    readable = true;
+    await expect(send()).rejects.toMatchObject({
       textDelivered: true,
       message: expect.stringContaining("tmux gave no answer"),
     });
