@@ -3,7 +3,7 @@ import { isRecord } from "./isRecord";
 export const HISTORY_PAGE_SIZE = 25;
 export const MAX_HISTORY_PAGE_SIZE = 50;
 export const MAX_HISTORY_QUERY_LENGTH = 256;
-export const HISTORY_ROLES = ["user", "assistant", "system"] as const;
+export const HISTORY_ROLES = ["user", "assistant", "tool", "system"] as const;
 export const HISTORY_SOURCES = ["hook", "pty", "transcript", "statusline"] as const;
 
 export type HistoryRole = (typeof HISTORY_ROLES)[number];
@@ -25,11 +25,12 @@ export interface HistoryEntry {
   timestamp: string;
   source: HistorySource;
   type: string;
+  role?: HistoryRole;
   text: string;
   clippedStart: boolean;
   clippedEnd: boolean;
   model?: string;
-  tokens?: { prompt: number; completion: number };
+  tokens?: { prompt: number; completion: number; cached?: number };
 }
 
 export interface HistoryPage {
@@ -40,30 +41,143 @@ export interface HistoryPage {
   head: number;
 }
 
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.map(messageText).filter(Boolean).join("\n");
-  if (!isRecord(content)) return "";
-  if (content.type === "tool_use" && typeof content.name === "string")
-    return `[Tool: ${content.name}]`;
-  if (content.type === "tool_result") return messageText(content.content);
-  if (content.type === "image") return "[Image]";
-  if ((!content.type || content.type === "text") && typeof content.text === "string")
-    return content.text;
-  return content.type ? "" : JSON.stringify(content);
+export interface HistoryMessage {
+  role: HistoryRole;
+  text: string;
+  command?: { name: string; args: string };
+  thinking: string;
+  tools: { id: string; name: string; input: unknown }[];
+  results: { id: string; text: string; isError: boolean }[];
+  model?: string;
 }
 
-export function historyMessage(payload: unknown) {
-  if (typeof payload === "string") return payload.trim() ? { text: payload } : undefined;
-  if (!isRecord(payload) || payload.isMeta) return;
-  const message = isRecord(payload.message) ? payload.message : payload;
-  const content = message.content ?? payload.content ?? payload.text;
-  const text =
-    payload.subtype === "compact_boundary" ? "Conversation compacted" : messageText(content);
-  if (!text.trim()) return;
-  return typeof message.model === "string"
-    ? { text, model: message.model.slice(0, 256) }
-    : { text };
+function string(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function blockText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map(blockText).filter(Boolean).join("\n");
+  if (!isRecord(content)) return "";
+  if (content.type === "image") return "[Image]";
+  if (!content.type || content.type === "text") {
+    return typeof content.text === "string" || content.type
+      ? string(content.text)
+      : JSON.stringify(content);
+  }
+  return "";
+}
+
+function cleanText(content: unknown) {
+  return (
+    blockText(content)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences contain ESC.
+      .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+      .trim()
+  );
+}
+
+function tag(text: string, name: string) {
+  const start = text.indexOf(`<${name}>`);
+  const end = text.indexOf(`</${name}>`, start);
+  return start < 0 || end < 0 ? "" : text.slice(start + name.length + 2, end).trim();
+}
+
+/** Claude Code writes its own commands and `!` shell lines as tagged text of the person. */
+function readCommand(text: string) {
+  if (
+    !/^<(command-(name|message)|local-command-(caveat|stdout|stderr)|bash-(input|stdout|stderr))>/.test(
+      text
+    )
+  )
+    return;
+  const shell = tag(text, "bash-input");
+  const name = shell ? "!" : tag(text, "command-name");
+  const output = (name: string, isError: boolean) => ({ id: "", text: tag(text, name), isError });
+  return {
+    command: name ? { name, args: shell || tag(text, "command-args") } : undefined,
+    results: [
+      output("local-command-stdout", false),
+      output("bash-stdout", false),
+      output("local-command-stderr", true),
+      output("bash-stderr", true),
+    ].filter((result) => result.text),
+  };
+}
+
+/** Reads what one transcript row says and who says it. Rows without anything to read return nothing. */
+export function readMessage(type: string, payload: unknown): HistoryMessage | undefined {
+  const row = typeof payload === "string" ? { content: payload } : payload;
+  if (!isRecord(row) || row.isMeta) return;
+  // A prompt that someone typed while Claude worked is stored only as this attachment.
+  const queued =
+    type === "attachment" && isRecord(row.attachment) && row.attachment.type === "queued_command"
+      ? row.attachment
+      : undefined;
+  if (queued?.isMeta || !(queued || ["user", "assistant", "system"].includes(type))) return;
+  const message = isRecord(row.message) ? row.message : row;
+  const content = queued ? queued.prompt : (message.content ?? row.content ?? row.text);
+  const read: HistoryMessage = {
+    role: type === "assistant" || type === "system" ? type : "user",
+    text: row.subtype === "compact_boundary" ? "Conversation compacted" : cleanText(content),
+    thinking: "",
+    tools: [],
+    results: [],
+  };
+  if (typeof message.model === "string") read.model = message.model.slice(0, 256);
+  for (const block of [content].flat().filter(isRecord)) {
+    const kind = string(block.type);
+    if (kind === "thinking") read.thinking += string(block.thinking) || string(block.text);
+    if (kind.endsWith("tool_use"))
+      read.tools.push({
+        id: string(block.id),
+        name: string(block.name) || "Tool",
+        input: block.input,
+      });
+    if (kind.endsWith("tool_result")) {
+      const text = cleanText(block.content);
+      read.results.push({
+        id: string(block.tool_use_id),
+        text: tag(text, "persisted-output") || text,
+        isError: block.is_error === true,
+      });
+    }
+  }
+  if (type !== "assistant") {
+    const local = readCommand(read.text);
+    if (local) Object.assign(read, local, { role: "user", text: "" });
+    const origin = (queued ?? row).origin;
+    if (
+      row.isCompactSummary ||
+      row.promptSource === "system" ||
+      (isRecord(origin) && origin.kind !== "human") ||
+      read.text.startsWith("[Request interrupted by user")
+    )
+      read.role = "system";
+    if (read.results.length && !read.text) read.role = "tool";
+  }
+  if (read.text || read.command || read.thinking || read.tools.length || read.results.length)
+    return read;
+}
+
+/** What a tool step worked on, such as its command or file. */
+export function toolTarget(input: unknown) {
+  if (!isRecord(input)) return "";
+  const keys = ["command", "file_path", "path", "pattern", "query", "url", "description"];
+  return string(keys.map((key) => input[key]).find((value) => value && typeof value === "string"));
+}
+
+/** A message as lines of text. Thinking is left out. */
+export function messageText({ text, command, tools, results }: HistoryMessage) {
+  return [
+    command && `${command.name} ${command.args}`.trim(),
+    text,
+    ...tools.map(({ name, input }) => `[Tool: ${name}] ${toolTarget(input)}`.trim()),
+    ...results.map((result) => result.text),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 const ACCENTS = "[\\u0300-\\u036f]";
@@ -98,7 +212,7 @@ export function historyProblem(body: unknown): string | undefined {
     return `Use up to ${MAX_HISTORY_QUERY_LENGTH} characters of search text.`;
   }
   if (role !== undefined && (view !== "logs" || !HISTORY_ROLES.includes(role))) {
-    return "Use a user, assistant or system role in logs.";
+    return "Use a user, assistant, tool or system role in logs.";
   }
   if (source !== undefined && (view !== "events" || !HISTORY_SOURCES.includes(source))) {
     return "Use a hook, pty, statusline or transcript source in events.";

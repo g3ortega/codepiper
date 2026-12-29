@@ -77,7 +77,7 @@ export function HistoryView({ sessionId, view }: HistoryProps) {
           <option value="">{logs ? "All roles" : "All sources"}</option>
           {(logs ? HISTORY_ROLES : HISTORY_SOURCES).map((value) => (
             <option key={value} value={value}>
-              {value}
+              {value === "tool" ? "tool output" : value}
             </option>
           ))}
         </select>
@@ -355,11 +355,11 @@ const HistoryCard = memo(function HistoryCard({
       <strong
         className={cn(
           "text-foreground",
-          logs && entry.type === "assistant" && "text-violet-700 dark:text-violet-300",
-          logs && entry.type === "user" && "text-cyan-700 dark:text-cyan-300"
+          entry.role === "assistant" && "text-violet-700 dark:text-violet-300",
+          entry.role === "user" && "text-cyan-700 dark:text-cyan-300"
         )}
       >
-        <Highlight text={entry.type} match={match} />
+        {logs ? (entry.role ?? entry.type) : <Highlight text={entry.type} match={match} />}
       </strong>
       {entry.model && <code>{entry.model}</code>}
       <time className="ml-auto" dateTime={entry.timestamp} title={entry.timestamp}>
@@ -380,7 +380,9 @@ const HistoryCard = memo(function HistoryCard({
       </pre>
       {entry.tokens && (
         <div className="pb-2 text-xs text-muted-foreground">
-          {entry.tokens.prompt} input · {entry.tokens.completion} output tokens
+          {entry.tokens.prompt} input
+          {entry.tokens.cached && ` · ${entry.tokens.cached} cached`} · {entry.tokens.completion}{" "}
+          output tokens
         </div>
       )}
     </>

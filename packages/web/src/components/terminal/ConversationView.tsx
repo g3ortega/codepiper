@@ -5,7 +5,11 @@ import { Button } from "@/components/ui/button";
 import type { Direction } from "@/hooks/historyWindow";
 import { useConversation } from "@/hooks/useHistoryPages";
 import { holdPlace, type ReadingPlace, restorePlace } from "@/lib/readingPlace";
-import { parseTranscriptEvents, type ToolUseBlock } from "./conversationHistory";
+import {
+  type ConversationMessage,
+  parseTranscriptEvents,
+  type ToolUseBlock,
+} from "./conversationHistory";
 
 export function ConversationView({
   sessionId,
@@ -97,7 +101,9 @@ export function ConversationView({
         )}
         {messages.map((msg) => (
           <div key={msg.id} data-row={msg.id}>
-            {msg.role === "user" ? (
+            {msg.command ? (
+              <CommandBlock command={msg.command} timestamp={msg.timestamp} />
+            ) : msg.role === "user" ? (
               <UserMessage content={msg.content} timestamp={msg.timestamp} />
             ) : msg.role === "assistant" ? (
               <AssistantMessage
@@ -105,20 +111,11 @@ export function ConversationView({
                 thinkingContent={msg.thinkingContent}
                 toolUses={msg.toolUses}
                 tokens={msg.tokens}
-                costUsd={msg.costUsd}
                 model={msg.model}
                 timestamp={msg.timestamp}
                 expandedTools={expandedTools}
                 onToggleTool={toggleTool}
                 eventId={msg.id}
-              />
-            ) : msg.role === "command" ? (
-              <CommandBlock
-                commandName={msg.commandName || ""}
-                commandArgs={msg.commandArgs}
-                stdout={msg.commandStdout}
-                stderr={msg.commandStderr}
-                timestamp={msg.timestamp}
               />
             ) : (
               <SystemMessage content={msg.content} timestamp={msg.timestamp} />
@@ -183,7 +180,6 @@ function AssistantMessage({
   thinkingContent,
   toolUses,
   tokens,
-  costUsd,
   model,
   timestamp,
   expandedTools,
@@ -193,8 +189,7 @@ function AssistantMessage({
   content: string;
   thinkingContent?: string;
   toolUses: ToolUseBlock[];
-  tokens?: { input: number; output: number };
-  costUsd?: number;
+  tokens?: ConversationMessage["tokens"];
   model?: string;
   timestamp: Date;
   expandedTools: Set<string>;
@@ -230,7 +225,7 @@ function AssistantMessage({
         )}
 
         {toolUses.map((tool, tIdx) => {
-          const key = `${eventId}-tool-${tool.id || tIdx}`;
+          const key = `${eventId}-tool-${tIdx}`;
           const isExpanded = expandedTools.has(key);
           const matchingResult = tool.result;
 
@@ -268,7 +263,7 @@ function AssistantMessage({
                       <pre
                         className={`text-xs p-2 rounded-md overflow-x-auto max-h-48 overflow-y-auto font-mono ${matchingResult.isError ? "bg-red-500/[0.05] text-red-300" : "bg-muted"}`}
                       >
-                        {truncateContent(matchingResult.content, 2000)}
+                        {truncateContent(matchingResult.text, 2000)}
                       </pre>
                     </div>
                   )}
@@ -283,8 +278,8 @@ function AssistantMessage({
         {tokens && (
           <div className="flex gap-3 text-[11px] text-muted-foreground/50 font-mono">
             <span>{tokens.input.toLocaleString()} in</span>
+            {!!tokens.cached && <span>{tokens.cached.toLocaleString()} cached</span>}
             <span>{tokens.output.toLocaleString()} out</span>
-            {costUsd !== undefined && costUsd > 0 && <span>${costUsd.toFixed(4)}</span>}
           </div>
         )}
       </div>
@@ -305,26 +300,18 @@ function SystemMessage({ content, timestamp }: { content: string; timestamp: Dat
 }
 
 function CommandBlock({
-  commandName,
-  commandArgs,
-  stdout,
-  stderr,
+  command: { name, args, stdout, stderr },
   timestamp,
 }: {
-  commandName: string;
-  commandArgs?: string;
-  stdout?: string;
-  stderr?: string;
+  command: NonNullable<ConversationMessage["command"]>;
   timestamp: Date;
 }) {
   return (
     <div className="py-2 ml-8">
       <div className="flex items-center gap-2">
         <ChevronRight className="h-3 w-3 text-muted-foreground/40" />
-        <code className="text-sm font-mono font-semibold text-primary">{commandName}</code>
-        {commandArgs && (
-          <span className="text-sm font-mono text-muted-foreground/70">{commandArgs}</span>
-        )}
+        <code className="text-sm font-mono font-semibold text-primary">{name}</code>
+        {args && <span className="text-sm font-mono text-muted-foreground/70">{args}</span>}
         <span className="text-[10px] text-muted-foreground/40 ml-auto">
           {formatTime(timestamp)}
         </span>

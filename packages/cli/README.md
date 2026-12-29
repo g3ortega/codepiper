@@ -57,7 +57,7 @@ codepiper history ID --events --source hook --limit 10 --json
 codepiper logs ID --tail 25 --follow
 ```
 
-[History](../../docs/features/history.md) reads stored messages and events in pages. A sparse page can contain a cursor and no matches. Use the cursor with the original filters. Open context with `--around` and no filters.
+[History](../../docs/features/history.md) reads stored messages and events in pages. A search reads on until it finds something. For the next page, use the cursor with the original filters. Open context with `--around` and no filters.
 
 `logs` follows stored events. `tail` reads a local output log when one exists. To see a live screen, use the dashboard or attach to the tmux session.
 

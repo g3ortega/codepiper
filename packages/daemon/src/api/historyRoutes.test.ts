@@ -116,6 +116,7 @@ describe("session history", () => {
         source: "transcript",
         timestamp: new Date(1).toISOString(),
         type: "assistant",
+        role: "assistant",
         text: "CAFÉ [x].*{}$%_\n[Tool: Read]",
         tokens: { prompt: 15, completion: 6 },
         model: "example",
@@ -124,6 +125,64 @@ describe("session history", () => {
       },
     ]);
     expect((await history({ q: "excluded" })).entries).toHaveLength(0);
+  });
+
+  test("says who wrote each row: the person, the assistant, a tool or the system", async () => {
+    const text = (content: string) => ({ message: { content } });
+    const rows: [string, Record<string, unknown>, string | undefined][] = [
+      ["user", text("Fix the test"), "user"],
+      ["assistant", text("Done"), "assistant"],
+      [
+        "user",
+        { message: { content: [{ type: "tool_result", tool_use_id: "a", content: "42 files" }] } },
+        "tool",
+      ],
+      ["user", { ...text("Summary"), isCompactSummary: true }, "system"],
+      ["user", { ...text("A task ended"), origin: { kind: "task-notification" } }, "system"],
+      ["user", text("[Request interrupted by user]"), "system"],
+      ["user", text("<command-name>/model</command-name><command-args>x</command-args>"), "user"],
+      ["user", text("<local-command-stdout>Set</local-command-stdout>"), "tool"],
+      ["user", text("<local-command-caveat>Ignore</local-command-caveat>"), undefined],
+      [
+        "attachment",
+        { attachment: { type: "queued_command", commandMode: "prompt", prompt: "Also the docs" } },
+        "user",
+      ],
+      ["attachment", { attachment: { type: "file", content: "queued_command" } }, undefined],
+    ];
+    for (const [type, payload] of rows) add(type, payload);
+    const { entries } = await history();
+    expect(entries.map((entry) => entry.role).reverse()).toEqual(
+      rows.flatMap(([, , role]) => role ?? [])
+    );
+    const person = await history({ role: "user" });
+    expect(person.entries.map((entry) => entry.text)).toEqual([
+      "Also the docs",
+      "/model x",
+      "Fix the test",
+    ]);
+  });
+
+  test("a reply in several rows shows its tokens once", async () => {
+    const usage = { input_tokens: 3, cache_read_input_tokens: 900, output_tokens: 40 };
+    const reply = (content: unknown) => {
+      const eventId = add("assistant", { message: { id: "msg_1", usage, content } });
+      const tokens = { promptTokens: 3, completionTokens: 40, totalTokens: 943 };
+      db.insertTokenUsage({
+        sessionId: "saved",
+        eventId,
+        model: "m",
+        messageId: "msg_1",
+        ...tokens,
+      });
+    };
+    reply("I will look.");
+    reply([{ type: "tool_use", name: "Bash", input: { command: "ls src" } }]);
+    const { entries } = await history();
+    expect(entries.map((entry) => [entry.text, entry.tokens])).toEqual([
+      ["[Tool: Bash] ls src", { prompt: 3, completion: 40, cached: 900 }],
+      ["I will look.", undefined],
+    ]);
   });
 
   test("a search ignores accents and case, and finds quotes, backslashes and line breaks", async () => {

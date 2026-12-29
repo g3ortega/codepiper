@@ -348,12 +348,12 @@ unfinished workflow uses. Git worktrees and the provider's own files stay.`,
 
     history: `Usage: codepiper history <session-id> [options]
 
-Read a page of saved messages, newest first. Follow the printed cursor with
-the same filters to keep searching, even if the current page has no matches.
+Read a page of saved messages, newest first. A search reads on until it finds
+something. Follow the printed cursor with the same filters for the next page.
 
   --events                    Read raw event summaries instead of messages
-  --search <text>             Case-insensitive literal search
-  --role <role>               user, assistant or system (messages only)
+  --search <text>             Literal text. Ignores case and accents
+  --role <role>               user, assistant, tool or system (messages only)
   --source <source>           hook, transcript, statusline or pty (events only)
   --before <id>               Read an older page
   --after <id>                Read a newer page, or use 0 to start at the beginning

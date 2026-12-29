@@ -1,10 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isRecord } from "../../../core";
-import { historyMessage } from "../../../core/src/history";
+import { type HistorySource, messageText, readMessage } from "../../../core/src/history";
 import { daemonJson, getSocketPath } from "../lib/api";
 import { commandValue } from "../lib/args";
-import { terminalText } from "../lib/format";
 import { resolveSessionId } from "../lib/sessionId";
+import { formatEntry } from "./history";
 
 export interface LogsOptions {
   sessionId: string;
@@ -22,7 +21,7 @@ interface LogEvent {
   id: number;
   sessionId: string;
   timestamp: string;
-  source: string;
+  source: HistorySource;
   type: string;
   payload: unknown;
 }
@@ -140,35 +139,28 @@ function conversation(options: LogsOptions) {
   return options.format === "text" || options.showMessages;
 }
 
+const PREVIEW_LENGTH = 200;
+
 function formatEvent(event: LogEvent, options: LogsOptions): string | undefined {
   if (options.format === "json") return JSON.stringify(event);
-  const { source, type, payload } = event;
-  const timestamp = new Date(event.timestamp).toLocaleString();
-  const isMessage = source === "transcript" && (type === "assistant" || type === "user");
-  const body = isMessage ? historyMessage(payload)?.text : undefined;
-  if (conversation(options)) {
-    if (!body) return;
-    const role = type === "user" ? "User" : "Assistant";
-    return `\n[${timestamp}] ${role}:\n${terminalText(body)}\n${"─".repeat(80)}`;
-  }
-
-  let detail = "";
-  if (body) {
-    const message = terminalText(body);
-    detail =
-      type === "user"
-        ? `👤 ${message}`
-        : `📝 ${message.length > 200 ? `${message.slice(0, 200)}...` : message}`;
-  } else if (source === "hook" && isRecord(payload)) {
-    const name = payload.hook_event_name ?? payload.event;
-    if (typeof name === "string") detail = `🪝 Event: ${terminalText(name)}`;
-  } else if (!isMessage) {
-    const raw = JSON.stringify(payload);
-    if (raw && raw !== "{}")
-      detail = terminalText(raw.length < 100 ? raw : JSON.stringify(payload, null, 2));
-  }
-  const header = `${timestamp} [${terminalText(source).padEnd(10)}] ${terminalText(type)}`;
-  return detail ? `${header}\n  ${detail}\n` : `${header}\n`;
+  const { payload, ...row } = event;
+  const message = row.source === "transcript" ? readMessage(row.type, payload) : undefined;
+  const words = conversation(options);
+  if (words && message?.role !== "user" && message?.role !== "assistant") return;
+  const text = message
+    ? messageText(words ? { ...message, tools: [], results: [] } : message)
+    : JSON.stringify(payload);
+  if (words && !text) return;
+  const length = words ? text.length : PREVIEW_LENGTH;
+  const entry = {
+    ...row,
+    ...(message && { role: message.role }),
+    ...(message?.model && { model: message.model }),
+    text: text.slice(0, length),
+    clippedStart: false,
+    clippedEnd: text.length > length,
+  };
+  return `${formatEntry(entry)}\n`;
 }
 
 export async function followLogs(options: LogsOptions, signal: AbortSignal): Promise<void> {

@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { type HistoryPage, historyProblem } from "../../../core/src/history";
+import { type HistoryEntry, type HistoryPage, historyProblem } from "../../../core/src/history";
 import { daemonPost, getSocketPath } from "../lib/api";
 import { terminalText } from "../lib/format";
 import { resolveSessionId } from "../lib/sessionId";
@@ -50,13 +50,16 @@ export function parseHistoryOptions(args: string[]) {
   return { id: positionals[0], socket, json, query };
 }
 
+export function formatEntry(entry: HistoryEntry) {
+  const { id, timestamp, source, type, role, model, text, clippedStart, clippedEnd } = entry;
+  const title = [`#${id}`, new Date(timestamp).toLocaleString(), source, role ?? type, model]
+    .filter(Boolean)
+    .join("  ");
+  return `${terminalText(title)}\n${clippedStart ? "…" : ""}${terminalText(text)}${clippedEnd ? "…" : ""}`;
+}
+
 export function formatHistory({ entries, scanned, older, newer }: HistoryPage) {
-  const lines = entries.map((entry) => {
-    const title = [`#${entry.id}`, entry.timestamp, entry.source, entry.type, entry.model]
-      .filter(Boolean)
-      .join("  ");
-    return `${terminalText(title)}\n${entry.clippedStart ? "…" : ""}${terminalText(entry.text)}${entry.clippedEnd ? "…" : ""}`;
-  });
+  const lines = entries.map(formatEntry);
   if (!lines.length)
     lines.push(scanned ? `No matches in ${scanned} scanned events.` : "No history in this range.");
   const cursors = [];

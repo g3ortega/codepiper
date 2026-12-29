@@ -202,26 +202,27 @@ describe("logs command", () => {
       ).rejects.toThrow("Failed to connect to daemon");
     });
 
-    test("pretty output shows message previews, hook names and event details", async () => {
+    test("pretty output cuts long text and names tool output, hooks and other events", async () => {
       rows = [
         event(1, "assistant", { message: { content: [{ type: "text", text: "A".repeat(220) }] } }),
         event(2, "user", { message: { content: "hello" } }),
         event(3, "Notification", { hook_event_name: "permission_prompt" }, "hook"),
         event(4, "status", { ok: true }, "statusline"),
+        event(5, "user", { message: { content: [{ type: "tool_result", content: "42 files" }] } }),
       ];
       using log = output();
       await runLogsCommand([sessionId, "-s", socket]);
       const text = log.lines.join("\n");
-      expect(text).toContain("📝");
-      expect(text).toContain("...");
-      expect(text).toContain("👤 hello");
-      expect(text).toContain("🪝 Event: permission_prompt");
+      expect(text).toContain(`transcript  assistant\n${"A".repeat(200)}…\n`);
+      expect(text).toContain("transcript  user\nhello");
+      expect(text).toContain("hook  Notification\n");
       expect(text).toContain('{"ok":true}');
-      expect(text).toContain("Total: 4 event(s)");
+      expect(text).toContain("transcript  tool\n42 files");
+      expect(text).toContain("Total: 5 event(s)");
     });
 
     for (const flags of [["--format", "text"], ["--messages"]]) {
-      test(`${flags.join(" ")} renders transcript blocks without object coercion or hidden thinking`, async () => {
+      test(`${flags.join(" ")} shows only the words of the person and the assistant`, async () => {
         rows = [
           event(1, "user", {
             message: {
@@ -246,9 +247,9 @@ describe("logs command", () => {
         using log = output();
         await runLogsCommand([sessionId, "-s", socket, ...flags]);
         const text = log.lines.join("\n");
-        expect(text).toContain("User:");
-        expect(text).toContain("Assistant:");
-        expect(text).toContain("tool output");
+        expect(text).toContain("  user\n");
+        expect(text).toContain("  assistant\n");
+        expect(text).not.toContain("tool output");
         expect(text).toContain("Where are we?");
         expect(text).toContain("Done.");
         expect(text).toContain("Nested answer");
@@ -328,7 +329,7 @@ describe("logs command", () => {
         expect(await fetchLogs(options)).toEqual([]);
         await followLogs(options, AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]));
         expect(log.lines).toHaveLength(1);
-        expect(log.lines[0]).toContain("Assistant:");
+        expect(log.lines[0]).toContain("assistant");
         expect(log.lines[0]).toContain("New answer");
         expect(requests.map(({ searchParams: q }) => q.get("since"))).toEqual([
           null,

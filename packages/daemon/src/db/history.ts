@@ -1,13 +1,13 @@
 import type { Database } from "bun:sqlite";
 import {
   HISTORY_PAGE_SIZE,
-  HISTORY_ROLES,
   type HistoryEntry,
   type HistoryPage,
   type HistoryQuery,
   type HistorySource,
-  historyMessage,
   historyNeedle,
+  messageText,
+  readMessage,
 } from "../../../core/src/history";
 import { transcriptUsage } from "../sessions/transcriptUsage";
 
@@ -24,29 +24,51 @@ interface Row {
 }
 
 function transcript(row: Row) {
+  // Attachments are many and large. Only this kind holds something that a person typed.
+  if (row.type === "attachment" && !row.payload_json.includes('"queued_command"')) return;
   let payload: unknown;
   try {
     payload = JSON.parse(row.payload_json);
   } catch {
     return;
   }
-  const message = historyMessage(payload);
-  if (!message) return;
+  const message = readMessage(row.type, payload);
+  const text = message && messageText(message);
+  if (text) return { ...message, text, payload };
+}
+
+/** Every row of a reply repeats its usage. Show it once, on the last row. */
+function usageOf(db: Database, sessionId: string, row: Row, payload: unknown) {
   const usage = transcriptUsage(payload);
+  if (!usage) return;
+  const last =
+    usage.messageId &&
+    db
+      .query<{ id: number | null }, [string, string]>(
+        "SELECT MAX(event_id) AS id FROM token_usage WHERE message_id=? AND session_id=?"
+      )
+      .get(usage.messageId, sessionId)?.id;
+  if (last && last !== row.id) return;
+  const cached = usage.cacheReadInputTokens + usage.cacheCreationInputTokens;
   return {
-    ...message,
-    tokens: usage && { prompt: usage.promptTokens, completion: usage.completionTokens },
+    prompt: usage.promptTokens,
+    completion: usage.completionTokens,
+    ...(cached && { cached }),
   };
 }
 
-function asEntry(row: Row, query: HistoryQuery, match?: RegExp): HistoryEntry | undefined {
-  if (query.role && row.type !== query.role) return;
+function asEntry(
+  db: Database,
+  sessionId: string,
+  row: Row,
+  query: HistoryQuery,
+  match?: RegExp
+): HistoryEntry | undefined {
   if (query.source && row.source !== query.source) return;
   const logs = query.view === "logs";
-  if (logs && (row.source !== "transcript" || !HISTORY_ROLES.some((role) => role === row.type)))
-    return;
+  if (logs && row.source !== "transcript") return;
   const message = logs ? transcript(row) : undefined;
-  if (logs && !message) return;
+  if (logs && (!message || (query.role && message.role !== query.role))) return;
   const stored = message?.text ?? row.payload_json;
   const text = match ? stored.normalize("NFD") : stored;
   const found = match?.exec(text);
@@ -56,12 +78,16 @@ function asEntry(row: Row, query: HistoryQuery, match?: RegExp): HistoryEntry | 
   if (start && /[\uDC00-\uDFFF]/u.test(text.charAt(start))) start--;
   let end = Math.min(start + PREVIEW_LENGTH, text.length);
   if (end < text.length && /[\uDC00-\uDFFF]/u.test(text.charAt(end))) end--;
+  const tokens =
+    message?.role === "assistant" ? usageOf(db, sessionId, row, message.payload) : undefined;
   return {
     id: row.id,
     timestamp: new Date(row.ts).toISOString(),
     type: row.type,
     source: row.source,
-    ...message,
+    ...(message && { role: message.role }),
+    ...(message?.model && { model: message.model }),
+    ...(tokens && { tokens }),
     text: text.slice(start, end).normalize("NFC"),
     clippedStart: start > 0,
     clippedEnd: end < text.length,
@@ -102,7 +128,7 @@ export function readHistory(
       last = row.id;
       bytes += Buffer.byteLength(row.payload_json);
       result.scanned++;
-      const entry = asEntry(row, query, match);
+      const entry = asEntry(db, id, row, query, match);
       if (entry) entries.push(entry);
     }
     if (older) result.entries.push(...entries);
@@ -117,7 +143,7 @@ export function readHistory(
       .get(id, query.around);
     if (!row) return;
     bytes = Buffer.byteLength(row.payload_json);
-    const entry = asEntry(row, query);
+    const entry = asEntry(db, id, row, query);
     if (!entry) return;
     result.entries.push(entry);
     result.scanned++;

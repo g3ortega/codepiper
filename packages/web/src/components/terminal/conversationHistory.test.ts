@@ -32,8 +32,8 @@ test("conversation preserves event order and joins tool results by ID across lat
   ]);
   expect(messages.map((message) => message.id)).toEqual([1, 2, 4]);
   expect(messages[1].toolUses.map((tool) => tool.result)).toEqual([
-    { content: "Okay", isError: false },
-    { content: "Error", isError: true },
+    { text: "Okay", isError: false },
+    { text: "Error", isError: true },
   ]);
 });
 
@@ -58,11 +58,31 @@ test("conversation folds slash-command output into its preceding command", () =>
     row(1, "user", "<command-name>/model</command-name><command-args>example</command-args>"),
   ]);
   expect(messages).toHaveLength(1);
-  expect(messages[0]).toMatchObject({
-    role: "command",
-    commandName: "/model",
-    commandArgs: "example",
-    commandStdout: "output",
-    commandStderr: "warning",
+  expect(messages[0].command).toEqual({
+    name: "/model",
+    args: "example",
+    stdout: "output",
+    stderr: "warning",
   });
+});
+
+test("a reply in several rows shows its tokens once, with the cached part", () => {
+  const reply = (id: number, content: unknown, output: number): Event => ({
+    ...row(id, "assistant", content),
+    payload: {
+      message: {
+        id: "msg_1",
+        content,
+        usage: { input_tokens: 3, cache_read_input_tokens: 900, output_tokens: output },
+      },
+    },
+  });
+  const messages = parseTranscriptEvents([
+    reply(2, [{ type: "tool_use", id: "one", name: "Read" }], 40),
+    reply(1, "I will look.", 12),
+  ]);
+  expect(messages.map((message) => message.tokens)).toEqual([
+    undefined,
+    { input: 3, cached: 900, output: 40 },
+  ]);
 });
