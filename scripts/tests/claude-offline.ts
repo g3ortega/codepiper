@@ -29,11 +29,14 @@ const slowPrompt = `${filePrompt} slowly`;
 const failingPrompt = "Ask the server that refuses";
 const longPrompt = "Think for a while";
 const delegatePrompt = "Ask a subagent";
+const backgroundPrompt = `${delegatePrompt} in the background`;
+const numberedPrompt = "1. Say hello first";
 const subagentPrompt = "Answer the main conversation";
 const subagentTokens = 1000;
 const receipt = { verdict: "accepted", files: 2 };
 const workflowRequests: string[] = [];
 let lastModel = "";
+let subagentAsked = false;
 mkdirSync(work);
 
 type Block = { type: string };
@@ -63,10 +66,21 @@ const model = Bun.serve({
     }
     if (isWorkflow) workflowRequests.push(body.model);
     const delegates = said.includes(delegatePrompt);
+    const inBackground = said.includes(backgroundPrompt);
+    // The main turn must end while the question of its subagent is open.
+    if (answered && inBackground && !subagentAsked) {
+      for (let i = 0; i < 100 && !asks(); i++) await Bun.sleep(100);
+      subagentAsked = true;
+    }
     const [name, input] = delegates
       ? [
           "Agent",
-          { description: "Answer", prompt: subagentPrompt, subagent_type: "general-purpose" },
+          {
+            description: "Answer",
+            prompt: inBackground ? filePrompt : subagentPrompt,
+            subagent_type: "general-purpose",
+            run_in_background: inBackground,
+          },
         ]
       : ["Bash", { command: `${said.includes(slowPrompt) ? "sleep 6; " : ""}touch made.txt` }];
     const useTool =
@@ -182,6 +196,7 @@ async function waitFor(label: string, check: () => unknown, seconds = 20) {
 
 let id = "";
 const screen = () => fixtureTmux(root, "capture-pane", "-p", "-t", `codepiper-${id}`).stdout;
+const asks = () => /❯ 1\. /.test(screen().toString().split(numberedPrompt).at(-1) ?? "");
 const session = async () => (await api(`/sessions/${id}`)).session;
 const status = async () => (await session()).status;
 const shows = (state: string, seconds?: number) =>
@@ -266,6 +281,60 @@ async function verifyResume() {
   await api(`/sessions/${id}/stop`, "POST");
 }
 
+/** Claude moves a conversation between processes of its own, and CodePiper must follow it. */
+async function verifyMoves() {
+  await ask(numberedPrompt);
+  await turnEnds();
+  const conversation = async () => (await session()).metadata.providerSession.id;
+  const first = await conversation();
+  await press("left");
+  await waitFor("Claude shows its list", () => screen().includes("moved to the background"));
+  await press("enter");
+  await waitFor("Claude shows the conversation again", () => screen().includes("⏺ Done."));
+  assert.notEqual(await conversation(), first);
+  // The earlier prompt starts like the choices of a question, and is still on the screen.
+  await send(filePrompt);
+  await shows("waiting");
+  await waitFor("Claude shows its question", asks);
+  await assert.rejects(send("2"), /returned 409/);
+  await Bun.sleep(600);
+  await press("escape");
+  await shows("ready");
+  await api(`/sessions/${id}/stop`, "POST");
+  await reopen({});
+  const reopened = () => waitFor("reopens it", () => screen().includes(filePrompt));
+  await reopened();
+  const providerSessionId = await conversation();
+  await api(`/sessions/${id}/stop`, "POST");
+
+  await start({ providerResume: { mode: "fork", providerSessionId } });
+  await reopened();
+  // Claude saves a fork with its first prompt, so this one is made again.
+  await reopen({ restart: true });
+  await atPrompt();
+  await reopened();
+  await api(`/sessions/${id}/stop`, "POST");
+}
+
+async function verifySubagents() {
+  await ask(delegatePrompt);
+  await waitFor("counts the tokens of a subagent", async () => {
+    const { outputTokens } = await api("/analytics/overview?range=today");
+    return outputTokens >= subagentTokens;
+  });
+  await shows("ready");
+  await api(`/sessions/${id}/stop`, "POST");
+
+  await ask(backgroundPrompt);
+  await turnEnds();
+  assert.equal((await session()).activity.state, "waiting");
+  await Bun.sleep(600);
+  await press("1");
+  await waitFor("the subagent goes on", () => existsSync(made));
+  await shows("ready");
+  await api(`/sessions/${id}/stop`, "POST");
+}
+
 async function verifyWorkflow() {
   const step = {
     name: "review",
@@ -346,7 +415,7 @@ try {
     await ask();
     await shows("waiting");
     assert.equal((await api("/sessions?status=waiting")).sessions[0]?.id, id);
-    await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
+    await waitFor("Claude shows its question", asks);
     await Bun.sleep(600);
     await press("escape");
     await shows("ready");
@@ -359,7 +428,7 @@ try {
     await waitFor("session needs permission", async () => (await status()) === "NEEDS_PERMISSION");
     const next = { text: "1", newline: true };
     await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
-    await waitFor("Claude shows its question", () => /❯ 1\. /.test(screen().toString()));
+    await waitFor("Claude shows its question", asks);
     await assert.rejects(api(`/sessions/${id}/send`, "POST", next), /returned 409/);
     assert.equal(await status(), "NEEDS_PERMISSION");
     await shows("waiting");
@@ -395,14 +464,8 @@ try {
     await shows("failed");
     await api(`/sessions/${id}/stop`, "POST");
     await verifyResume();
-
-    await ask(delegatePrompt);
-    await waitFor("counts the tokens of a subagent", async () => {
-      const { outputTokens } = await api("/analytics/overview?range=today");
-      return outputTokens >= subagentTokens;
-    });
-    await shows("ready");
-    await api(`/sessions/${id}/stop`, "POST");
+    await verifyMoves();
+    await verifySubagents();
     const { notifications } = await api("/notifications");
     assert(!notifications.some((alert: { eventType: string }) => /crash/.test(alert.eventType)));
     console.log("Claude follows CodePiper policies, reports what it does and keeps its model.");
