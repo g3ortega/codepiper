@@ -428,6 +428,42 @@ describe("Analytics API Routes", () => {
     expect(await tools.json()).toEqual([{ tool: "Read", count: 1 }]);
   });
 
+  test("a reply counts on the day it was given, not on the day an older build read it", async () => {
+    db.db.run("DELETE FROM token_usage");
+    db.db.run("DELETE FROM events");
+    const day = 24 * 60 * 60 * 1000;
+    for (const age of [0, 3, 40]) {
+      const reportedAt = new Date(now - age * day);
+      const eventId = db.insertEvent({
+        sessionId: "s-claude",
+        source: "transcript",
+        type: "assistant",
+        payload: { timestamp: reportedAt.toISOString(), message: { id: `msg_${age}` } },
+        timestamp: new Date(now),
+      });
+      db.insertTokenUsage({
+        sessionId: "s-claude",
+        eventId,
+        model: "claude-sonnet-4",
+        messageId: `msg_${age}`,
+        promptTokens: 1,
+        completionTokens: 1,
+        totalTokens: 2,
+        reportedAt,
+        timestamp: new Date(now),
+      });
+    }
+    const overview = await handleAnalyticsOverview(makeRequest("/analytics/overview"), ctx);
+    expect(await overview.json()).toMatchObject({ totalMessages: 2, totalTokens: 4 });
+    const activity = await handleActivityTimeline(makeRequest("/analytics/activity-timeline"), ctx);
+    expect(await activity.json()).toMatchObject(
+      [3, 0].map((age) => ({
+        date: new Date(now - age * day).toISOString().slice(0, 10),
+        assistant_messages: 1,
+      }))
+    );
+  });
+
   test("a price change leaves the cost of older usage as it was", async () => {
     const cost = async () => {
       const request = makeRequest("/analytics/overview?range=7d");

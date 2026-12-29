@@ -105,10 +105,14 @@ function dollars(amount: number) {
   return Math.round(amount * 1_000_000) / 1_000_000;
 }
 
+// Older builds stored the time at which they read the line, never an earlier one.
+const repliedAt =
+  "COALESCE((SELECT reported_at FROM token_usage WHERE event_id=events.id LIMIT 1), ts)";
+
 // Identified parallel blocks can share one billed reply. Keep ordinary events,
 // including legacy transcripts without a corresponding usage record.
-const repliesInRange = `source='transcript' AND type='assistant' AND ts BETWEEN ? AND ?
-  AND NOT EXISTS (
+const repliesInRange = `source='transcript' AND type='assistant' AND ts BETWEEN ?1 AND ?2
+  AND ${repliedAt}>=?1 AND NOT EXISTS (
     SELECT 1 FROM token_usage u WHERE u.event_id=events.id AND u.message_id IS NOT NULL
       AND u.total_tokens>0 AND NOT EXISTS (SELECT 1 FROM usage_requests r WHERE r.id=u.id)
   )`;
@@ -244,7 +248,7 @@ export async function handleActivityTimeline(req: Request, ctx: Context): Promis
   };
   const replies = ctx.db.db
     .query<{ date: string; count: number }, [number, number]>(
-      `SELECT DATE(ts / 1000, 'unixepoch') AS date, COUNT(*) AS count FROM events
+      `SELECT DATE(${repliedAt} / 1000, 'unixepoch') AS date, COUNT(*) AS count FROM events
        WHERE ${repliesInRange} GROUP BY date`
     )
     .all(range.start, range.end);
