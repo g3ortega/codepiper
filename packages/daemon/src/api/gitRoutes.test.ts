@@ -16,7 +16,7 @@ import {
 } from "./gitRoutes";
 import type { RouteContext } from "./routes";
 
-function runGit(cwd: string, args: string[]): void {
+function runGit(cwd: string, args: string[]) {
   const result = Bun.spawnSync(["git", ...args], {
     cwd,
     stdout: "pipe",
@@ -26,6 +26,7 @@ function runGit(cwd: string, args: string[]): void {
     const stderr = result.stderr.toString().trim();
     throw new Error(`git ${args.join(" ")} failed: ${stderr}`);
   }
+  return result.stdout.toString().trim();
 }
 
 describe("Git API Routes", () => {
@@ -445,6 +446,27 @@ describe("Git API Routes", () => {
       if (indexHash) expect(indexHash).toBe((await read("INDEX", inIndex)).hash);
       expect(workTreeHash).toBe((await read("WORKING_TREE", name)).hash ?? null);
     }
+    const nested = path.join(repoDir, "nested");
+    fs.mkdirSync(nested);
+    runGit(nested, ["init", "-q"]);
+    const commit = (id: string) => {
+      const author = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+      runGit(nested, [...author, "commit", "--allow-empty", "-qm", id]);
+      return runGit(nested, ["rev-parse", "HEAD"]);
+    };
+    commit("one");
+    runGit(repoDir, ["add", "nested"]);
+    const second = commit("two");
+    const reply = await handleGitVersions(send({ paths: ["nested"] }), ctx, "repo-session");
+    const submodule = (await reply.json()).status.find(
+      (entry: { path: string }) => entry.path === "nested"
+    );
+    expect(submodule.workTreeHash).toBe(second);
+    expect(await read("WORKING_TREE", "nested")).toEqual({
+      content: `Subproject commit ${second}\n`,
+      hash: second,
+    });
+    expect((await read("INDEX", "nested")).hash).toBe(submodule.indexHash);
     const link = await read("WORKING_TREE", "link");
     expect(link).toMatchObject({ link: true, content: path.join(nonRepoDir, "outside") });
     expect(await read("HEAD", "link")).toMatchObject({ link: true, content: "README.md" });

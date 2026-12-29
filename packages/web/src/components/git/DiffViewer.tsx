@@ -1,11 +1,18 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { type Anchor, type ReviewNote, type Side, selectionAnchor } from "./review";
-import type { FileDiff } from "./reviewData";
+import {
+  type Anchor,
+  type ReviewFile,
+  type ReviewNote,
+  type Side,
+  selectionAnchor,
+} from "./review";
+import { type FileDiff, readPatch } from "./reviewData";
 
 export interface DiffViewerProps {
+  sessionId: string;
+  file: ReviewFile;
   diff: FileDiff;
-  path: string;
   inline: boolean;
   toggleLayout: () => void;
   hasDraft: boolean;
@@ -13,11 +20,20 @@ export interface DiffViewerProps {
   onNote: (anchor: Anchor) => void;
 }
 
-export type TextReviewProps = DiffViewerProps & { diff: Extract<FileDiff, { kind: "text" }> };
+export type TextReviewProps = DiffViewerProps & {
+  diff: Extract<FileDiff, { kind: "text" }>;
+  openEditor: () => void;
+};
 
-const ReviewEditor = lazy(() => import("./ReviewEditor").catch(() => ({ default: PlainReview })));
+// React keeps the result of a lazy import, so every retry needs a new one.
+function loadEditor() {
+  return lazy(() => import("./ReviewEditor").catch(() => ({ default: PlainReview })));
+}
 
-function PlainReview({ diff, onNote, hasDraft }: TextReviewProps) {
+let ReviewEditor = loadEditor();
+let editorOpened = false;
+
+function PlainReview({ diff, onNote, hasDraft, openEditor }: TextReviewProps) {
   const [side, setSide] = useState<Side>(diff.new ? "new" : "old");
   const source = useRef<HTMLTextAreaElement>(null);
   function annotate() {
@@ -27,9 +43,14 @@ function PlainReview({ diff, onNote, hasDraft }: TextReviewProps) {
   }
   return (
     <div className="flex h-full min-w-0 flex-col gap-1 overflow-auto p-2">
-      <p role="status" className="text-xs text-muted-foreground">
-        Diff editor unavailable. Select text to leave a line note.
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="text-xs text-muted-foreground">
+          Diff editor unavailable. Select text to leave a line note.
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={openEditor}>
+          Try the editor again
+        </Button>
+      </div>
       <div className="flex flex-wrap gap-1">
         {(["old", "new"] as const).map(
           (value) =>
@@ -106,8 +127,61 @@ function ImagePanel({ image, label }: { image: Blob; label: string }) {
   );
 }
 
+const patchLine = {
+  "+": "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  "-": "bg-rose-500/10 text-rose-800 dark:text-rose-300",
+};
+
+function Patch({ sessionId, file }: Pick<DiffViewerProps, "sessionId" | "file">) {
+  const [patch, setPatch] = useState<{ text: string } | { error: string }>();
+  useEffect(() => {
+    let cancelled = false;
+    void readPatch(sessionId, file).then(
+      (text) => !cancelled && setPatch({ text }),
+      (error) => !cancelled && setPatch({ error: error.message })
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, file]);
+  if (!patch) return <p className="p-4 text-sm text-muted-foreground">Loading patch…</p>;
+  if ("error" in patch)
+    return (
+      <p role="alert" className="p-4 text-sm">
+        {patch.error}
+      </p>
+    );
+  const runs: { sign: string; text: string }[] = [];
+  for (const line of patch.text.split("\n")) {
+    const last = runs[runs.length - 1];
+    const sign = line.startsWith("+") || line.startsWith("-") ? line.slice(0, 1) : " ";
+    if (last?.sign === sign) last.text += `\n${line}`;
+    else runs.push({ sign, text: line });
+  }
+  return (
+    <pre className="whitespace-pre-wrap p-2 text-start font-mono text-xs [overflow-wrap:anywhere]">
+      {runs.map(({ sign, text }, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the lines of a patch keep their order.
+        <div key={index} className={patchLine[sign as keyof typeof patchLine]}>
+          {text}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
 export function DiffViewer(props: DiffViewerProps) {
-  const { diff } = props;
+  const { diff, sessionId, file } = props;
+  // A phone reads the patch first. The editor is a download of about 1 MB.
+  const [Editor, setEditor] = useState(() =>
+    editorOpened || !window.matchMedia("(max-width: 767px)").matches ? ReviewEditor : undefined
+  );
+  const [patch, setPatch] = useState(false);
+  const openEditor = () => {
+    ReviewEditor = loadEditor();
+    editorOpened = true;
+    setEditor(() => ReviewEditor);
+  };
   if (diff.kind === "image") {
     return (
       <div className="flex h-full flex-col overflow-auto md:flex-row">
@@ -116,16 +190,44 @@ export function DiffViewer(props: DiffViewerProps) {
       </div>
     );
   }
-  if (diff.kind === "binary" || !(diff.old || diff.new)) {
+  if (diff.kind === "none") {
     return (
-      <p className="p-6 text-center text-sm text-muted-foreground">
-        {diff.kind === "binary" ? "No preview for binary files." : "This file is empty."}
-      </p>
+      <div className="h-full overflow-auto text-center text-sm">
+        <p className="p-6 text-muted-foreground">{diff.message}</p>
+        {patch ? (
+          <Patch sessionId={sessionId} file={file} />
+        ) : (
+          diff.patch && (
+            <Button variant="outline" onClick={() => setPatch(true)}>
+              Show patch
+            </Button>
+          )
+        )}
+      </div>
+    );
+  }
+  if (!(diff.old || diff.new)) {
+    return <p className="p-6 text-center text-sm text-muted-foreground">This file is empty.</p>;
+  }
+  if (!Editor) {
+    return (
+      <div className="h-full overflow-auto">
+        <Button variant="outline" size="sm" className="m-2 min-h-11" onClick={openEditor}>
+          Open the diff editor
+        </Button>
+        {file.originalRef && file.modifiedRef ? (
+          <Patch sessionId={sessionId} file={file} />
+        ) : (
+          <pre className="whitespace-pre-wrap p-2 font-mono text-xs [overflow-wrap:anywhere]">
+            {diff.new || diff.old}
+          </pre>
+        )}
+      </div>
     );
   }
   return (
     <Suspense fallback={<p className="p-4 text-sm text-muted-foreground">Loading editor…</p>}>
-      <ReviewEditor {...props} diff={diff} />
+      <Editor {...props} diff={diff} openEditor={openEditor} />
     </Suspense>
   );
 }

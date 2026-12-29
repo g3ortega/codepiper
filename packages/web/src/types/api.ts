@@ -336,6 +336,13 @@ export interface GitStatusEntry {
   isUntracked: boolean;
   isRenamed: boolean;
   origPath?: string;
+  /** Blob IDs in the last commit and in the index. */
+  headHash?: string;
+  indexHash?: string;
+  /** Moves when the file on disk is written. */
+  stamp?: string;
+  /** Null when nothing is on disk. Only in the reply of getGitVersions. */
+  workTreeHash?: string | null;
 }
 
 export interface GitLogEntry {

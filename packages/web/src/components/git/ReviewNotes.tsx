@@ -271,8 +271,7 @@ function Summary({
     setState("checking");
     void checkVersions(
       sessionId,
-      notes.map((n) => n.file),
-      cancelled
+      notes.map((n) => n.file)
     ).then(
       (results) => {
         if (cancelled()) return;
@@ -308,8 +307,7 @@ function Summary({
     try {
       const results = await checkVersions(
         sessionId,
-        notes.map((n) => n.file),
-        cancelled
+        notes.map((n) => n.file)
       );
       if (cancelled()) return;
       onChecked(results);

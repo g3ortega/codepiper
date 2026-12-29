@@ -37,7 +37,7 @@ function detectLanguage(filePath: string): string {
 }
 
 export default function ReviewEditor({
-  path,
+  file: { path },
   diff,
   inline,
   toggleLayout,

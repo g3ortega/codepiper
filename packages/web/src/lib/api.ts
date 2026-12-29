@@ -74,7 +74,11 @@ export class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(
+    path: string,
+    init?: RequestInit,
+    read: (response: Response) => Promise<T> = (response) => response.json()
+  ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
 
     try {
@@ -103,7 +107,7 @@ export class ApiClient {
         throw new ApiError(errorMessage, response.status, errorData);
       }
 
-      return await response.json();
+      return await read(response);
     } catch (error) {
       if (error instanceof ApiError) {
         throw error;
@@ -792,24 +796,39 @@ export class ApiClient {
     return this.request(`/sessions/${sessionId}/git/status`, { signal });
   }
 
+  /** The status, with the hash of the file on disk for these paths. */
+  async getGitVersions(
+    sessionId: string,
+    paths: string[]
+  ): Promise<{ status: GitStatusEntry[]; branch: string; head?: string }> {
+    return this.request(`/sessions/${sessionId}/git/versions`, {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    });
+  }
+
   async getGitLog(sessionId: string, limit = 50): Promise<{ log: GitLogEntry[] }> {
     return this.request(`/sessions/${sessionId}/git/log?limit=${limit}`);
   }
 
-  async getGitFile(sessionId: string, ref: string, filePath: string): Promise<{ content: string }> {
+  async getGitFile(
+    sessionId: string,
+    ref: string,
+    filePath: string
+  ): Promise<{ content: string; hash: string; link?: boolean }> {
     const params = new URLSearchParams({ ref, path: filePath });
     return this.request(`/sessions/${sessionId}/git/file?${params}`);
   }
 
-  async getGitFileRawBlob(sessionId: string, ref: string, filePath: string): Promise<Blob | null> {
+  async getGitFileRaw(sessionId: string, ref: string, filePath: string): Promise<Blob> {
     const params = new URLSearchParams({ ref, path: filePath });
-    try {
-      const response = await fetch(`${this.baseUrl}/sessions/${sessionId}/git/file-raw?${params}`);
-      if (!response.ok) return null;
-      return await response.blob();
-    } catch {
-      return null;
-    }
+    return this.request(`/sessions/${sessionId}/git/file-raw?${params}`, undefined, (response) =>
+      response.blob()
+    );
+  }
+
+  async getGitDiff(sessionId: string, params: Record<string, string>): Promise<{ diff: string }> {
+    return this.request(`/sessions/${sessionId}/git/diff?${new URLSearchParams(params)}`);
   }
 
   async getGitBranches(sessionId: string): Promise<{ branches: string[]; currentBranch: string }> {
@@ -826,10 +845,15 @@ export class ApiClient {
     return this.request(`/sessions/${sessionId}/git/diff-stat?${params}`);
   }
 
-  async stageFiles(sessionId: string, paths: string[]): Promise<{ success: boolean }> {
+  /** `expected` has the hash of each file that was read. If one changed, nothing is staged. */
+  async stageFiles(
+    sessionId: string,
+    paths: string[],
+    expected: Record<string, string | null>
+  ): Promise<{ success: boolean }> {
     return this.request(`/sessions/${sessionId}/git/stage`, {
       method: "POST",
-      body: JSON.stringify({ paths }),
+      body: JSON.stringify({ paths, expected }),
     });
   }
 

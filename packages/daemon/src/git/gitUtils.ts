@@ -49,8 +49,7 @@ const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-re
 export class GitFileError extends Error {
   constructor(
     message: string,
-    readonly status: 404 | 413 | 415,
-    readonly retry = false
+    readonly status: 404 | 413 | 415
   ) {
     super(message);
   }
@@ -139,11 +138,20 @@ async function openWorking(cwd: string, file: string) {
   return { handle: await open(absolute, flags).catch(() => undefined) };
 }
 
+// A submodule stands for the commit that it is on, in the words of a Git patch.
+function submodule(hash: string): GitFile {
+  return { bytes: Buffer.from(`Subproject commit ${hash}\n`), hash, link: false };
+}
+
+function submoduleHead(cwd: string, file: string) {
+  return GitUtils.getHead(path.join(cwd, file)).catch(() => undefined);
+}
+
 async function workingHash(cwd: string, file: string): Promise<string | null> {
   const found = await openWorking(cwd, file);
   if (!found) return null;
   if (found.target) return diskHasher(true).update(found.target).digest("hex");
-  if (!found.handle) return "unreadable";
+  if (!found.handle) return (await submoduleHead(cwd, file)) ?? "unreadable";
   try {
     const hasher = diskHasher();
     for await (const chunk of found.handle.createReadStream({ autoClose: false }))
@@ -167,7 +175,11 @@ async function workingFile(cwd: string, file: string, max: number): Promise<GitF
     return { bytes: found.target, hash, link: true };
   }
   const handle = found?.handle;
-  if (!handle) throw missing;
+  if (!handle) {
+    const head = found && (await submoduleHead(cwd, file));
+    if (head) return submodule(head);
+    throw missing;
+  }
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw missing;
@@ -179,7 +191,7 @@ async function workingFile(cwd: string, file: string, max: number): Promise<GitF
       if (bytesRead === 0) break;
       used += bytesRead;
     }
-    if (used !== info.size) throw new GitFileError("This file changed while reading.", 404, true);
+    if (used !== info.size) throw new GitFileError("This file changed while reading.", 404);
     const read = bytes.subarray(0, used);
     return { bytes: read, hash: diskHasher().update(read).digest("hex"), link: false };
   } finally {
@@ -639,12 +651,13 @@ export const GitUtils = {
     const [entry = ""] = output.split("\0");
     const tab = entry.indexOf("\t");
     const [mode, second = "", third = ""] = entry.slice(0, tab).split(" ");
-    if (entry.slice(tab + 1) !== filePath || (ref === "INDEX" && third !== "0"))
+    if (entry.slice(tab + 1) !== filePath)
       throw new GitFileError("This file is not in this version.", 404);
-    if (mode === "160000")
-      throw new GitFileError("This is a submodule. Review it in its own repository.", 415);
+    if (ref === "INDEX" && third !== "0")
+      throw new GitFileError("This file has a merge conflict.", 415);
     // Freeze the blob before checking its size, even if the index changes mid-read.
     const hash = ref === "INDEX" ? second : third;
+    if (mode === "160000") return submodule(hash);
     const size = await line(["cat-file", "-s", hash], dirPath);
     checkSize(Number(size), maxBytes);
     const data = await runGit(["cat-file", "blob", hash], dirPath, maxBytes + 1024);

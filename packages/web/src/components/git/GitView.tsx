@@ -12,7 +12,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { type ApiError, api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { BranchSelector } from "./BranchSelector";
 import { CommitList } from "./CommitList";
@@ -23,10 +23,13 @@ import { NoteEditor, ReviewNotes } from "./ReviewNotes";
 import {
   type Anchor,
   comparisonLabel,
+  expectedHashes,
   parseBase,
   type ReviewFile,
   type ReviewNote,
   refLabel,
+  type Status,
+  workingFiles,
 } from "./review";
 import { checkVersions, type FileDiff, readDiff } from "./reviewData";
 import {
@@ -42,13 +45,6 @@ import { type Source, useGitFiles } from "./useGitFiles";
 interface GitViewProps {
   session: ReviewSession;
   active: boolean;
-}
-
-interface Selection {
-  refresh: number;
-  file: ReviewFile;
-  diff: FileDiff;
-  stale?: boolean;
 }
 
 function storedBase(sessionId: string) {
@@ -85,13 +81,12 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
   const [selected, setSelected] = useState<ReviewFile>();
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const [loaded, setLoaded] = useState<Selection>();
+  const [loaded, setLoaded] = useState<{ file: ReviewFile; diff: FileDiff }>();
   const [failed, setFailed] = useState<string>();
   const [review, updateReview] = useReviewDraft(session);
   const { notes, draft } = review;
   const [editorOpen, setEditorOpen] = useState(false);
-  const [result, setResult] = useState<{ refresh: number; status: "ready" | "failed" }>();
-  const validation = result?.refresh === refresh ? result.status : "pending";
+  const [validation, setValidation] = useState<"pending" | "ready" | "failed">("pending");
   const [versions, setVersions] = useState(new Map<string, string | null>());
   const reviewed = validation === "ready" || !review.reviewed.size ? review.reviewed : undefined;
   const outdatedDraft =
@@ -100,18 +95,20 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
     versions.get(draft.note.file.key) !== draft.note.version;
   const [staging, setStaging] = useState(false);
   const [inline, setInline] = useState(() => window.matchMedia("(max-width: 1023px)").matches);
-  const { status, branches, commits, logError, loading, pending, error, files } = useGitFiles(
-    { sessionId, active },
-    source,
-    refresh
-  );
+  const { status, reload, branches, commits, logError, loading, pending, files, ...errors } =
+    useGitFiles({ sessionId, active }, source, refresh);
+  const error = errors.comparisonError ?? (status ? undefined : errors.statusError);
   const base = source.kind === "changes" ? source.base : undefined;
   const index = files.findIndex((file) => file.key === selected?.key);
-  const visible = !(error || pending) && index >= 0 && active ? selected : undefined;
-  const current =
-    visible && loaded?.file === visible && loaded.refresh === refresh && !loaded.stale
-      ? loaded
-      : undefined;
+  // After a commit or a rename, Git lists the same path as another change.
+  const latest = files[index] ?? files.find((file) => file.path === selected?.path);
+  const current = loaded?.file === selected ? loaded : undefined;
+  const unlisted = !!selected && index < 0 && !pending;
+  const outdated =
+    unlisted ||
+    (current &&
+      versions.has(current.file.key) &&
+      versions.get(current.file.key) !== current.diff.version);
   const fileNotes = useMemo(
     () =>
       current
@@ -167,85 +164,104 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
 
   const onChecked = useCallback(
     (versions: Map<string, string | null>) => {
-      setLoaded((current) => {
-        if (
-          !(current && versions.has(current.file.key)) ||
-          current.diff.version === versions.get(current.file.key)
-        ) {
-          return current;
-        }
-        return { ...current, stale: true };
-      });
       setVersions((previous) => new Map([...previous, ...versions]));
       updateReview((review) => dropStaleMarks(review, versions));
     },
     [updateReview]
   );
 
+  // The last version on disk of each file that this person opened or marked.
+  const [read] = useState(
+    () =>
+      new Map(
+        [...review.reviewed.values()].flatMap(({ file, version }) =>
+          file.context === "unstaged" || file.context === "untracked"
+            ? [[file.path, version] as const]
+            : []
+        )
+      )
+  );
+  const stamps = useRef(new Map<string, string | undefined>());
+
   useEffect(() => {
     setLoaded(undefined);
     setFailed(undefined);
-    if (!visible) return;
+    if (!selected) return;
     let cancelled = false;
-    void readDiff(sessionId, visible).then(
+    void readDiff(sessionId, selected).then(
       (diff) => {
         if (cancelled) return;
-        setLoaded({ file: visible, diff, refresh });
-        onChecked(new Map([[visible.key, diff.version]]));
+        const { key, context, path, stamp } = selected;
+        setLoaded({ file: selected, diff });
+        if (context === "unstaged" || context === "untracked") read.set(path, diff.version);
+        stamps.current.set(key, stamp);
+        onChecked(new Map([[key, diff.version]]));
       },
-      () => {
-        if (!cancelled) setFailed(visible.key);
+      (error) => {
+        if (!cancelled) setFailed(error.message);
       }
     );
     return () => {
       cancelled = true;
     };
-  }, [sessionId, visible, onChecked, refresh]);
+  }, [sessionId, selected, onChecked, read]);
 
-  const targets = useEffectEvent(() => reviewTargets(review));
+  // Hash a file again only when Git or its stamp says that it could have changed.
+  const checkMoved = useEffectEvent(async (status: Status, cancelled: () => boolean) => {
+    const now = new Map(workingFiles(status).map((file) => [file.key, file.stamp ?? ""]));
+    const stampOf = (file: ReviewFile) => (file.base ? status.head : now.get(file.key));
+    const moved = [...reviewTargets(review), ...(current ? [current.file] : [])].filter(
+      (file) =>
+        file.context !== "commit" &&
+        !(stamps.current.has(file.key) && stamps.current.get(file.key) === stampOf(file))
+    );
+    try {
+      const versions = await checkVersions(sessionId, moved);
+      if (cancelled()) return;
+      for (const file of moved) stamps.current.set(file.key, stampOf(file));
+      onChecked(versions);
+      setValidation("ready");
+    } catch {
+      if (!cancelled()) setValidation("failed");
+    }
+  });
   useEffect(() => {
-    setVersions(new Map());
     if (!active) {
       setEditorOpen(false);
-      setResult(undefined);
-      return;
+      setValidation("pending");
     }
-    const files = targets();
-    if (!files.length) {
-      setResult({ refresh, status: "ready" });
-      return;
-    }
+    if (!(active && status) || loading) return;
     let cancelled = false;
-    setResult(undefined);
-    void checkVersions(sessionId, files, () => cancelled).then(
-      (versions) => {
-        if (cancelled) return;
-        onChecked(versions);
-        setResult({ refresh, status: "ready" });
-      },
-      () => {
-        if (!cancelled) setResult({ refresh, status: "failed" });
-      }
-    );
+    void checkMoved(status, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [active, sessionId, onChecked, refresh]);
+  }, [active, status, loading]);
 
-  const refreshView = () => setRefresh((n) => n + 1);
+  const refreshView = () => {
+    stamps.current.clear();
+    setValidation("pending");
+    setRefresh((n) => n + 1);
+    setSelected((file) => file && { ...file });
+    reload();
+  };
 
   const stageFiles = async (paths: string[], stage: boolean) => {
     if (staging) return;
     setStaging(true);
     try {
-      if (stage) await api.stageFiles(sessionId, paths);
+      if (stage) await api.stageFiles(sessionId, paths, expectedHashes(paths, read));
       else await api.unstageFiles(sessionId, paths);
-      setRefresh((n) => n + 1);
       toast.success(stage ? "Changes staged" : "Changes unstaged");
-    } catch {
-      toast.error(stage ? "Could not stage changes" : "Could not unstage changes");
+    } catch (error) {
+      const { message, response } = error as ApiError;
+      const changed = (response as { changed?: string[] } | undefined)?.changed;
+      toast.error(stage ? "Could not stage changes" : "Could not unstage changes", {
+        description: changed ? `${message} ${changed.join(", ")}` : message,
+      });
     } finally {
       setStaging(false);
+      reload();
     }
   };
 
@@ -266,7 +282,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
     setEditorOpen(true);
   };
   const addNote = (anchor: Anchor) => {
-    if (!current || draft) return;
+    if (!current || outdated || draft) return;
     editNote({
       id: notes.reduce((max, note) => Math.max(max, note.id), 0) + 1,
       file: current.file,
@@ -366,6 +382,11 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
             </Button>
           </div>
         ))}
+      {status && errors.statusError && (
+        <p role="alert" className="break-all border-b p-2 text-sm">
+          Couldn't read the latest changes. {errors.statusError}
+        </p>
+      )}
       {validation === "failed" && (review.reviewed.size > 0 || notes.length > 0 || draft) && (
         <p role="alert" className="border-b p-2 text-sm">
           Couldn't verify the review. Marks are hidden until the files are checked.{" "}
@@ -473,6 +494,9 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                     </h3>
                     <p className="max-h-10 overflow-auto break-all text-xs text-muted-foreground">
                       {comparisonLabel(selected)}
+                      {current?.diff.kind === "text" &&
+                        current.diff.link &&
+                        " · Symbolic link. Its text is the path it points to."}
                     </p>
                   </div>
                   <div className="flex items-center gap-1">
@@ -499,44 +523,64 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                     </button>
                   </div>
                 </div>
+                {outdated && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-3 py-1 text-sm"
+                  >
+                    <span className="min-w-0 flex-1">
+                      {unlisted
+                        ? "This change is no longer listed. Your notes are still available."
+                        : "This file changed after you opened it."}
+                    </span>
+                    {latest && (
+                      <Button size="sm" variant="outline" onClick={() => selectFile(latest)}>
+                        Load the new version
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {current ? (
                   <>
-                    <div className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
-                        disabled={!!draft}
-                        onClick={() => addNote({ side: "file" })}
-                      >
-                        <MessageSquarePlus className="hidden size-4 min-[350px]:inline" />
-                        Add note
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={done ? "secondary" : "default"}
-                        aria-pressed={!!done}
-                        disabled={validation !== "ready" && review !== emptyReview}
-                        className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
-                        onClick={() => {
-                          const file = current.file;
-                          const version = current.diff.version;
-                          updateReview((review) => {
-                            const reviewed = new Map(review.reviewed);
-                            if (!done) reviewed.set(file.key, { file, version });
-                            else reviewed.delete(file.key);
-                            return { ...review, reviewed };
-                          });
-                        }}
-                      >
-                        {done && <Check className="size-4" />}
-                        {done ? "Reviewed" : "Mark reviewed"}
-                      </Button>
-                    </div>
+                    {!outdated && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                          disabled={!!draft}
+                          onClick={() => addNote({ side: "file" })}
+                        >
+                          <MessageSquarePlus className="hidden size-4 min-[350px]:inline" />
+                          Add note
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={done ? "secondary" : "default"}
+                          aria-pressed={!!done}
+                          disabled={validation !== "ready" && review !== emptyReview}
+                          className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                          onClick={() => {
+                            const file = current.file;
+                            const version = current.diff.version;
+                            updateReview((review) => {
+                              const reviewed = new Map(review.reviewed);
+                              if (!done) reviewed.set(file.key, { file, version });
+                              else reviewed.delete(file.key);
+                              return { ...review, reviewed };
+                            });
+                          }}
+                        >
+                          {done && <Check className="size-4" />}
+                          {done ? "Reviewed" : "Mark reviewed"}
+                        </Button>
+                      </div>
+                    )}
                     <div className="min-h-40 flex-1">
                       <DiffViewer
                         key={current.file.key + current.diff.version}
-                        path={current.file.path}
+                        sessionId={sessionId}
+                        file={current.file}
                         diff={current.diff}
                         inline={inline}
                         toggleLayout={() => setInline(!inline)}
@@ -570,23 +614,17 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                   </>
                 ) : (
                   <div className="m-auto p-5 text-center text-sm text-muted-foreground">
-                    {failed === selected.key || (loaded?.file === visible && loaded?.stale) ? (
+                    {failed ? (
                       <>
                         <p role="alert" className="mb-3">
-                          {loaded?.stale
-                            ? "This file changed. Refresh before adding more notes."
-                            : "Could not read this change. Refresh to retry."}
+                          Could not read this change. {failed}
                         </p>
                         <Button variant="outline" onClick={refreshView}>
                           Retry
                         </Button>
                       </>
-                    ) : visible || pending ? (
-                      "Loading diff…"
                     ) : (
-                      <p role="status">
-                        This change is no longer listed. Your notes are still available.
-                      </p>
+                      "Loading diff…"
                     )}
                   </div>
                 )}
@@ -598,7 +636,7 @@ export function GitView({ session, active: tabActive }: GitViewProps) {
                   {committed && !source.commit ? "Select a commit" : "Review changes"}
                 </h2>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Open a file, add notes to lines and copy one feedback prompt for your agent.
+                  Open a file, add notes to lines and send them to your agent as one prompt.
                 </p>
                 {files.length > 0 && (
                   <Button className="mt-4" variant="outline" onClick={() => selectFile(files[0])}>

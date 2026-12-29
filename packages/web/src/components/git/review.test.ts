@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildPrompt,
   comparisonFiles,
+  expectedHashes,
   isValidAnchor,
   lineCount,
   parseBase,
@@ -41,6 +42,26 @@ describe("review targets", () => {
     expect(staged.key).not.toEqual(unstaged.key);
     expect(staged.key).not.toEqual(workingFiles({ ...repo, head: parent })[0].key);
     expect(unstaged.key).not.toEqual(workingFiles({ ...repo, branch: "another" })[1].key);
+  });
+
+  test("an edit on disk moves the stamp of its own row and keeps the row open", () => {
+    const at = (stamp: string) => workingFiles({ ...repo, status: [{ ...rename, stamp }] });
+    const [before, after] = [at("1"), at("2")];
+    expect(after.map((file) => file.key)).toEqual(before.map((file) => file.key));
+    expect(after[0].stamp).toBe(before[0].stamp as string);
+    expect(after[1].stamp).not.toBe(before[1].stamp as string);
+  });
+
+  test("staging names the text that was read, and says nothing about unread files", () => {
+    const read = new Map([
+      ["edited", "i1/w1"],
+      ["deleted", "i2/-"],
+      ["other", "i3/w3"],
+    ]);
+    expect(expectedHashes(["edited", "deleted", "unread"], read)).toEqual({
+      edited: "w1",
+      deleted: null,
+    });
   });
 
   test("uses missing sides only for actual additions, deletions and untracked files", () => {

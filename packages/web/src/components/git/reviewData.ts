@@ -1,109 +1,86 @@
-import { api } from "@/lib/api";
-import { comparisonFiles, lineCount, type ReviewFile, workingFiles } from "./review";
+import { ApiError, api } from "@/lib/api";
+import { comparisonFiles, lineCount, type ReviewFile, versionOf, workingFiles } from "./review";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|ico|bmp|avif)$/i;
 
-interface DiffMeta {
-  version: string;
-  lines: { old: number; new: number };
+export type FileDiff = { version: string; lines: { old: number; new: number } } & (
+  | { kind: "text"; old: string; new: string; link: boolean }
+  | { kind: "image"; old?: Blob; new?: Blob }
+  | { kind: "none"; message: string; patch: boolean }
+);
+
+// The refs of a commit or branch are in the key, so its content cannot change.
+function isWorking(file: ReviewFile) {
+  return file.context !== "commit" && file.context !== "branch";
 }
 
-export type FileDiff = DiffMeta &
-  (
-    | { kind: "text"; old: string; new: string }
-    | { kind: "image"; old: Blob | null; new: Blob | null }
-    | { kind: "binary" }
-  );
+function sides<T>(file: ReviewFile, read: (ref: string, path: string) => Promise<T>) {
+  const { path, origPath = path, originalRef, modifiedRef } = file;
+  return Promise.all([
+    originalRef ? read(originalRef, origPath) : undefined,
+    modifiedRef ? read(modifiedRef, path) : undefined,
+  ]);
+}
 
-async function fingerprint(content: string | Blob | null) {
-  if (content === null) return "-";
-  const bytes =
-    typeof content === "string"
-      ? new TextEncoder().encode(content)
-      : new Uint8Array(await content.arrayBuffer());
-  if (globalThis.crypto?.subtle) {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest)).join(".");
-  }
-  // Local HTTP dashboards without Web Crypto still need a change detector.
-  let checksum = 0;
-  for (const byte of bytes) checksum = Math.imul(31, checksum) + byte;
-  return `${bytes.length}.${checksum}`;
+async function readVersion(sessionId: string, file: ReviewFile) {
+  if (!isWorking(file)) return "";
+  const version = (await checkVersions(sessionId, [file])).get(file.key);
+  if (!version) throw new Error("It is no longer listed.");
+  return version;
 }
 
 export async function readDiff(sessionId: string, file: ReviewFile): Promise<FileDiff> {
-  const image = IMAGE.test(file.path) && (!file.origPath || IMAGE.test(file.origPath));
-  const read = async (ref: string | undefined, path: string) => {
-    if (!ref) return null;
-    if (!(image || file.stat?.binary)) {
-      try {
-        return (await api.getGitFile(sessionId, ref, path)).content;
-      } catch (error) {
-        if (!(error && typeof error === "object" && "status" in error && error.status === 415))
-          throw error;
-      }
-    }
-    const blob = await api.getGitFileRawBlob(sessionId, ref, path);
-    if (!blob) throw new Error("Could not read the image.");
-    return blob;
-  };
-
-  const [before, after] = await Promise.all([
-    read(file.originalRef, file.origPath ?? file.path),
-    read(file.modifiedRef, file.path),
-  ]);
-  const version = (await Promise.all([fingerprint(before), fingerprint(after)])).join("/");
   const lines = { old: 0, new: 0 };
-  if (before instanceof Blob || after instanceof Blob) {
-    if (!image) return { kind: "binary", lines, version };
+  const image = IMAGE.test(file.path) && (!file.origPath || IMAGE.test(file.origPath));
+  // Read the version of an image before its bytes. A change between them then counts as unread.
+  let version = image ? await readVersion(sessionId, file) : undefined;
+  try {
+    if (version !== undefined) {
+      const read = (ref: string, path: string) => api.getGitFileRaw(sessionId, ref, path);
+      const [before, after] = await sides(file, read);
+      return { kind: "image", old: before, new: after, lines, version };
+    }
+    const read = (ref: string, path: string) => api.getGitFile(sessionId, ref, path);
+    const [before, after] = await sides(file, read);
+    const texts = { old: before?.content ?? "", new: after?.content ?? "" };
     return {
-      kind: "image",
-      old: before instanceof Blob ? before : null,
-      new: after instanceof Blob ? after : null,
-      lines,
-      version,
+      kind: "text",
+      ...texts,
+      link: !!(before?.link || after?.link),
+      lines: { old: lineCount(texts.old), new: lineCount(texts.new) },
+      version: versionOf(before?.hash, after?.hash),
     };
+  } catch (error) {
+    const tooLarge = error instanceof ApiError && error.status === 413;
+    if (!(tooLarge || (error instanceof ApiError && error.status === 415))) throw error;
+    version ??= await readVersion(sessionId, file);
+    const patch = tooLarge && !image && !!file.originalRef && !!file.modifiedRef;
+    return { kind: "none", message: error.message, patch, lines, version };
   }
-  if (before?.includes("\0") || after?.includes("\0")) return { kind: "binary", lines, version };
-  return {
-    kind: "text",
-    old: before ?? "",
-    new: after ?? "",
-    lines: { old: lineCount(before ?? ""), new: lineCount(after ?? "") },
-    version,
-  };
 }
 
-// Keys include both immutable commit ids. Only working files require another content read.
-export async function checkVersions(
-  sessionId: string,
-  files: ReviewFile[],
-  cancelled: () => boolean
-) {
+export async function readPatch(sessionId: string, file: ReviewFile) {
+  const { path, context, originalRef = "", modifiedRef = "" } = file;
+  const side: Record<string, string> = isWorking(file)
+    ? { staged: String(context === "staged") }
+    : { commitA: originalRef, commitB: modifiedRef };
+  return (await api.getGitDiff(sessionId, { ...side, path })).diff;
+}
+
+export async function checkVersions(sessionId: string, files: ReviewFile[]) {
   const versions = new Map<string, string | null>();
-  const working = files.filter((f) => f.context !== "commit" && f.context !== "branch");
-  const bases = new Set(files.flatMap((f) => (f.base ? [f.base] : [])));
-  for (const base of bases) {
-    if (cancelled()) return versions;
+  for (const base of new Set(files.flatMap((f) => f.base ?? []))) {
     const comparison = await api.getGitDiffStat(sessionId, "HEAD", base);
     const current = new Set(comparisonFiles(comparison, "HEAD", base).map((f) => f.key));
     for (const file of files) {
       if (file.base === base && !current.has(file.key)) versions.set(file.key, null);
     }
   }
-  if (!working.length || cancelled()) return versions;
-  const current = new Set(workingFiles(await api.getGitStatus(sessionId)).map((f) => f.key));
-  const queue = new Map(working.map((file) => [file.key, file])).values();
-  async function checkFiles() {
-    for (const file of queue) {
-      if (cancelled()) return;
-      if (!current.has(file.key)) {
-        versions.set(file.key, null);
-        continue;
-      }
-      versions.set(file.key, (await readDiff(sessionId, file)).version);
-    }
-  }
-  await Promise.all([checkFiles(), checkFiles()]);
+  const working = files.filter(isWorking);
+  if (!working.length) return versions;
+  const paths = [...new Set(working.map((f) => f.path))];
+  const status = await api.getGitVersions(sessionId, paths);
+  const hashes = new Map(workingFiles(status).map((f) => [f.key, f.hashes]));
+  for (const { key } of working) versions.set(key, hashes.get(key) ?? null);
   return versions;
 }

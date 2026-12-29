@@ -82,8 +82,7 @@ export async function handleRetainedWorktrees(req: Request, _ctx: RouteContext):
 
 function fileError(error: unknown) {
   if (error instanceof GitFileError) {
-    const { message, status, retry } = error;
-    return Response.json({ error: message, ...(retry && { retry }) }, { status });
+    return Response.json({ error: error.message }, { status: error.status });
   }
   return Response.json({ error: "Unable to read file at this revision" }, { status: 500 });
 }

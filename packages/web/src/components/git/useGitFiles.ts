@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { GitLogEntry } from "@/types/api";
-import { comparisonFiles, type ReviewFile, type Status, workingFiles } from "./review";
+import { comparisonFiles, type ReviewFile, workingFiles } from "./review";
+import { useGitStatus } from "./useGitStatus";
 
 export type Source = { kind: "changes"; base?: string } | { kind: "commits"; commit?: string };
 
@@ -10,9 +11,7 @@ export function useGitFiles(
   source: Source,
   refresh: number
 ) {
-  const [status, setStatus] = useState<Status>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>();
+  const { status, error, loading, reload } = useGitStatus(sessionId, active);
   const [branches, setBranches] = useState<string[]>([]);
   const [commits, setCommits] = useState<GitLogEntry[]>([]);
   const [logError, setLogError] = useState(false);
@@ -24,28 +23,10 @@ export function useGitFiles(
   const base = source.kind === "changes" ? source.base : undefined;
   const ref = source.kind === "commits" ? source.commit : base ? "HEAD" : undefined;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh reads the lists again.
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const loadStatus = async () => {
-      try {
-        const result = await api.getGitStatus(sessionId);
-        if (cancelled) return;
-        setStatus(result);
-        setError(undefined);
-      } catch (error) {
-        if (!cancelled)
-          setError(error instanceof Error ? error.message : "Could not read Git status.");
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-          timer = setTimeout(loadStatus, 5000);
-        }
-      }
-    };
-    if (refresh) setLoading(true);
-    void loadStatus();
     void api.getGitBranches(sessionId).then(
       (result) => {
         if (!cancelled) setBranches(result.branches);
@@ -66,7 +47,6 @@ export function useGitFiles(
     );
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
   }, [sessionId, active, refresh]);
 
@@ -97,11 +77,13 @@ export function useGitFiles(
   const pending = !!ref && comparison?.id !== id;
   return {
     status,
+    reload,
     branches,
     commits,
     logError,
     loading,
-    error: error ?? (ref && !pending ? comparison?.error : undefined),
+    statusError: error,
+    comparisonError: ref && !pending ? comparison?.error : undefined,
     pending,
     files: ref
       ? pending

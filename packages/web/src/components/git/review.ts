@@ -22,6 +22,9 @@ export interface ReviewFile {
   head?: string;
   base?: string;
   stat?: GitDiffStatEntry;
+  /** Moves when the content could have changed. The hashes of both sides say whether it did. */
+  stamp?: string;
+  hashes?: string;
 }
 
 export interface Status {
@@ -52,6 +55,21 @@ export function parseBase(value: string | null) {
   return value && /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(value) ? value.toLowerCase() : null;
 }
 
+/** The hashes of both sides of a change, with "-" for a side that is absent. */
+export function versionOf(before?: string | null, after?: string | null) {
+  return `${before ?? "-"}/${after ?? "-"}`;
+}
+
+/** The hash on disk that a person read, for each path that is about to be staged. */
+export function expectedHashes(paths: string[], read: ReadonlyMap<string, string>) {
+  return Object.fromEntries(
+    paths.flatMap((path) => {
+      const hash = read.get(path)?.split("/")[1];
+      return hash ? [[path, hash === "-" ? null : hash]] : [];
+    })
+  );
+}
+
 function file(entry: Omit<ReviewFile, "key">): ReviewFile {
   const { status, context, path, origPath, branch, head, base, originalRef, modifiedRef } = entry;
   const before = status === "A" || status === "?" ? undefined : originalRef;
@@ -73,6 +91,8 @@ export function workingFiles({ status, branch, head }: Status): ReviewFile[] {
       const code =
         context === "untracked" ? "?" : staged ? entry.indexStatus : entry.workTreeStatus;
       if (!code?.trim()) continue;
+      const { headHash, indexHash, stamp, workTreeHash } = entry;
+      const index = versionOf(headHash, indexHash);
       files.push(
         file({
           path: entry.path,
@@ -83,6 +103,8 @@ export function workingFiles({ status, branch, head }: Status): ReviewFile[] {
           head,
           originalRef: staged ? (head ?? "HEAD") : "INDEX",
           modifiedRef: staged ? "INDEX" : "WORKING_TREE",
+          stamp: staged ? index : versionOf(indexHash, stamp),
+          hashes: staged ? index : versionOf(indexHash, workTreeHash),
         })
       );
     }
@@ -109,6 +131,7 @@ export function comparisonFiles(
       originalRef: originalRef === null ? undefined : (originalRef ?? `${ref}^`),
       modifiedRef: modifiedRef ?? ref,
       head: modifiedRef ?? ref,
+      stamp: modifiedRef,
       stat,
     })
   );
