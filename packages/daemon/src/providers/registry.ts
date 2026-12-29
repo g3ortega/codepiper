@@ -24,7 +24,7 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       metricsChannel: "transcript",
     },
     launchHints: {
-      model: { efforts: CLAUDE_EFFORTS },
+      model: { efforts: CLAUDE_EFFORTS, fallbacks: true },
       dangerousModeFlags: ["--dangerously-skip-permissions"],
       resumeCommands: {
         resume: "claude --resume {id}",

@@ -51,6 +51,26 @@ describe("provider model selection", () => {
     expect(launchModelError("other", { model: "example" })).toBeDefined();
   });
 
+  test("fallback models are up to three valid names, in order, for Claude Code only", () => {
+    const fallbackModels = ["sonnet", "opus[1m]", "haiku"];
+    expect(
+      launchModelError("claude-code", { fallbackModels }, ["--model", "opus"])
+    ).toBeUndefined();
+    expect(launchModelArgs("claude-code", { fallbackModels })).toEqual([
+      "--fallback-model",
+      "sonnet,opus[1m],haiku",
+    ]);
+    expect(launchModelError("claude-code", { fallbackModels }, ["--fallback-model=a"])).toContain(
+      "--fallback-model"
+    );
+    for (const names of [[], ["a", "b", "c", "d"], ["a,b"], [""], "sonnet"])
+      expect(launchModelError("claude-code", { fallbackModels: names as string[] })).toContain(
+        "one to three"
+      );
+    for (const provider of ["codex", "opencode"])
+      expect(launchModelError(provider, { fallbackModels })).toBeDefined();
+  });
+
   test("takes the model and effort out of raw arguments and keeps the rest in order", () => {
     expect(
       splitModelArgs("codex", ["--search", "-mfirst", "-c", "model='second'", "-c", "a.b=1"])

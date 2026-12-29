@@ -720,6 +720,7 @@ describe("SessionManager", () => {
           provider: "claude-code",
           cwd: tempDir,
           model: "opus",
+          fallbackModels: ["haiku"],
         });
         const file = path.join(tempDir, `${id}.jsonl`);
         db.updateSession(id, { transcriptPath: file });
@@ -729,6 +730,7 @@ describe("SessionManager", () => {
         fs.writeFileSync(file, "{}\n");
         await manager.resumeSession(id);
         expect(build.mock.results.at(-1)?.value).toContain("--resume");
+        expect(build.mock.results.at(-1)?.value.join(" ")).toContain("--fallback-model haiku");
       } finally {
         build.mockRestore();
       }

@@ -28,7 +28,7 @@ export interface ProviderResumeCommandHints {
 }
 
 export interface ProviderLaunchHints {
-  model?: { efforts: string[]; bundled?: boolean };
+  model?: { efforts: string[]; bundled?: boolean; fallbacks?: boolean };
   dangerousModeFlags: string[];
   resumeCommands?: ProviderResumeCommandHints;
 }

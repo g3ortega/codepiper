@@ -1,6 +1,8 @@
 export interface LaunchModel {
   model?: string;
   effort?: string;
+  /** Claude Code tries these in order when the model is overloaded or not available. */
+  fallbackModels?: string[];
 }
 
 export interface SessionModelDetails {
@@ -31,10 +33,17 @@ export interface BundledModel {
   id: string;
   efforts: string[];
   defaultEffort?: string;
+  /** The newer model that Codex suggests instead. */
+  replacedBy?: string;
 }
 
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const CODEX_EFFORTS = [...CLAUDE_EFFORTS, "ultra", "persistent"];
+
+/** The efforts to accept for a model, given its entry in the installed Codex list. */
+export function codexEfforts(model?: BundledModel) {
+  return model?.efforts ?? CODEX_EFFORTS.filter((level) => level !== "persistent");
+}
 
 export function isModelId(value: unknown): value is string {
   return (
@@ -44,8 +53,12 @@ export function isModelId(value: unknown): value is string {
   );
 }
 
-export function launchModelFields({ model, effort }: LaunchModel): LaunchModel {
-  return { ...(model !== undefined && { model }), ...(effort !== undefined && { effort }) };
+export function launchModelFields({ model, effort, fallbackModels }: LaunchModel): LaunchModel {
+  return {
+    ...(model !== undefined && { model }),
+    ...(effort !== undefined && { effort }),
+    ...(fallbackModels !== undefined && { fallbackModels }),
+  };
 }
 
 const MODEL_FLAGS = {
@@ -86,8 +99,9 @@ export function launchModelError(
   choice: LaunchModel,
   args: readonly string[] = []
 ): string | undefined {
-  const { model, effort } = choice;
-  if (model === undefined && effort === undefined) return;
+  const { model, effort, fallbackModels } = choice;
+  const chosen = model !== undefined || effort !== undefined;
+  if (!chosen && fallbackModels === undefined) return;
   if (provider !== "codex" && provider !== "claude-code") {
     return provider === "opencode"
       ? "Choose a model with /models in the OpenCode terminal."
@@ -99,7 +113,19 @@ export function launchModelError(
   const levels = provider === "codex" ? CODEX_EFFORTS : CLAUDE_EFFORTS;
   if (effort !== undefined && !levels.includes(effort))
     return `Choose an effort level from ${levels.join(", ")}.`;
-  if (splitModelArgs(provider, args).args.length < args.length)
+  if (fallbackModels !== undefined) {
+    if (provider !== "claude-code") return "Only Claude Code takes fallback models.";
+    if (
+      !Array.isArray(fallbackModels) ||
+      fallbackModels.length < 1 ||
+      fallbackModels.length > 3 ||
+      !fallbackModels.every(isModelId)
+    )
+      return "Enter one to three fallback models. Each is a model ID or alias.";
+    if (args.some((arg) => /^--fallback-model(?:=|$)/.test(arg)))
+      return "Remove --fallback-model from provider arguments.";
+  }
+  if (chosen && splitModelArgs(provider, args).args.length < args.length)
     return "Remove model and effort overrides from provider arguments.";
 }
 
@@ -109,6 +135,7 @@ export function launchModelArgs(provider: "claude-code" | "codex", choice: Launc
     if (provider === "codex") args.push("-c", `model_reasoning_effort="${choice.effort}"`);
     else args.push("--effort", choice.effort);
   }
+  if (choice.fallbackModels) args.push("--fallback-model", choice.fallbackModels.join(","));
   return args;
 }
 
@@ -122,12 +149,28 @@ export function requestedModel(session: {
     "effort" in launch && typeof launch.effort === "string" && /^[a-z]{1,16}$/.test(launch.effort)
       ? launch.effort
       : undefined;
-  if (model || effort) return { ...(model && { model }), ...(effort && { effort }) };
+  const fallbackModels =
+    "fallbackModels" in launch &&
+    Array.isArray(launch.fallbackModels) &&
+    launch.fallbackModels.every(isModelId)
+      ? launch.fallbackModels
+      : undefined;
+  if (model || effort || fallbackModels)
+    return {
+      ...(model && { model }),
+      ...(effort && { effort }),
+      ...(fallbackModels && { fallbackModels }),
+    };
 }
 
 export function modelLabel(choice?: LaunchModel | null) {
-  if (!(choice?.model || choice?.effort)) return "";
-  return [choice.model || "Provider default", choice.effort && `${choice.effort} effort`]
+  const { model, effort, fallbackModels } = choice ?? {};
+  if (!(model || effort || fallbackModels)) return "";
+  return [
+    model || "Provider default",
+    effort && `${effort} effort`,
+    fallbackModels && `falls back to ${fallbackModels.join(", ")}`,
+  ]
     .filter(Boolean)
     .join(" · ");
 }

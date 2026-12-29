@@ -60,6 +60,7 @@ Bodies are JSON unless a route says otherwise. Errors have an HTTP status and an
 | `cwd` | string | Required. Absolute path |
 | `billingMode` | string | `subscription` (default) or `api` |
 | `model`, `effort` | string | [Model settings](/codepiper/docs/concepts/sessions/#choose-a-model) (**source**) |
+| `fallbackModels` | string[] | Up to three models for Claude Code to try when the first is overloaded (**source**) |
 | `dangerousMode` | boolean | Skip permission prompts and CodePiper's policies |
 | `envSetIds` | string[] | Environment sets to apply |
 | `env` | object | More environment variables |

@@ -115,6 +115,15 @@ describe("session launch settings", () => {
     });
   });
 
+  test("fallback models are read as a list and only Claude Code accepts them", () => {
+    const options = { ...defaultOptions, fallbacks: " sonnet, haiku ," };
+    const { request, modelError } = prepareLaunch(getProviderInfo("claude-code"), "/w", options);
+    expect(request.fallbackModels).toEqual(["sonnet", "haiku"]);
+    expect(modelError).toBeUndefined();
+    expect(prepareLaunch(codex, "/w", options).modelError).toContain("Claude Code");
+    expect(prepareLaunch(codex, "/w", { ...options, fallbacks: " " }).modelError).toBeUndefined();
+  });
+
   test("an ambiguous failure prompts reconciliation and never exposes raw launch arguments", () => {
     for (const status of [0, 408, 503]) {
       expect(creationFailure({ status, message: "private launch command" })).toContain(
@@ -139,6 +148,12 @@ test("older daemons cannot silently drop model requests or use an unsupported ef
     "effort"
   );
   expect(modelChoices(hints, saved, []).error).toBeUndefined();
+  const levels = { ...hints.launchHints.model, efforts: ["high", "persistent"] };
+  const persistent = { ...hints, launchHints: { ...hints.launchHints, model: levels } };
+  expect(modelChoices(persistent, {}, []).efforts).toEqual(["high"]);
+  expect(
+    modelChoices(persistent, saved, [{ id: "example", efforts: ["persistent"] }]).efforts
+  ).toEqual(["persistent"]);
   expect(parallelModels([null, {}], 3)).toEqual({});
   expect(parallelModels([null, saved], 3)).toEqual({ models: [null, saved, null] });
   expect(

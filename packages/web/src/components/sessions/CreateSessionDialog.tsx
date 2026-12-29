@@ -159,6 +159,7 @@ function SessionForm({
   const resumeInput = useId();
   const branchInput = useId();
   const argsInput = useId();
+  const fallbackInput = useId();
 
   useEffect(() => {
     mounted.current = true;
@@ -585,16 +586,17 @@ function SessionForm({
               >
                 <ChevronDown size={16} aria-hidden className={cn(advanced && "rotate-180")} />
                 Advanced Options
-                {!advanced && (options.args.trim() || request?.dangerousMode) && (
-                  <span
-                    className={cn(
-                      "ml-auto text-right text-xs font-medium",
-                      request?.dangerousMode && warningStyle
-                    )}
-                  >
-                    {request?.dangerousMode ? "Dangerous Mode on" : "Arguments set"}
-                  </span>
-                )}
+                {!advanced &&
+                  (options.args.trim() || options.fallbacks?.trim() || request?.dangerousMode) && (
+                    <span
+                      className={cn(
+                        "ml-auto text-right text-xs font-medium",
+                        request?.dangerousMode && warningStyle
+                      )}
+                    >
+                      {request?.dangerousMode ? "Dangerous Mode on" : "Options set"}
+                    </span>
+                  )}
               </button>
               {advanced && (
                 <div className="mb-2 space-y-3 border-t pt-3">
@@ -611,6 +613,24 @@ function SessionForm({
                       className={cn(inputStyle, "font-mono")}
                     />
                   </label>
+                  {selected.launchHints?.model?.fallbacks && (
+                    <label htmlFor={fallbackInput} className="block space-y-1 text-sm">
+                      <span>Fallback models</span>
+                      <Input
+                        id={fallbackInput}
+                        value={options.fallbacks ?? ""}
+                        placeholder="sonnet, haiku"
+                        onChange={(event) => edit({ fallbacks: event.target.value })}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className={cn(inputStyle, "font-mono")}
+                      />
+                      <span className="block text-xs text-muted-foreground">
+                        Up to three. Claude Code tries them in order when the model is overloaded.
+                      </span>
+                    </label>
+                  )}
                   {resuming && resumeTemplate && (
                     <div className="space-y-1 text-xs text-muted-foreground">
                       <p>Provider resume preview</p>
@@ -658,7 +678,9 @@ function SessionForm({
                 {selected.label} ·{" "}
                 {resuming ? (options.mode === "fork" ? "Fork" : "Resume") : "New session"}
               </p>
-              {modelLabel(choice) && <p className="break-all">Requested · {modelLabel(choice)}</p>}
+              {modelLabel(request) && (
+                <p className="break-all">Requested · {modelLabel(request)}</p>
+              )}
               <bdi className="block whitespace-pre-wrap break-all font-mono text-xs">{cwd}</bdi>
               {worktree && (
                 <p>

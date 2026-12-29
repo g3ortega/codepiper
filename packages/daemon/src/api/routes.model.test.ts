@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -129,8 +129,16 @@ describe("installed Codex catalog", () => {
   test("coalesces concurrent lookups, strips non-picker data and cleans the isolated home", async () => {
     const models = [
       {
+        slug: "older",
+        visibility: "list",
+        priority: 2,
+        supported_reasoning_levels: [],
+        upgrade: { model: "example", migration_markdown: "private" },
+      },
+      {
         slug: "example",
         visibility: "list",
+        priority: 1,
         default_reasoning_level: "high",
         supported_reasoning_levels: [{ effort: "high" }, { effort: "invalid" }],
         base_instructions: "private",
@@ -148,7 +156,10 @@ printf '%s\\n' '${JSON.stringify({ models })}'`);
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(await response.json()).toEqual({
-        models: [{ id: "example", efforts: ["high"], defaultEffort: "high" }],
+        models: [
+          { id: "example", efforts: ["high"], defaultEffort: "high" },
+          { id: "older", efforts: [], replacedBy: "example" },
+        ],
       });
     }
     expect((await handleBundledModels()).status).toBe(200);
@@ -158,7 +169,7 @@ printf '%s\\n' '${JSON.stringify({ models })}'`);
     if (!home) throw new Error("Missing catalog home");
     expect(existsSync(home)).toBe(false);
   });
-  test("a replaced CLI invalidates its catalog and a failed lookup can recover", async () => {
+  test("a replaced CLI invalidates its catalog and a failed lookup is retried after a pause", async () => {
     const data = (slug: string) =>
       JSON.stringify({ models: [{ slug, visibility: "list", supported_reasoning_levels: [] }] });
     install(`echo '${data("first")}'`);
@@ -169,7 +180,14 @@ printf '%s\\n' '${JSON.stringify({ models })}'`);
 echo '${data("recovered")}'`);
     expect((await handleBundledModels()).status).toBe(503);
     writeFileSync(join(root, "ready"), "");
-    expect((await (await handleBundledModels()).json()).models[0].id).toBe("recovered");
+    expect((await handleBundledModels()).status).toBe(503);
+    const later = performance.now() + 6000;
+    const clock = spyOn(performance, "now").mockReturnValue(later);
+    try {
+      expect((await (await handleBundledModels()).json()).models[0].id).toBe("recovered");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("single launch checks known pairs only and shares its probe with the picker", async () => {
@@ -208,6 +226,8 @@ echo '${list}'`);
     expect(picker.status).toBe(200);
     expect(invalid.status).toBe(400);
     expect((await invalid.json()).error).toContain("low");
+    for (const choice of [{}, { model }, { model: "custom" }])
+      expect((await launch({ ...choice, effort: "persistent" })).status).toBe(400);
     expect(createSession).not.toHaveBeenCalled();
     expect((await launch({ model, effort: "low" })).status).toBe(201);
     expect((await launch({ model: "custom", effort: "high" })).status).toBe(201);

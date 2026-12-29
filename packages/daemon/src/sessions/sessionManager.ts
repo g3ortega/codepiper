@@ -671,13 +671,16 @@ export class SessionManager {
 
     const saved = splitModelArgs(provider.id, launch?.args ?? []);
     const before = { ...launchModelFields(launch ?? {}), ...saved.choice };
-    const requested = choice.model ? choice : { ...before, ...choice };
+    const { fallbackModels } = before;
+    const requested = choice.model
+      ? launchModelFields({ fallbackModels, ...choice })
+      : { ...before, ...choice };
     const unused = this.neverPrompted(dbSession, providerSessionId);
-    let passed = unused ? requested : choice;
+    const passed = unused ? requested : launchModelFields({ fallbackModels, ...choice });
     // Both CLIs reopen a conversation with its own model. Claude Code alone forgets the effort.
-    if (provider.id === "claude-code" && before.effort && !Object.keys(passed).length) {
+    if (provider.id === "claude-code" && before.effort && !(passed.model || passed.effort)) {
       const effort = claudeReport(this.db, sessionId)?.effort ?? before.effort;
-      if (CLAUDE_EFFORTS.includes(effort)) passed = { effort };
+      if (CLAUDE_EFFORTS.includes(effort)) passed.effort = effort;
     }
 
     return await this.createSession({

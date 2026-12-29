@@ -50,6 +50,11 @@ describe("CLI launch models", () => {
       expect(() => parseStartOptions(["-p", "codex", ...args])).toThrow();
     }
     expect(() => parseStartOptions(["-p", "opencode", "--model", "x"])).toThrow("/models");
+    const fallback = ["--fallback-model", "sonnet,haiku"];
+    expect(parseStartOptions(["-p", "claude", ...fallback])).toMatchObject({
+      fallbackModels: ["sonnet", "haiku"],
+    });
+    expect(() => parseStartOptions(["-p", "codex", ...fallback])).toThrow("Claude Code");
     expect(parseParallel(parallel).models).toEqual(choices);
     expect(parseParallel(["start", "-p", "codex", "-p", "codex"]).models).toBeUndefined();
     expect(() => parseParallel(["--model", "early", ...parallel])).toThrow("after");

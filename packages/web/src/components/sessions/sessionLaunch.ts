@@ -81,6 +81,7 @@ export interface LaunchOptions {
   mode: "new" | "resume" | "fork";
   resumeId: string;
   args: string;
+  fallbacks?: string;
   dangerous: boolean;
   envSetIds: string[];
   worktree?: NonNullable<CreateSessionRequest["worktree"]>;
@@ -101,9 +102,14 @@ export function prepareLaunch(provider: ProviderInfo, cwd: string, options: Laun
   const reserved = provider.launchHints?.dangerousModeFlags;
   const manualBypass = parsed.args.some((arg) => reserved?.includes(arg.split("=", 1)[0]));
   const resume = !terminalOnly && options.mode !== "new";
+  const fallbackModels = options.fallbacks?.split(",").flatMap((name) => name.trim() || []);
+  const choice: LaunchModel = {
+    ...options.choice,
+    ...(fallbackModels?.length && { fallbackModels }),
+  };
   const request: CreateSessionRequest = {
     provider: provider.id,
-    ...launchModelFields(options.choice ?? {}),
+    ...launchModelFields(choice),
     cwd,
     dangerousMode:
       !!provider.capabilities.supportsDangerousMode && !terminalOnly && options.dangerous,
@@ -123,7 +129,7 @@ export function prepareLaunch(provider: ProviderInfo, cwd: string, options: Laun
   const argsError = manualBypass
     ? "Remove the bypass flag and use the Dangerous Mode checkbox to confirm it"
     : parsed.error;
-  const modelError = launchModelError(provider.id, options.choice ?? {}, parsed.args);
+  const modelError = launchModelError(provider.id, choice, parsed.args);
   return { request, argsError, modelError };
 }
 

@@ -36,7 +36,11 @@ export async function checkLaunchModels(
     if (!choice) continue;
     const id = providers[i];
     const hints = catalog.providers?.find((provider) => provider.id === id)?.launchHints?.model;
-    if (!hints || (choice.effort && !hints.efforts.includes(choice.effort))) {
+    if (
+      !hints ||
+      (choice.effort && !hints.efforts.includes(choice.effort)) ||
+      (choice.fallbackModels && !hints.fallbacks)
+    ) {
       throw new Error(
         `The daemon does not support these model settings for ${id}. Update it or use the provider default.`
       );

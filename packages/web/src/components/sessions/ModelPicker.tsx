@@ -9,7 +9,17 @@ import type { ProviderInfo, Session } from "@/types/api";
 import { modelChoices } from "./modelChoice";
 import { alertStyle, inputStyle, linkStyle, selectStyle } from "./SessionLaunchFields";
 
-const aliases = ["opus", "sonnet", "haiku", "fable", "opusplan"];
+const aliases = [
+  "default",
+  "best",
+  "opus",
+  "sonnet",
+  "haiku",
+  "fable",
+  "opusplan",
+  "opus[1m]",
+  "sonnet[1m]",
+].map((id): BundledModel => ({ id, efforts: [] }));
 const readModels = (signal: AbortSignal) => api.bundledModels(signal);
 const none: BundledModel[] = [];
 
@@ -58,13 +68,12 @@ export function ModelPicker({
 
   const suffix = slot ? ` ${slot}` : "";
   const bundle = hints?.bundled;
-  const entries = bundle ? catalog.models.map((item) => item.id) : aliases;
-  const recent = [...(catalog.recent.get(provider.id) ?? [])].filter((id) => !entries.includes(id));
+  const entries = bundle ? catalog.models : aliases;
+  const listed = new Set(entries.map(({ id }) => id));
+  const recent = [...(catalog.recent.get(provider.id) ?? [])].filter((id) => !listed.has(id));
   const custom =
     typing ||
-    (choice.model !== undefined &&
-      !entries.includes(choice.model) &&
-      !recent.includes(choice.model));
+    (choice.model !== undefined && !listed.has(choice.model) && !recent.includes(choice.model));
   const { efforts, defaultEffort } = modelChoices(provider, choice, catalog.models);
 
   function reset() {
@@ -113,9 +122,9 @@ export function ModelPicker({
                     <option value="">Provider default</option>
                     {entries.length > 0 && (
                       <optgroup label={bundle ? "Bundled with Codex" : "Claude aliases"}>
-                        {entries.map((id) => (
+                        {entries.map(({ id, replacedBy }) => (
                           <option value={id} key={id}>
-                            {id}
+                            {replacedBy ? `${id} (Codex suggests ${replacedBy})` : id}
                           </option>
                         ))}
                       </optgroup>

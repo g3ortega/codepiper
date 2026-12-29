@@ -1,5 +1,6 @@
 import {
   type BundledModel,
+  codexEfforts,
   type LaunchModel,
   launchModelError,
   launchModelFields,
@@ -12,9 +13,11 @@ export function modelChoices(
   bundled: readonly BundledModel[]
 ) {
   const hints = provider.launchHints?.model;
-  const match = hints?.bundled && bundled.find((entry) => entry.id === choice.model);
+  const match = hints?.bundled ? bundled.find((entry) => entry.id === choice.model) : undefined;
   const levels = hints?.efforts ?? [];
-  const efforts = match ? match.efforts.filter((level) => levels.includes(level)) : levels;
+  const efforts = hints?.bundled
+    ? codexEfforts(match).filter((level) => levels.includes(level))
+    : levels;
   const unsupported = choice.model !== undefined || choice.effort !== undefined;
   const error =
     !hints && unsupported
@@ -23,7 +26,7 @@ export function modelChoices(
         (choice.effort && !efforts.includes(choice.effort)
           ? "Choose an effort this model supports."
           : undefined));
-  return { efforts, defaultEffort: match ? match.defaultEffort : undefined, error };
+  return { efforts, defaultEffort: match?.defaultEffort, error };
 }
 
 export function parallelModels(choices: readonly (LaunchModel | null)[], count: number) {

@@ -68,6 +68,7 @@ codepiper start -p <provider> [-d <directory>] [options] [-- <provider-args>]
 | `--workspace` | Use the folder of a saved workspace instead of `--dir` |
 | `-b, --billing` | `subscription` (default) or `api`, for Claude Code |
 | `--model`, `--effort` | [Model and effort](/codepiper/docs/concepts/sessions/#choose-a-model) (**source**) |
+| `--fallback-model` | Up to three models for Claude Code to try when the first is overloaded: `sonnet,haiku` (**source**) |
 | `--dangerous` | Start the provider without permission prompts and skip CodePiper's policies |
 | `--env-set` | Environment set ID. Repeat it for more |
 | `--worktree` | Work in a new Git worktree and branch |

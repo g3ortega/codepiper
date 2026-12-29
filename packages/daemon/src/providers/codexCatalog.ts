@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   type BundledModel,
   CODEX_EFFORTS,
+  codexEfforts,
   isModelId,
   type LaunchModel,
 } from "../../../core/src/launchModel";
@@ -15,7 +16,8 @@ export function bundledModels(data: unknown): BundledModel[] {
     return [];
   // The raw catalog contains system prompts and hidden models. Only expose picker fields.
   const models = new Map<string, BundledModel>();
-  for (const entry of data.models) {
+  const entries = [...data.models].sort((a, b) => (a?.priority ?? 0) - (b?.priority ?? 0));
+  for (const entry of entries) {
     if (entry?.visibility !== "list" || !isModelId(entry.slug)) continue;
     const levels = entry.supported_reasoning_levels;
     const efforts = Array.isArray(levels)
@@ -26,6 +28,7 @@ export function bundledModels(data: unknown): BundledModel[] {
       id: entry.slug,
       efforts,
       ...(efforts.includes(preferred) && { defaultEffort: preferred }),
+      ...(isModelId(entry.upgrade?.model) && { replacedBy: entry.upgrade.model }),
     });
   }
   return [...models.values()];
@@ -56,6 +59,7 @@ async function loadBundledModels(binary: string) {
 }
 
 const catalogLifetime = 30_000;
+const failureLifetime = 5_000;
 let cache: { key: string; expiresAt: number; models: Promise<BundledModel[]> } | undefined;
 
 export async function codexCatalog(): Promise<BundledModel[]> {
@@ -70,7 +74,7 @@ export async function codexCatalog(): Promise<BundledModel[]> {
     const entry = { key, expiresAt: Infinity, models: loadBundledModels(binary).catch(() => []) };
     cache = entry;
     const models = await entry.models;
-    entry.expiresAt = models.length ? performance.now() + catalogLifetime : 0;
+    entry.expiresAt = performance.now() + (models.length ? catalogLifetime : failureLifetime);
     return models;
   } catch {
     return [];
@@ -78,9 +82,12 @@ export async function codexCatalog(): Promise<BundledModel[]> {
 }
 
 export async function bundledEffortError(provider: string, choice?: LaunchModel | null) {
-  if (provider !== "codex" || !choice?.model || !choice.effort) return;
-  const match = (await codexCatalog()).find((entry) => entry.id === choice.model);
-  if (!match || match.efforts.includes(choice.effort)) return;
+  if (provider !== "codex" || !choice?.effort) return;
+  const models = choice.model ? await codexCatalog() : [];
+  const match = models.find((entry) => entry.id === choice.model);
+  if (codexEfforts(match).includes(choice.effort)) return;
+  if (!match)
+    return `Choose a model that the installed Codex lists with ${choice.effort} effort, or omit effort.`;
   const hint = match.efforts.length
     ? `Choose ${match.efforts.join(", ")} or omit effort.`
     : "Omit effort.";

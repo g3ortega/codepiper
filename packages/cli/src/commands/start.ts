@@ -91,6 +91,8 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
       choice[name] = arg.includes("=")
         ? arg.slice(arg.indexOf("=") + 1)
         : commandValue(args, i++, arg);
+    } else if (arg === "--fallback-model") {
+      choice.fallbackModels = commandValue(args, i++, arg).split(",");
     } else if (arg === "--dir" || arg === "-d") {
       dir = resolve(commandValue(args, i, arg));
       i++;
@@ -207,7 +209,7 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
   const issue = launchModelError(options.provider, options, options.additionalArgs);
   if (issue) throw new Error(issue);
   const connection = { socket: options.socket };
-  if (options.model || options.effort)
+  if (Object.keys(launchModelFields(options)).length)
     await checkLaunchModels(options.socket, [options.provider], [options]);
   const cwd = options.workspaceId
     ? (
