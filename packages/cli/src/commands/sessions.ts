@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { modelLabel, requestedModel } from "../../../core/src/launchModel";
 import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
@@ -22,6 +23,7 @@ export interface SessionsOptions {
   kept?: boolean;
   waiting?: boolean;
   q?: string;
+  project?: string;
   tag?: string;
   launchId?: string;
 }
@@ -36,6 +38,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   let kept = false;
   let waiting = false;
   let q: string | undefined;
+  let project: string | undefined;
   let tag: string | undefined;
   const lookup = args.some((arg) => arg === "--launch-id" || arg.startsWith("--launch-id="));
   let provider: ProviderId | undefined;
@@ -52,6 +55,11 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
       if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
       launchId = value;
+    } else if (arg === "--project") {
+      if (lookup) throw new Error("Use --launch-id without filters.");
+      if (project) throw new Error("Supply --project only once.");
+      project = resolve(commandValue(args, i, arg));
+      i++;
     } else if (arg === "--search" || arg === "--tag") {
       if (lookup) throw new Error("Use --launch-id without filters.");
       const value = commandValue(args, i, arg);
@@ -104,6 +112,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   if (kept) options.kept = true;
   if (waiting) options.waiting = true;
   if (q) options.q = q;
+  if (project) options.project = project;
   if (tag) options.tag = tag;
   if (provider !== undefined) {
     options.provider = provider;
@@ -143,7 +152,11 @@ async function readLibrary(options: SessionsOptions) {
     names,
     sessions: filterSessions(
       options.waiting ? rows.filter(isWaiting) : rows,
-      { ...(options.q && { q: options.q }), ...(options.tag && { tag: options.tag }) },
+      {
+        ...(options.q && { q: options.q }),
+        ...(options.tag && { tag: options.tag }),
+        ...(options.project && { project: options.project }),
+      },
       names
     ),
   };

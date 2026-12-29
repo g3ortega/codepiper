@@ -378,7 +378,8 @@ Options:
   --waiting                   Only sessions that need you: an open question, or a
                               finished or failed turn
   --kept                      Only sessions protected from automatic cleanup
-  --search <text>             Match a name, ID, project, requested model or tag
+  --project <path>            Match a project and its managed worktrees (use . here)
+  --search <text>             Match a name, ID, folder, branch, model or tag
   --tag <name>                Match an exact tag
   --launch-id <uuid-v4>       Look up a lowercase UUID v4 from start
   --json                      Shorthand for --format json

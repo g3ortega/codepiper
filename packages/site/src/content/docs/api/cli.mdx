@@ -94,11 +94,14 @@ codepiper sessions --launch-id "$reference" --json
 ```bash
 codepiper sessions --provider codex --status RUNNING --format json
 codepiper sessions --search frontend --tag review
+codepiper sessions --project . --waiting
 codepiper sessions --waiting
 codepiper sessions --kept
 ```
 
-`--waiting` lists only the sessions that need you: a permission or question is open, or a turn finished or failed. The full list shows them first. `--search`, `--tag`, `--waiting` and `--kept` need the **source** checkout.
+`--waiting` lists sessions with an open permission request, a question or a finished or failed turn. The full list shows them first.
+
+Use `--project .` in the original project folder to include its managed worktrees. You can also give a path, such as `--project ~/work/shop`. CodePiper matches the whole path. Other folders named `shop` stay out of the results. `--project`, `--search`, `--tag`, `--waiting` and `--kept` need the **source** checkout.
 
 ### `stop` and `kill`
 

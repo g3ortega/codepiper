@@ -16,18 +16,19 @@ export function parseSessionListQuery(req: Request): SessionListQuery | Response
       return Response.json({ error: "Use kept=1 once to select kept sessions." }, { status: 400 });
     query.kept = true;
   }
-  for (const key of ["q", "tag", "provider", "status"] as const) {
+  for (const key of ["q", "tag", "provider", "status", "project"] as const) {
     const values = params.getAll(key);
     if (values.length > 1) {
       return Response.json({ error: `Supply only one ${key} filter.` }, { status: 400 });
     }
     const value = values[0];
     if (value === undefined) continue;
-    if (value.length > MAX_SESSION_QUERY_LENGTH) {
-      return Response.json(
-        { error: `Use up to ${MAX_SESSION_QUERY_LENGTH} characters for ${key}.` },
-        { status: 400 }
-      );
+    const limit = key === "project" ? 4096 : MAX_SESSION_QUERY_LENGTH;
+    if (value.length > limit) {
+      return Response.json({ error: `Use up to ${limit} characters for ${key}.` }, { status: 400 });
+    }
+    if (key === "project" && (!value.startsWith("/") || value.includes("\0"))) {
+      return Response.json({ error: "Use an absolute project path." }, { status: 400 });
     }
     if (value.trim()) query[key] = value;
   }

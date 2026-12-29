@@ -23,6 +23,8 @@ The daemon checks the origin of browser writes and WebSocket connections against
 
 ## Sessions
 
+`GET /sessions` accepts `project`, an absolute path of up to 4,096 characters. The match is exact and case-sensitive, ignoring a trailing slash. A managed worktree belongs to the repository that created it. Other sessions use their launch folder. Combine this filter with `provider`, `status`, `tag`, `kept=1` or a literal search in `q`. For example, `/sessions?project=%2Fwork%2Fshop&status=waiting` finds sessions that need you in `/work/shop`.
+
 - When a reply to `POST /sessions` is lost, look up its [launch reference](session-launches.md) before you try again.
 - `tmuxUnavailable: true` in `GET /health`, `GET /sessions` or `GET /sessions/:id` means that tmux did not answer, so the status may be old.
 - `zombieSessionCount` in `GET /health` counts active records without a terminal.

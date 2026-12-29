@@ -69,6 +69,32 @@ describe("sessions command", () => {
       expect(options.provider).toBe("claude-code");
     });
 
+    test("a project resolves locally and combines with other filters on older daemons", async () => {
+      expect(parseSessionsOptions(["--project", "."]).project).toBe(process.cwd());
+      const path = "/projects/one shop";
+      expect(() => parseSessionsOptions(["--project", path, "--project", "."])).toThrow();
+      expect(() => parseSessionsOptions(["--launch-id", launchId, "--project", "."])).toThrow();
+      expect(() => parseSessionsOptions(["--project", "--waiting"])).toThrow();
+      const row = {
+        provider: "codex",
+        status: "NEEDS_INPUT",
+        createdAt: new Date(1),
+        updatedAt: new Date(2),
+      };
+      globalThis.fetch = mock(async (url: string) => {
+        expect(url).toBe("http://localhost/sessions");
+        return Response.json({
+          sessions: [
+            { ...row, cwd: "/temp/a", id: "worker", metadata: { worktree: { repoRoot: path } } },
+            { ...row, cwd: path, id: "idle", status: "RUNNING" },
+            { ...row, cwd: "/other/one shop", id: "unrelated" },
+          ],
+        });
+      }) as typeof fetch;
+      const matches = await listSessions(parseSessionsOptions(["--project", path, "--waiting"]));
+      expect(matches.map((s) => s.id)).toEqual(["worker"]);
+    });
+
     test("parses filter by status", () => {
       const args = ["--status", "RUNNING"];
       const options = parseSessionsOptions(args);

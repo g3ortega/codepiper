@@ -217,7 +217,7 @@ export class ApiClient {
     query: SessionListQuery = {}
   ): Promise<{ sessions: Session[]; tmuxUnavailable?: true }> {
     const params = new URLSearchParams();
-    for (const key of ["q", "tag", "provider", "status"] as const) {
+    for (const key of ["q", "tag", "provider", "status", "project"] as const) {
       const value = query[key];
       if (value) params.set(key, value);
     }

@@ -5,7 +5,7 @@ import type { SessionHandle, SessionStatus } from "./types";
 // The daemon uses Date objects and the dashboard receives ISO strings.
 type Session = Pick<
   SessionHandle,
-  "id" | "provider" | "cwd" | "status" | "activity" | "tags" | "kept" | "metadata"
+  "id" | "provider" | "cwd" | "status" | "activity" | "tags" | "kept" | "metadata" | "observed"
 > & {
   createdAt: Date | string;
 };
@@ -16,6 +16,7 @@ export const MAX_SESSION_QUERY_LENGTH = 256;
 
 export interface SessionListQuery {
   q?: string;
+  project?: string;
   tag?: string;
   kept?: boolean;
   provider?: string;
@@ -63,20 +64,23 @@ export function filterSessions<T extends Session>(
   const tag = searchText(query.tag ?? "");
   const provider = searchText(query.provider ?? "");
   const status = searchText(query.status ?? "");
+  const project = query.project && projectPath(query.project);
   // Default labels like "repo [2]" must refer to the entire library even when filtered.
   const names = search ? (displayNames ?? buildSessionDisplayNameMap(sessions)) : undefined;
   return sessions.filter((session) => {
     if (query.kept && !session.kept) return false;
+    if (project && sessionProjectPath(session) !== project) return false;
     if (status === "waiting" ? !isWaiting(session) : status && !hasStatus(session, status))
       return false;
     if (provider && searchText(session.provider) !== provider) return false;
     if (tag && !session.tags?.includes(tag)) return false;
     if (!search) return true;
 
-    const { root, run } = sessionProject(session);
+    const { root, branch, run } = sessionProject(session);
     const choice = requestedModel(session);
     return [
       root,
+      branch,
       run?.label ?? "",
       session.id,
       getSessionDisplayName(session, names),
@@ -85,6 +89,9 @@ export function filterSessions<T extends Session>(
       session.provider.replace(/[-_]/g, " "),
       choice?.model ?? "",
       choice?.effort ?? "",
+      ...(choice?.fallbackModels ?? []),
+      session.observed?.model ?? "",
+      session.observed?.effort ?? "",
       ...(session.tags ?? []),
     ].some((value) => searchText(value).includes(search));
   });
@@ -159,6 +166,7 @@ export function sessionProject(session: Pick<Session, "metadata">) {
   const run = session.metadata?.parallel;
   return {
     root: isRecord(worktree) && typeof worktree.repoRoot === "string" ? worktree.repoRoot : "",
+    branch: isRecord(worktree) && typeof worktree.branch === "string" ? worktree.branch : "",
     run:
       isRecord(run) &&
       typeof run.id === "string" &&
@@ -170,15 +178,22 @@ export function sessionProject(session: Pick<Session, "metadata">) {
   };
 }
 
+function projectPath(path: string) {
+  return path.replace(/\/+$/, "") || "/";
+}
+
+/** Only a managed worktree has a known parent repository. Other sessions use the launch folder. */
+export function sessionProjectPath(session: Pick<Session, "metadata" | "cwd">) {
+  return projectPath(sessionProject(session).root || session.cwd);
+}
+
 export function defaultSessionName(session: Pick<Session, "metadata" | "cwd">) {
-  const { root, run } = sessionProject(session);
+  const { root, branch, run } = sessionProject(session);
   const slot = run?.index;
   if (run && typeof slot === "number" && Number.isInteger(slot) && slot >= 0 && slot < 4) {
     return `${run.label} · ${String.fromCharCode(65 + slot)}`;
   }
-  const checkout = session.metadata?.worktree;
-  if (root && isRecord(checkout) && typeof checkout.branch === "string" && checkout.branch)
-    return `${getSessionDefaultLabel(root)} · ${checkout.branch}`;
+  if (root && branch) return `${getSessionDefaultLabel(root)} · ${branch}`;
   return getSessionDefaultLabel(session.cwd);
 }
 

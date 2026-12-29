@@ -112,4 +112,34 @@ describe("session library filters", () => {
     expect(filterSessions(sessions, { provider: "claude" })).toEqual([]);
     expect(filterSessions(sessions, { tag: "all" })).toEqual([]);
   });
+
+  test("a project includes its managed worktrees without guessing by name or prefix", () => {
+    const worktree = { repoRoot: "/home/Work/shop", branch: "tax/receipts" };
+    const candidate = {
+      ...base,
+      id: "candidate",
+      cwd: "/scratch/candidate",
+      metadata: {
+        worktree,
+        ui: { customName: "Audit" },
+        launch: { model: "large", fallbackModels: ["backup-model"] },
+      },
+      observed: { model: "alternate-model", effort: "high", at: new Date(1).toISOString() },
+    };
+    const main = { ...base, id: "main", cwd: "/home/Work/shop/" };
+    const rows = [
+      candidate,
+      main,
+      ...["/elsewhere/shop", "/home/work/shop", "/home/Work/shop/tests", "/home/Work/shop-old"].map(
+        (cwd) => ({ ...base, id: cwd, cwd })
+      ),
+    ];
+    expect(filterSessions(rows, { project: "/home/Work/shop/" })).toEqual([candidate, main]);
+    expect(filterSessions(rows, { project: candidate.cwd })).toEqual([]);
+    expect(filterSessions(rows, { project: "/home/work/shop" })).toEqual([rows[3]]);
+    expect(filterSessions([{ ...base, cwd: "/" }], { project: "/" })).toHaveLength(1);
+    for (const q of ["audit", "tax/Receipts", "backup-model", "alternate-model", "high"]) {
+      expect(filterSessions(rows, { project: worktree.repoRoot, q })).toEqual([candidate]);
+    }
+  });
 });

@@ -120,6 +120,24 @@ describe("session library over the daemon socket", () => {
     expect(await ids("q=absent")).toEqual([]);
   });
 
+  test("project paths select one checkout and its managed worktrees after merging live rows", async () => {
+    db.createSession({
+      id: "trial",
+      provider: "opencode",
+      cwd: "/saved/trial",
+      status: "STOPPED",
+      metadata: { worktree: { repoRoot: "/projects/app", branch: "team/a" } },
+    });
+    const ids = async (project: string, extra = "") =>
+      (await list(`?project=${encodeURIComponent(project)}${extra}`)).map((s) => s.id);
+    expect(await ids("/projects/app/")).toEqual(["active", "transient", "trial"]);
+    expect(await ids("/projects/app", "&q=team%2Fa")).toEqual(["trial"]);
+    expect(await ids("/projects/APP")).toEqual([]);
+    expect(await ids("/saved/trial")).toEqual([]);
+    expect(await ids("/work/Project A/release-100%_1")).toEqual(["history"]);
+    expect(await ids(`/${"x".repeat(300)}`)).toEqual([]);
+  });
+
   test("deletes one closed session's records and files, then tells other clients", async () => {
     const broadcast = spyOn(server.wsManager, "broadcastSessionChange");
     const remove = (id: string) =>
@@ -260,6 +278,11 @@ describe("session library over the daemon socket", () => {
       "tag=a&tag=b",
       "kept=",
       "kept=0",
+      "project=",
+      "project=relative",
+      "project=/apps%00",
+      "project=/one&project=/two",
+      `project=/${"x".repeat(4096)}`,
       "kept=true",
       "kept=1&kept=1",
       "kept=%201",
