@@ -311,6 +311,8 @@ test("the session header, tabs and terminal buttons own their keys and paste", a
   await expect(model).toBeFocused();
   const tab = page.getByRole("tab", { name: "Terminal", exact: true });
   await tab.press("Home");
+  // The tab list moves the focus in a timer, which could take it back from the next button.
+  await page.evaluate(() => new Promise((done) => setTimeout(done)));
   await expect(tab).toBeFocused();
   const hide = page.getByTitle("Hide actions");
   await hide.press("Space");
