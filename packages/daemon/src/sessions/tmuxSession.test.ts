@@ -10,7 +10,12 @@ import { createServer } from "../api/server";
 import { WS_MAX_PTY_PASTE_BYTES } from "../api/ws";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
-import { paneState, type TerminalCursor, TmuxSession } from "./tmuxSession";
+import {
+  paneState,
+  type TerminalCursor,
+  TmuxSession,
+  type TmuxSessionOptions,
+} from "./tmuxSession";
 import {
   hasTmuxSession,
   listTmuxPanes,
@@ -175,6 +180,30 @@ describe("TmuxSession", () => {
     }
   });
 
+  /** Starts a terminal that ends with the test. */
+  async function openSession(
+    options: Partial<TmuxSessionOptions> & Pick<TmuxSessionOptions, "command">
+  ) {
+    const session = new TmuxSession({ sessionName: "test", cwd: testDir, env: {}, ...options });
+    sessions.push(session);
+    await session.create();
+    return session;
+  }
+
+  /** Starts bash, gives it time to show its prompt, and collects what the terminal shows. */
+  async function openShell(env: Record<string, string> = {}) {
+    let output = "";
+    const session = await openSession({
+      command: ["bash"],
+      env,
+      onData: (data) => {
+        output += data;
+      },
+    });
+    await Bun.sleep(500);
+    return { session, output: () => output };
+  }
+
   async function traceTmux(failure: "first" | "always" | "after-launch" | "none") {
     const real = Bun.which("tmux");
     if (!real) throw new Error("tmux is required");
@@ -333,144 +362,53 @@ sed -i.bak 1d "${edits}"
     });
 
     test("creates session with correct name", async () => {
-      const sessionName = `test-create-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
-
+      const session = await openSession({ sessionName: "test-create", command: ["sleep", "3600"] });
       expect(session.closed).toBe(false);
       expect(session.pid).toBeGreaterThan(0);
-
-      // Verify session exists in tmux
-      const proc = Bun.spawn(["tmux", "has-session", "-t", sessionName], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      const exitCode = await proc.exited;
-      expect(exitCode).toBe(0);
+      expect(await Bun.spawn(["tmux", "has-session", "-t", "test-create"]).exited).toBe(0);
     });
 
     test("sets working directory correctly", async () => {
-      const sessionName = `test-cwd-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Send pwd command
+      const { session, output } = await openShell();
       await session.sendKey("pwd");
       await session.sendKey("Enter");
-      await waitForCondition(() => output.includes(testDir));
-      expect(output).toContain(testDir);
+      await waitForCondition(() => output().includes(testDir));
+      expect(output()).toContain(testDir);
     });
 
     test("passes environment variables", async () => {
-      const sessionName = `test-env-${randomUUID().slice(0, 8)}`;
-      const testValue = `test-value-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: { TEST_VAR: testValue },
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Check environment variable
+      const value = "value-of-the-session";
+      const { session, output } = await openShell({ TEST_VAR: value });
       await session.sendKey("echo $TEST_VAR");
       await session.sendKey("Enter");
-      const foundInStream = await waitForCondition(() => output.includes(testValue));
-      if (!foundInStream) {
-        output = await history(session);
-      }
-      expect(output).toContain(testValue);
+      const streamed = await waitForCondition(() => output().includes(value));
+      expect(streamed ? output() : await history(session)).toContain(value);
     });
 
     test("does not inherit unrelated parent environment variables", async () => {
-      const sessionName = `test-env-isolation-${randomUUID().slice(0, 8)}`;
-      const varName = `CODEPIPER_TEST_SECRET_${randomUUID().slice(0, 8).toUpperCase()}`;
-      const varValue = `secret-${randomUUID().slice(0, 8)}`;
-      const previous = process.env[varName];
-      let output = "";
-
-      process.env[varName] = varValue;
-
+      process.env.CODEPIPER_TEST_SECRET = "value-of-the-daemon";
       try {
-        const session = new TmuxSession({
-          sessionName,
-          command: ["bash"],
-          cwd: testDir,
-          env: {},
-          onData: (data) => {
-            output += data;
-          },
-        });
-        sessions.push(session);
-
-        await session.create();
-        await new Promise((resolve) => setTimeout(resolve, 500));
-
-        await session.sendKey(`printenv ${varName} || echo __MISSING__`);
+        const { session, output } = await openShell();
+        await session.sendKey("printenv CODEPIPER_TEST_SECRET || echo __MISSING__");
         await session.sendKey("Enter");
-        const foundMissing = await waitForCondition(() => output.includes("__MISSING__"));
-        if (!foundMissing) {
-          output = await history(session);
-        }
-        expect(output).toContain("__MISSING__");
-        expect(output).not.toContain(varValue);
+        const streamed = await waitForCondition(() => output().includes("__MISSING__"));
+        const shown = streamed ? output() : await history(session);
+        expect(shown).toContain("__MISSING__");
+        expect(shown).not.toContain("value-of-the-daemon");
       } finally {
-        if (previous === undefined) {
-          delete process.env[varName];
-        } else {
-          process.env[varName] = previous;
-        }
+        delete process.env.CODEPIPER_TEST_SECRET;
       }
     });
 
     test("throws error when session creation fails", async () => {
       // Create a real session first, then try to create a duplicate (guaranteed failure)
       const calls = await traceTmux("none");
-      const dupName = `test-dup-${randomUUID().slice(0, 8)}`;
-      const first = new TmuxSession({
-        sessionName: dupName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-      });
+      const options = { sessionName: "twice", command: ["sleep", "3600"], cwd: testDir, env: {} };
+      const first = new TmuxSession(options);
       sessions.push(first);
       await first.create();
 
-      const duplicate = new TmuxSession({
-        sessionName: dupName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-      });
-      await expect(duplicate.create()).rejects.toThrow("duplicate session");
+      await expect(new TmuxSession(options).create()).rejects.toThrow("duplicate session");
       expect(first.closed).toBe(false);
       expect(await history(first)).toBeString();
       expect((await calls()).filter((action) => action === "new-session")).toHaveLength(2);
@@ -480,18 +418,8 @@ sed -i.bak 1d "${edits}"
 
   describe("Input/Output", () => {
     test("multi-line prompts use bracketed paste when requested by the program", async () => {
-      const session = new TmuxSession({
-        sessionName: `test-prompt-${randomUUID()}`,
-        command: [
-          "sh",
-          "-c",
-          "stty raw -echo && printf '\\033[?2004h' && touch ready && exec cat > input",
-        ],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-      await session.create();
+      const program = "stty raw -echo && printf '\\033[?2004h' && touch ready && exec cat > input";
+      const session = await openSession({ command: ["sh", "-c", program] });
       expect(await waitForCondition(() => existsSync(path.join(testDir, "ready")))).toBe(true);
       const prompt = "Checklist:\n保存\nDo not submit;";
       await session.pastePrompt(prompt);
@@ -505,14 +433,10 @@ sed -i.bak 1d "${edits}"
 
     test("WebSocket text, Enter and a 2 MiB multibyte paste reach the real pane in order", async () => {
       const id = randomUUID();
-      const session = new TmuxSession({
+      const session = await openSession({
         sessionName: `codepiper-${id}`,
         command: ["sh", "-c", "stty raw -echo && touch ready && exec cat > input"],
-        cwd: testDir,
-        env: {},
       });
-      sessions.push(session);
-      await session.create();
       expect(await waitForCondition(() => existsSync(path.join(testDir, "ready")))).toBe(true);
 
       const db = new Database(":memory:");
@@ -602,119 +526,50 @@ sed -i.bak 1d "${edits}"
     });
 
     test("sends text and captures output", async () => {
-      const sessionName = `test-io-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
+      const { session, output } = await openShell();
       // The echoed command cannot contain this marker until Enter runs it.
       session.write("printf '%s%s\\n' ordered complete");
       await session.sendKey("Enter");
-      expect(await waitForCondition(() => output.includes("orderedcomplete"))).toBe(true);
+      expect(await waitForCondition(() => output().includes("orderedcomplete"))).toBe(true);
     });
 
     test("handles UTF-8 multibyte characters", async () => {
-      const sessionName = `test-utf8-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Test emoji, Chinese, and special characters
-      const testStrings = ["echo 🚀", "echo 你好", "echo café"];
-
-      for (const str of testStrings) {
-        output = ""; // Reset
-        await session.sendKey(str);
+      const { session, output } = await openShell();
+      for (const text of ["🚀", "你好", "café"]) {
+        const before = output().length;
+        await session.sendKey(`echo ${text}`);
         await session.sendKey("Enter");
-        await new Promise((resolve) => setTimeout(resolve, 500));
-
-        expect(output).toContain(str.replace("echo ", ""));
+        await waitForCondition(() => output().slice(before).includes(text));
+        expect(output().slice(before)).toContain(text);
       }
     });
 
     test("batches rapid writes", async () => {
-      const sessionName = `test-batch-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Send 100 characters rapidly
+      const { session, output } = await openShell();
       const chars = "a".repeat(100);
-      for (const char of chars) {
-        session.write(char);
-      }
+      for (const char of chars) session.write(char);
 
-      // Flush and send Enter
       session.flush();
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await Bun.sleep(150);
       await session.sendKey("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Normalize tmux-wrapped prompt output (e.g. "\n<" continuation markers on narrow terminals)
-      const normalizedOutput = output
-        .replace(/\r/g, "")
-        .replace(/\n[<>]/g, "")
-        .replace(/\n/g, "");
-
-      // Should see all 100 characters echoed, even if wrapped in pane rendering
-      expect(normalizedOutput).toContain(chars);
+      // tmux wraps long lines on narrow terminals, also with "\n<" as a mark.
+      const unwrapped = () =>
+        output()
+          .replace(/\r/g, "")
+          .replace(/\n[<>]/g, "")
+          .replace(/\n/g, "");
+      await waitForCondition(() => unwrapped().includes(chars));
+      expect(unwrapped()).toContain(chars);
     });
 
     test("throws error when writing to closed session", async () => {
-      const sessionName = `test-write-closed-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "0.1"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
+      const session = await openSession({ command: ["sleep", "0.1"] });
       await session.kill("SIGKILL");
-      await new Promise((resolve) => setTimeout(resolve, 200));
-
       expect(() => session.write("test")).toThrow("Cannot write to closed tmux session");
     });
 
     test("captures cursor moves for both characters and spaces", async () => {
-      const sessionName = `test-cursor-coherent-${randomUUID().slice(0, 8)}`;
       let lastCursor: TerminalCursor | null = null;
 
       const waitForCursor = async (
@@ -723,29 +578,19 @@ sed -i.bak 1d "${edits}"
       ): Promise<TerminalCursor> => {
         const start = Date.now();
         while (Date.now() - start < timeoutMs) {
-          if (lastCursor && predicate(lastCursor)) {
-            return lastCursor;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          if (lastCursor && predicate(lastCursor)) return lastCursor;
+          await Bun.sleep(50);
         }
         throw new Error("Timed out waiting for cursor update");
       };
 
-      const session = new TmuxSession({
-        sessionName,
+      const session = await openSession({
         command: ["bash"],
-        cwd: testDir,
-        env: {},
         onData: (_data, cursor) => {
-          if (cursor) {
-            lastCursor = cursor;
-          }
+          if (cursor) lastCursor = cursor;
         },
       });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await Bun.sleep(600);
 
       const base = await waitForCursor(() => true);
 
@@ -768,120 +613,41 @@ sed -i.bak 1d "${edits}"
   });
 
   describe("Special Keys", () => {
-    test("sends Enter key correctly", async () => {
-      const sessionName = `test-enter-${randomUUID().slice(0, 8)}`;
-      let output = "";
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-        onData: (data) => {
-          output += data;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      session.write("echo test");
-      await session.sendKey("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      expect(output).toContain("test");
-    });
-
     test("sends Ctrl+C correctly", async () => {
-      const sessionName = `test-ctrlc-${randomUUID().slice(0, 8)}`;
-      let _exitCode: number | undefined;
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-        onExit: (code) => {
-          _exitCode = code;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Send Ctrl+C
+      const session = await openSession({ command: ["sleep", "3600"] });
+      await Bun.sleep(500);
       await session.sendKey("C-c");
-      await waitForCondition(() => session.closed);
-
-      expect(session.closed).toBe(true);
+      expect(await waitForCondition(() => session.closed)).toBe(true);
     });
   });
 
   describe("Exit Detection", () => {
-    test("detects normal exit", async () => {
-      const sessionName = `test-exit-${randomUUID().slice(0, 8)}`;
-      let exitCode: number | undefined;
-      let _exitSignal: string | null | undefined;
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash", "-c", "sleep 0.5 && exit 0"],
-        cwd: testDir,
-        env: {},
-        onExit: (code, signal) => {
-          exitCode = code;
-          _exitSignal = signal;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-      await waitForCondition(() => session.closed);
-
-      expect(session.closed).toBe(true);
-      expect(exitCode).toBe(0);
-    });
-
-    test("detects command failure exit", async () => {
-      const sessionName = `test-fail-exit-${randomUUID().slice(0, 8)}`;
+    // Without a reader of the output, only the watchdog sees the exit.
+    test.each<[string, number, TmuxSessionOptions["onData"]]>([
+      ["0 without a reader", 0, undefined],
+      ["42 without a reader", 42, undefined],
+      ["0 with a reader", 0, () => {}],
+    ])("reports the exit of the program once: code %s", async (_title, code, onData) => {
       const exits: number[] = [];
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash", "-c", "sleep 0.3 && exit 42"],
-        cwd: testDir,
-        env: {},
-        onExit: (code) => exits.push(code),
+      const session = await openSession({
+        command: ["bash", "-c", `sleep 0.5 && exit ${code}`],
+        onData,
+        onExit: (exitCode) => exits.push(exitCode),
       });
-      sessions.push(session);
-
-      await session.create();
-      await waitForCondition(() => session.closed);
-
-      expect(session.closed).toBe(true);
-      expect(exits).toEqual([42]);
+      expect(await waitForCondition(() => session.closed)).toBe(true);
+      expect(exits).toEqual([code]);
     });
   });
 
   describe("Session Control", () => {
     test("kills session on demand with SIGTERM", async () => {
-      const sessionName = `test-kill-term-${randomUUID().slice(0, 8)}`;
       let exitCalled = false;
-
-      const session = new TmuxSession({
-        sessionName,
+      const session = await openSession({
         command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
         onExit: () => {
           exitCalled = true;
         },
       });
-      sessions.push(session);
-
-      await session.create();
       expect(session.closed).toBe(false);
 
       await session.kill("SIGTERM");
@@ -891,72 +657,33 @@ sed -i.bak 1d "${edits}"
     });
 
     test("kills session on demand with SIGKILL", async () => {
-      const sessionName = `test-kill-kill-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
+      const session = await openSession({ sessionName: "test-kill", command: ["sleep", "3600"] });
       await session.kill("SIGKILL");
-
       expect(session.closed).toBe(true);
-
-      // Verify session no longer exists in tmux
-      const proc = Bun.spawn(["tmux", "has-session", "-t", sessionName], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      const exitCode = await proc.exited;
-      expect(exitCode).toBe(1); // Session should not exist
+      const probe = Bun.spawn(["tmux", "has-session", "-t", "test-kill"], { stderr: "ignore" });
+      expect(await probe.exited).toBe(1);
     });
 
     test("calling kill twice is safe (idempotent)", async () => {
-      const sessionName = `test-kill-idempotent-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
+      const session = await openSession({ command: ["sleep", "3600"] });
       await session.kill("SIGKILL");
-
-      // Second kill should not throw — just await and verify it resolves
+      // Second kill should not throw
       await session.kill("SIGKILL");
       expect(session.closed).toBe(true);
     });
 
     test("resizes session correctly", async () => {
-      const sessionName = `test-resize-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
+      const session = await openSession({
+        sessionName: "test-resize",
         command: ["bash"],
-        cwd: testDir,
-        env: {},
         cols: 80,
         rows: 24,
       });
-      sessions.push(session);
-
-      await session.create();
-
-      // Resize to larger
       await session.resize(120, 40);
 
-      // Verify resize (check tmux pane dimensions)
-      const proc = Bun.spawn(
-        ["tmux", "display-message", "-t", sessionName, "-p", "#{pane_width}x#{pane_height}"],
-        { stdout: "pipe" }
-      );
-      const output = await new Response(proc.stdout).text();
-
-      expect(output.trim()).toBe("120x40");
+      const size = "#{pane_width}x#{pane_height}";
+      const pane = Bun.spawn(["tmux", "display-message", "-t", "test-resize", "-p", size]);
+      expect((await new Response(pane.stdout).text()).trim()).toBe("120x40");
     });
 
     test("adoption preserves the live window and applies only the last deferred resize", async () => {
@@ -996,58 +723,16 @@ sed -i.bak 1d "${edits}"
     }, 15000);
 
     test("throws error when resizing closed session", async () => {
-      const sessionName = `test-resize-closed-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "0.1"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
+      const session = await openSession({ command: ["sleep", "0.1"] });
       await session.kill("SIGKILL");
-
       await expect(session.resize(80, 24)).rejects.toThrow();
     });
   });
 
   describe("Output Capture", () => {
-    test("the pane has the current content", async () => {
-      const sessionName = `test-capture-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Send a command
-      await session.sendKey("echo unique-test-string-12345");
-      await session.sendKey("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      const content = await history(session);
-
-      expect(content).toContain("unique-test-string-12345");
-    });
-
     test("the history of the pane has the scrollback", async () => {
-      const sessionName = `test-scrollback-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      const session = await openSession({ command: ["bash"] });
+      await Bun.sleep(500);
 
       await session.sendKey('printf "line-%s\\n" {0..49}');
       await session.sendKey("Enter");
@@ -1063,14 +748,9 @@ sed -i.bak 1d "${edits}"
     });
 
     test("keeps far more history than the default of tmux", async () => {
-      const session = new TmuxSession({
-        sessionName: "long-history",
+      const session = await openSession({
         command: ["sh", "-c", "seq -f 'line %.0f' 1 5000; exec sleep 60"],
-        cwd: testDir,
-        env: {},
       });
-      sessions.push(session);
-      await session.create();
       expect(
         await waitForCondition(async () => (await history(session)).includes("line 5000"))
       ).toBe(true);
@@ -1079,15 +759,10 @@ sed -i.bak 1d "${edits}"
 
     test("a scroll or search answers with the screen it leads to", async () => {
       const calls = await traceTmux("none");
-      const session = new TmuxSession({
-        sessionName: "scroll-screen",
+      const session = await openSession({
         command: ["sh", "-c", "seq -f 'line %.0f' 1 200; exec sleep 60"],
-        cwd: testDir,
-        env: {},
         rows: 10,
       });
-      sessions.push(session);
-      await session.create();
       expect(
         await waitForCondition(async () => (await history(session)).includes("line 200"))
       ).toBe(true);
@@ -1117,14 +792,7 @@ sed -i.bak 1d "${edits}"
 
     for (const mode of ["copy-mode", "choose-tree", "clock-mode"])
       test(`input reaches the program when a person left the terminal in ${mode}`, async () => {
-        const session = new TmuxSession({
-          sessionName: "modes",
-          command: ["cat"],
-          cwd: testDir,
-          env: {},
-        });
-        sessions.push(session);
-        await session.create();
+        const session = await openSession({ sessionName: "modes", command: ["cat"] });
         const open = async () =>
           expect(await Bun.spawn(["tmux", mode, "-t", "modes"]).exited).toBe(0);
         await open();
@@ -1206,39 +874,20 @@ sed -i.bak 1d "${edits}"
     }, 20_000);
 
     test("throws error when capturing closed session", async () => {
-      const sessionName = `test-capture-closed-${randomUUID().slice(0, 8)}`;
-      const session = new TmuxSession({
-        sessionName,
-        command: ["sleep", "0.1"],
-        cwd: testDir,
-        env: {},
-      });
-      sessions.push(session);
-
-      await session.create();
+      const session = await openSession({ command: ["sleep", "0.1"] });
       await session.kill("SIGKILL");
-      await new Promise((resolve) => setTimeout(resolve, 200));
-
       await expect(session.captureVisiblePane()).rejects.toThrow();
     });
   });
 
   describe("Output Logging", () => {
     test("writes the program's response to the configured log file", async () => {
-      const sessionName = `test-log-${randomUUID().slice(0, 8)}`;
-      const logPath = path.join(testDir, `${sessionName}.log`);
-
-      const session = new TmuxSession({
-        sessionName,
+      const logPath = path.join(testDir, "output.log");
+      const session = await openSession({
         command: ["sh", "-c", 'read -r line; echo "logged:$line"; read -r end'],
-        cwd: testDir,
-        env: {},
         outputLogPath: logPath,
         onData: () => {},
       });
-      sessions.push(session);
-
-      await session.create();
       await session.sendKey("output-test");
       await session.sendKey("Enter");
 
@@ -1254,19 +903,14 @@ sed -i.bak 1d "${edits}"
       const calls = await traceTmux("none");
       const events: string[] = [];
       let ready = false;
-      const session = new TmuxSession({
-        sessionName: "stream-status",
+      const session = await openSession({
         command: ["sh", "-c", "echo ready; read line; echo finished; exit 27"],
-        cwd: testDir,
-        env: {},
         onData: (data) => {
           if (data.includes("ready")) ready = true;
           if (data.includes("finished") && !events.includes("finished")) events.push("finished");
         },
         onExit: (code) => events.push(`exit ${code}`),
       });
-      sessions.push(session);
-      await session.create();
 
       expect(await waitForCondition(() => ready)).toBe(true);
       const first = (await calls()).length;
@@ -1284,46 +928,15 @@ sed -i.bak 1d "${edits}"
       expect(events).toEqual(["finished", "exit 27"]);
     }, 15000);
 
-    test("cleans up all timers on exit", async () => {
-      const sessionName = `test-cleanup-${randomUUID().slice(0, 8)}`;
-      let exitCalled = false;
-
-      const session = new TmuxSession({
-        sessionName,
-        command: ["bash", "-c", "sleep 0.5 && exit 0"],
-        cwd: testDir,
-        env: {},
-        onData: () => {},
-        onExit: () => {
-          exitCalled = true;
-        },
-      });
-      sessions.push(session);
-
-      await session.create();
-
-      // Wait for natural exit
-      await waitForCondition(() => session.closed);
-
-      expect(session.closed).toBe(true);
-      expect(exitCalled).toBe(true);
-
-      // Verify no pending timers (implicit - process should exit cleanly)
-    });
-
     test("stops output polling when session killed externally", async () => {
-      const sessionName = `test-external-kill-${randomUUID().slice(0, 8)}`;
+      const sessionName = "test-external-kill";
       const exits: number[] = [];
-      const session = new TmuxSession({
+      const session = await openSession({
         sessionName,
         command: ["sleep", "3600"],
-        cwd: testDir,
-        env: {},
         onData: () => {},
         onExit: (code) => exits.push(code),
       });
-      sessions.push(session);
-      await session.create();
 
       const errors = spyOn(console, "error");
       try {

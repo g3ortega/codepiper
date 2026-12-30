@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { EventBus } from "@codepiper/core";
+import { EventBus, type ProviderId } from "@codepiper/core";
 import { Database } from "../db/db";
 import { SessionManager } from "./sessionManager";
 import type { PaneState, TmuxSession } from "./tmuxSession";
@@ -32,21 +32,17 @@ describe("SessionManager input queue", () => {
 
   afterEach(() => db.close());
 
+  function register(id: string, provider: ProviderId, terminal: TmuxSession) {
+    const now = new Date();
+    const saved = { id, provider, cwd: "/tmp", createdAt: now, updatedAt: now };
+    sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
+  }
+
   it("respects a workflow policy or cancellation that arrives just before input", async () => {
     const write = mock(() => {});
     const sendKey = mock(async () => {});
     const id = "preflight";
-    sessionManager.registerSession(
-      {
-        id,
-        provider: "codex",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      fakeTerminal({ write, sendKey, readPaneState: async () => "input" })
-    );
+    register(id, "codex", fakeTerminal({ write, sendKey, readPaneState: async () => "input" }));
     const controller = new AbortController();
     const prompt = (beforeWrite: () => Promise<void>) =>
       sessionManager.sendText(id, "update", {
@@ -68,25 +64,11 @@ describe("SessionManager input queue", () => {
   it("keeps paste and submit together and rejects prompts during permission requests", async () => {
     const id = "compose";
     const writes: string[] = [];
-    const process = fakeTerminal({
-      write(text: string) {
-        writes.push(text);
-      },
-      async sendKey(key: string) {
-        writes.push(key);
-      },
+    const terminal = fakeTerminal({
+      write: (text) => void writes.push(text),
+      sendKey: async (key) => void writes.push(key),
     });
-    sessionManager.registerSession(
-      {
-        id,
-        provider: "claude-code",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      process
-    );
+    register(id, "claude-code", terminal);
     const prompt = (text: string) => sessionManager.sendText(id, text, { submit: true });
     await Promise.all([prompt("review"), sessionManager.sendKeys(id, ["escape"]), prompt("next")]);
     expect(writes).toEqual(["review", "Enter", "Escape", "next", "Enter"]);
@@ -136,9 +118,7 @@ describe("SessionManager input queue", () => {
       },
       sendKey: async (key) => void typed.push(key),
     });
-    const now = new Date();
-    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
-    sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
+    register(id, "codex", terminal);
     const prompt = () => sessionManager.sendText(id, "2", { submit: true });
     await expect(prompt()).rejects.toMatchObject({ textDelivered: false });
     pane = "menu";
@@ -157,21 +137,14 @@ describe("SessionManager input queue", () => {
 
   it("warns that input can still arrive when tmux gives no answer", async () => {
     const id = "hung";
-    const now = new Date();
-    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
     const flush = () => Promise.reject(new TmuxUnavailableError());
-    sessionManager.registerSession(
-      { ...saved, status: "RUNNING" },
-      fakeTerminal({ flush, sendKey: flush })
-    );
+    register(id, "codex", fakeTerminal({ flush, sendKey: flush }));
     await expect(sessionManager.sendText(id, "x")).rejects.toThrow("can still arrive");
     await expect(sessionManager.sendKeys(id, ["enter"])).rejects.toThrow("can still arrive");
   });
 
   it("says that the text arrived when tmux gives no answer before Enter", async () => {
     const id = "half";
-    const now = new Date();
-    const saved = { id, provider: "codex", cwd: "/tmp", createdAt: now, updatedAt: now } as const;
     const typed: string[] = [];
     let readable = false;
     const terminal = fakeTerminal({
@@ -182,7 +155,7 @@ describe("SessionManager input queue", () => {
       pastePrompt: async (text) => void typed.push(text),
       sendKey: async (key) => void typed.push(key),
     });
-    sessionManager.registerSession({ ...saved, status: "RUNNING" }, terminal);
+    register(id, "codex", terminal);
     const send = () => sessionManager.sendText(id, "x", { submit: true });
     await expect(send()).rejects.toThrow(TmuxUnavailableError);
     expect(typed).toEqual([]);
@@ -198,24 +171,14 @@ describe("SessionManager input queue", () => {
     const id = "interrupted";
     const writes: string[] = [];
     const controller = new AbortController();
-    const process = fakeTerminal({
-      write(text: string) {
+    const terminal = fakeTerminal({
+      write(text) {
         writes.push(text);
         if (text === "first") sessionManager.updateSessionStatus(id, "NEEDS_PERMISSION");
         else controller.abort();
       },
     });
-    sessionManager.registerSession(
-      {
-        id,
-        provider: "claude-code",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      process
-    );
+    register(id, "claude-code", terminal);
     await expect(sessionManager.sendText(id, "first", { submit: true })).rejects.toMatchObject({
       textDelivered: true,
     });
@@ -237,17 +200,7 @@ describe("SessionManager input queue", () => {
       },
     });
 
-    sessionManager.registerSession(
-      {
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      terminal
-    );
+    register(sessionId, "claude-code", terminal);
 
     const first = sessionManager.sendKeys(sessionId, ["1", "enter"]);
     const second = sessionManager.sendKeys(sessionId, ["2", "enter"]);
@@ -269,17 +222,7 @@ describe("SessionManager input queue", () => {
       },
     });
 
-    sessionManager.registerSession(
-      {
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      terminal
-    );
+    register(sessionId, "claude-code", terminal);
 
     const first = sessionManager.sendKeys(sessionId, ["enter"]);
     const second = sessionManager.sendText(sessionId, "hello");
@@ -292,17 +235,7 @@ describe("SessionManager input queue", () => {
   it("maps key names and modifier chords for tmux", async () => {
     const id = "queue-keymap";
     const sentKeys: string[] = [];
-    sessionManager.registerSession(
-      {
-        id,
-        provider: "claude-code",
-        cwd: "/tmp",
-        status: "RUNNING",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      fakeTerminal({ sendKey: async (key) => void sentKeys.push(key) })
-    );
+    register(id, "claude-code", fakeTerminal({ sendKey: async (key) => void sentKeys.push(key) }));
     const expected = {
       backspace: "BSpace",
       home: "Home",
