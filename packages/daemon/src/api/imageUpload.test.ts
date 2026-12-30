@@ -6,7 +6,7 @@ import { handleUploadImage } from "./routes";
 import { validateImageUpload } from "./validation";
 
 describe("validateImageUpload", () => {
-  function validate(name: string, type: string, data: BlobPart = "x") {
+  function validate(name: string, type: string, data: BlobPart = new Uint8Array(100)) {
     const form = new FormData();
     form.append("image", new File([data], name, { type }));
     return validateImageUpload(form);

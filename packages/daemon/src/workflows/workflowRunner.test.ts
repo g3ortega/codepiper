@@ -272,11 +272,15 @@ describe("WorkflowRunner", () => {
   describe("advanced step types", () => {
     test("should execute conditional branches based on evaluated conditions", async () => {
       const id = await start([
-        { ...session, extract: { failures: { type: "regex", pattern: "Failures: (\\d+)" } } },
+        {
+          ...session,
+          name: "run-tests",
+          extract: { failures: { type: "regex", pattern: "Failures: (\\d+)" } },
+        },
         {
           name: "check-results",
           type: "if",
-          condition: "${steps.work.failures} > 0",
+          condition: "${steps.run-tests.failures} > 0",
           then: [{ name: "needs-fixes", type: "log", message: "Fixes required" }],
           else: [{ name: "already-clean", type: "log", message: "No fixes needed" }],
         },
@@ -421,7 +425,7 @@ describe("WorkflowRunner", () => {
         createAttempts++;
         if (createAttempts === 1) throw new Error("Transient session creation failure");
         const handle = await create(options);
-        sendStop(handle.id);
+        setTimeout(() => sendStop(handle.id), 300); // while the second attempt waits
         return handle;
       };
 
@@ -498,6 +502,13 @@ describe("WorkflowRunner", () => {
       expect(steps).toHaveLength(3);
       expect(steps.every((s) => s.status === "failed")).toBe(true);
     });
+  });
+
+  test("keeps the finished runs of a workflow", async () => {
+    const workflow = { name: "twice", steps: [] };
+    createWorkflowInDb(workflow);
+    const ids = [await runner.start(workflow), await runner.start(workflow)];
+    expect([...runner.executions.keys()]).toEqual(ids);
   });
 
   test("should return undefined for non-existent execution", () => {

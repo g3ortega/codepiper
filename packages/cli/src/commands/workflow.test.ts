@@ -21,6 +21,7 @@ describe("Workflow CLI Options Parsing", () => {
   describe("parseWorkflowCreateOptions", () => {
     test("parses valid create command", () => {
       expect(parseWorkflowCreateOptions(["workflow.yaml"]).file).toBe("workflow.yaml");
+      expect(parseWorkflowCreateOptions(["workflow.json"]).file).toBe("workflow.json");
     });
 
     test("throws error if file is missing", () => {

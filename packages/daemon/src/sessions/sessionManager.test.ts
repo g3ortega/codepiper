@@ -79,8 +79,9 @@ describe("SessionManager", () => {
     });
 
     test("starts with arguments of its own", async () => {
-      const { metadata } = await startSession({ args: ["--verbose"] });
+      const { id, metadata } = await startSession({ args: ["--verbose"] });
       expect(metadata?.launch).toMatchObject({ args: ["--verbose"] });
+      expect((manager as any).sessions.get(id).process.command).toContain("--verbose");
     });
 
     test("provider callbacks use the daemon's bound socket even when the environment differs", async () => {

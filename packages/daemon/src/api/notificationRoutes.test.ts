@@ -43,7 +43,7 @@ describe("Notification Routes", () => {
     return fetch(`http://localhost${urlPath}`, {
       unix: socketPath,
       method,
-      headers: { "Content-Type": "application/json" },
+      headers: body && { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     } as any);
   }

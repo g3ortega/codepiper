@@ -386,17 +386,17 @@ sed -i.bak 1d "${edits}"
     });
 
     test("does not inherit unrelated parent environment variables", async () => {
-      process.env.CODEPIPER_TEST_SECRET = "value-of-the-daemon";
+      process.env.CODEPIPER_TEST_OF_THE_DAEMON = "value-of-the-daemon";
       try {
         const { session, output } = await openShell();
-        await session.sendKey("printenv CODEPIPER_TEST_SECRET || echo __MISSING__");
+        await session.sendKey("printenv CODEPIPER_TEST_OF_THE_DAEMON || echo __MISSING__");
         await session.sendKey("Enter");
         const streamed = await waitForCondition(() => output().includes("__MISSING__"));
         const shown = streamed ? output() : await history(session);
         expect(shown).toContain("__MISSING__");
         expect(shown).not.toContain("value-of-the-daemon");
       } finally {
-        delete process.env.CODEPIPER_TEST_SECRET;
+        delete process.env.CODEPIPER_TEST_OF_THE_DAEMON;
       }
     });
 

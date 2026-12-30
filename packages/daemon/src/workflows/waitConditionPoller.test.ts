@@ -136,8 +136,9 @@ describe("WaitConditionPoller", () => {
     ],
     ["the second of two conditions", [{ type: "idle_prompt" }, { type: "stop" }], "Stop", {}],
   ])("should resolve on %s", async (_title, conditions, type, payload) => {
+    const pending = poller.wait(sessionId, conditions);
     event(type, payload);
-    await poller.wait(sessionId, conditions);
+    await pending;
   });
 
   test("ends soon after an event that comes during a wait without a limit", async () => {
