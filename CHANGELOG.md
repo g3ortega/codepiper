@@ -28,6 +28,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Pick a model and effort for Claude Code and Codex. Set up to three Claude Code fallback models. Inspect what you requested and what the provider reported with `codepiper model ID`.
 - Filter by project, tag or provider and open **New Session** with the selected folder and provider. Use `codepiper sessions --project .` to include managed worktrees. The switcher shows provider logos, prioritizes waiting sessions and can include past sessions.
 - Browse folders on the CodePiper machine when starting a session or parallel run, or saving a workspace. Workspace paths must point to directories.
+- Tap **@** in a message or type `@name` and press Tab to insert a file or folder path from the session. You can still edit the draft before sending.
+- Save a working directory as a named workspace from the session or parallel run form. Saving leaves the model and branch choices in place.
+- Open the folder icon beside a session ID to copy the full path or ID. A managed worktree shows its own folder and its original repository.
 - Search saved Claude Code messages and events, follow a match back to its context and export a conversation as Markdown or JSON. Delete a stopped session’s history with `codepiper delete ID`. Deletion leaves files and worktrees on disk.
 - Review a single line in the terminal with `send --draft`. Use `--` before literal option names. Find a launch by reference when a reply is lost. Opening a saved session does not start another process.
 
@@ -40,7 +43,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixes
 
-- Refuse a message while the screen shows a question or menu that CodePiper recognizes. This covers Claude Code, Codex and OpenCode, also in phone-sized terminals. Keys you type yourself always pass.
+- Refuse a message while the screen shows a question or menu that CodePiper recognizes. This covers Claude Code, Codex and OpenCode, also in phone-sized terminals. You can still answer in the terminal.
+- Keep Enter, Space and pasted text on the focused dashboard control. Previously the terminal could receive them while you used a button or tab.
 - Write the next message while one is on its way. A failed message waits beside it. Keep a draft through scrolling, history recall and a lost connection.
 - Follow a Claude conversation after `←` or `/fork`, and end its background job with Stop. Keep a subagent's question visible until you answer it.
 - Report a tmux that stops answering instead of waiting for it. Send prompts only to the agent's own pane, also when the window is split.

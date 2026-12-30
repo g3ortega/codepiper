@@ -43,7 +43,8 @@ interface ResponseFailure {
   textDelivered?: boolean;
 }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, project?: { cwd: string; metadata: Record<string, unknown> }) {
+  const current = { ...session, ...project };
   const requests: { text: string; newline: boolean }[] = [];
   const uploads: string[] = [];
   const failures: ResponseFailure[] = [];
@@ -92,8 +93,8 @@ async function fixture(page: Page) {
       "/api/settings/daemon": { settings: {} },
       "/api/notifications/counts": { counts: { totalUnread: 0, bySession: {} } },
       "/api/notifications/read": { ok: true },
-      "/api/sessions": { sessions: [session] },
-      "/api/sessions/fixture": { session },
+      "/api/sessions": { sessions: [current] },
+      "/api/sessions/fixture": { session: current },
       "/api/sessions/fixture/git/status": { status: [], branch: "main" },
       "/api/sessions/fixture/policy-sets": { policySets: [] },
       "/api/sessions/fixture/effective-policies": { policies: [] },
@@ -223,6 +224,108 @@ async function capture(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
 }
+
+test("session folder distinguishes the worktree from its repository and keeps a draft on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const cwd = "/Users/dana/checkouts/formularios/بحث وتجربة";
+  const repoRoot = "/Users/dana/Projects/Customer portal";
+  const { message, requests, raw } = await fixture(page, {
+    cwd,
+    metadata: { worktree: { repoRoot, branch: "starting-point" } },
+  });
+  const attempts: string[] = [];
+  await page.exposeFunction("recordCopy", (value: string) => {
+    attempts.push(value);
+    if (attempts.length === 2) throw new Error("Clipboard unavailable");
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: Reflect.get(window, "recordCopy") },
+    });
+  });
+  await message.fill("Compare these two folders.");
+  const open = page.getByRole("button", { name: "Session folder and ID" });
+  await expect(open).toBeInViewport({ ratio: 1 });
+  await open.tap();
+  const folder = page.getByRole("dialog", { name: "Session folder and ID" });
+  await expect(folder.getByText(cwd)).toBeVisible();
+  await expect(folder.getByText(repoRoot)).toBeVisible();
+  await expect(folder.getByText("main", { exact: true })).toBeVisible();
+  await expect(folder.getByText("starting-point")).toHaveCount(0);
+  const copy = (name: string) => folder.getByRole("button", { name: `Copy ${name}` });
+  await expect(copy("session ID")).toBeInViewport({ ratio: 1 });
+  expect(await folder.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await capture(page, "session-folder-phone");
+  await copy("worktree folder").tap();
+  await expect(folder.getByText("Worktree folder copied")).toBeVisible();
+  await copy("original repository").tap();
+  await expect(folder.getByText(/copy it manually/)).toBeVisible();
+  await expect(folder.getByText("Worktree folder copied")).toBeHidden();
+  await copy("original repository").tap();
+  await expect(folder.getByText("Original repository copied")).toBeVisible();
+  await copy("session ID").tap();
+  await expect(folder.getByText("Session ID copied")).toBeVisible();
+  expect(attempts).toEqual([cwd, repoRoot, repoRoot, session.id]);
+  await folder.getByRole("button", { name: "Close session details" }).tap();
+  await expect(message).toHaveValue("Compare these two folders.");
+  expect(requests).toEqual([]);
+  expect(raw).toEqual([]);
+});
+
+test("a session folder needs no worktree, clipboard permission or terminal input", async ({
+  page,
+}) => {
+  const { raw, requests } = await fixture(page);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  const open = page.getByRole("button", { name: "Session folder and ID" });
+  await open.press("Enter");
+  const folder = page.getByRole("dialog", { name: "Session folder and ID" });
+  await expect(folder.getByText(session.cwd)).toBeVisible();
+  await expect(folder.getByText("Original repository")).toHaveCount(0);
+  const copy = folder.getByRole("button", { name: "Copy working directory" });
+  await copy.press("Enter");
+  await expect(folder.getByText(/copy it manually/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await open.press("Enter");
+  await expect(folder.getByText(/copy it manually/)).toHaveCount(0);
+  await page.addStyleTag({ content: "html {font-size:200% !important}" });
+  expect(await folder.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await copy.click({ trial: true });
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  expect(requests).toEqual([]);
+  expect(raw).toEqual([]);
+});
+
+test("the session header, tabs and terminal buttons own their keys and paste", async ({ page }) => {
+  const { raw, requests, order } = await fixture(page);
+  const model = page.getByRole("button", { name: "Codex model details" });
+  await model.press("Space");
+  await expect(page.getByRole("dialog", { name: "Codex model" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
+  const tab = page.getByRole("tab", { name: "Terminal", exact: true });
+  await tab.press("Home");
+  await expect(tab).toBeFocused();
+  const hide = page.getByTitle("Hide actions");
+  await hide.press("Space");
+  const show = page.getByTitle("Show actions");
+  await expect(show).toBeFocused();
+  await pasteImages(show, [], "stay in the page");
+  await show.press("Enter");
+  await expect(hide).toBeVisible();
+  // Wait for a real terminal frame so the assertions cover any earlier queued keys.
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("x");
+  await expect.poll(() => order).toEqual(["x"]);
+  expect(raw).toEqual(["x"]);
+  expect(requests).toEqual([]);
+});
 
 test("a path shortcut replaces only @name and leaves sending to the user", async ({ page }) => {
   const { message, open, calls, dialog, search, option, button, requests, raw, uploads } =

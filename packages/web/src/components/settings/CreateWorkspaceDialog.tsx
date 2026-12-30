@@ -2,6 +2,7 @@ import { BookmarkPlus, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { FolderPicker } from "@/components/FolderPicker";
+import { PathText } from "@/components/PathControls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -128,7 +129,7 @@ export function CreateWorkspaceDialog({ folder, onCreated }: CreateWorkspaceDial
         >
           {folder && (
             <bdi className="block max-h-[24dvh] overflow-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">
-              {folder}
+              <PathText value={folder} />
             </bdi>
           )}
           <div>

@@ -25,6 +25,7 @@ import { sessionLabel, sessionVariant } from "../components/layout/sessionOrder"
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
 import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
+import { SessionFolder } from "../components/sessions/SessionFolder";
 import { SessionModel } from "../components/sessions/SessionModel";
 import { TerminalView } from "../components/terminal/TerminalView";
 import { Badge } from "../components/ui/badge";
@@ -47,7 +48,7 @@ import {
   getSessionCustomName,
   getSessionDisplayName,
 } from "../lib/sessionPresentation";
-import { cn, formatRelativeTime, truncate } from "../lib/utils";
+import { cn, formatRelativeTime } from "../lib/utils";
 import type { ProviderInfo, Session } from "../types/api";
 
 const TAB_LABELS: Record<SessionDetailTab, string> = {
@@ -406,7 +407,7 @@ function SessionDetail() {
           : "flex flex-col h-full"
       }
     >
-      <div className="border-b border-border px-[12px] md:px-6 pb-1 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
+      <header className="border-b border-border px-[12px] md:px-6 pb-1 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
         <div
           className={cn(
             "flex items-center gap-x-[4px] max-md:flex-wrap md:items-start md:justify-between md:gap-2",
@@ -493,12 +494,7 @@ function SessionDetail() {
                 )}
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:order-last max-md:w-full md:contents">
-                <Badge
-                  variant="outline"
-                  className="shrink-0 font-mono text-[10px] max-md:order-last max-md:ml-auto"
-                >
-                  {truncate(session.id, 8)}
-                </Badge>
+                <SessionFolder session={session} branch={branch} />
                 <SessionModel
                   session={session}
                   provider={getProviderInfo(session.provider, providerOptions)}
@@ -523,7 +519,9 @@ function SessionDetail() {
               </div>
             </div>
             <div className="hidden md:flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
-              <span className="font-mono text-xs truncate">{session.cwd}</span>
+              <bdi title={session.cwd} className="select-all font-mono text-xs truncate">
+                {session.cwd}
+              </bdi>
               <span className="text-border">&middot;</span>
               <span>Created {formatRelativeTime(session.createdAt)}</span>
               {session.pid && (
@@ -610,7 +608,7 @@ function SessionDetail() {
             </Button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* At large text sizes, the header can scroll away before the results run out of space. */}
       <div className={cn("flex-1 min-h-0", scrollHeader && "[contain:size]")}>

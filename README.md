@@ -34,7 +34,9 @@ bun run cli daemon --web
 
 `retention` shows what the start would delete and changes nothing. This version keeps all history [unless you set a limit](docs/api/metrics-and-maintenance.md#history-cleanup). Releases up to 0.2.1 delete stopped sessions after 24 hours.
 
-Open `http://127.0.0.1:3000`, sign in with the password the daemon printed, and set up two-factor authentication. In **New Session**, choose **Browse** beside **Working directory**. Pick a folder on the machine running CodePiper, choose **Use folder**, then **Create Session**.
+Open `http://127.0.0.1:3000`, sign in with the password the daemon printed, and set up two-factor authentication. In **New Session**, choose **Browse** beside **Working directory**. Pick a folder on the machine running CodePiper and choose **Use folder**. To reuse it by name, choose **Save workspace**. Start with **Create Session**.
+
+In the message box, choose **@** or type `@name` and press Tab to insert a file or folder path. Review the draft before sending. To check which checkout you’re using, open the folder icon beside the session ID.
 
 You can also start a session from another shell in the checkout.
 

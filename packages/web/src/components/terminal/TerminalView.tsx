@@ -1449,11 +1449,14 @@ export function TerminalView({
   useEffect(() => {
     if (isEnded || viewMode !== "terminal") return;
 
+    // Capture runs before the focused control can handle Enter, Space or paste.
+    const pageControl = (target: EventTarget | null) =>
+      isTextEditingTarget(target) ||
+      (target instanceof Element &&
+        target.closest("button, a[href], select, summary, [role='button'], [role='tablist']"));
+
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      // Preserve native editing behavior for regular form inputs.
-      if (isTextEditingTarget(e.target)) {
-        return;
-      }
+      if (pageControl(e.target)) return;
 
       if (
         terminalFeatures.diagnosticsPanel.enabled &&
@@ -1537,7 +1540,7 @@ export function TerminalView({
     };
 
     const handlePaste = (e: ClipboardEvent) => {
-      if (isTextEditingTarget(e.target)) return;
+      if (pageControl(e.target)) return;
 
       const imageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
       if (imageFiles.length > 0) {

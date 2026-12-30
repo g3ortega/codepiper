@@ -7,12 +7,22 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { type KeyboardEventHandler, type RefObject, useLayoutEffect } from "react";
+import { Fragment, type KeyboardEventHandler, type RefObject, useLayoutEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 export const pathIconButton =
   "grid size-[44px] shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 aria-pressed:bg-primary/10 aria-pressed:text-primary";
+
+// Prefer a break between folders without adding characters to a manually copied path.
+export function PathText({ value }: { value: string }) {
+  return Array.from(value.matchAll(/[^/]*\/|[^/]+$/g), (part) => (
+    <Fragment key={part.index}>
+      {part[0]}
+      <wbr />
+    </Fragment>
+  ));
+}
 
 interface PathSearchProps {
   input: RefObject<HTMLInputElement | null>;

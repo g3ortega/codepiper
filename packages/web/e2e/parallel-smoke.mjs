@@ -160,6 +160,13 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
     await panel(name).getByRole("link", { name: "Terminal", exact: true }).click();
     const message = page.getByRole("textbox", { name: "Message", exact: true });
     await expect(message).toHaveValue(sharedTask);
+    await action("Session folder and ID").click();
+    const details = page.getByRole("dialog", { name: "Session folder and ID" });
+    for (const value of [member.cwd, group.repoRoot, member.id]) {
+      await expect(details.getByText(value, { exact: true })).toBeVisible();
+    }
+    await action("Close session details").click();
+    await expect(message).toHaveValue(sharedTask);
     await message.fill(`${sharedTask} @src/`);
     await message.press("Tab");
     const paths = page.getByRole("dialog", { name: "Insert a path" });
