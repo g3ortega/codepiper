@@ -31,6 +31,14 @@ The caller needs the same access as for launching a session. Folder links keep t
 
 To bookmark a folder, send its absolute path and a name to `POST /workspaces`. Use `PUT /workspaces/:id` to change either field. Both return 400 if the path you supply points to a file, is missing or fails the directory checks above.
 
+## Find a path in a session
+
+`POST /sessions/:id/paths` starts in the session’s working directory, including a managed worktree. Send `{}` to list the first level. To search inside a folder, send `{"directory":"src","query":"order test"}`. Both words must occur somewhere in the path below `src`, in either order. The search ignores case. Omit `directory` for the root, and leave off the trailing slash when you supply one.
+
+The reply lists up to 30 session-relative names under `paths`. Folder names end in `/`. Repeat the request with `offset` set to `nextOffset` until it is null. With `git: true` a search includes tracked and new files below that folder, except ignored new files. Otherwise only visible entries at that level are listed. File contents, symlinks and submodules are left out.
+
+An invalid request returns 400. An unknown session or missing subfolder returns 404. A managed checkout that fails its identity check returns 409. If the listing fails or times out, the daemon returns 503.
+
 ## Sessions
 
 `GET /sessions` accepts `project`, an absolute path of up to 4,096 characters. The match is exact and case-sensitive, ignoring a trailing slash. A managed worktree belongs to the repository that created it. Other sessions use their launch folder. Combine this filter with `provider`, `status`, `tag`, `kept=1` or a literal search in `q`. For example, `/sessions?project=%2Fwork%2Fshop&status=waiting` finds sessions that need you in `/work/shop`.

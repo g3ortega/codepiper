@@ -1,7 +1,9 @@
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isRecord } from "../../../core";
+import { GitUtils, validateFilePath } from "../git/gitUtils";
+import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import { getErrorMessage, isSqliteUniqueConstraintError } from "./sqliteErrors";
@@ -91,6 +93,139 @@ export async function handleBrowseFolders(req: Request): Promise<Response> {
       return jsonError(404, "Folder not found.");
     }
     return jsonError(503, "Could not list folders.");
+  }
+}
+
+const pathPageSize = 30;
+
+function usableName(path: string) {
+  return !/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\uFFFD]/u.test(path);
+}
+
+function matchingPaths(names: string[], prefix: string, query: string) {
+  const term = searchKey(query.trim());
+  const words = [...new Set(term.split(/\s+/))];
+  const matches = (path: string) => words.every((word) => path.includes(word));
+  const candidates = new Set<string>();
+  for (const name of names) {
+    if (!name.startsWith(prefix) || name.length <= prefix.length || !usableName(name)) continue;
+    if (!term) {
+      const slash = name.indexOf("/", prefix.length);
+      candidates.add(slash < 0 ? name : name.slice(0, slash + 1));
+      continue;
+    }
+    if (!matches(searchKey(name.slice(prefix.length)))) continue;
+    candidates.add(name);
+    // Git lists files. Include matching ancestors once, stopping when a word drops out.
+    let slash = name.lastIndexOf("/");
+    while (slash > prefix.length) {
+      const folder = name.slice(0, slash + 1);
+      if (candidates.has(folder) || !matches(searchKey(folder.slice(prefix.length)))) break;
+      candidates.add(folder);
+      slash = name.lastIndexOf("/", slash - 1);
+    }
+  }
+  function rank(path: string) {
+    if (!term) return Number(!path.endsWith("/"));
+    const local = searchKey(path.slice(prefix.length));
+    if (local === term) return 0;
+    const name = basename(local);
+    if (name === term) return 1;
+    if (name.startsWith(term)) return 2;
+    return name.includes(term) ? 3 : 4;
+  }
+  return Array.from(candidates, (path) => ({ path, rank: rank(path) })).sort(
+    (a, b) => a.rank - b.rank || folderNames.compare(a.path, b.path) || a.path.localeCompare(b.path)
+  );
+}
+
+// Git also lists deleted files, symlinks and submodules. Check every parent
+// once per request and never descend through a link.
+function createPathCheck(cwd: string, signal: AbortSignal) {
+  const folders = new Map<string, boolean>();
+  return async (path: string) => {
+    const parts = path.split("/");
+    const file = parts.pop();
+    let current = cwd;
+    for (const part of parts) {
+      signal.throwIfAborted();
+      current = join(current, part);
+      if (!folders.has(current)) {
+        const info = await fs.promises.lstat(current).catch(() => null);
+        folders.set(current, info?.isDirectory() ?? false);
+      }
+      if (!folders.get(current)) return false;
+    }
+    return !file || (await fs.promises.lstat(join(current, file)).catch(() => null))?.isFile();
+  };
+}
+
+export async function handleSessionPaths(req: Request, ctx: RouteContext, sessionId: string) {
+  const headers = { "Cache-Control": "no-store" };
+  const error = (status: number, message: string) =>
+    Response.json({ error: message }, { status, headers });
+  const body: unknown = await req.json().catch(() => null);
+  if (
+    !isRecord(body) ||
+    Object.keys(body).some((key) => !["directory", "query", "offset"].includes(key))
+  )
+    return error(400, "Expected a relative folder, search text and offset.");
+  const { directory = "", query = "", offset = 0 } = body;
+  if (
+    typeof directory !== "string" ||
+    !usableName(directory) ||
+    typeof query !== "string" ||
+    !usableName(query) ||
+    query.length > 1024 ||
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  )
+    return error(400, "Invalid path search.");
+  try {
+    if (directory) validateFilePath(directory);
+  } catch {
+    return error(400, "Choose a folder inside this session.");
+  }
+  const session = ctx.sessionManager.getSession(sessionId) ?? ctx.db.getSession(sessionId);
+  if (!session) return error(404, "Session not found.");
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(8_000)]);
+  const prefix = directory ? `${directory}/` : "";
+  try {
+    signal.throwIfAborted();
+    await verifySessionWorktree(session);
+    const cwd = await fs.promises.realpath(session.cwd);
+    const exists = createPathCheck(cwd, signal);
+    if (!(await exists(prefix))) return error(404, "Folder not found.");
+    const tracked = await GitUtils.listWorkingFiles(cwd, directory, signal);
+    // A session can start in the user's home. Outside Git read just one visible level.
+    if (!tracked && directory.split("/").some((part) => part.startsWith(".")))
+      return error(404, "Folder not found.");
+    const names =
+      tracked ??
+      (await fs.promises.readdir(join(cwd, directory), { withFileTypes: true }))
+        .filter((item) => !item.name.startsWith(".") && (item.isDirectory() || item.isFile()))
+        .map((item) => prefix + item.name + (item.isDirectory() ? "/" : ""));
+    const paths: string[] = [];
+    let nextOffset: number | null = null;
+    let skipped = 0;
+    signal.throwIfAborted();
+    for (const { path } of matchingPaths(names, prefix, query)) {
+      signal.throwIfAborted();
+      if (tracked && !(await exists(path))) continue;
+      if (skipped++ < offset) continue;
+      if (paths.length === pathPageSize) {
+        nextOffset = offset + paths.length;
+        break;
+      }
+      paths.push(path);
+    }
+    return Response.json({ paths, nextOffset, git: !!tracked }, { headers });
+  } catch (cause) {
+    if (cause instanceof WorktreeIdentityError) return error(409, cause.message);
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return error(404, "Folder not found.");
+    return error(503, "Could not list paths in this session.");
   }
 }
 

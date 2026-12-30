@@ -388,6 +388,32 @@ export const GitUtils = {
     return result.exitCode === 0 && result.stdout.trim() === "true";
   },
 
+  /** Names relative to the session, even when it started below the repository root. */
+  async listWorkingFiles(cwd: string, directory: string, signal: AbortSignal) {
+    if (!Bun.which("git")) return null;
+    const listed = await runGit(
+      [
+        "-c",
+        "core.fsmonitor=false",
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        directory || ".",
+      ],
+      cwd,
+      OUTPUT_LIMIT,
+      signal,
+      { LC_ALL: "C" }
+    );
+    if (listed.exitCode === 0) return listed.stdout.split("\0");
+    // A Git read failure must not silently expose files excluded by that repository.
+    if (listed.stderr.startsWith("fatal: not a git repository")) return null;
+    throw new Error("Could not list working files");
+  },
+
   async getRepoRoot(dirPath: string, signal?: AbortSignal): Promise<string> {
     return line(["rev-parse", "--show-toplevel"], dirPath, "Failed to get repo root", signal);
   },

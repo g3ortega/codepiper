@@ -117,6 +117,7 @@ If you lose the reply, look at the terminal before you send again.
 | `POST /sessions/:id/keys` | `{"keys":["ctrl+c"]}` |
 | `GET /sessions/:id/output` | Returns the current screen |
 | `POST /sessions/:id/resize` | `{"cols":120,"rows":40}` |
+| `POST /sessions/:id/paths` | List names in the session folder (**source**). Send `{}` or `{"directory":"src","query":"total","offset":0}`. Returns `paths`, `nextOffset` and `git` |
 | `POST /sessions/:id/upload-image` | Multipart field `image`: PNG, JPEG, GIF or WebP, up to 10 MiB. Put the returned `path` in your prompt |
 | `GET /sessions/:id/terminal/info` | Returns the mode, scroll position and history size |
 | `POST /sessions/:id/terminal/mode` | `{"mode":"scroll"}` or `{"mode":"interactive"}` |

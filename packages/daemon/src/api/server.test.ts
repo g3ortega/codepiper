@@ -1104,6 +1104,27 @@ describe("DaemonServer", () => {
       }
     });
 
+    test("serves only session-relative path names on both transports", async () => {
+      const cwd = path.join(tempDir, "sample project");
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, "notes.md"), "fixture");
+      db.createSession({ id: "path-list", provider: "codex", cwd, status: "RUNNING" });
+      for (const transport of ["unix", "http"] as const) {
+        const response = await requestVia(transport, "/sessions/path-list/paths", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "notes" }),
+        });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toEqual({
+          git: false,
+          paths: ["notes.md"],
+          nextOffset: null,
+        });
+      }
+    });
+
     test("returns 422 for empty workspace updates on both transports", async () => {
       for (const transport of ["unix", "http"] as const) {
         const create = await requestVia(transport, "/workspaces", {

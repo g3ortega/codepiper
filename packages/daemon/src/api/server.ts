@@ -451,6 +451,11 @@ export async function createServer(
     // Session input
     {
       method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/paths$/,
+      handler: workspaceRoutes.handleSessionPaths,
+    },
+    {
+      method: "POST",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/send$/,
       handler: async (req, ctx, sessionId) => routes.handleSendText(req, ctx, sessionId),
     },
