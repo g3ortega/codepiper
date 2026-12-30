@@ -1,5 +1,5 @@
 import * as webpush from "web-push";
-import { type EventBus, isRecord } from "../../../core";
+import { type EventBus, isRecord, type PushDeliveryResult } from "../../../core";
 import type { Database, PushSubscriptionRecord } from "../db/db";
 
 const DEFAULT_PUSH_SUBJECT = "mailto:push@codepiper.dev";
@@ -24,15 +24,6 @@ export interface PushRuntimeStatus {
   configured: boolean;
   reasons: string[];
   publicKey: string | null;
-}
-
-export interface PushDeliveryResult {
-  attempted: number;
-  delivered: number;
-  expired: number;
-  failed: number;
-  skipped: boolean;
-  reason?: "not_available" | "no_subscriptions";
 }
 
 interface WebPushClient {

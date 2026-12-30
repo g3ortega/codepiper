@@ -13,10 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import type { Workflow, WorkflowExecution } from "@/types/api";
-import { isActiveRun, RunTimeline, WorkflowSequence } from "./WorkflowSequence";
+import { isActiveRun, type RunDetail, RunTimeline, WorkflowSequence } from "./WorkflowSequence";
 import { parseVariables, workflowError } from "./workflowDefinition";
-
-type RunDetail = Awaited<ReturnType<typeof api.getWorkflowExecution>>;
 
 function StartRun({
   workflow,
@@ -164,7 +162,7 @@ function SelectedRun({
     setCancelling(true);
     try {
       const result = await api.cancelExecution(workflowId, runId);
-      if ("cancelMode" in result && result.cancelMode === "fallback") {
+      if (result.cancelMode === "fallback") {
         toast.warning("The run was marked cancelled. Check its sessions separately.");
       }
       onRefresh(runId);

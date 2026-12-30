@@ -1,33 +1,21 @@
-import { isRecord } from "../../../core";
+import { isRecord, type WorkflowSource } from "../../../core";
 import {
   type CreateWorkflowParams,
   createWorkflowDb,
   type WorkflowDb,
   type WorkflowExecution,
-  type WorkflowExecutionStatus,
 } from "../db/workflowDb";
 import { parseWorkflow } from "../workflows/workflowParser";
 import { WorkflowRunner } from "../workflows/workflowRunner";
-import {
-  readSource,
-  syntaxError,
-  type WorkflowSource,
-  withLines,
-} from "../workflows/workflowSource";
-import type { WorkflowValidationError } from "../workflows/workflowTypes";
+import { readSource, syntaxError, withLines } from "../workflows/workflowSource";
+import { WORKFLOW_STATUSES, type WorkflowValidationError } from "../workflows/workflowTypes";
 import { validateWorkflow } from "../workflows/workflowValidator";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
 import type { RouteContext } from "./routes";
 
 const activeWorkflowRunners = new Map<string, WorkflowRunner>();
 const EXECUTION_TRACK_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24 hours
-const VALID_WORKFLOW_EXECUTION_STATUSES = new Set<WorkflowExecutionStatus>([
-  "pending",
-  "running",
-  "completed",
-  "failed",
-  "cancelled",
-]);
+const VALID_WORKFLOW_EXECUTION_STATUSES = new Set<string>(WORKFLOW_STATUSES);
 
 async function trackExecutionLifecycle(executionId: string, runner: WorkflowRunner): Promise<void> {
   try {
@@ -428,7 +416,7 @@ export async function handleListExecutions(
     const options: any = {};
 
     if (statusParam !== null) {
-      if (!VALID_WORKFLOW_EXECUTION_STATUSES.has(statusParam as WorkflowExecutionStatus)) {
+      if (!VALID_WORKFLOW_EXECUTION_STATUSES.has(statusParam)) {
         return Response.json(
           {
             error:

@@ -2,33 +2,9 @@
  * PolicyTypes - Core types for the policy engine
  */
 
-export type PolicyAction = "allow" | "deny" | "ask";
+import type { PolicyAction, PolicyRule } from "../../../core";
 
-/**
- * A single policy rule that matches against PermissionRequest criteria
- */
-export interface PolicyRule {
-  /** Unique identifier for this rule */
-  id: string;
-
-  /** Action to take if this rule matches */
-  action: PolicyAction;
-
-  /** Tool name pattern(s) to match against (glob supported) */
-  tool?: string | string[];
-
-  /** Argument patterns to match (key -> pattern) */
-  args?: Record<string, string | string[]>;
-
-  /** CWD pattern(s) to match against */
-  cwd?: string | string[];
-
-  /** Session ID pattern(s) to match against */
-  session?: string | string[];
-
-  /** Human-readable explanation for the decision */
-  reason?: string;
-}
+export type { PolicyAction, PolicyRule };
 
 const patternFields = ["tool", "cwd", "session"] as const;
 const ruleFields = new Set<string>(["id", "action", "args", "reason", ...patternFields]);

@@ -1,6 +1,6 @@
-import type { PolicyRule } from "../db/policyDb";
-import { createPolicyDb } from "../db/policyDb";
-import { policyRulesError } from "../sessions/policyTypes";
+import type { PolicyRecord } from "../../../core";
+import type { ListPoliciesOptions } from "../db/db";
+import { type PolicyRule, policyRulesError } from "../sessions/policyTypes";
 import type { RouteContext } from "./routes";
 import { jsonError, parseJsonBody } from "./routeUtils";
 import {
@@ -9,18 +9,20 @@ import {
   isSqliteUniqueConstraintError,
 } from "./sqliteErrors";
 
+/** A global policy has no session. The API says so with null. */
+const reply = (policy?: PolicyRecord) =>
+  policy && { ...policy, sessionId: policy.sessionId ?? null };
+
 /**
  * GET /policies - List all policies
  */
 export async function handleListPolicies(req: Request, ctx: RouteContext): Promise<Response> {
-  const policyDb = createPolicyDb(ctx.db);
-
   // Parse query parameters
   const url = new URL(req.url);
   const enabledParam = url.searchParams.get("enabled");
   const sessionIdParam = url.searchParams.get("sessionId");
 
-  const options: any = {};
+  const options: ListPoliciesOptions = { byPriorityOnly: true };
 
   if (enabledParam !== null) {
     options.enabled = enabledParam === "true";
@@ -30,9 +32,7 @@ export async function handleListPolicies(req: Request, ctx: RouteContext): Promi
     options.sessionId = sessionIdParam === "null" ? null : sessionIdParam;
   }
 
-  const policies = policyDb.getPolicies(options);
-
-  return Response.json({ policies });
+  return Response.json({ policies: ctx.db.listPolicies(options).map(reply) });
 }
 
 /**
@@ -75,9 +75,7 @@ export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promi
   }
 
   try {
-    const policyDb = createPolicyDb(ctx.db);
-
-    policyDb.createPolicy({
+    ctx.db.createPolicy({
       id: body.id,
       name: body.name,
       description: body.description,
@@ -87,9 +85,7 @@ export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promi
       rules: body.rules as PolicyRule[],
     });
 
-    const policy = policyDb.getPolicy(body.id);
-
-    return Response.json({ policy }, { status: 201 });
+    return Response.json({ policy: reply(ctx.db.getPolicy(body.id)) }, { status: 201 });
   } catch (error) {
     if (isSqliteUniqueConstraintError(error)) {
       return jsonError(409, `Policy already exists: ${body.id}`);
@@ -109,14 +105,13 @@ export async function handleGetPolicy(
   ctx: RouteContext,
   policyId: string
 ): Promise<Response> {
-  const policyDb = createPolicyDb(ctx.db);
-  const policy = policyDb.getPolicy(policyId);
+  const policy = ctx.db.getPolicy(policyId);
 
   if (!policy) {
     return Response.json({ error: `Policy not found: ${policyId}` }, { status: 404 });
   }
 
-  return Response.json({ policy });
+  return Response.json({ policy: reply(policy) });
 }
 
 /**
@@ -158,10 +153,8 @@ export async function handleUpdatePolicy(
     return jsonError(400, "Field 'priority' must be an integer");
   }
 
-  const policyDb = createPolicyDb(ctx.db);
-
   // Check if policy exists
-  const existing = policyDb.getPolicy(policyId);
+  const existing = ctx.db.getPolicy(policyId);
   if (!existing) {
     return jsonError(404, `Policy not found: ${policyId}`);
   }
@@ -185,11 +178,9 @@ export async function handleUpdatePolicy(
       updates.rules = body.rules;
     }
 
-    policyDb.updatePolicy(policyId, updates);
+    ctx.db.updatePolicy(policyId, updates);
 
-    const policy = policyDb.getPolicy(policyId);
-
-    return Response.json({ policy });
+    return Response.json({ policy: reply(ctx.db.getPolicy(policyId)) });
   } catch (error) {
     return jsonError(500, getErrorMessage(error));
   }
@@ -203,16 +194,14 @@ export async function handleDeletePolicy(
   ctx: RouteContext,
   policyId: string
 ): Promise<Response> {
-  const policyDb = createPolicyDb(ctx.db);
-
   // Check if policy exists
-  const existing = policyDb.getPolicy(policyId);
+  const existing = ctx.db.getPolicy(policyId);
   if (!existing) {
     return jsonError(404, `Policy not found: ${policyId}`);
   }
 
   try {
-    policyDb.deletePolicy(policyId);
+    ctx.db.deletePolicy(policyId);
     return Response.json({ success: true });
   } catch (error) {
     return jsonError(500, getErrorMessage(error));

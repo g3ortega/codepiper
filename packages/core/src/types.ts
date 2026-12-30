@@ -44,8 +44,80 @@ export interface ProviderInfo {
   availability?: { command: string; onPath: boolean; tmuxOnPath: boolean };
 }
 
+/**
+ * What the daemon and the dashboard both know about each provider. It has no `launchHints.model`:
+ * the dashboard uses this table with an older daemon, and a model hint would show the model picker.
+ */
+export const PROVIDER_INFO = {
+  "claude-code": {
+    id: "claude-code",
+    label: "Claude Code",
+    runtime: "tmux",
+    capabilities: {
+      nativeHooks: true,
+      supportsDangerousMode: true,
+      supportsTranscriptTailing: true,
+      supportsTmuxAdoption: true,
+      policyChannel: "native-hooks",
+      metricsChannel: "transcript",
+    },
+    launchHints: {
+      dangerousModeFlags: ["--dangerously-skip-permissions"],
+      resumeCommands: {
+        resume: "claude --resume {id}",
+        fork: "claude --resume {id} --fork-session",
+        idPlaceholder: "claude session id",
+      },
+    },
+  },
+  codex: {
+    id: "codex",
+    label: "Codex",
+    runtime: "tmux",
+    capabilities: {
+      nativeHooks: false,
+      supportsDangerousMode: true,
+      supportsTranscriptTailing: false,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+      metricsChannel: "pty",
+    },
+    launchHints: {
+      dangerousModeFlags: ["--dangerously-bypass-approvals-and-sandbox"],
+      resumeCommands: {
+        resume: "codex resume {id}",
+        fork: "codex fork {id}",
+        idPlaceholder: "019c7285-ba64-7462-bbfc-4227f3e24e88",
+      },
+    },
+  },
+  opencode: {
+    id: "opencode",
+    label: "OpenCode",
+    runtime: "tmux",
+    capabilities: {
+      interactiveOnly: true,
+      nativeHooks: false,
+      supportsDangerousMode: false,
+      supportsTranscriptTailing: false,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+      metricsChannel: "none",
+    },
+    launchHints: { dangerousModeFlags: [] },
+  },
+} satisfies Record<KnownProviderId, ProviderInfo>;
+
 export type SessionStatus =
   "STARTING" | "RUNNING" | "NEEDS_PERMISSION" | "NEEDS_INPUT" | "STOPPED" | "CRASHED";
+
+/** The statuses of a session that has not ended. */
+export const ACTIVE_SESSION_STATUSES: readonly SessionStatus[] = [
+  "STARTING",
+  "RUNNING",
+  "NEEDS_INPUT",
+  "NEEDS_PERMISSION",
+];
 
 /** What the CLI does now. `status` says whether its terminal runs. */
 export interface SessionActivity {
@@ -81,28 +153,6 @@ export interface SessionHandle {
   /** Only while the terminal runs. */
   activity?: SessionActivity;
   observed?: ObservedModel;
-}
-
-export interface StartSessionOptions {
-  id: string;
-  cwd: string;
-  env: Record<string, string>;
-  args?: string[];
-  model?: string;
-  effort?: string;
-  billingMode?: BillingMode;
-  dangerousMode?: boolean;
-}
-
-export interface Provider {
-  id: ProviderId;
-
-  startSession(opts: StartSessionOptions): Promise<SessionHandle>;
-  sendText(sessionId: string, text: string): Promise<void>;
-  sendKeys(sessionId: string, keys: string[]): Promise<void>;
-  stopSession(sessionId: string): Promise<void>;
-
-  onEvent(cb: (evt: ProviderEvent) => void): void;
 }
 
 export interface ProviderEvent {

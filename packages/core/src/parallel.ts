@@ -1,10 +1,6 @@
+import { isRecord } from "./isRecord";
 import type { LaunchModel } from "./launchModel";
 import { type KnownProviderId, type SessionStatus, SUPPORTED_PROVIDERS } from "./types";
-
-export {
-  isLaunchId as isParallelLaunchId,
-  LAUNCH_HEADER as PARALLEL_LAUNCH_HEADER,
-} from "./sessionLaunch";
 
 export interface ParallelRequest {
   cwd: string;
@@ -63,7 +59,7 @@ export interface ParallelLaunch {
 
 /** Distinguish an all-failed launch with a durable run from an unrelated HTTP 500. */
 export function isRecordedParallelFailure(value: unknown): value is ParallelLaunch {
-  if (!value || typeof value !== "object") return false;
+  if (!isRecord(value)) return false;
   const { group, failures, dirtySource } = value as Partial<ParallelLaunch>;
   if (!group || typeof group.id !== "string" || !/^[a-f0-9-]{36}$/.test(group.id)) return false;
   const { providers, members, slots } = group;

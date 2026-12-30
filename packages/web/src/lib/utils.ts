@@ -1,3 +1,4 @@
+import { ACTIVE_SESSION_STATUSES } from "@codepiper/core/src/types";
 import { type ClassValue, clsx } from "clsx";
 import type { Session } from "../types/api";
 
@@ -11,13 +12,17 @@ export function cn(...inputs: ClassValue[]) {
 /**
  * Session statuses that indicate an active (non-terminal) session.
  */
-const ACTIVE_STATUSES = new Set(["RUNNING", "STARTING", "NEEDS_PERMISSION", "NEEDS_INPUT"]);
+const ACTIVE_STATUSES = new Set<string>(ACTIVE_SESSION_STATUSES);
+
+export function isActiveStatus(status = ""): boolean {
+  return ACTIVE_STATUSES.has(status);
+}
 
 /**
  * Returns true if the session is in an active (non-terminal) state.
  */
 export function isActiveSession(session: Session): boolean {
-  return ACTIVE_STATUSES.has(session.status);
+  return isActiveStatus(session.status);
 }
 
 /**

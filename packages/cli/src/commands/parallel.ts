@@ -4,14 +4,13 @@ import { parseArgs } from "node:util";
 import { type KnownProviderId, SUPPORTED_PROVIDERS } from "../../../core";
 import { type LaunchModel, launchModelError, modelLabel } from "../../../core/src/launchModel";
 import {
-  isParallelLaunchId,
   isRecordedParallelFailure,
-  PARALLEL_LAUNCH_HEADER,
   type ParallelComparison,
   type ParallelGroup,
   type ParallelLaunch,
   type ParallelPatch,
 } from "../../../core/src/parallel";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import {
   daemonFetch,
   daemonJson,
@@ -82,7 +81,7 @@ export function parseParallel(args: string[]) {
   }
   if (tokens.filter((token) => token.kind === "option" && token.name === "launch-id").length > 1)
     throw new Error("Supply --launch-id only once.");
-  if (values["launch-id"] !== undefined && !isParallelLaunchId(values["launch-id"]))
+  if (values["launch-id"] !== undefined && !isLaunchId(values["launch-id"]))
     throw new Error("Supply a lowercase UUID v4 for --launch-id.");
   if (action === "list" || action === "start") {
     if (positionals.length > 1)
@@ -207,7 +206,7 @@ export async function runParallelCommand(args: string[]) {
       acceptedStatus: 500,
       headers: {
         "Content-Type": "application/json",
-        ...(launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : {}),
+        ...(launchId ? { [LAUNCH_HEADER]: launchId } : {}),
       },
       body: JSON.stringify({
         cwd: resolve(values.dir ?? "."),

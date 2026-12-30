@@ -8,6 +8,7 @@
  * - Default policy fallback
  */
 
+import type { DefaultPolicyAction } from "../../../core";
 import { matchPattern, valueToString } from "./policyMatcher";
 import {
   matchesEverything,
@@ -24,8 +25,6 @@ function coversWholeCommand(command: string, pattern: string | string[]): boolea
   if (!SHELL_CONTROL.test(command)) return true;
   return [pattern].flat().some((item) => item === "*" || item === "**" || item === command);
 }
-
-export type DefaultPolicyAction = "ask" | "deny";
 
 export interface PolicyEngineOptions {
   /** Default action when no rules match (only "ask" or "deny" — "allow" requires explicit rules) */

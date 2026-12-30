@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import type { WorkflowExecution } from "@/types/api";
 import { type PlannedStep, workflowPlan } from "./workflowDefinition";
 
-type RunDetail = Awaited<ReturnType<typeof api.getWorkflowExecution>>;
+export type RunDetail = Awaited<ReturnType<typeof api.getWorkflowExecution>>;
 
 export function StepTree({ steps }: { steps: PlannedStep[] }) {
   return (
@@ -135,7 +135,6 @@ function RunTime({ startedAt, completedAt }: { startedAt?: string; completedAt?:
 }
 
 export function RunTimeline({ execution, steps }: RunDetail) {
-  const message = execution.errorMessage ?? execution.error;
   return (
     <div className="space-y-4 [overflow-wrap:anywhere]">
       <div className="space-y-1">
@@ -144,7 +143,9 @@ export function RunTimeline({ execution, steps }: RunDetail) {
           <RunTime startedAt={execution.startedAt} completedAt={execution.completedAt} />
         </div>
         <p className="font-mono text-xs text-muted-foreground">{execution.id}</p>
-        {message && <p className="whitespace-pre-wrap text-sm font-medium">{message}</p>}
+        {execution.errorMessage && (
+          <p className="whitespace-pre-wrap text-sm font-medium">{execution.errorMessage}</p>
+        )}
       </div>
       {steps.length === 0 ? (
         <p className="text-sm text-muted-foreground">

@@ -12,36 +12,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import * as path from "node:path";
-
-export interface GitStatusEntry {
-  path: string;
-  indexStatus: string;
-  workTreeStatus: string;
-  isUntracked: boolean;
-  isRenamed: boolean;
-  origPath?: string;
-  /** Blob IDs in the last commit and in the index, with "+x" for an executable file. */
-  headHash?: string;
-  indexHash?: string;
-  /** Moves when the file on disk is written, or the submodule is on another commit. */
-  stamp?: string;
-  /** Null when nothing is on disk. Only for the paths that the caller asked for. */
-  workTreeHash?: string | null;
-}
+import type { GitLogEntry, GitStatusEntry } from "../../../core";
 
 export interface GitFile {
   bytes: Uint8Array;
   hash: string;
   link: boolean;
-}
-
-export interface GitLogEntry {
-  hash: string;
-  shortHash: string;
-  author: string;
-  email: string;
-  date: string;
-  message: string;
 }
 
 export interface GitDiffStatEntry {

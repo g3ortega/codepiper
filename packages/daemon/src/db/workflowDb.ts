@@ -1,9 +1,6 @@
-import type { WorkflowSource } from "../workflows/workflowSource";
+import type { WorkflowSource } from "../../../core";
+import type { StepStatus, WorkflowStatus } from "../workflows/workflowTypes";
 import type { Database } from "./db";
-
-export type WorkflowExecutionStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
-
-export type WorkflowStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
 
 export interface Workflow {
   id: string;
@@ -24,7 +21,7 @@ export interface Workflow {
 export interface WorkflowExecution {
   id: string;
   workflowId: string;
-  status: WorkflowExecutionStatus;
+  status: WorkflowStatus;
   startedAt: Date;
   completedAt?: Date;
   errorMessage?: string;
@@ -38,7 +35,7 @@ export interface WorkflowStep {
   executionId: string;
   stepName: string;
   sessionId?: string;
-  status: WorkflowStepStatus;
+  status: StepStatus;
   startedAt?: Date;
   completedAt?: Date;
   result?: any;
@@ -56,20 +53,20 @@ export interface CreateWorkflowParams {
 export interface CreateExecutionParams {
   id: string;
   workflowId: string;
-  status: WorkflowExecutionStatus;
+  status: WorkflowStatus;
   context?: any;
   definition?: any;
 }
 
 export interface UpdateExecutionParams {
-  status?: WorkflowExecutionStatus;
+  status?: WorkflowStatus;
   completedAt?: Date;
   errorMessage?: string;
   context?: any;
 }
 
 export interface ListExecutionsOptions {
-  status?: WorkflowExecutionStatus;
+  status?: WorkflowStatus;
   limit?: number;
 }
 
@@ -77,12 +74,12 @@ export interface CreateStepParams {
   executionId: string;
   stepName: string;
   sessionId?: string;
-  status: WorkflowStepStatus;
+  status: StepStatus;
 }
 
 export interface UpdateStepParams {
   sessionId?: string;
-  status?: WorkflowStepStatus;
+  status?: StepStatus;
   startedAt?: Date;
   completedAt?: Date;
   result?: any;
@@ -90,7 +87,7 @@ export interface UpdateStepParams {
 }
 
 export interface GetStepsOptions {
-  status?: WorkflowStepStatus;
+  status?: StepStatus;
 }
 
 export interface WorkflowDb {
@@ -349,7 +346,7 @@ function mapRowToExecution(row: any): WorkflowExecution {
   return {
     id: row.id,
     workflowId: row.workflow_id,
-    status: row.status as WorkflowExecutionStatus,
+    status: row.status as WorkflowStatus,
     startedAt: new Date(row.started_at),
     completedAt: row.completed_at ? new Date(row.completed_at) : undefined,
     errorMessage: row.error_message ?? undefined,
@@ -364,7 +361,7 @@ function mapRowToStep(row: any): WorkflowStep {
     executionId: row.execution_id,
     stepName: row.step_name,
     sessionId: row.session_id ?? undefined,
-    status: row.status as WorkflowStepStatus,
+    status: row.status as StepStatus,
     startedAt: row.started_at ? new Date(row.started_at) : undefined,
     completedAt: row.completed_at ? new Date(row.completed_at) : undefined,
     result: row.result_json ? JSON.parse(row.result_json) : undefined,

@@ -1,17 +1,10 @@
+import type { EnvSetRecord, Json } from "../../../core";
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
 import { getAllOptions, getFlag, getOption, getRequiredValue, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
 import { recordId } from "../lib/records";
 
-interface EnvSet {
-  id: string;
-  name: string;
-  description?: string;
-  maskedVars: Record<string, string>;
-  varCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
+type EnvSet = Json<EnvSetRecord>;
 
 function parseVars(args: string[]): Record<string, string> {
   const vars: Record<string, string> = {};

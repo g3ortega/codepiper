@@ -1,4 +1,5 @@
-import { isParallelLaunchId, type ParallelLaunch } from "@codepiper/core/src/parallel";
+import type { ParallelLaunch } from "@codepiper/core/src/parallel";
+import { isLaunchId } from "@codepiper/core/src/sessionLaunch";
 import { Plus } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -31,7 +32,7 @@ export default function ParallelPage() {
   const [busy, setBusy] = useState(false);
   const reuse = search.get("from");
   const reference = search.get("launch");
-  const launchId = isParallelLaunchId(reference) ? reference : undefined;
+  const launchId = isLaunchId(reference) ? reference : undefined;
   const selected = search.get("run") ?? history?.groups[0]?.id ?? "new";
   const reviewable = /^[a-f0-9-]{36}$/.test(selected);
   const missing = selected !== "new" && (!reviewable || expired.has(selected));

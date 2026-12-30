@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
-import { createPolicyDb } from "../db/policyDb";
 import { SessionManager } from "../sessions/sessionManager";
 import { createServer, type DaemonServer } from "./server";
 
@@ -85,8 +84,7 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle GET /policies/:id", async () => {
-    const policyDb = createPolicyDb(server.db);
-    policyDb.createPolicy({
+    server.db.createPolicy({
       id: "get-test",
       name: "Get Test",
       enabled: true,
@@ -105,8 +103,7 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle PUT /policies/:id", async () => {
-    const policyDb = createPolicyDb(server.db);
-    policyDb.createPolicy({
+    server.db.createPolicy({
       id: "update-test",
       name: "Original Name",
       enabled: true,
@@ -129,8 +126,7 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle DELETE /policies/:id", async () => {
-    const policyDb = createPolicyDb(server.db);
-    policyDb.createPolicy({
+    server.db.createPolicy({
       id: "delete-test",
       name: "Delete Test",
       enabled: true,
@@ -149,7 +145,7 @@ describe("Policy Routes Integration", () => {
     expect(body.success).toBe(true);
 
     // Verify deletion
-    const policy = policyDb.getPolicy("delete-test");
+    const policy = server.db.getPolicy("delete-test");
     expect(policy).toBeUndefined();
   });
 

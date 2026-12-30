@@ -1,11 +1,6 @@
 import { EVENT_ID, getScalarValue, load, parseEvents, YAMLException } from "js-yaml";
+import type { WorkflowSource } from "../../../core";
 import type { WorkflowDefinition, WorkflowValidationError } from "./workflowTypes";
-
-/** The text that a person wrote, with its comments and layout. */
-export interface WorkflowSource {
-  text: string;
-  format: "yaml" | "json";
-}
 
 const VALUE_LIMIT = 100_000;
 

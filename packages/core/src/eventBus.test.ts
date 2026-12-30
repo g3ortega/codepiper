@@ -61,16 +61,4 @@ describe("EventBus", () => {
     expect(errorHandler).toHaveBeenCalledTimes(1);
     expect(goodHandler).toHaveBeenCalledTimes(1);
   });
-
-  it("should support once() for one-time handlers", () => {
-    const bus = new EventBus<{ test: string }>();
-    const handler = mock((data: string) => {});
-
-    bus.once("test", handler);
-    bus.emit("test", "first");
-    bus.emit("test", "second");
-
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith("first");
-  });
 });

@@ -1,7 +1,24 @@
 import { Database as BunDatabase, type SQLQueryBindings } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isRecord, type ProviderId, type SessionHandle, type SessionStatus } from "../../../core";
+import {
+  type DaemonSettingsRecord,
+  type DaemonSettingsUpdate,
+  type EnvSetRecord,
+  isRecord,
+  type PolicyAction,
+  type PolicyDecisionRecord,
+  type PolicyRecord,
+  type PolicyRule,
+  type PolicySetSummary,
+  type ProviderId,
+  type SessionHandle,
+  type SessionNotificationCounts,
+  type SessionNotificationPrefsRecord,
+  type SessionNotificationRecord,
+  type SessionStatus,
+  type WorkspaceRecord,
+} from "../../../core";
 import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
 import { ensureColumns } from "./migrations";
 import { ParallelHistory } from "./parallelHistory";
@@ -18,20 +35,6 @@ export interface EventRecord {
   source: EventSource;
   type: string;
   payload: unknown;
-}
-
-export interface SessionNotificationRecord {
-  id: number;
-  sessionId: string;
-  provider: string;
-  eventType: string;
-  sourceEventId: number | null;
-  title: string;
-  body: string | null;
-  payload: Record<string, unknown>;
-  createdAt: Date;
-  readAt: Date | null;
-  readSource: string | null;
 }
 
 export interface InsertSessionNotificationParams {
@@ -64,17 +67,6 @@ export interface MarkSessionNotificationsReadOptions {
   sessionId?: string;
   readSource?: string;
   readAt?: Date;
-}
-
-export interface SessionNotificationCounts {
-  totalUnread: number;
-  bySession: Record<string, number>;
-}
-
-export interface SessionNotificationPrefsRecord {
-  sessionId: string;
-  enabled: boolean | null;
-  updatedAt: Date;
 }
 
 export interface PushSubscriptionRecord {
@@ -147,35 +139,13 @@ export interface TranscriptOffset {
   lastLineHash: string | null;
 }
 
-export interface PolicyRecord {
-  id: string;
-  name: string;
-  description?: string;
-  enabled: boolean;
-  priority: number;
-  sessionId?: string;
-  rules: PolicyRule[];
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export interface PolicyRule {
-  id: string;
-  action: "allow" | "deny" | "ask";
-  tool?: string | string[];
-  args?: Record<string, string | string[]>;
-  cwd?: string | string[];
-  session?: string | string[];
-  reason?: string;
-}
-
 export interface CreatePolicyParams {
   id: string;
   name: string;
   description?: string;
   enabled?: boolean;
   priority?: number;
-  sessionId?: string;
+  sessionId?: string | null;
   rules: PolicyRule[];
 }
 
@@ -188,23 +158,11 @@ export interface UpdatePolicyParams {
 }
 
 export interface ListPoliciesOptions {
-  sessionId?: string;
+  /** Null lists the global policies. */
+  sessionId?: string | null;
   enabled?: boolean;
-}
-
-/**
- * Policy decision record (audit log)
- */
-export interface PolicyDecisionRecord {
-  id: number;
-  sessionId: string;
-  eventId?: number;
-  policyId?: string;
-  toolName: string;
-  args?: Record<string, unknown>;
-  decision: "allow" | "deny" | "ask";
-  reason?: string;
-  timestamp: Date;
+  /** Without this, the newest of two policies with the same priority comes first. */
+  byPriorityOnly?: boolean;
 }
 
 export interface InsertPolicyDecisionParams {
@@ -213,7 +171,7 @@ export interface InsertPolicyDecisionParams {
   policyId?: string;
   toolName: string;
   args?: Record<string, unknown>;
-  decision: "allow" | "deny" | "ask";
+  decision: PolicyAction;
   reason?: string;
   timestamp?: Date;
 }
@@ -221,7 +179,7 @@ export interface InsertPolicyDecisionParams {
 export interface GetPolicyDecisionsOptions {
   since?: number;
   limit?: number;
-  decision?: "allow" | "deny" | "ask";
+  decision?: PolicyAction;
 }
 
 export interface PolicySetRecord {
@@ -229,20 +187,6 @@ export interface PolicySetRecord {
   name: string;
   description?: string;
   isDefault: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-/**
- * Policy set summary (with counts from joins)
- */
-export interface PolicySetSummary {
-  id: string;
-  name: string;
-  description?: string;
-  isDefault: boolean;
-  policyCount: number;
-  sessionCount: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -276,14 +220,6 @@ export interface InsertTokenUsageParams {
   totalTokens: number;
 }
 
-export interface WorkspaceRecord {
-  id: string;
-  name: string;
-  path: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
 export interface CreateWorkspaceParams {
   id: string;
   name: string;
@@ -293,19 +229,6 @@ export interface CreateWorkspaceParams {
 export interface UpdateWorkspaceParams {
   name?: string;
   path?: string;
-}
-
-/**
- * Env set record (with masked values)
- */
-export interface EnvSetRecord {
-  id: string;
-  name: string;
-  description?: string;
-  maskedVars: Record<string, string>;
-  varCount: number;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface CreateEnvSetParams {
@@ -340,29 +263,6 @@ export interface AuthSessionRecord {
   lastUsedAt: number;
   ipAddress: string | null;
   userAgent: string | null;
-}
-
-export interface DaemonTerminalFeatureSettings {
-  wsPtyPasteEnabled: boolean;
-  latencyProbesEnabled: boolean;
-  diagnosticsPanelEnabled: boolean;
-  wsPtyPasteCanaryPercent: number;
-  latencyProbesCanaryPercent: number;
-  diagnosticsPanelCanaryPercent: number;
-}
-
-export interface DaemonSettingsRecord {
-  preserveSessions: boolean;
-  defaultPolicyAction: "ask" | "deny";
-  forwardSshAuthSock: boolean;
-  codexHostAccessProfileEnabled: boolean;
-  terminalFeatures: DaemonTerminalFeatureSettings;
-  notificationsEnabled: boolean;
-  systemNotificationsEnabled: boolean;
-  notificationSoundsEnabled: boolean;
-  notificationEventDefaults: Record<string, boolean>;
-  notificationSoundMap: Record<string, string>;
-  updatedAt: Date;
 }
 
 interface SessionCleanupOptions {
@@ -1170,7 +1070,8 @@ export class Database {
       values.push(options.enabled ? 1 : 0);
     }
 
-    sql += " ORDER BY priority DESC, created_at DESC";
+    sql += " ORDER BY priority DESC";
+    if (!options.byPriorityOnly) sql += ", created_at DESC";
 
     const stmt = this.db.prepare(sql);
     const rows = stmt.all(...values) as any[];
@@ -1437,7 +1338,7 @@ export class Database {
       .all(sessionId) as any[];
     const setPolicies = setPolicyRows.map((row) => this.mapRowToPolicyRecord(row));
 
-    const globalPolicies = this.listPolicies({ sessionId: null as any, enabled: true });
+    const globalPolicies = this.listPolicies({ sessionId: null, enabled: true });
 
     // Deduplicate: direct > set > global (order determines precedence for same ID)
     const seen = new Set<string>();
@@ -1858,18 +1759,7 @@ export class Database {
     };
   }
 
-  updateDaemonSettings(params: {
-    preserveSessions?: boolean;
-    defaultPolicyAction?: "ask" | "deny";
-    forwardSshAuthSock?: boolean;
-    codexHostAccessProfileEnabled?: boolean;
-    terminalFeatures?: Partial<DaemonTerminalFeatureSettings>;
-    notificationsEnabled?: boolean;
-    systemNotificationsEnabled?: boolean;
-    notificationSoundsEnabled?: boolean;
-    notificationEventDefaults?: Record<string, boolean>;
-    notificationSoundMap?: Record<string, string>;
-  }): void {
+  updateDaemonSettings(params: DaemonSettingsUpdate): void {
     const flag = (value?: boolean) => (value === undefined ? undefined : Number(value));
     const percent = (value: number | undefined, fallback: number) =>
       value === undefined ? undefined : this.normalizeCanaryPercent(value, fallback);

@@ -2,7 +2,8 @@
  * AuditLogger - Logs all policy decisions for audit trail and analysis
  */
 
-import type { Database, GetPolicyDecisionsOptions, PolicyDecisionRecord } from "../db/db";
+import type { PolicyDecisionRecord } from "../../../core";
+import type { Database, GetPolicyDecisionsOptions } from "../db/db";
 import type { PolicyDecision } from "./policyTypes";
 
 export interface LogDecisionParams {

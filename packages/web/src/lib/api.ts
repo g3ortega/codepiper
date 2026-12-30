@@ -11,23 +11,23 @@ import type {
   ParallelPatch,
   ParallelRequest,
 } from "@codepiper/core/src/parallel";
-import { isRecordedParallelFailure, PARALLEL_LAUNCH_HEADER } from "@codepiper/core/src/parallel";
+import { isRecordedParallelFailure } from "@codepiper/core/src/parallel";
 import type { RetainedWorktrees } from "@codepiper/core/src/retainedWorktrees";
 import { isLaunchId, LAUNCH_HEADER, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
 import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
   DaemonSettings,
-  DaemonTerminalFeaturesSettings,
+  DaemonSettingsUpdate,
   EnvSet,
   Event,
   EventsQuery,
   GitDiffStatEntry,
   GitLogEntry,
   GitStatusEntry,
-  HealthStatus,
   NotificationListQuery,
   Policy,
+  PolicyAction,
   PolicyDecision,
   PolicySet,
   PolicySetSummary,
@@ -129,15 +129,6 @@ export class ApiClient {
     }
   }
 
-  // Health
-  async getHealth(): Promise<HealthStatus> {
-    return this.request("/health");
-  }
-
-  async getVersion(): Promise<{ version: string }> {
-    return this.request("/version");
-  }
-
   async getProviders(signal?: AbortSignal): Promise<{ providers: ProviderInfo[] }> {
     return this.request("/providers", { signal });
   }
@@ -162,7 +153,7 @@ export class ApiClient {
     try {
       const result = await this.request<ParallelLaunch>("/parallel", {
         method: "POST",
-        headers: launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : undefined,
+        headers: launchId ? { [LAUNCH_HEADER]: launchId } : undefined,
         signal,
         body: JSON.stringify(body),
       });
@@ -464,10 +455,6 @@ export class ApiClient {
     return this.request("/policies");
   }
 
-  async getPolicy(id: string): Promise<{ policy: Policy }> {
-    return this.request(`/policies/${id}`);
-  }
-
   async createPolicy(
     policy: Omit<Partial<Policy>, "sessionId"> & { sessionId: string | null }
   ): Promise<{ policy: Policy }> {
@@ -564,7 +551,7 @@ export class ApiClient {
   // Policy Decisions (Audit Log)
   async getPolicyDecisions(params?: {
     sessionId?: string;
-    decision?: "allow" | "deny" | "ask";
+    decision?: PolicyAction;
     limit?: number;
   }): Promise<{ decisions: PolicyDecision[] }> {
     const searchParams = new URLSearchParams();
@@ -629,7 +616,10 @@ export class ApiClient {
     return this.request(`/workflows/${workflowId}/executions/${execId}`);
   }
 
-  async cancelExecution(workflowId: string, execId: string): Promise<{ success: boolean }> {
+  async cancelExecution(
+    workflowId: string,
+    execId: string
+  ): Promise<{ success: boolean; cancelMode?: "runner" | "fallback" }> {
     return this.request(`/workflows/${workflowId}/executions/${execId}/cancel`, {
       method: "POST",
     });
@@ -732,18 +722,7 @@ export class ApiClient {
     return this.request("/settings/daemon");
   }
 
-  async updateDaemonSettings(params: {
-    preserveSessions?: boolean;
-    defaultPolicyAction?: "ask" | "deny";
-    forwardSshAuthSock?: boolean;
-    codexHostAccessProfileEnabled?: boolean;
-    terminalFeatures?: Partial<DaemonTerminalFeaturesSettings>;
-    notificationsEnabled?: boolean;
-    systemNotificationsEnabled?: boolean;
-    notificationSoundsEnabled?: boolean;
-    notificationEventDefaults?: Record<string, boolean>;
-    notificationSoundMap?: Record<string, string>;
-  }): Promise<{ settings: DaemonSettings }> {
+  async updateDaemonSettings(params: DaemonSettingsUpdate): Promise<{ settings: DaemonSettings }> {
     return this.request("/settings/daemon", {
       method: "PUT",
       body: JSON.stringify(params),

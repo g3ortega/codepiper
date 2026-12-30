@@ -1191,6 +1191,15 @@ describe("Database", () => {
       expect(policy?.priority).toBe(20);
     });
 
+    it("should move updatedAt when a policy is updated", async () => {
+      db.createPolicy({ id: "update-test", name: "Original", rules: [] });
+      await Bun.sleep(10);
+      db.updatePolicy("update-test", { name: "Updated" });
+
+      const policy = db.getPolicy("update-test");
+      expect(policy?.updatedAt.getTime()).toBeGreaterThan(policy?.createdAt.getTime() || 0);
+    });
+
     it("should delete policy", () => {
       const policyId = "test-policy-8";
       db.createPolicy({
@@ -1242,39 +1251,59 @@ describe("Database", () => {
         rules: [],
       });
 
-      const enabledPolicies = db.listPolicies({ enabled: true });
-      expect(enabledPolicies).toHaveLength(1);
-      expect(enabledPolicies[0].id).toBe("policy-enabled");
+      expect(db.listPolicies({ enabled: true }).map(({ id }) => id)).toEqual(["policy-enabled"]);
+      expect(db.listPolicies({ enabled: false }).map(({ id }) => id)).toEqual(["policy-disabled"]);
     });
 
     it("should filter policies by session", () => {
-      const sessionId = "test-session-1";
+      for (const id of ["session-1", "session-2"]) {
+        db.createSession({ id, provider: "claude-code", cwd: "/test", status: "RUNNING" });
+        db.createPolicy({ id: `policy-${id}`, name: "Session", sessionId: id, rules: [] });
+      }
+      db.createPolicy({ id: "global-policy", name: "Global", rules: [] });
+
+      const ids = (sessionId: string | null) => db.listPolicies({ sessionId }).map(({ id }) => id);
+      expect(ids(null)).toEqual(["global-policy"]);
+      expect(ids("session-1")).toEqual(["policy-session-1"]);
+      expect(ids("session-2")).toEqual(["policy-session-2"]);
+    });
+
+    it("should combine enabled and sessionId filters", () => {
       db.createSession({
-        id: sessionId,
+        id: "session-1",
         provider: "claude-code",
         cwd: "/test",
         status: "RUNNING",
       });
 
       db.createPolicy({
-        id: "global-policy",
-        name: "Global",
-        rules: [],
+        id: "global-enabled",
+        name: "Global Enabled",
+        enabled: true,
+        priority: 0,
+        sessionId: null,
+        rules: [{ id: "rule-1", action: "allow" as const }],
       });
       db.createPolicy({
-        id: "session-policy",
-        name: "Session",
-        sessionId,
-        rules: [],
+        id: "session-enabled",
+        name: "Session Enabled",
+        enabled: true,
+        priority: 50,
+        sessionId: "session-1",
+        rules: [{ id: "rule-1", action: "deny" as const }],
+      });
+      db.createPolicy({
+        id: "session-disabled",
+        name: "Session Disabled",
+        enabled: false,
+        priority: 50,
+        sessionId: "session-1",
+        rules: [{ id: "rule-1", action: "allow" as const }],
       });
 
-      const globalPolicies = db.listPolicies({ sessionId: null as any });
-      expect(globalPolicies).toHaveLength(1);
-      expect(globalPolicies[0].id).toBe("global-policy");
-
-      const sessionPolicies = db.listPolicies({ sessionId });
-      expect(sessionPolicies).toHaveLength(1);
-      expect(sessionPolicies[0].id).toBe("session-policy");
+      const policies = db.listPolicies({ enabled: true, sessionId: "session-1" });
+      expect(policies).toHaveLength(1);
+      expect(policies[0].id).toBe("session-enabled");
     });
 
     it("should cascade delete session policies", () => {
@@ -1374,6 +1403,16 @@ describe("Database", () => {
 
       const decisions = db.getPolicyDecisionsBySessionId(sessionId);
       expect(decisions[0].timestamp.toISOString()).toBe(customTs.toISOString());
+    });
+
+    it("should handle missing optional fields", () => {
+      db.insertPolicyDecision({ sessionId, toolName: "Bash", decision: "deny" });
+
+      const [decision] = db.getPolicyDecisionsBySessionId(sessionId);
+      expect(decision?.eventId).toBeUndefined();
+      expect(decision?.policyId).toBeUndefined();
+      expect(decision?.args).toBeUndefined();
+      expect(decision?.reason).toBeUndefined();
     });
 
     it("should get decisions by session", () => {
@@ -1494,6 +1533,63 @@ describe("Database", () => {
 
       const after = db.getPolicyDecisionsBySessionId(sessionId);
       expect(after).toHaveLength(0);
+    });
+
+    it("should set policy_id to NULL when policy is deleted", () => {
+      // Create policy
+      db.createPolicy({
+        id: "deletable-policy",
+        name: "Deletable Policy",
+        enabled: true,
+        priority: 0,
+        sessionId: null,
+        rules: [{ id: "rule-1", action: "allow" as const }],
+      });
+
+      // Create decision referencing policy
+      const decisionId = db.insertPolicyDecision({
+        sessionId,
+        policyId: "deletable-policy",
+        toolName: "Read",
+        decision: "allow",
+      });
+
+      db.deletePolicy("deletable-policy");
+
+      // Decision should still exist but policy_id should be null
+      const decisions = db.getPolicyDecisionsBySessionId(sessionId);
+      const decision = decisions.find((d) => d.id === decisionId);
+      expect(decision).toBeDefined();
+      expect(decision?.policyId).toBeUndefined();
+    });
+
+    it("should set event_id to NULL when event is deleted", () => {
+      // Create event
+      const eventId = db.insertEvent({
+        sessionId,
+        source: "hook",
+        type: "PermissionRequest",
+        payload: {},
+      });
+
+      // Create decision referencing event
+      const decisionId = db.insertPolicyDecision({
+        sessionId,
+        eventId,
+        toolName: "Read",
+        decision: "allow",
+      });
+
+      // Note: We can't directly delete an event through the public API,
+      // but we can test the constraint using raw SQL
+      const rawDb = (db as any).db;
+      rawDb.run("DELETE FROM events WHERE id = ?", eventId);
+
+      // Decision should still exist but event_id should be null
+      const decisions = db.getPolicyDecisionsBySessionId(sessionId);
+      const decision = decisions.find((d) => d.id === decisionId);
+      expect(decision).toBeDefined();
+      expect(decision?.eventId).toBeUndefined();
     });
   });
 

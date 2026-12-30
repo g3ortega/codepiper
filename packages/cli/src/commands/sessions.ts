@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import type { Json, ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { modelLabel, requestedModel } from "../../../core/src/launchModel";
 import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
 import {
@@ -124,10 +124,7 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   return options;
 }
 
-type SessionRow = Omit<SessionHandle, "createdAt" | "updatedAt"> & {
-  createdAt: string;
-  updatedAt: string;
-};
+type SessionRow = Json<SessionHandle>;
 
 async function readLibrary(options: SessionsOptions) {
   const params = new URLSearchParams();

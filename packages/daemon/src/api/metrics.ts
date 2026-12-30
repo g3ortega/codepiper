@@ -1,22 +1,8 @@
-import type { SessionStatus } from "../../../core";
+import { ACTIVE_SESSION_STATUSES, type SessionStatus } from "../../../core";
 import type { Database } from "../db/db";
-import type { WorkflowExecutionStatus } from "../db/workflowDb";
+import { WORKFLOW_STATUSES } from "../workflows/workflowTypes";
 
-const SESSION_STATUSES = [
-  "STARTING",
-  "RUNNING",
-  "NEEDS_INPUT",
-  "NEEDS_PERMISSION",
-  "STOPPED",
-  "CRASHED",
-] satisfies SessionStatus[];
-const WORKFLOW_STATUSES = [
-  "pending",
-  "running",
-  "completed",
-  "failed",
-  "cancelled",
-] satisfies WorkflowExecutionStatus[];
+const SESSION_STATUSES: SessionStatus[] = [...ACTIVE_SESSION_STATUSES, "STOPPED", "CRASHED"];
 
 interface StatusCount {
   status: string;
@@ -26,7 +12,7 @@ interface StatusCount {
 function statusGauges(
   name: string,
   help: string,
-  statuses: string[],
+  statuses: readonly string[],
   rows: StatusCount[]
 ): string[] {
   // Only the fixed vocabulary can become a label. Include empty buckets so

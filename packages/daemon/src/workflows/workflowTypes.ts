@@ -80,6 +80,15 @@ export interface WorkflowDefinition {
   steps: WorkflowStep[];
 }
 
+export const WORKFLOW_STATUSES = [
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type WorkflowStatus = (typeof WORKFLOW_STATUSES)[number];
+
 export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
 
 export interface StepResult {
@@ -90,8 +99,6 @@ export interface StepResult {
   startedAt?: Date;
   completedAt?: Date;
 }
-
-export type WorkflowStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
 export interface WorkflowExecution {
   id: string;

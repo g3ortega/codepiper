@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { TerminalCursor, TerminalInfo, TerminalMode, TerminalScreen } from "../../../core";
 import {
   findTmuxPane,
   hasTmuxSession,
@@ -17,7 +18,7 @@ import {
   TmuxUnavailableError,
 } from "./tmuxSessionProbe";
 
-export type TerminalMode = "interactive" | "scroll" | "search";
+export type { TerminalCursor, TerminalInfo, TerminalMode, TerminalScreen };
 
 const SAFE_FALLBACK_ENV_KEYS = [
   "PATH",
@@ -36,26 +37,6 @@ const TMUX_TIMEOUT_MS = 10_000;
 /** `codepiper tail` follows the saved screen. */
 const SAVE_SCREEN_MS = 1000;
 const SAFE_ENV_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-
-export interface TerminalInfo {
-  mode: TerminalMode;
-  cols: number;
-  rows: number;
-  scrollPosition?: number;
-  historySize?: number;
-}
-
-export interface TerminalCursor {
-  x: number;
-  y: number;
-  visible: boolean;
-}
-
-export interface TerminalScreen {
-  info: TerminalInfo;
-  output: string;
-  cursor?: TerminalCursor;
-}
 
 const INFO_FORMAT =
   "#{pane_in_mode}:#{scroll_position}:#{history_size}:#{pane_width}:#{pane_height}";

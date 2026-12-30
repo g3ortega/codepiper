@@ -1,15 +1,10 @@
+import type { Json, WorkspaceRecord } from "../../../core";
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
 import { getOption, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
 import { recordId } from "../lib/records";
 
-interface Workspace {
-  id: string;
-  name: string;
-  path: string;
-  createdAt: string;
-  updatedAt: string;
-}
+type Workspace = Json<WorkspaceRecord>;
 
 async function listWorkspaces(args: string[]): Promise<void> {
   const socket = getSocket(args);

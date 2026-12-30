@@ -1,3 +1,4 @@
+import { isRecord } from "./isRecord";
 import type { ObservedModel } from "./types";
 
 export interface LaunchModel {
@@ -147,16 +148,14 @@ export function requestedModel(session: {
   metadata?: Record<string, unknown>;
 }): LaunchModel | undefined {
   const launch = session.metadata?.launch;
-  if (!launch || typeof launch !== "object") return;
-  const model = "model" in launch && isModelId(launch.model) ? launch.model : undefined;
+  if (!isRecord(launch)) return;
+  const model = isModelId(launch.model) ? launch.model : undefined;
   const effort =
-    "effort" in launch && typeof launch.effort === "string" && /^[a-z]{1,16}$/.test(launch.effort)
+    typeof launch.effort === "string" && /^[a-z]{1,16}$/.test(launch.effort)
       ? launch.effort
       : undefined;
   const fallbackModels =
-    "fallbackModels" in launch &&
-    Array.isArray(launch.fallbackModels) &&
-    launch.fallbackModels.every(isModelId)
+    Array.isArray(launch.fallbackModels) && launch.fallbackModels.every(isModelId)
       ? launch.fallbackModels
       : undefined;
   if (model || effort || fallbackModels)

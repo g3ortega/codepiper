@@ -15,14 +15,6 @@ export interface LoginResponse {
   token: string;
 }
 
-export interface MfaRequiredResponse {
-  mfaRequired: true;
-}
-
-export interface MfaSetupRequiredResponse {
-  mfaSetupRequired: true;
-}
-
 export interface SetupResponse {
   ok: boolean;
   mfaSetupRequired?: boolean;
