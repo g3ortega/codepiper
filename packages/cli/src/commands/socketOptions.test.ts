@@ -59,8 +59,9 @@ describe("selected daemon", () => {
   for (const [name, parse, args] of parsers) {
     test(`${name} prefers an explicit path to the selected daemon`, () => {
       expect(parse(args).socket).toBe(envSocket);
-      expect(parse(["-s", override, ...args]).socket).toBe(override);
-      expect(parse([...args, "--socket", override]).socket).toBe(override);
+      const selected = { ...parse(args), socket: override };
+      expect(parse(["-s", override, ...args])).toEqual(selected);
+      expect(parse([...args, "--socket", override])).toEqual(selected);
       for (const path of ["", "  ", "--follow", "-s", "--"]) {
         expect(() => parse([...args, "--socket", path])).toThrow("--socket requires");
       }

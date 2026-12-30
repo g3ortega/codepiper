@@ -218,6 +218,11 @@ describe("PolicyEngine", () => {
       expect(decision.policyId).toBe("high-priority");
     });
 
+    test("a policy and its rule can name the same session", async () => {
+      const policy = policyWith([{ session: "session-1" }], { sessionId: "session-1" });
+      expect((await evaluate({}, policy)).action).toBe("allow");
+    });
+
     test("should skip disabled policies", async () => {
       const disabled = policyWith([{ action: "deny", tool: "*" }], {
         id: "disabled",

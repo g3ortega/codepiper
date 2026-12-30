@@ -196,9 +196,9 @@ describe("WorkflowRunner", () => {
       expect((await finish(id))?.status).toBe("completed");
     });
 
-    test("should handle timeout", async () => {
+    test.each([undefined, "fail"] as const)("a timeout fails with onError %p", async (onError) => {
       const execution = await run([
-        { ...session, wait: [{ type: "stop", timeout: 200 }], onError: "fail" },
+        { ...session, wait: [{ type: "stop", timeout: 200 }], onError },
       ]);
 
       expect(execution?.status).toBe("failed");

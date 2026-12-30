@@ -61,7 +61,11 @@ describe("Golden Workflow Files", () => {
     expect(parallelStep.type).toBe("parallel");
 
     if (parallelStep.type === "parallel") {
-      expect(parallelStep.steps).toHaveLength(3);
+      expect(parallelStep.steps.map(({ name }) => name)).toEqual([
+        "research-docs",
+        "research-code",
+        "research-community",
+      ]);
       expect(parallelStep.waitFor).toBe("all");
     }
 
@@ -78,8 +82,9 @@ describe("Golden Workflow Files", () => {
     expect(conditionalStep.type).toBe("if");
 
     if (conditionalStep.type === "if") {
-      expect(conditionalStep.condition).toContain("steps.run-tests.test_status");
+      expect(conditionalStep.condition).toBe("${steps.run-tests.test_status} == '0'");
       expect(conditionalStep.then).toHaveLength(2);
+      expect(conditionalStep.else).toMatchObject([{ name: "success", type: "log" }]);
       expect(conditionalStep.else).toHaveLength(1);
     }
 
@@ -97,7 +102,7 @@ describe("Golden Workflow Files", () => {
 
     if (foreachStep.type === "foreach") {
       expect(foreachStep.items).toBe("${files}");
-      expect(foreachStep.step.name).toBe("process-file");
+      expect(foreachStep.step).toMatchObject({ name: "process-file", type: "session" });
     }
 
     const errors = validateWorkflow(workflow);
@@ -162,6 +167,13 @@ steps:
       - name: success
         type: log
         message: "Success"
+    else:
+      - name: fallback
+        type: session
+        provider: claude-code
+        cwd: /tmp
+        onError: retry
+        retry: { maxAttempts: 3, delay: 1000 }
 
   - name: loop-step
     type: foreach

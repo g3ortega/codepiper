@@ -207,6 +207,7 @@ describe("GitUtils", () => {
         worktreePath,
         branch: newBranch,
         createBranch: true,
+        startPoint: "main",
       });
 
       const exists = await GitUtils.branchExists(repoDir, newBranch);
@@ -413,17 +414,15 @@ describe("validateGitRef", () => {
     }
   });
 
-  test("should reject shell metacharacters", () => {
-    for (const ref of [
-      "$(whoami)",
-      "`id`",
-      "main; rm -rf /",
-      "main && echo pwned",
-      "main | cat /etc/passwd",
-      "main\necho",
-    ]) {
-      expect(() => validateGitRef(ref)).toThrow("disallowed characters");
-    }
+  test.each([
+    "$(whoami)",
+    "`id`",
+    "main; rm -rf /",
+    "main && echo pwned",
+    "main | cat /etc/passwd",
+    "main\necho",
+  ])("should reject shell metacharacters: %p", (ref) => {
+    expect(() => validateGitRef(ref)).toThrow("disallowed characters");
   });
 
   test.each([

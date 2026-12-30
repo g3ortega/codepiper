@@ -78,6 +78,11 @@ describe("SessionManager", () => {
       expect(manager.getSession(session.id)?.id).toBe(session.id);
     });
 
+    test("starts with arguments of its own", async () => {
+      const { metadata } = await startSession({ args: ["--verbose"] });
+      expect(metadata?.launch).toMatchObject({ args: ["--verbose"] });
+    });
+
     test("provider callbacks use the daemon's bound socket even when the environment differs", async () => {
       const bound = path.join(tempDir, "daemon path.sock");
       manager = new SessionManager(db, eventBus, bound);

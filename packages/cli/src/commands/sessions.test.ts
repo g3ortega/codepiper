@@ -68,7 +68,7 @@ describe("sessions command", () => {
         })
       );
       const matches = await listSessions(parseSessionsOptions(["--project", path, "--waiting"]));
-      expect(request.mock.calls[0]?.[0]).toBe("http://localhost/sessions");
+      expect(request.mock.calls.map(([url]) => url)).toEqual(["http://localhost/sessions"]);
       expect(matches.map((s) => s.id)).toEqual(["worker"]);
     });
 

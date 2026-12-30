@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import * as crypto from "node:crypto";
 import { decrypt, decryptVars, encrypt, encryptVars, maskValue } from "./encryption";
 
-const key = crypto.randomBytes(32);
-
 describe("encryption", () => {
+  let key: Buffer;
+  beforeEach(() => {
+    key = crypto.randomBytes(32);
+  });
+
   describe("encrypt/decrypt roundtrip", () => {
     test.each([
       ["a simple string", "hello world"],
@@ -47,8 +50,9 @@ describe("encryption", () => {
     test("tampered ciphertext should throw on decrypt", () => {
       const blob = encrypt("secret data", key);
 
-      // Flip a byte in the ciphertext
-      const ciphertext = `${blob.ciphertext.slice(0, -2)}ff`;
+      // Change the last byte
+      const end = blob.ciphertext.endsWith("ff") ? "00" : "ff";
+      const ciphertext = blob.ciphertext.slice(0, -2) + end;
 
       expect(() => decrypt({ ...blob, ciphertext }, key)).toThrow();
     });

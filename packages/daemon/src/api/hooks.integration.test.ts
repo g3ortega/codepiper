@@ -287,9 +287,14 @@ describe("Hooks Integration", () => {
         notificationEventDefaults: { "session.turn_completed": true },
       });
       server.db.setSessionNotificationPrefs(sessionId, false);
+      let announced = false;
+      server.eventBus.on("notification:created", () => {
+        announced = true;
+      });
 
       const response = await post("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
+      expect(announced).toBe(false);
 
       const notifications = server.db.listSessionNotifications({ sessionId });
       expect(notifications).toHaveLength(0);

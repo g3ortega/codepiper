@@ -53,16 +53,20 @@ describe("keys command", () => {
   });
 
   describe("sendKeys", () => {
-    test("sends POST request with keys array", async () => {
-      using request = spyOn(globalThis, "fetch").mockResolvedValue(
-        Response.json({ success: true })
-      );
-      await sendKeys({ sessionId: "session-123", keys: ["ctrl+c", "enter"], socket });
-      const [url, init] = request.mock.calls[0] ?? [];
-      expect(url).toBe("http://localhost/sessions/session-123/keys");
-      expect(init).toMatchObject({ unix: socket, method: "POST" });
-      expect(JSON.parse(String(init?.body)).keys).toEqual(["ctrl+c", "enter"]);
-    });
+    test.each([[["ctrl+c", "enter"]], [["escape"]]])(
+      "sends %j in one POST request",
+      async (keys) => {
+        using request = spyOn(globalThis, "fetch").mockResolvedValue(
+          Response.json({ success: true })
+        );
+        await sendKeys({ sessionId: "session-123", keys, socket });
+        expect(request).toHaveBeenCalledTimes(1);
+        const [url, init] = request.mock.calls[0] ?? [];
+        expect(url).toBe("http://localhost/sessions/session-123/keys");
+        expect(init).toMatchObject({ unix: socket, method: "POST" });
+        expect(JSON.parse(String(init?.body)).keys).toEqual(keys);
+      }
+    );
 
     test("handles session not found error", async () => {
       using _request = spyOn(globalThis, "fetch").mockResolvedValue(

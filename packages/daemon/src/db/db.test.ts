@@ -1351,6 +1351,17 @@ describe("Database", () => {
       expect(settings.notificationSoundMap).toEqual({});
     });
 
+    it("should leave the other settings alone when the policy action changes", () => {
+      db.updateDaemonSettings({ preserveSessions: true });
+      db.updateDaemonSettings({ defaultPolicyAction: "deny" });
+      expect(db.getDaemonSettings()).toMatchObject({
+        preserveSessions: true,
+        defaultPolicyAction: "deny",
+        forwardSshAuthSock: true,
+        codexHostAccessProfileEnabled: false,
+      });
+    });
+
     it("should update both settings at once", () => {
       db.updateDaemonSettings({
         preserveSessions: true,

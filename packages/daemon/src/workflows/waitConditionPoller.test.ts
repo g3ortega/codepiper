@@ -140,6 +140,16 @@ describe("WaitConditionPoller", () => {
     await poller.wait(sessionId, conditions);
   });
 
+  test("ends soon after an event that comes during a wait without a limit", async () => {
+    let arrived = Number.NaN;
+    setTimeout(() => {
+      event("Stop");
+      arrived = performance.now();
+    }, 280);
+    await poller.wait(sessionId, [{ type: "idle_prompt" }, { type: "stop" }]);
+    expect(performance.now() - arrived).toBeLessThan(200);
+  });
+
   test.each<{ title: string; conditions: WaitCondition[]; id?: string; notification?: string }>([
     { title: "idle_prompt never arrives", conditions: [{ type: "idle_prompt", timeout: 20 }] },
     {

@@ -80,6 +80,7 @@ describe("providers command", () => {
         provider,
       ]);
 
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toBe("http://localhost/providers");
       expect(init).toMatchObject({ unix: "/tmp/codepiper.sock", method: "GET" });

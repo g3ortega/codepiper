@@ -199,6 +199,7 @@ describe("doctor command", () => {
         running: true,
         version: "0.1.0",
       });
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toBe("http://localhost/health");
       expect(init).toMatchObject({ unix: "/tmp/codepiper.sock" });

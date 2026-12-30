@@ -50,6 +50,7 @@ const answer = (decision: object) =>
 async function forward(input: string, reply: object = { success: true }, options = TEST_OPTIONS) {
   using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(reply));
   const result = await forwardHook(input, options);
+  expect(request).toHaveBeenCalledTimes(1);
   const [url, init] = request.mock.calls[0] ?? [];
   return { result, url, init, body: JSON.parse(String(init?.body)) };
 }

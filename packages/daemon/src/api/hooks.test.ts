@@ -194,6 +194,10 @@ describe("Hooks Ingestion", () => {
       });
 
       expect(mockEventBus.emit).toHaveBeenCalledWith(
+        "session:event",
+        expect.objectContaining({ sessionId: "test-session-123", type: "Notification" })
+      );
+      expect(mockEventBus.emit).toHaveBeenCalledWith(
         "notification:created",
         expect.objectContaining({
           sessionId: "test-session-123",

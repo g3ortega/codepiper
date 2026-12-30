@@ -106,6 +106,16 @@ describe("provider registry command builders", () => {
     ]);
   });
 
+  test("a plain Claude fork needs no other option", () => {
+    const command = getProviderDefinition("claude-code").buildCommand({
+      sessionId: "session-1",
+      providerArgs: [],
+      dangerousMode: false,
+      providerResume: { providerSessionId: "provider-session-9", mode: "fork" },
+    });
+    expect(command).toEqual(["claude", "--resume", "provider-session-9", "--fork-session"]);
+  });
+
   test("launches OpenCode in its own interactive server without provider overlays", () => {
     const provider = getProviderDefinition("opencode");
     expect(provider.prepareSession).toBeUndefined();

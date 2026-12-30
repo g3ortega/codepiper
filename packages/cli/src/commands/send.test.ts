@@ -148,6 +148,7 @@ describe("send command", () => {
         Response.json({ success: true })
       );
       await sendText({ sessionId: "session-123", text: "hello world", socket, newline: true });
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toBe("http://localhost/sessions/session-123/send");
       expect(init).toMatchObject({ unix: socket, method: "POST" });
@@ -201,6 +202,7 @@ describe("send command", () => {
 
       expect(await uploadImage("session-123", image, socket)).toBe(path);
 
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toBe("http://localhost/sessions/session-123/upload-image");
       expect(init).toMatchObject({ unix: socket, method: "POST" });

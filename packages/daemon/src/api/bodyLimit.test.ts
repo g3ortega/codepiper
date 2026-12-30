@@ -16,7 +16,12 @@ function streamFromChunks(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
 const transcribe = "/sessions/abc/terminal/transcribe";
 
 function post(path: string, body: BodyInit, headers?: Record<string, string>) {
-  const req = new Request(`http://localhost${path}`, { method: "POST", headers, body });
+  const type = path === "/sessions" ? "application/json" : "multipart/form-data";
+  const req = new Request(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "Content-Type": type, ...headers },
+    body,
+  });
   return enforceRequestBodyLimit(req, path);
 }
 

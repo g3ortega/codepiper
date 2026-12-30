@@ -78,15 +78,18 @@ describe("SessionManager WebSocket Integration", () => {
     db.close();
   });
 
-  it("sends every output of a terminal in order, and the first one means that it runs", () => {
-    const id = "test-session";
-    const outputs = ["Output 1\n", "Output 2\n", "Output 3\n"];
+  const id = "test-session";
+  const registerStarting = (manager: SessionManager) => {
     const times = { createdAt: new Date(), updatedAt: new Date() };
-    const terminal = { closed: false } as TmuxSession;
-    sessionManager.registerSession(
+    manager.registerSession(
       { id, provider: "claude-code", cwd: "/tmp", status: "STARTING", ...times },
-      terminal
+      { closed: false } as TmuxSession
     );
+  };
+
+  it("sends every output of a terminal in order, and the first one means that it runs", () => {
+    const outputs = ["Output 1\n", "Output 2\n", "Output 3\n"];
+    registerStarting(sessionManager);
     for (const output of outputs) {
       (sessionManager as any).handlePtyData(id, output);
       expect(sessionManager.getSession(id)?.status).toBe("RUNNING");
@@ -99,6 +102,8 @@ describe("SessionManager WebSocket Integration", () => {
 
   it("reads the output of a terminal also when no WebSocket manager is set", () => {
     const alone = new SessionManager(db, eventBus);
-    expect(() => (alone as any).handlePtyData("test-session", "output")).not.toThrow();
+    registerStarting(alone);
+    (alone as any).handlePtyData(id, "output");
+    expect(alone.getSession(id)?.status).toBe("RUNNING");
   });
 });
