@@ -417,6 +417,8 @@ test.describe("phone review", () => {
     );
     await button(page, "Save note").tap();
     await button(page, "Back to files").tap();
+    // The focus returns to the file one frame later, and would take the key that clears the filter.
+    await expect(button(page, `Untracked ${nextPath}, 1 note`)).toBeFocused();
     await page.getByLabel("Filter changed files").fill("");
     await button(page, "Staged removed.ts").tap();
     await button(page, "Add note").tap();
