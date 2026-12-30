@@ -145,6 +145,8 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
 
   step("keep a shared task in the two composers without typing into either pane");
   const sharedTask = "Compare rounding rules for café receipts.";
+  // A terminal shows its first text a moment before the dashboard hears that it runs.
+  for (const name of ["A", "B"]) await expect(panel(name)).not.toContainText("Starting");
   await action("Draft task").click();
   const draft = page.getByRole("dialog", { name: "Draft a shared task" });
   await draft.getByRole("textbox", { name: "Task", exact: true }).fill(sharedTask);
