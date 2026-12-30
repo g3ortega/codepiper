@@ -5,7 +5,6 @@
     "": {
       "name": "codepiper",
       "dependencies": {
-        "@types/micromatch": "^4.0.10",
         "js-yaml": "^5.6.1",
         "jsonpath-plus": "^11.3.0",
         "micromatch": "^4.0.8",
@@ -16,6 +15,7 @@
       "devDependencies": {
         "@biomejs/biome": "2.6.12",
         "@types/bun": "1.5.0",
+        "@types/micromatch": "^4.0.10",
         "@types/qrcode": "^1.5.6",
         "@types/react": "^19.3.4",
         "@types/react-dom": "^19.3.0",
@@ -63,7 +63,6 @@
         "astro": "^7.5.3",
         "astro-expressive-code": "^0.44.4",
         "astro-pagefind": "^2.0.1",
-        "lucide-react": "^1.96.0",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "tailwindcss": "^4.3.5",
@@ -74,7 +73,6 @@
         "@types/node": "^26.6.12",
         "@types/react": "^19.3.4",
         "@types/react-dom": "^19.3.0",
-        "@vitejs/plugin-react": "^6.4.0",
         "jsdom": "^31.3.0",
         "typescript": "^6.0.3",
         "vite": "^8.4.6",
@@ -93,7 +91,6 @@
         "@xterm/addon-web-links": "^0.12.0",
         "@xterm/xterm": "^6.0.0",
         "clsx": "^2.1.1",
-        "date-fns": "^4.4.0",
         "js-yaml": "^5.6.1",
         "lucide-react": "^1.96.0",
         "monaco-editor": "^0.58.0",
@@ -107,7 +104,6 @@
         "sonner": "^2.0.8",
       },
       "devDependencies": {
-        "@biomejs/biome": "2.6.12",
         "@playwright/test": "^1.66.1",
         "@tailwindcss/vite": "^4.3.5",
         "@types/react": "^19.3.4",
@@ -750,8 +746,6 @@
     "d3-timer": ["d3-timer@3.0.1", "", {}, "sha512-ndfJ/JxxMd3nw31uyKoY2naivF+r29V+Lc0svZxe1JvvIRmi8hUsrMvdOwgS1o6uBHmiz91geQ0ylPP0aj1VUA=="],
 
     "data-urls": ["data-urls@8.0.0", "", { "dependencies": { "whatwg-mimetype": "^5.0.0", "whatwg-url": "^17.1.2" } }, "sha512-JQUCCK+/CAGbGGx618PlFZMXH81Jtj7t73CHv9dd/zVWvxgGT2zLFRjnKb+Ng46GIwcy+f7f88qd4duqllK+WQ=="],
-
-    "date-fns": ["date-fns@4.4.0", "", {}, "sha512-+1UMbeh68lH1SegH83CGWwpb6OHHbpSgr3+s5Eww5M4CAgswBpoWS0AjTOfEJ33HiYKz1hdj/KTFprzXHmq/6w=="],
 
     "debug": ["debug@4.4.3", "", { "dependencies": { "ms": "^2.1.3" } }, "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA=="],
 

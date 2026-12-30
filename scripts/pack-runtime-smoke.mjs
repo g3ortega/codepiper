@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -12,14 +11,10 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const ROOT_DIR = resolve(__dirname, "..");
+import { commandRunner, ROOT_DIR } from "./utils/run.mjs";
 
 const { values: args } = parseArgs({
   options: {
@@ -35,34 +30,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-function run(command, commandArgs, options = {}) {
-  const result = spawnSync(command, commandArgs, {
-    cwd: ROOT_DIR,
-    encoding: "utf8",
-    stdio: "pipe",
-    ...options,
-  });
-
-  if (result.error) {
-    fail(`failed to run '${command} ${commandArgs.join(" ")}': ${result.error.message}`);
-  }
-
-  if (result.status !== 0) {
-    const stdout = result.stdout?.trim();
-    const stderr = result.stderr?.trim();
-    fail(
-      [
-        `command failed (${result.status}): ${command} ${commandArgs.join(" ")}`,
-        stdout ? `stdout:\n${stdout}` : "",
-        stderr ? `stderr:\n${stderr}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    );
-  }
-
-  return result;
-}
+const run = commandRunner({ cwd: ROOT_DIR, fail });
 
 function checkPublishInput({ packagePath, version, cacheDir }, cwd) {
   const result = run(

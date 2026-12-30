@@ -1,15 +1,9 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { ROOT_DIR } from "../utils/run.mjs";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const ROOT_DIR = resolve(__dirname, "../..");
-const BUNFIG_PATH = resolve(ROOT_DIR, "bunfig.toml");
 const AUDIT_LEVEL = process.env.SECURITY_AUDIT_LEVEL ?? "high";
 // Advisories that do not reach CodePiper. Remove one when its package has a fixed version.
 const IGNORED = [
@@ -44,12 +38,6 @@ function run(command, args) {
   };
 }
 
-function hasScannerConfigured() {
-  if (!existsSync(BUNFIG_PATH)) return false;
-  const bunfig = readFileSync(BUNFIG_PATH, "utf8");
-  return /\[\s*install\.security\s*\][\s\S]*?^\s*scanner\s*=\s*["'][^"']+["']/mu.test(bunfig);
-}
-
 function fail(message, details) {
   const suffix = details ? `\n\n${details}\n` : "\n";
   console.error(`[security:deps] ERROR: ${message}${suffix}`);
@@ -67,22 +55,7 @@ function isLikelyNetworkFailure(output) {
   return NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(output));
 }
 
-function runScanner() {
-  const command = "bun";
-  const args = ["pm", "scan"];
-  const result = run(command, args);
-
-  if (result.error) {
-    fail(`failed to execute '${command}': ${result.error.message}`);
-  }
-
-  printResult(command, args, result);
-  if (result.status !== 0) {
-    fail("bun scanner reported dependency vulnerabilities or failed to run");
-  }
-}
-
-function runAuditFallback() {
+function runAudit() {
   const command = "bun";
   const args = ["audit", `--audit-level=${AUDIT_LEVEL}`, ...IGNORED.map((id) => `--ignore=${id}`)];
   const result = run(command, args);
@@ -108,16 +81,8 @@ function runAuditFallback() {
 }
 
 function main() {
-  if (hasScannerConfigured()) {
-    console.log("[security:deps] scanner configured in bunfig.toml; using 'bun pm scan'");
-    runScanner();
-    return;
-  }
-
-  console.log(
-    `[security:deps] no scanner configured in bunfig.toml; falling back to 'bun audit --audit-level=${AUDIT_LEVEL}'`
-  );
-  runAuditFallback();
+  console.log(`[security:deps] running 'bun audit --audit-level=${AUDIT_LEVEL}'`);
+  runAudit();
 }
 
 main();

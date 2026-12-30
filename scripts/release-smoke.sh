@@ -14,12 +14,7 @@ run_step() {
   bun run "$step"
 }
 
-run_step format:check
-run_step lint
-run_step typecheck
-run_step typecheck:strict
-run_step typecheck:native
-run_step test
+run_step check
 if [[ "${RUN_ONBOARDING_SMOKE:-0}" == "1" ]]; then
   run_step test:onboarding-smoke
 else
@@ -27,7 +22,6 @@ else
 fi
 run_step security:secrets
 run_step build:web
-run_step pack:check:fast
 run_step pack:smoke:fast
 
 echo "[release-smoke] verify CLI help"

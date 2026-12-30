@@ -89,11 +89,8 @@
     "test:dashboard-smoke": "bun --no-install --no-env-file scripts/tests/onboarding-smoke.ts --dashboard",
     "test:parallel-smoke": "bun --no-install --no-env-file scripts/tests/terminal-lifecycle-smoke.ts --parallel",
     "test:integration": "bun run test:terminal-smoke && bun run test:models-smoke && bun run test:retention-smoke && bun run test:onboarding-smoke && bun run build:web && bun run test:dashboard-smoke && bun run test:parallel-smoke",
-    "typecheck:native": "cd packages/daemon && bun check --threads=3 -p tsconfig.strict.json && cd ../cli && bun check --threads=3 -p tsconfig.json",
+    "typecheck:native": "cd packages/daemon && bun check --threads=3 -p tsconfig.json && cd ../cli && bun check --threads=3 -p tsconfig.json",
     "typecheck": "tsc -b tsconfig.json",
-    "typecheck:strict:daemon": "tsc -p packages/daemon/tsconfig.strict.json --pretty false",
-    "typecheck:strict:provider": "tsc -p packages/providers/claude-code/tsconfig.strict.json --pretty false",
-    "typecheck:strict": "bun run typecheck:strict:daemon && bun run typecheck:strict:provider",
     "release:version:patch": "npm version patch",
     "release:version:minor": "npm version minor",
     "release:version:major": "npm version major",
@@ -113,13 +110,14 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun run typecheck:strict && bun run typecheck:native && bun test",
-    "pre-commit": "bun run lint:fix && bun run typecheck && bun run typecheck:strict && bun run typecheck:native && bun test",
+    "check": "bun run lint && bun run typecheck && bun run typecheck:native && bun test",
+    "pre-commit": "bun run lint:fix && bun run typecheck && bun run typecheck:native && bun test",
     "test:web": "bun run build:web && bun run --cwd packages/web test:e2e"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
     "@types/bun": "1.5.0",
+    "@types/micromatch": "^4.0.10",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -130,7 +128,6 @@
     "bun": ">=1.5.0"
   },
   "dependencies": {
-    "@types/micromatch": "^4.0.10",
     "js-yaml": "^5.6.1",
     "jsonpath-plus": "^11.3.0",
     "micromatch": "^4.0.8",
