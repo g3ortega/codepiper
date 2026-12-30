@@ -2,6 +2,7 @@ import { Edit2, FolderOpen, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Loading } from "@/components/ui/loading";
 import { api } from "@/lib/api";
 import type { Workspace } from "@/types/api";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
@@ -38,14 +39,7 @@ export function WorkspaceList() {
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-48">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-          <span className="text-sm">Loading workspaces...</span>
-        </div>
-      </div>
-    );
+    return <Loading className="h-48">Loading workspaces...</Loading>;
   }
 
   return (
@@ -113,10 +107,7 @@ export function WorkspaceList() {
       {editingWorkspace && (
         <EditWorkspaceDialog
           workspace={editingWorkspace}
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setEditingWorkspace(null);
-          }}
+          onClose={() => setEditingWorkspace(null)}
           onUpdated={() => {
             setEditingWorkspace(null);
             loadWorkspaces();

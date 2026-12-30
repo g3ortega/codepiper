@@ -16,17 +16,11 @@ import type { Workspace } from "@/types/api";
 
 interface EditWorkspaceDialogProps {
   workspace: Workspace;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
   onUpdated: () => void;
 }
 
-export function EditWorkspaceDialog({
-  workspace,
-  open,
-  onOpenChange,
-  onUpdated,
-}: EditWorkspaceDialogProps) {
+export function EditWorkspaceDialog({ workspace, onClose, onUpdated }: EditWorkspaceDialogProps) {
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(workspace.name);
   const [path, setPath] = useState(workspace.path);
@@ -57,7 +51,7 @@ export function EditWorkspaceDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-h-[calc(100dvh-16px)] max-w-md overflow-y-auto border-border bg-popover">
         <DialogHeader>
           <DialogTitle>Edit Workspace</DialogTitle>
@@ -102,7 +96,7 @@ export function EditWorkspaceDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" className="min-h-[44px]" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" className="min-h-[44px]" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={saving} className="min-h-[44px]">

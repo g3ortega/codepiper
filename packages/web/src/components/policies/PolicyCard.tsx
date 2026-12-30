@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/utils";
 import type { Policy } from "@/types/api";
 import { EditPolicyDialog } from "./EditPolicyDialog";
+import { decisionVariant } from "./ruleDraft";
 
 interface PolicyCardProps {
   policy: Policy;
@@ -43,12 +44,11 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
             <span className="text-[10px] font-mono text-muted-foreground/50 bg-muted/50 px-1.5 py-0.5 rounded border border-border">
               Priority: {policy.priority}
             </span>
-            {policy.sessionId && (
+            {policy.sessionId ? (
               <span className="text-[10px] font-mono text-cyan-400/60 bg-cyan-500/5 px-1.5 py-0.5 rounded border border-cyan-500/10">
                 Session: {policy.sessionId.slice(0, 8)}
               </span>
-            )}
-            {!policy.sessionId && (
+            ) : (
               <span className="text-[10px] font-mono text-amber-400/60 bg-amber-500/5 px-1.5 py-0.5 rounded border border-amber-500/10">
                 Global
               </span>
@@ -88,17 +88,7 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
               key={rule.id}
               className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]"
             >
-              <Badge
-                variant={
-                  rule.action === "allow"
-                    ? "success"
-                    : rule.action === "deny"
-                      ? "destructive"
-                      : "warning"
-                }
-              >
-                {rule.action}
-              </Badge>
+              <Badge variant={decisionVariant[rule.action] ?? "warning"}>{rule.action}</Badge>
               {rule.tool && (
                 <code className="bg-muted/50 px-1.5 py-0.5 rounded text-[11px] font-mono border border-border">
                   {Array.isArray(rule.tool) ? rule.tool.join(", ") : rule.tool}
@@ -116,12 +106,7 @@ export function PolicyCard({ policy, onUpdated }: PolicyCardProps) {
       </div>
 
       {editing && (
-        <EditPolicyDialog
-          policy={policy}
-          open={editing}
-          onOpenChange={setEditing}
-          onSaved={onUpdated}
-        />
+        <EditPolicyDialog policy={policy} onClose={() => setEditing(false)} onSaved={onUpdated} />
       )}
     </>
   );

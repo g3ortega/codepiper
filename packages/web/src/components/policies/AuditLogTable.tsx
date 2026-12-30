@@ -11,6 +11,7 @@ import {
 import { api } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/utils";
 import type { PolicyDecision } from "@/types/api";
+import { decisionVariant } from "./ruleDraft";
 
 export function AuditLogTable() {
   const [decisions, setDecisions] = useState<PolicyDecision[]>([]);
@@ -34,19 +35,6 @@ export function AuditLogTable() {
     };
     load();
   }, [filter]);
-
-  const getDecisionVariant = (d: string) => {
-    switch (d) {
-      case "allow":
-        return "success" as const;
-      case "deny":
-        return "destructive" as const;
-      case "ask":
-        return "warning" as const;
-      default:
-        return "secondary" as const;
-    }
-  };
 
   return (
     <div className="space-y-4">
@@ -92,7 +80,7 @@ export function AuditLogTable() {
               className="grid grid-cols-[80px_100px_1fr_80px_1fr_100px] gap-3 px-4 py-2.5 border-b border-border/60 last:border-0 text-sm items-center"
             >
               <div>
-                <Badge variant={getDecisionVariant(d.decision)} className="text-[10px]">
+                <Badge variant={decisionVariant[d.decision] ?? "secondary"} className="text-[10px]">
                   {d.decision}
                 </Badge>
               </div>

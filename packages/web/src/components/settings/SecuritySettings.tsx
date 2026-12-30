@@ -2,8 +2,10 @@ import { KeyRound, LogOut, Monitor, Shield, ShieldCheck, ShieldOff } from "lucid
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MfaSetupDialog } from "@/components/auth/MfaSetupDialog";
+import { Loading } from "@/components/ui/loading";
 import { useAuth } from "@/contexts/AuthContext";
 import { type AuthSession, authApi } from "@/lib/auth";
+import { SettingsCard } from "./SettingsCard";
 
 export function SecuritySettings() {
   return (
@@ -130,15 +132,11 @@ function MfaSection() {
   const [showSetup, setShowSetup] = useState(false);
 
   return (
-    <div className="border border-border rounded-lg p-5">
-      <div className="flex items-center gap-2 mb-1">
-        <Shield className="h-4 w-4 text-cyan-400" />
-        <h3 className="text-sm font-semibold">Two-Factor Authentication</h3>
-      </div>
-      <p className="text-xs text-muted-foreground mb-4 ml-6">
-        Add an extra layer of security using an authenticator app.
-      </p>
-
+    <SettingsCard
+      icon={Shield}
+      title="Two-Factor Authentication"
+      description="Add an extra layer of security using an authenticator app."
+    >
       <div className="flex items-center gap-3 ml-6">
         {mfaEnabled ? (
           <>
@@ -195,15 +193,8 @@ function MfaSection() {
         </div>
       )}
 
-      {showSetup && (
-        <MfaSetupDialog
-          onClose={() => setShowSetup(false)}
-          onEnabled={() => {
-            checkAuth();
-          }}
-        />
-      )}
-    </div>
+      {showSetup && <MfaSetupDialog onClose={() => setShowSetup(false)} onEnabled={checkAuth} />}
+    </SettingsCard>
   );
 }
 
@@ -280,12 +271,7 @@ function ActiveSessionsSection() {
       </div>
 
       {loading ? (
-        <div className="flex justify-center items-center h-24">
-          <div className="flex items-center gap-3 text-muted-foreground">
-            <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-            <span className="text-sm">Loading sessions...</span>
-          </div>
-        </div>
+        <Loading className="h-24">Loading sessions...</Loading>
       ) : sessions.length === 0 ? (
         <p className="text-sm text-muted-foreground text-center py-4">No active sessions</p>
       ) : (

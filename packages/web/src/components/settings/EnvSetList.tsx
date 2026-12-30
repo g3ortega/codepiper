@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Edit2, KeyRound, Trash2 } from "lucide-react
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Loading } from "@/components/ui/loading";
 import { api } from "@/lib/api";
 import type { EnvSet } from "@/types/api";
 import { CreateEnvSetDialog } from "./CreateEnvSetDialog";
@@ -51,14 +52,7 @@ export function EnvSetList() {
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-48">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-          <span className="text-sm">Loading env sets...</span>
-        </div>
-      </div>
-    );
+    return <Loading className="h-48">Loading env sets...</Loading>;
   }
 
   return (
@@ -166,10 +160,7 @@ export function EnvSetList() {
       {editingEnvSet && (
         <EditEnvSetDialog
           envSet={editingEnvSet}
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setEditingEnvSet(null);
-          }}
+          onClose={() => setEditingEnvSet(null)}
           onUpdated={() => {
             setEditingEnvSet(null);
             loadEnvSets();

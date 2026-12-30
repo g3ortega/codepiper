@@ -29,7 +29,6 @@ function CopyButton({ text }: { text: string }) {
 }
 
 const components: Components = {
-  // Headings
   h1: ({ children }) => (
     <h1 className="text-lg font-bold text-foreground mt-5 mb-3 pb-2 border-b border-border/40 first:mt-0">
       {children}
@@ -46,19 +45,11 @@ const components: Components = {
   h4: ({ children }) => (
     <h4 className="text-sm font-medium text-foreground/90 mt-3 mb-1.5 first:mt-0">{children}</h4>
   ),
-
-  // Paragraphs
   p: ({ children }) => (
     <p className="text-sm leading-relaxed text-foreground/90 mb-3 last:mb-0">{children}</p>
   ),
-
-  // Strong / Bold
   strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
-
-  // Emphasis / Italic
   em: ({ children }) => <em className="italic text-foreground/80">{children}</em>,
-
-  // Inline code
   code: ({ children, className }) => {
     const isBlock = className?.includes("language-");
     if (isBlock) {
@@ -84,15 +75,11 @@ const components: Components = {
       </code>
     );
   },
-
-  // Code blocks (pre wrapping code)
   pre: ({ children }) => (
     <pre className="my-3 rounded-lg bg-[#0e1016] border border-border/40 overflow-hidden font-mono text-foreground/90">
       {children}
     </pre>
   ),
-
-  // Links
   a: ({ href, children }) => (
     <a
       href={href}
@@ -103,35 +90,23 @@ const components: Components = {
       {children}
     </a>
   ),
-
-  // Unordered lists
   ul: ({ children }) => (
     <ul className="my-2 ml-1 space-y-1.5 text-sm list-disc list-outside pl-5 marker:text-cyan-500/60">
       {children}
     </ul>
   ),
-
-  // Ordered lists
   ol: ({ children }) => (
     <ol className="my-2 ml-1 space-y-1.5 text-sm list-decimal list-outside pl-5 marker:text-muted-foreground/50">
       {children}
     </ol>
   ),
-
-  // List items
   li: ({ children }) => <li className="text-foreground/90 leading-relaxed">{children}</li>,
-
-  // Blockquotes
   blockquote: ({ children }) => (
     <blockquote className="my-3 pl-4 border-l-2 border-violet-500/30 text-foreground/70 italic">
       {children}
     </blockquote>
   ),
-
-  // Horizontal rules
   hr: () => <hr className="my-4 border-t border-border/40" />,
-
-  // Tables
   table: ({ children }) => (
     <div className="my-3 overflow-x-auto rounded-lg border border-border/40">
       <table className="w-full text-sm">{children}</table>
@@ -148,21 +123,15 @@ const components: Components = {
     </th>
   ),
   td: ({ children }) => <td className="px-3 py-2 text-foreground/80">{children}</td>,
-
-  // Images (unlikely but handle gracefully)
   img: ({ src, alt }) => (
     <img src={src} alt={alt || ""} className="my-3 max-w-full rounded-lg border border-border/20" />
   ),
-
-  // Del (strikethrough)
   del: ({ children }) => <del className="text-muted-foreground/50 line-through">{children}</del>,
 };
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: MarkdownRendererProps) {
-  if (!content) return null;
-
   return (
-    <div className="markdown-content">
+    <div>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>

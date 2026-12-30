@@ -1,6 +1,7 @@
 import { Bell, Bug, Key, RefreshCw, RotateCcw, Shield, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { Loading } from "@/components/ui/loading";
 import { useNotifications } from "@/contexts/NotificationContext";
 import { api } from "@/lib/api";
 import {
@@ -10,15 +11,22 @@ import {
   MAX_NOTIFICATION_SOUND_BYTES,
   resolveNotificationSoundSource,
 } from "@/lib/notificationSounds";
-import { getServiceWorkerUrl, sendSkipWaiting } from "@/lib/serviceWorker";
+import {
+  base64UrlToArrayBuffer,
+  ensureServiceWorkerRegistration,
+  getConfiguredPushPublicKey,
+  isPushSubscriptionSupported,
+  pushSubscriptionUsesPublicKey,
+  toPushSubscriptionPayload,
+} from "@/lib/pushSubscription";
 import { cn } from "@/lib/utils";
 import type {
   DaemonSettings as DaemonSettingsPayload,
-  DaemonTerminalFeaturesSettings,
+  DaemonSettingsUpdate,
   PushDeliveryStatus,
-  PushSubscriptionPayload,
   PushSubscriptionRecord,
 } from "@/types/api";
+import { SettingsCard } from "./SettingsCard";
 
 type FeatureEnabledKey = "wsPtyPasteEnabled" | "latencyProbesEnabled" | "diagnosticsPanelEnabled";
 
@@ -74,6 +82,36 @@ function SettingToggle({
   );
 }
 
+interface SoundUploadProps {
+  className: string;
+  uploading: boolean;
+  disabled: boolean;
+  onFile: (file: File | null) => void;
+}
+
+function SoundUpload({ className, uploading, disabled, onFile }: SoundUploadProps) {
+  return (
+    <label
+      className={cn(
+        "px-2 py-1 rounded-md border border-border bg-background/70 hover:bg-accent/60 transition-colors cursor-pointer",
+        className
+      )}
+    >
+      {uploading ? "Uploading..." : "Upload"}
+      <input
+        type="file"
+        accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm,.flac"
+        className="hidden"
+        disabled={disabled}
+        onChange={(event) => {
+          onFile(event.target.files?.[0] ?? null);
+          event.currentTarget.value = "";
+        }}
+      />
+    </label>
+  );
+}
+
 const TERMINAL_FEATURE_ROWS: TerminalFeatureRow[] = [
   {
     enabledKey: "wsPtyPasteEnabled",
@@ -92,16 +130,25 @@ const TERMINAL_FEATURE_ROWS: TerminalFeatureRow[] = [
   },
 ];
 
-function getDefaultTerminalFeatures(): DaemonTerminalFeaturesSettings {
-  return {
+const DEFAULT_SETTINGS: Omit<DaemonSettingsPayload, "updatedAt"> = {
+  preserveSessions: false,
+  defaultPolicyAction: "ask",
+  forwardSshAuthSock: true,
+  codexHostAccessProfileEnabled: false,
+  notificationsEnabled: false,
+  systemNotificationsEnabled: false,
+  notificationSoundsEnabled: true,
+  notificationEventDefaults: {},
+  notificationSoundMap: { default: BUILTIN_NOTIFICATION_SOUND_DEFAULT },
+  terminalFeatures: {
     wsPtyPasteEnabled: true,
     latencyProbesEnabled: true,
     diagnosticsPanelEnabled: false,
     wsPtyPasteCanaryPercent: 100,
     latencyProbesCanaryPercent: 100,
     diagnosticsPanelCanaryPercent: 0,
-  };
-}
+  },
+};
 
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type PushSubscriptionSyncReason =
@@ -144,92 +191,6 @@ function getBrowserNotificationPermission(): BrowserNotificationPermission {
   return window.Notification.permission;
 }
 
-function isPushSubscriptionSupported(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.isSecureContext &&
-    "serviceWorker" in navigator &&
-    "PushManager" in window
-  );
-}
-
-function getConfiguredPushPublicKey(): string | null {
-  const raw = import.meta.env.VITE_PUSH_PUBLIC_KEY;
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return null;
-  }
-  return raw.trim();
-}
-
-function base64UrlToArrayBuffer(value: string): ArrayBuffer {
-  const padding = "=".repeat((4 - (value.length % 4)) % 4);
-  const normalized = `${value}${padding}`.replace(/-/g, "+").replace(/_/g, "/");
-  const decoded = window.atob(normalized);
-  const output = new Uint8Array(new ArrayBuffer(decoded.length));
-  for (let i = 0; i < decoded.length; i += 1) {
-    output[i] = decoded.charCodeAt(i);
-  }
-  return output.buffer;
-}
-
-function toBase64Url(value: ArrayBuffer | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function pushSubscriptionUsesPublicKey(subscription: PushSubscription, publicKey: string): boolean {
-  const applicationServerKey = subscription.options?.applicationServerKey;
-  if (!applicationServerKey) {
-    // Some browsers do not expose the key back on existing subscriptions.
-    return true;
-  }
-  return toBase64Url(applicationServerKey) === publicKey;
-}
-
-function toPushSubscriptionPayload(subscription: PushSubscription): PushSubscriptionPayload | null {
-  const p256dh = toBase64Url(subscription.getKey("p256dh"));
-  const auth = toBase64Url(subscription.getKey("auth"));
-  if (!(p256dh && auth)) {
-    return null;
-  }
-
-  return {
-    endpoint: subscription.endpoint,
-    expirationTime: subscription.expirationTime ?? null,
-    keys: {
-      p256dh,
-      auth,
-    },
-  };
-}
-
-async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
-  if (!isPushSubscriptionSupported()) {
-    return null;
-  }
-
-  try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing) {
-      sendSkipWaiting(existing);
-      return existing;
-    }
-    const registered = await navigator.serviceWorker.register(getServiceWorkerUrl());
-    sendSkipWaiting(registered);
-    return registered;
-  } catch {
-    return null;
-  }
-}
-
 async function readFileAsDataUrl(file: File): Promise<string> {
   return await new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -247,19 +208,19 @@ async function readFileAsDataUrl(file: File): Promise<string> {
 
 export function DaemonSettings() {
   const { refreshSettings: refreshNotificationRuntimeSettings } = useNotifications();
-  const [preserveSessions, setPreserveSessions] = useState(false);
-  const [defaultPolicyAction, setDefaultPolicyAction] = useState<"ask" | "deny">("ask");
-  const [forwardSshAuthSock, setForwardSshAuthSock] = useState(true);
-  const [codexHostAccessProfileEnabled, setCodexHostAccessProfileEnabled] = useState(false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const [systemNotificationsEnabled, setSystemNotificationsEnabled] = useState(false);
-  const [notificationSoundsEnabled, setNotificationSoundsEnabled] = useState(true);
-  const [notificationEventDefaults, setNotificationEventDefaults] = useState<
-    Record<string, boolean>
-  >({});
-  const [notificationSoundMap, setNotificationSoundMap] = useState<Record<string, string>>({
-    default: BUILTIN_NOTIFICATION_SOUND_DEFAULT,
-  });
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const {
+    preserveSessions,
+    defaultPolicyAction,
+    forwardSshAuthSock,
+    codexHostAccessProfileEnabled,
+    notificationsEnabled,
+    systemNotificationsEnabled,
+    notificationSoundsEnabled,
+    notificationEventDefaults,
+    notificationSoundMap,
+    terminalFeatures,
+  } = settings;
   const [uploadingSoundKey, setUploadingSoundKey] = useState<string | null>(null);
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission());
@@ -274,35 +235,26 @@ export function DaemonSettings() {
   const [pushRuntimeStatus, setPushRuntimeStatus] = useState<PushDeliveryStatus | null>(null);
   const [pushRuntimeError, setPushRuntimeError] = useState<string | null>(null);
   const [sendingPushTest, setSendingPushTest] = useState(false);
-  const [terminalFeatures, setTerminalFeatures] = useState<DaemonTerminalFeaturesSettings>(
-    getDefaultTerminalFeatures()
-  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [restarting, setRestarting] = useState(false);
 
-  const syncFromSettings = useCallback((settings: DaemonSettingsPayload) => {
-    setPreserveSessions(settings.preserveSessions);
-    setDefaultPolicyAction(settings.defaultPolicyAction ?? "ask");
-    setForwardSshAuthSock(settings.forwardSshAuthSock ?? true);
-    setCodexHostAccessProfileEnabled(settings.codexHostAccessProfileEnabled ?? false);
-    setNotificationsEnabled(settings.notificationsEnabled ?? false);
-    setSystemNotificationsEnabled(settings.systemNotificationsEnabled ?? false);
-    setNotificationSoundsEnabled(settings.notificationSoundsEnabled ?? true);
-    setNotificationEventDefaults(settings.notificationEventDefaults ?? {});
-    setNotificationSoundMap({
-      default: BUILTIN_NOTIFICATION_SOUND_DEFAULT,
-      ...(settings.notificationSoundMap ?? {}),
+  const syncFromSettings = useCallback((next: DaemonSettingsPayload) => {
+    setSettings({
+      ...DEFAULT_SETTINGS,
+      ...next,
+      notificationSoundMap: {
+        ...DEFAULT_SETTINGS.notificationSoundMap,
+        ...next.notificationSoundMap,
+      },
     });
     setNotificationPermission(getBrowserNotificationPermission());
-    const nextFeatures = settings.terminalFeatures ?? getDefaultTerminalFeatures();
-    setTerminalFeatures(nextFeatures);
   }, []);
 
   const loadSettings = useCallback(async () => {
     try {
-      const { settings } = await api.getDaemonSettings();
-      syncFromSettings(settings);
+      const response = await api.getDaemonSettings();
+      syncFromSettings(response.settings);
     } catch {
       toast.error("Failed to load daemon settings");
     } finally {
@@ -314,120 +266,98 @@ export function DaemonSettings() {
     loadSettings();
   }, [loadSettings]);
 
-  const updateSettings = useCallback(
-    async (params: {
-      preserveSessions?: boolean;
-      defaultPolicyAction?: "ask" | "deny";
-      forwardSshAuthSock?: boolean;
-      codexHostAccessProfileEnabled?: boolean;
-      notificationsEnabled?: boolean;
-      systemNotificationsEnabled?: boolean;
-      notificationSoundsEnabled?: boolean;
-      notificationEventDefaults?: Record<string, boolean>;
-      notificationSoundMap?: Record<string, string>;
-      terminalFeatures?: Partial<DaemonTerminalFeaturesSettings>;
-    }) => {
-      setSaving(true);
-      try {
-        const { settings } = await api.updateDaemonSettings(params);
-        syncFromSettings(settings);
-        void refreshNotificationRuntimeSettings();
-        return settings;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [refreshNotificationRuntimeSettings, syncFromSettings]
-  );
+  const updateSettings = async (params: DaemonSettingsUpdate) => {
+    setSaving(true);
+    try {
+      const response = await api.updateDaemonSettings(params);
+      syncFromSettings(response.settings);
+      void refreshNotificationRuntimeSettings();
+    } finally {
+      setSaving(false);
+    }
+  };
 
-  const handleTogglePreserve = async () => {
+  const save = async (
+    params: DaemonSettingsUpdate,
+    success: string,
+    failure = "Failed to update setting"
+  ) => {
+    try {
+      await updateSettings(params);
+      toast.success(success);
+    } catch {
+      toast.error(failure);
+    }
+  };
+
+  const handleTogglePreserve = () => {
     const nextValue = !preserveSessions;
-    try {
-      await updateSettings({ preserveSessions: nextValue });
-      toast.success(
-        nextValue
-          ? "Sessions will be preserved on daemon restart"
-          : "Sessions will be stopped on daemon shutdown"
-      );
-    } catch {
-      toast.error("Failed to update setting");
-    }
+    return save(
+      { preserveSessions: nextValue },
+      nextValue
+        ? "Sessions will be preserved on daemon restart"
+        : "Sessions will be stopped on daemon shutdown"
+    );
   };
 
-  const handleTogglePolicy = async () => {
+  const handleTogglePolicy = () => {
     const nextValue = defaultPolicyAction === "deny" ? "ask" : "deny";
-    try {
-      await updateSettings({ defaultPolicyAction: nextValue });
-      toast.success(
-        nextValue === "deny"
-          ? "Unmatched permissions will now be denied by default"
-          : "Unmatched permissions will now prompt for approval"
-      );
-    } catch {
-      toast.error("Failed to update setting");
-    }
+    return save(
+      { defaultPolicyAction: nextValue },
+      nextValue === "deny"
+        ? "Unmatched permissions will now be denied by default"
+        : "Unmatched permissions will now prompt for approval"
+    );
   };
 
-  const handleToggleSshForward = async () => {
+  const handleToggleSshForward = () => {
     const nextValue = !forwardSshAuthSock;
-    try {
-      await updateSettings({ forwardSshAuthSock: nextValue });
-      toast.success(
-        nextValue
-          ? "SSH agent forwarding is enabled for new sessions"
-          : "SSH agent forwarding is disabled for new sessions"
-      );
-    } catch {
-      toast.error("Failed to update setting");
-    }
+    return save(
+      { forwardSshAuthSock: nextValue },
+      nextValue
+        ? "SSH agent forwarding is enabled for new sessions"
+        : "SSH agent forwarding is disabled for new sessions"
+    );
   };
 
-  const handleToggleCodexHostAccessProfile = async () => {
+  const handleToggleCodexHostAccessProfile = () => {
     const nextValue = !codexHostAccessProfileEnabled;
-    try {
-      await updateSettings({ codexHostAccessProfileEnabled: nextValue });
-      toast.success(
-        nextValue
-          ? "Codex host-access profile enabled for new Codex sessions"
-          : "Codex host-access profile disabled"
-      );
-    } catch {
-      toast.error("Failed to update setting");
-    }
+    return save(
+      { codexHostAccessProfileEnabled: nextValue },
+      nextValue
+        ? "Codex host-access profile enabled for new Codex sessions"
+        : "Codex host-access profile disabled"
+    );
   };
 
-  const handleToggleTerminalFeature = async (row: TerminalFeatureRow) => {
+  const handleToggleTerminalFeature = (row: TerminalFeatureRow) => {
     const nextValue = !terminalFeatures[row.enabledKey];
-    const patch = { [row.enabledKey]: nextValue } as Partial<DaemonTerminalFeaturesSettings>;
-    try {
-      await updateSettings({ terminalFeatures: patch });
-      toast.success(`${row.label} ${nextValue ? "enabled" : "disabled"}`);
-    } catch {
-      toast.error(`Failed to update ${row.label}`);
-    }
+    return save(
+      { terminalFeatures: { [row.enabledKey]: nextValue } },
+      `${row.label} ${nextValue ? "enabled" : "disabled"}`,
+      `Failed to update ${row.label}`
+    );
   };
 
-  const handleToggleNotifications = async () => {
+  const handleToggleNotifications = () => {
     const nextValue = !notificationsEnabled;
-    try {
-      await updateSettings({ notificationsEnabled: nextValue });
-      toast.success(nextValue ? "Notifications enabled" : "Notifications disabled");
-    } catch {
-      toast.error("Failed to update notification setting");
-    }
+    return save(
+      { notificationsEnabled: nextValue },
+      nextValue ? "Notifications enabled" : "Notifications disabled",
+      "Failed to update notification setting"
+    );
   };
 
-  const handleToggleNotificationSounds = async () => {
+  const handleToggleNotificationSounds = () => {
     if (!notificationsEnabled) {
       return;
     }
     const nextValue = !notificationSoundsEnabled;
-    try {
-      await updateSettings({ notificationSoundsEnabled: nextValue });
-      toast.success(nextValue ? "Notification sounds enabled" : "Notification sounds disabled");
-    } catch {
-      toast.error("Failed to update notification sound setting");
-    }
+    return save(
+      { notificationSoundsEnabled: nextValue },
+      nextValue ? "Notification sounds enabled" : "Notification sounds disabled",
+      "Failed to update notification sound setting"
+    );
   };
 
   const resolvePushPublicKey = useCallback((): string | null => {
@@ -459,18 +389,12 @@ export function DaemonSettings() {
       const publicKey = resolvePushPublicKey();
       let subscription = await registration.pushManager.getSubscription();
 
-      if (options?.forceRenew && subscription) {
-        try {
-          await api.deletePushSubscription(subscription.endpoint);
-        } catch {
-          // Continue local cleanup.
-        }
-        await subscription.unsubscribe().catch(() => undefined);
-        subscription = null;
-      }
-
-      if (subscription && publicKey && !pushSubscriptionUsesPublicKey(subscription, publicKey)) {
-        // Re-subscribe when keys changed so daemon can deliver with current VAPID pair.
+      // Re-subscribe when keys changed so daemon can deliver with current VAPID pair.
+      if (
+        subscription &&
+        (options?.forceRenew ||
+          (publicKey && !pushSubscriptionUsesPublicKey(subscription, publicKey)))
+      ) {
         try {
           await api.deletePushSubscription(subscription.endpoint);
         } catch {
@@ -568,24 +492,21 @@ export function DaemonSettings() {
       }
 
       let subscriptions: PushSubscriptionRecord[] = [];
-      try {
-        const response = await api.listPushSubscriptions();
-        subscriptions = response.subscriptions;
-      } catch (error) {
-        setPushHealthError(
-          error instanceof Error ? error.message : "Failed to load daemon push subscriptions"
-        );
-      }
-
-      try {
-        const runtime = await api.getPushDeliveryStatus();
-        setPushRuntimeStatus(runtime.status);
-      } catch (error) {
-        setPushRuntimeStatus(null);
-        setPushRuntimeError(
-          error instanceof Error ? error.message : "Failed to load daemon push runtime status"
-        );
-      }
+      await Promise.all([
+        api
+          .listPushSubscriptions()
+          .then((response) => {
+            subscriptions = response.subscriptions;
+          })
+          .catch((error) => setPushHealthError(error.message)),
+        api
+          .getPushDeliveryStatus()
+          .then(({ status }) => setPushRuntimeStatus(status))
+          .catch((error) => {
+            setPushRuntimeStatus(null);
+            setPushRuntimeError(error.message);
+          }),
+      ]);
 
       setPushHealth({
         localEndpoint,
@@ -731,15 +652,10 @@ export function DaemonSettings() {
 
   const notificationEventOptions = useMemo(() => {
     const byKey = new Map(KNOWN_NOTIFICATION_EVENT_OPTIONS.map((option) => [option.key, option]));
-    for (const key of Object.keys(notificationEventDefaults)) {
-      if (!byKey.has(key)) {
-        byKey.set(key, { key, label: key });
-      }
-    }
-    for (const key of Object.keys(notificationSoundMap)) {
-      if (key === "default") {
-        continue;
-      }
+    for (const key of [
+      ...Object.keys(notificationEventDefaults),
+      ...Object.keys(notificationSoundMap).filter((soundKey) => soundKey !== "default"),
+    ]) {
       if (!byKey.has(key)) {
         byKey.set(key, { key, label: key });
       }
@@ -747,22 +663,16 @@ export function DaemonSettings() {
     return Array.from(byKey.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [notificationEventDefaults, notificationSoundMap]);
 
-  const handleToggleNotificationEvent = async (eventKey: string) => {
+  const handleToggleNotificationEvent = (eventKey: string) => {
     if (!notificationsEnabled) {
       return;
     }
     const nextValue = notificationEventDefaults[eventKey] === false;
-    const nextDefaults = {
-      ...notificationEventDefaults,
-      [eventKey]: nextValue,
-    };
-
-    try {
-      await updateSettings({ notificationEventDefaults: nextDefaults });
-      toast.success(`${eventKey} ${nextValue ? "enabled" : "disabled"}`);
-    } catch {
-      toast.error(`Failed to update ${eventKey}`);
-    }
+    return save(
+      { notificationEventDefaults: { ...notificationEventDefaults, [eventKey]: nextValue } },
+      `${eventKey} ${nextValue ? "enabled" : "disabled"}`,
+      `Failed to update ${eventKey}`
+    );
   };
 
   const handlePreviewNotificationSound = useCallback(
@@ -779,28 +689,26 @@ export function DaemonSettings() {
     [notificationSoundMap]
   );
 
-  const handleSetDefaultBuiltinSound = async () => {
-    const nextMap = {
-      ...notificationSoundMap,
-      default: BUILTIN_NOTIFICATION_SOUND_DEFAULT,
-    };
-    try {
-      await updateSettings({ notificationSoundMap: nextMap });
-      toast.success("Default notification sound reset to built-in");
-    } catch {
-      toast.error("Failed to reset default sound");
-    }
-  };
+  const handleSetDefaultBuiltinSound = () =>
+    save(
+      {
+        notificationSoundMap: {
+          ...notificationSoundMap,
+          default: BUILTIN_NOTIFICATION_SOUND_DEFAULT,
+        },
+      },
+      "Default notification sound reset to built-in",
+      "Failed to reset default sound"
+    );
 
-  const handleResetEventSoundToDefault = async (eventKey: string) => {
+  const handleResetEventSoundToDefault = (eventKey: string) => {
     const nextMap = { ...notificationSoundMap };
     delete nextMap[eventKey];
-    try {
-      await updateSettings({ notificationSoundMap: nextMap });
-      toast.success(`Using default sound for ${eventKey}`);
-    } catch {
-      toast.error(`Failed to reset ${eventKey} sound`);
-    }
+    return save(
+      { notificationSoundMap: nextMap },
+      `Using default sound for ${eventKey}`,
+      `Failed to reset ${eventKey} sound`
+    );
   };
 
   const handleUploadNotificationSound = async (soundKey: string, file: File | null) => {
@@ -858,13 +766,13 @@ export function DaemonSettings() {
     }
   };
 
+  const busy = saving || restarting;
   const autoDenyUnmatched = defaultPolicyAction === "deny";
   const systemNotificationsUnsupported = notificationPermission === "unsupported";
   const systemNotificationPermissionDenied = notificationPermission === "denied";
   const systemNotificationPermissionPending = notificationPermission === "default";
   const pushSubscriptionSupported = isPushSubscriptionSupported();
   const pushPublicKeyConfigured = resolvePushPublicKey() !== null;
-  const systemNotificationHintsAvailable = !systemNotificationsUnsupported;
   const localPushSubscribed = pushHealth.localEndpoint !== null;
   const daemonPushReady = Boolean(pushRuntimeStatus?.enabled && pushRuntimeStatus.configured);
   const pushSyncReady = notificationPermission === "granted" && pushSubscriptionSupported;
@@ -878,69 +786,50 @@ export function DaemonSettings() {
         : notificationPermission;
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-24">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-          <span className="text-sm">Loading settings...</span>
-        </div>
-      </div>
-    );
+    return <Loading className="h-24">Loading settings...</Loading>;
   }
 
   return (
     <div className="space-y-6">
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <RotateCcw className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Session Preservation</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Keep active tmux sessions running across daemon restarts.
-        </p>
-
+      <SettingsCard
+        icon={RotateCcw}
+        title="Session Preservation"
+        description="Keep active tmux sessions running across daemon restarts."
+      >
         <div className="flex items-center gap-3 ml-6">
           <SettingToggle
             checked={preserveSessions}
             onClick={handleTogglePreserve}
-            disabled={saving || restarting}
+            disabled={busy}
           />
           <span className="text-sm">
             {preserveSessions ? "Preserve sessions on restart" : "Stop sessions on shutdown"}
           </span>
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Key className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">SSH Agent Forwarding</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Forward SSH agent env vars (`SSH_AUTH_SOCK`, `SSH_AGENT_PID`) into new sessions only.
-        </p>
-
+      <SettingsCard
+        icon={Key}
+        title="SSH Agent Forwarding"
+        description="Forward SSH agent env vars (`SSH_AUTH_SOCK`, `SSH_AGENT_PID`) into new sessions only."
+      >
         <div className="flex items-center gap-3 ml-6">
           <SettingToggle
             checked={forwardSshAuthSock}
             onClick={handleToggleSshForward}
-            disabled={saving || restarting}
+            disabled={busy}
           />
           <span className="text-sm">
             {forwardSshAuthSock ? "Forward SSH agent to new sessions" : "Do not forward SSH agent"}
           </span>
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Bell className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Notifications</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Control notification delivery for completed turns, system banners, and sounds.
-        </p>
-
+      <SettingsCard
+        icon={Bell}
+        title="Notifications"
+        description="Control notification delivery for completed turns, system banners, and sounds."
+      >
         <div className="ml-6 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -952,7 +841,7 @@ export function DaemonSettings() {
             <SettingToggle
               checked={notificationsEnabled}
               onClick={handleToggleNotifications}
-              disabled={saving || restarting}
+              disabled={busy}
             />
           </div>
 
@@ -974,9 +863,7 @@ export function DaemonSettings() {
             <SettingToggle
               checked={systemNotificationsEnabled}
               onClick={handleToggleSystemNotifications}
-              disabled={
-                saving || restarting || !notificationsEnabled || systemNotificationsUnsupported
-              }
+              disabled={busy || !notificationsEnabled || systemNotificationsUnsupported}
             />
           </div>
 
@@ -990,7 +877,7 @@ export function DaemonSettings() {
             <SettingToggle
               checked={notificationSoundsEnabled}
               onClick={handleToggleNotificationSounds}
-              disabled={saving || restarting || !notificationsEnabled}
+              disabled={busy || !notificationsEnabled}
             />
           </div>
 
@@ -1001,13 +888,13 @@ export function DaemonSettings() {
             </p>
           )}
 
-          {systemNotificationHintsAvailable && !pushSubscriptionSupported && (
+          {!(systemNotificationsUnsupported || pushSubscriptionSupported) && (
             <p className="text-xs text-muted-foreground">
               Web push is not supported on this browser; local system notifications can still work.
             </p>
           )}
 
-          {systemNotificationHintsAvailable &&
+          {!systemNotificationsUnsupported &&
             pushSubscriptionSupported &&
             !pushPublicKeyConfigured && (
               <div className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
@@ -1019,14 +906,14 @@ export function DaemonSettings() {
               </div>
             )}
 
-          {!systemNotificationsUnsupported && systemNotificationPermissionDenied && (
+          {systemNotificationPermissionDenied && (
             <p className="text-xs text-amber-400/90">
               Browser permission is currently denied. Re-enable permission from browser site
               settings to turn this back on.
             </p>
           )}
 
-          {!systemNotificationsUnsupported && systemNotificationPermissionPending && (
+          {systemNotificationPermissionPending && (
             <div className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
               <p className="text-xs text-muted-foreground leading-snug">
                 Notification permission is pending. Enable System notifications to prompt browser
@@ -1047,7 +934,7 @@ export function DaemonSettings() {
                 <button
                   type="button"
                   onClick={() => void refreshPushHealth()}
-                  disabled={saving || restarting || pushHealthLoading}
+                  disabled={busy || pushHealthLoading}
                   className="inline-flex h-8 items-center gap-1 px-2.5 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${pushHealthLoading ? "animate-spin" : ""}`} />
@@ -1056,7 +943,7 @@ export function DaemonSettings() {
                 <button
                   type="button"
                   onClick={() => void handleResyncPushSubscription()}
-                  disabled={saving || restarting || pushHealthLoading || !pushSyncReady}
+                  disabled={busy || pushHealthLoading || !pushSyncReady}
                   className="h-8 px-2.5 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                 >
                   Resync
@@ -1064,7 +951,7 @@ export function DaemonSettings() {
                 <button
                   type="button"
                   onClick={() => void handleSendPushTest()}
-                  disabled={saving || restarting || pushHealthLoading || sendingPushTest}
+                  disabled={busy || pushHealthLoading || sendingPushTest}
                   className="h-8 px-2.5 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                 >
                   {sendingPushTest ? "Testing..." : "Test push"}
@@ -1160,7 +1047,7 @@ export function DaemonSettings() {
                 <button
                   type="button"
                   onClick={() => void handlePreviewNotificationSound("session.turn_completed")}
-                  disabled={saving || restarting || !notificationsEnabled}
+                  disabled={busy || !notificationsEnabled}
                   className="px-2 py-1 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                 >
                   Test
@@ -1168,25 +1055,17 @@ export function DaemonSettings() {
                 <button
                   type="button"
                   onClick={handleSetDefaultBuiltinSound}
-                  disabled={saving || restarting || !notificationsEnabled}
+                  disabled={busy || !notificationsEnabled}
                   className="px-2 py-1 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                 >
                   Use built-in
                 </button>
-                <label className="px-2 py-1 rounded-md text-xs border border-border bg-background/70 hover:bg-accent/60 transition-colors cursor-pointer">
-                  {uploadingSoundKey === "default" ? "Uploading..." : "Upload"}
-                  <input
-                    type="file"
-                    accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm,.flac"
-                    className="hidden"
-                    disabled={saving || restarting || !notificationsEnabled}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0] ?? null;
-                      void handleUploadNotificationSound("default", file);
-                      event.currentTarget.value = "";
-                    }}
-                  />
-                </label>
+                <SoundUpload
+                  className="text-xs"
+                  uploading={uploadingSoundKey === "default"}
+                  disabled={busy || !notificationsEnabled}
+                  onFile={(file) => void handleUploadNotificationSound("default", file)}
+                />
               </div>
             </div>
 
@@ -1195,7 +1074,6 @@ export function DaemonSettings() {
               {notificationEventOptions.map((eventOption) => {
                 const eventEnabled = notificationEventDefaults[eventOption.key] !== false;
                 const customSound = notificationSoundMap[eventOption.key];
-                const inputId = `notification-sound-${eventOption.key.replace(/[^a-zA-Z0-9-_]/g, "-")}`;
                 return (
                   <div
                     key={eventOption.key}
@@ -1210,7 +1088,7 @@ export function DaemonSettings() {
                         compact
                         checked={eventEnabled}
                         onClick={() => void handleToggleNotificationEvent(eventOption.key)}
-                        disabled={saving || restarting || !notificationsEnabled}
+                        disabled={busy || !notificationsEnabled}
                         title={eventEnabled ? "Event enabled" : "Event disabled"}
                       />
                     </div>
@@ -1222,7 +1100,7 @@ export function DaemonSettings() {
                         <button
                           type="button"
                           onClick={() => void handlePreviewNotificationSound(eventOption.key)}
-                          disabled={saving || restarting || !notificationsEnabled}
+                          disabled={busy || !notificationsEnabled}
                           className="px-2 py-1 rounded-md text-[11px] border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                         >
                           Test
@@ -1231,29 +1109,19 @@ export function DaemonSettings() {
                           <button
                             type="button"
                             onClick={() => void handleResetEventSoundToDefault(eventOption.key)}
-                            disabled={saving || restarting || !notificationsEnabled}
+                            disabled={busy || !notificationsEnabled}
                             className="px-2 py-1 rounded-md text-[11px] border border-border bg-background/70 hover:bg-accent/60 transition-colors disabled:opacity-50"
                           >
                             Use default
                           </button>
                         )}
-                        <label
-                          htmlFor={inputId}
-                          className="px-2 py-1 rounded-md text-[11px] border border-border bg-background/70 hover:bg-accent/60 transition-colors cursor-pointer"
-                        >
-                          {uploadingSoundKey === eventOption.key ? "Uploading..." : "Upload"}
-                        </label>
-                        <input
-                          id={inputId}
-                          type="file"
-                          accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm,.flac"
-                          className="hidden"
-                          disabled={saving || restarting || !notificationsEnabled}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0] ?? null;
-                            void handleUploadNotificationSound(eventOption.key, file);
-                            event.currentTarget.value = "";
-                          }}
+                        <SoundUpload
+                          className="text-[11px]"
+                          uploading={uploadingSoundKey === eventOption.key}
+                          disabled={busy || !notificationsEnabled}
+                          onFile={(file) =>
+                            void handleUploadNotificationSound(eventOption.key, file)
+                          }
                         />
                       </div>
                     </div>
@@ -1267,23 +1135,18 @@ export function DaemonSettings() {
             </p>
           </div>
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Key className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Codex Host Access Profile</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          When enabled, new Codex sessions launch with `--sandbox danger-full-access -a on-request`
-          to support host-level workflows like GPG signing.
-        </p>
-
+      <SettingsCard
+        icon={Key}
+        title="Codex Host Access Profile"
+        description="When enabled, new Codex sessions launch with `--sandbox danger-full-access -a on-request` to support host-level workflows like GPG signing."
+      >
         <div className="flex items-center gap-3 ml-6">
           <SettingToggle
             checked={codexHostAccessProfileEnabled}
             onClick={handleToggleCodexHostAccessProfile}
-            disabled={saving || restarting}
+            disabled={busy}
           />
           <span className="text-sm">
             {codexHostAccessProfileEnabled
@@ -1291,39 +1154,31 @@ export function DaemonSettings() {
               : "Use default Codex sandbox profile"}
           </span>
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Shield className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Default Policy Action</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Applies only when no policy rule matches a permission request.
-        </p>
-
+      <SettingsCard
+        icon={Shield}
+        title="Default Policy Action"
+        description="Applies only when no policy rule matches a permission request."
+      >
         <div className="flex items-center gap-3 ml-6">
           <SettingToggle
             checked={autoDenyUnmatched}
             onClick={handleTogglePolicy}
-            disabled={saving || restarting}
+            disabled={busy}
             danger
           />
           <span className="text-sm">
             {autoDenyUnmatched ? "Auto-deny unmatched requests" : "Ask for unmatched requests"}
           </span>
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Zap className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Terminal Feature Rollout</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Enable or disable terminal transport features for this daemon.
-        </p>
-
+      <SettingsCard
+        icon={Zap}
+        title="Terminal Feature Rollout"
+        description="Enable or disable terminal transport features for this daemon."
+      >
         <div className="ml-6 space-y-4">
           {TERMINAL_FEATURE_ROWS.map((row) => {
             return (
@@ -1339,7 +1194,7 @@ export function DaemonSettings() {
                   <SettingToggle
                     checked={terminalFeatures[row.enabledKey]}
                     onClick={() => void handleToggleTerminalFeature(row)}
-                    disabled={saving || restarting}
+                    disabled={busy}
                   />
                 </div>
                 <div className="text-xs text-muted-foreground">
@@ -1349,22 +1204,18 @@ export function DaemonSettings() {
             );
           })}
         </div>
-      </div>
+      </SettingsCard>
 
-      <div className="border border-border rounded-lg p-5">
-        <div className="flex items-center gap-2 mb-1">
-          <Bug className="h-4 w-4 text-cyan-400" />
-          <h3 className="text-sm font-semibold">Daemon Lifecycle</h3>
-        </div>
-        <p className="text-xs text-muted-foreground mb-4 ml-6">
-          Restart daemon from the dashboard to apply daemon-level changes.
-        </p>
-
+      <SettingsCard
+        icon={Bug}
+        title="Daemon Lifecycle"
+        description="Restart daemon from the dashboard to apply daemon-level changes."
+      >
         <div className="ml-6 flex items-center gap-3">
           <button
             type="button"
             onClick={handleRestartDaemon}
-            disabled={saving || restarting}
+            disabled={busy}
             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-border bg-muted/30 hover:bg-muted/50 text-sm disabled:opacity-50 transition-colors"
           >
             <RefreshCw className={`h-4 w-4 ${restarting ? "animate-spin" : ""}`} />
@@ -1374,7 +1225,7 @@ export function DaemonSettings() {
             Expected reconnect in a few seconds.
           </span>
         </div>
-      </div>
+      </SettingsCard>
     </div>
   );
 }

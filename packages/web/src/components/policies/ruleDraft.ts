@@ -39,6 +39,9 @@ export function conditions(rule: PolicyRule): [string, string[]][] {
   return filters;
 }
 
+/** An old database can hold other actions, so add a fallback where you use it. */
+export const decisionVariant = { allow: "success", deny: "destructive", ask: "warning" } as const;
+
 const actions = { allow: "Allow", ask: "Require approval for", deny: "Deny" };
 
 export function rulePreview(rule: PolicyRule): string {

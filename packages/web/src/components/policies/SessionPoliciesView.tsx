@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import type { Policy, PolicySetSummary } from "@/types/api";
+import { decisionVariant } from "./ruleDraft";
 
 interface SessionPoliciesViewProps {
   sessionId: string;
@@ -173,13 +174,7 @@ export function SessionPoliciesView({ sessionId }: SessionPoliciesViewProps) {
                   {policy.rules.map((rule) => (
                     <Badge
                       key={rule.id}
-                      variant={
-                        rule.action === "allow"
-                          ? "success"
-                          : rule.action === "deny"
-                            ? "destructive"
-                            : "warning"
-                      }
+                      variant={decisionVariant[rule.action] ?? "warning"}
                       className="text-[10px]"
                     >
                       {rule.action}
