@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { Database } from "./db";
 import type { PolicyDb } from "./policyDb";
 import { createPolicyDb } from "./policyDb";
@@ -8,23 +6,15 @@ import { createPolicyDb } from "./policyDb";
 describe("PolicyDb", () => {
   let db: Database;
   let policyDb: PolicyDb;
-  const testDbPath = "/tmp/codepiper-policy-test.db";
 
   beforeEach(async () => {
-    // Clean up any existing test database
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
-    db = new Database(testDbPath);
+    db = new Database(":memory:");
     await db.init();
     policyDb = createPolicyDb(db);
   });
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
   });
 
   describe("Policy CRUD Operations", () => {
@@ -88,7 +78,6 @@ describe("PolicyDb", () => {
     });
 
     it("should create session-specific policy", () => {
-      // Create session first
       db.createSession({
         id: "session-1",
         provider: "claude-code",
@@ -646,7 +635,6 @@ describe("PolicyDb", () => {
 
   describe("Foreign Key Constraints", () => {
     it("should cascade delete policies when session is deleted", () => {
-      // Create session and policy
       db.createSession({
         id: "cascade-session",
         provider: "claude-code",
@@ -665,7 +653,6 @@ describe("PolicyDb", () => {
 
       expect(policyDb.getPolicy("session-policy")).toBeDefined();
 
-      // Delete session
       db.deleteSession("cascade-session");
 
       // Policy should be deleted too
@@ -673,7 +660,6 @@ describe("PolicyDb", () => {
     });
 
     it("should cascade delete decisions when session is deleted", () => {
-      // Create session and decision
       db.createSession({
         id: "cascade-session-2",
         provider: "claude-code",
@@ -689,7 +675,6 @@ describe("PolicyDb", () => {
 
       expect(policyDb.getPolicyDecisions("cascade-session-2")).toHaveLength(1);
 
-      // Delete session
       db.deleteSession("cascade-session-2");
 
       // Decisions should be deleted too
@@ -723,7 +708,6 @@ describe("PolicyDb", () => {
         decision: "allow",
       });
 
-      // Delete policy
       policyDb.deletePolicy("deletable-policy");
 
       // Decision should still exist but policy_id should be null

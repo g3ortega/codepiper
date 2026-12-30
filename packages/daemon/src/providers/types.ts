@@ -1,44 +1,13 @@
-import type { ProviderId } from "@codepiper/core";
+import type { ProviderInfo } from "../../../core";
+import type { LaunchModel } from "../../../core/src/launchModel";
 
-export type ProviderPolicyChannel = "native-hooks" | "input-preflight" | "none";
-export type ProviderMetricsChannel = "transcript" | "pty" | "none";
-
-export interface ProviderCapabilities {
-  nativeHooks: boolean;
-  supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
-  supportsTranscriptTailing: boolean;
-  supportsTmuxAdoption: boolean;
-  policyChannel: ProviderPolicyChannel;
-  metricsChannel: ProviderMetricsChannel;
-}
-
-export interface ProviderResumeCommandHints {
-  /**
-   * Command template for standard resume mode.
-   * Use "{id}" placeholder for provider session id interpolation.
-   */
-  resume: string;
-  /**
-   * Optional command template for fork resume mode.
-   */
-  fork?: string;
-  /**
-   * Optional UI placeholder for provider session ids.
-   */
-  idPlaceholder?: string;
-}
-
-export interface ProviderLaunchHints {
-  /**
-   * Provider-native dangerous mode flags expected to be applied by daemon.
-   */
-  dangerousModeFlags: string[];
-  /**
-   * Optional resume/fork command preview templates for UI.
-   */
-  resumeCommands?: ProviderResumeCommandHints;
-}
+export type {
+  ProviderCapabilities,
+  ProviderLaunchHints,
+  ProviderMetricsChannel,
+  ProviderPolicyChannel,
+  ProviderResumeCommandHints,
+} from "../../../core";
 
 export interface ProviderPrepareSessionArgs {
   sessionId: string;
@@ -57,26 +26,22 @@ export type ProviderResumeMode = "resume" | "fork";
 export interface ProviderResumeTarget {
   providerSessionId: string;
   mode?: ProviderResumeMode;
+  /** The CLI reserved this ID but saved nothing under it. */
+  unused?: boolean;
+  /** Claude's own background job that still runs the conversation. */
+  backgroundJob?: string;
 }
 
-export interface ProviderBuildCommandArgs {
+export interface ProviderBuildCommandArgs extends LaunchModel {
   sessionId: string;
   settingsPath?: string;
   providerArgs: string[];
   dangerousMode: boolean;
   providerResume?: ProviderResumeTarget;
   codexHostAccessProfileEnabled?: boolean;
-  terminalFeatures?: {
-    codexAppServerSpikeEnabled?: boolean;
-  };
 }
 
-export interface ProviderDefinition {
-  id: ProviderId;
-  label: string;
-  runtime: "tmux" | "pty";
-  capabilities: ProviderCapabilities;
-  launchHints?: ProviderLaunchHints;
+export interface ProviderDefinition extends ProviderInfo {
   prepareSession?: (args: ProviderPrepareSessionArgs) => Promise<ProviderPrepareSessionResult>;
   buildCommand: (args: ProviderBuildCommandArgs) => string[];
 }

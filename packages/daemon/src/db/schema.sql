@@ -20,6 +20,77 @@ CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 -- Index for filtering sessions by provider
 CREATE INDEX IF NOT EXISTS idx_sessions_provider ON sessions(provider);
 
+-- The daemon reserves a session ID before a terminal or session row exists.
+CREATE TABLE IF NOT EXISTS session_launches (
+  launch_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL UNIQUE,
+  failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1)),
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_session_launches_updated ON session_launches(updated_at);
+
+CREATE TRIGGER IF NOT EXISTS session_launch_removed AFTER DELETE ON sessions
+BEGIN
+  DELETE FROM session_launches WHERE session_id = OLD.id;
+END;
+
+CREATE TABLE IF NOT EXISTS session_keeps (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+-- Library tags survive runtime metadata changes and follow session retention.
+CREATE TABLE IF NOT EXISTS session_tags (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (session_id, position),
+  UNIQUE (session_id, tag)
+) WITHOUT ROWID;
+
+-- Reserve all positions before launching Git or a terminal. A successful
+-- terminal's session is the sole source of runtime state and private history.
+CREATE TABLE IF NOT EXISTS parallel_runs (
+  id TEXT PRIMARY KEY,
+  repo_root TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  label TEXT NOT NULL,
+  providers_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS parallel_models (
+  run_id TEXT PRIMARY KEY REFERENCES parallel_runs(id) ON DELETE CASCADE,
+  models_json TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS parallel_launch_ids (
+  launch_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL UNIQUE REFERENCES parallel_runs(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS parallel_slots (
+  run_id TEXT NOT NULL REFERENCES parallel_runs(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 3),
+  id TEXT NOT NULL UNIQUE,
+  failed INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, position)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_parallel_slots_updated ON parallel_slots(updated_at);
+
+-- A planned UUID has no session yet, so a foreign key to sessions cannot
+-- enforce this part of retention. Never extend the life of a deleted session.
+CREATE TRIGGER IF NOT EXISTS parallel_session_removed AFTER DELETE ON sessions
+BEGIN
+  DELETE FROM parallel_slots WHERE id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS parallel_slot_removed AFTER DELETE ON parallel_slots
+BEGIN
+  DELETE FROM parallel_runs WHERE id = OLD.run_id
+    AND NOT EXISTS (SELECT 1 FROM parallel_slots WHERE run_id = OLD.run_id);
+END;
+
 -- events table
 -- Stores all events from various sources (PTY, hooks, transcript, statusline)
 CREATE TABLE IF NOT EXISTS events (
@@ -32,17 +103,19 @@ CREATE TABLE IF NOT EXISTS events (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- Index for querying events by session
-CREATE INDEX IF NOT EXISTS idx_events_session_id ON events(session_id);
-
 -- Index for querying events by session and id (for "since" queries)
 CREATE INDEX IF NOT EXISTS idx_events_session_id_id ON events(session_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_session_assistant_events ON events(session_id, ts DESC, id DESC)
+  WHERE source = 'transcript' AND type = 'assistant';
 
 -- Index for filtering events by type
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
 
--- Index for filtering events by source
-CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);
+CREATE INDEX IF NOT EXISTS idx_events_source_type_ts ON events(source, type, ts);
+CREATE INDEX IF NOT EXISTS idx_events_session_source_id ON events(session_id, source, id);
+DROP INDEX IF EXISTS idx_events_source;
+DROP INDEX IF EXISTS idx_events_session_id;
 
 -- session_notifications table
 -- Durable user-facing notifications derived from provider events
@@ -151,6 +224,7 @@ CREATE TABLE IF NOT EXISTS policy_decisions (
 );
 
 -- Index for querying decisions by session
+CREATE INDEX IF NOT EXISTS idx_policy_decisions_event ON policy_decisions(event_id);
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions(session_id);
 
 -- Index for querying decisions by timestamp
@@ -164,7 +238,10 @@ CREATE TABLE IF NOT EXISTS workflows (
   description TEXT,
   definition_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  source_text TEXT,
+  source_format TEXT,
+  revision INTEGER NOT NULL DEFAULT 1
 );
 
 -- workflow_executions table
@@ -177,6 +254,7 @@ CREATE TABLE IF NOT EXISTS workflow_executions (
   completed_at INTEGER,
   error_message TEXT,
   context_json TEXT,
+  definition_json TEXT,
   FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
 );
 
@@ -208,9 +286,21 @@ CREATE INDEX IF NOT EXISTS idx_workflow_steps_execution ON workflow_steps(execut
 -- Index for querying steps by session
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_session ON workflow_steps(session_id);
 
+-- A finished run stays in the list without the text that it took from a deleted session. The
+-- message of a log step has no session, but can repeat that text.
+CREATE TRIGGER IF NOT EXISTS workflow_text_removed BEFORE DELETE ON sessions
+BEGIN
+  UPDATE workflow_steps SET result_json = NULL
+  WHERE (session_id = OLD.id OR (session_id IS NULL AND result_json LIKE '{"message":%'))
+    AND execution_id IN (
+      SELECT step.execution_id FROM workflow_steps AS step
+      JOIN workflow_executions AS run ON run.id = step.execution_id
+      WHERE step.session_id = OLD.id AND run.status NOT IN ('pending', 'running')
+    );
+END;
+
 -- token_usage table
 -- Stores token usage data with cache metrics for cost tracking
--- Separating from events table provides 85% storage savings and 10-300x query speedup
 CREATE TABLE IF NOT EXISTS token_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,
@@ -225,62 +315,20 @@ CREATE TABLE IF NOT EXISTS token_usage (
   estimated_cost_usd REAL,
   actual_cost_usd REAL,
   cost_difference_usd REAL,
+  message_id TEXT,
+  reported_at INTEGER,
+  cache_write_hour_tokens INTEGER,
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
   FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL
 );
 
--- Index for querying token usage by session
-CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(session_id);
-
--- Index for querying token usage by timestamp
-CREATE INDEX IF NOT EXISTS idx_token_usage_timestamp ON token_usage(timestamp);
-
--- Index for querying token usage by model
-CREATE INDEX IF NOT EXISTS idx_token_usage_model ON token_usage(model);
+CREATE INDEX IF NOT EXISTS idx_token_usage_event ON token_usage(event_id);
 
 -- Index for aggregate queries (session + timestamp)
 CREATE INDEX IF NOT EXISTS idx_token_usage_session_timestamp ON token_usage(session_id, timestamp);
-
--- model_switches table
--- Tracks model changes for monitoring and debugging
-CREATE TABLE IF NOT EXISTS model_switches (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  timestamp INTEGER NOT NULL,
-  from_model TEXT,
-  to_model TEXT NOT NULL,
-  reason TEXT,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-
--- Index for querying model switches by session
-CREATE INDEX IF NOT EXISTS idx_model_switches_session ON model_switches(session_id);
-
--- Index for querying model switches by timestamp
-CREATE INDEX IF NOT EXISTS idx_model_switches_timestamp ON model_switches(timestamp);
-
--- transcript_content table
--- Stores full transcript text separately from events for efficient storage
--- Optional table for full-text search and content analysis
-CREATE TABLE IF NOT EXISTS transcript_content (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL,
-  event_id INTEGER,
-  role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
-  content TEXT NOT NULL,
-  timestamp INTEGER NOT NULL,
-  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-  FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE SET NULL
-);
-
--- Index for querying transcript content by session
-CREATE INDEX IF NOT EXISTS idx_transcript_content_session ON transcript_content(session_id);
-
--- Index for querying transcript content by timestamp
-CREATE INDEX IF NOT EXISTS idx_transcript_content_timestamp ON transcript_content(timestamp);
-
--- Index for querying transcript content by role
-CREATE INDEX IF NOT EXISTS idx_transcript_content_role ON transcript_content(role);
+DROP INDEX IF EXISTS idx_token_usage_session;
+DROP INDEX IF EXISTS idx_token_usage_timestamp;
+DROP INDEX IF EXISTS idx_token_usage_model;
 
 -- policy_sets table
 -- Named groups of policies that can be applied as a unit to sessions
@@ -395,7 +443,6 @@ CREATE TABLE IF NOT EXISTS daemon_settings (
   terminal_ws_pty_paste_enabled INTEGER NOT NULL DEFAULT 1,
   terminal_latency_probes_enabled INTEGER NOT NULL DEFAULT 1,
   terminal_diagnostics_panel_enabled INTEGER NOT NULL DEFAULT 0,
-  terminal_codex_app_server_spike_enabled INTEGER NOT NULL DEFAULT 0,
   terminal_ws_pty_paste_canary_percent INTEGER NOT NULL DEFAULT 100,
   terminal_latency_probes_canary_percent INTEGER NOT NULL DEFAULT 100,
   terminal_diagnostics_panel_canary_percent INTEGER NOT NULL DEFAULT 0,

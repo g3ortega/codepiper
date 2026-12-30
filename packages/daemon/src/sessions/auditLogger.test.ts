@@ -12,7 +12,6 @@ describe("AuditLogger", () => {
     db = new Database(":memory:");
     await db.init();
 
-    // Create session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -20,7 +19,6 @@ describe("AuditLogger", () => {
       status: "RUNNING",
     });
 
-    // Create test policies
     db.createPolicy({
       id: "policy-1",
       name: "Policy 1",
@@ -192,7 +190,6 @@ describe("AuditLogger", () => {
 
   describe("getDecisions", () => {
     beforeEach(() => {
-      // Insert some test decisions
       logger.logDecision({
         sessionId,
         toolName: "Read",
@@ -275,7 +272,6 @@ describe("AuditLogger", () => {
       const csv = logger.exportDecisions(sessionId, "csv");
       const lines = csv.split("\n");
 
-      // Should have header + 2 data rows + empty line
       expect(lines.length).toBeGreaterThanOrEqual(3);
       expect(lines[0]).toContain("timestamp");
       expect(lines[0]).toContain("toolName");

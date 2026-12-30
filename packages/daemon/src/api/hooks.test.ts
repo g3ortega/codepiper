@@ -10,14 +10,12 @@ import type { EventBus } from "@codepiper/core";
 import type { Database } from "../db/db";
 import { type HookContext, handleHookEvent } from "./hooks";
 
-// Mock dependencies
 let mockDb: Database;
 let mockEventBus: EventBus;
 let ctx: HookContext;
 
 describe("Hooks Ingestion", () => {
   beforeEach(() => {
-    // Create mock database with spy methods
     mockDb = {
       getSession: mock(() => ({
         id: "test-session-123",
@@ -29,6 +27,7 @@ describe("Hooks Ingestion", () => {
       })),
       updateSession: mock(() => {}),
       insertEvent: mock(() => 1),
+      getEventsBySessionId: mock(() => []),
       getDaemonSettings: mock(() => ({
         preserveSessions: false,
         defaultPolicyAction: "ask",
@@ -38,7 +37,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -66,12 +64,10 @@ describe("Hooks Ingestion", () => {
       })),
     } as any;
 
-    // Create mock event bus
     mockEventBus = {
       emit: mock(() => {}),
     } as any;
 
-    // Create context
     ctx = { db: mockDb, eventBus: mockEventBus };
   });
 
@@ -179,21 +175,19 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session with transcript path
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         transcriptPath: "/tmp/transcripts/test-session-123.jsonl",
-        status: "RUNNING",
       });
+      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", { status: "RUNNING" });
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
+        timestamp: expect.any(Date),
         source: "hook",
         type: "SessionStart",
         payload: expect.any(Object),
       });
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalledWith("session:event", expect.any(Object));
     });
 
@@ -215,7 +209,6 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status but not transcript path
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "RUNNING",
       });
@@ -226,6 +219,9 @@ describe("Hooks Ingestion", () => {
 
       ctx.sessionManager = {
         getSession: mock(() => undefined),
+        launched: mock(async () => {}),
+        captureClaudeConversation: mock(() => {}),
+        followClaude: mock(() => {}),
         setTranscriptPath: setTranscriptPathMock,
       } as any;
 
@@ -256,7 +252,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission decision",
           },
         }),
@@ -265,15 +261,12 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "NEEDS_PERMISSION",
       });
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalled();
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalled();
     });
 
@@ -288,7 +281,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -308,7 +300,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "permission_prompt",
+            notification_type: "permission_prompt",
             message: "Waiting for permission decision",
           },
         }),
@@ -356,7 +348,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "idle_prompt",
+            notification_type: "idle_prompt",
             message: "Waiting for user input",
           },
         }),
@@ -365,7 +357,6 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should update session status
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
         status: "NEEDS_INPUT",
       });
@@ -379,7 +370,7 @@ describe("Hooks Ingestion", () => {
           sessionId: "test-session-123",
           event: "Notification",
           data: {
-            type: "auth_success",
+            notification_type: "auth_success",
             message: "Authentication successful",
           },
         }),
@@ -388,145 +379,10 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should NOT update session status for auth_success
       expect(mockDb.updateSession).not.toHaveBeenCalled();
 
-      // Should still insert event and emit
       expect(mockDb.insertEvent).toHaveBeenCalled();
       expect(mockEventBus.emit).toHaveBeenCalled();
-    });
-  });
-
-  describe("PermissionRequest event", () => {
-    test("should process PermissionRequest and return decision", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "PermissionRequest",
-          data: {
-            input: "Read file package.json",
-            requestedPermissions: [
-              {
-                operation: "read",
-                path: "/test/cwd/package.json",
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(200);
-
-      const decision = await response.json();
-      expect(decision).toHaveProperty("allow");
-      expect(decision).toHaveProperty("decision");
-      expect(typeof decision.allow).toBe("boolean");
-
-      // Should insert event into database
-      expect(mockDb.insertEvent).toHaveBeenCalled();
-
-      // Should emit event on bus
-      expect(mockEventBus.emit).toHaveBeenCalled();
-    });
-
-    test("should allow read operations by default", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "PermissionRequest",
-          data: {
-            input: "Read file README.md",
-            requestedPermissions: [
-              {
-                operation: "read",
-                path: "/test/cwd/README.md",
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      const decision = await response.json();
-      expect(decision.allow).toBe(true);
-      expect(decision.decision).toBe("allow");
-    });
-
-    test("should deny write operations by default", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "PermissionRequest",
-          data: {
-            input: "Write file test.txt",
-            requestedPermissions: [
-              {
-                operation: "write",
-                path: "/test/cwd/test.txt",
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      const decision = await response.json();
-      expect(decision.allow).toBe(false);
-      expect(decision.decision).toBe("deny");
-      expect(decision.message).toContain("denied");
-    });
-
-    test("should handle multiple permissions in single request", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "PermissionRequest",
-          data: {
-            input: "Read multiple files",
-            requestedPermissions: [
-              { operation: "read", path: "/test/cwd/file1.txt" },
-              { operation: "read", path: "/test/cwd/file2.txt" },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      const decision = await response.json();
-      expect(decision.allow).toBe(true);
-      expect(decision.decision).toBe("allow");
-    });
-
-    test("should deny if any permission in request is write", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "PermissionRequest",
-          data: {
-            input: "Read and write files",
-            requestedPermissions: [
-              { operation: "read", path: "/test/cwd/file1.txt" },
-              { operation: "write", path: "/test/cwd/file2.txt" },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      const decision = await response.json();
-      expect(decision.allow).toBe(false);
-      expect(decision.decision).toBe("deny");
     });
   });
 
@@ -547,9 +403,9 @@ describe("Hooks Ingestion", () => {
       const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      // Should insert event into database
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
         sessionId: "test-session-123",
+        timestamp: expect.any(Date),
         source: "hook",
         type: "Stop",
         payload: expect.any(Object),
@@ -558,11 +414,7 @@ describe("Hooks Ingestion", () => {
       // Notifications are disabled by default.
       expect(mockDb.insertSessionNotificationWithStatus).not.toHaveBeenCalled();
 
-      // Should emit event on bus
       expect(mockEventBus.emit).toHaveBeenCalled();
-
-      // Could update session metadata to track last turn completion
-      // This is optional for now
     });
 
     test("should create session notification for Stop when notifications are enabled", async () => {
@@ -576,7 +428,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -634,7 +485,10 @@ describe("Hooks Ingestion", () => {
       });
     });
 
-    test("should prefer custom session name in Stop notification copy", async () => {
+    test.each([
+      ["Operator Alpha", { ui: { customName: "Operator Alpha" } }],
+      ["shop · rounding", { worktree: { repoRoot: "/code/shop", branch: "rounding" } }],
+    ])("should name the session %s in Stop notification copy", async (sessionLabel, metadata) => {
       mockDb.insertEvent = mock(() => 42);
       mockDb.getSession = mock(() => ({
         id: "test-session-123",
@@ -643,11 +497,7 @@ describe("Hooks Ingestion", () => {
         status: "RUNNING",
         createdAt: new Date(),
         updatedAt: new Date(),
-        metadata: {
-          ui: {
-            customName: "Operator Alpha",
-          },
-        },
+        metadata,
       }));
       mockDb.getDaemonSettings = mock(() => ({
         preserveSessions: false,
@@ -658,7 +508,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -688,10 +537,8 @@ describe("Hooks Ingestion", () => {
 
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: "Operator Alpha is ready for your next prompt.",
-          payload: expect.objectContaining({
-            sessionLabel: "Operator Alpha",
-          }),
+          body: `${sessionLabel} is ready for your next prompt.`,
+          payload: expect.objectContaining({ sessionLabel }),
         })
       );
     });
@@ -707,7 +554,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -756,7 +602,6 @@ describe("Hooks Ingestion", () => {
           wsPtyPasteEnabled: true,
           latencyProbesEnabled: true,
           diagnosticsPanelEnabled: false,
-          codexAppServerSpikeEnabled: false,
           wsPtyPasteCanaryPercent: 100,
           latencyProbesCanaryPercent: 100,
           diagnosticsPanelCanaryPercent: 0,
@@ -810,7 +655,6 @@ describe("Hooks Ingestion", () => {
 
         await handleHookEvent(req, ctx);
 
-        // Every event should be stored with source = "hook"
         expect(mockDb.insertEvent).toHaveBeenCalledWith(
           expect.objectContaining({
             source: "hook",
@@ -841,7 +685,6 @@ describe("Hooks Ingestion", () => {
 
       await handleHookEvent(req, ctx);
 
-      // Should store full payload
       expect(mockDb.insertEvent).toHaveBeenCalledWith(
         expect.objectContaining({
           payload: payload,

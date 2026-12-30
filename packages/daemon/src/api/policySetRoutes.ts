@@ -1,7 +1,3 @@
-/**
- * Policy Set API route handlers
- */
-
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import {

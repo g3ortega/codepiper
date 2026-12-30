@@ -1,0 +1,161 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { getPositional, getSocket } from "../lib/args";
+import { parseAttachOptions } from "./attach";
+import { parseAuthOptions } from "./auth";
+import { parseDoctorOptions } from "./doctor";
+import { parseKeysOptions } from "./keys";
+import { parseLogsOptions } from "./logs";
+import { parseModelOptions } from "./model";
+import { parseProvidersOptions } from "./providers";
+import { runResizeCommand } from "./resize";
+import { parseSendOptions } from "./send";
+import { parseSessionsOptions } from "./sessions";
+import { parseStartOptions } from "./start";
+import { runKillCommand, runStopCommand } from "./stop";
+import {
+  parseWorkflowCancelOptions,
+  parseWorkflowCreateOptions,
+  parseWorkflowListOptions,
+  parseWorkflowLogsOptions,
+  parseWorkflowRunOptions,
+  parseWorkflowShowOptions,
+  parseWorkflowStatusOptions,
+} from "./workflow";
+
+const envSocket = "/tmp/codepiper-command-fixture.sock";
+const override = "/tmp/explicit socket.sock";
+const parsers: [string, (args: string[]) => { socket: string }, string[]][] = [
+  ["start", parseStartOptions, ["-p", "codex"]],
+  ["sessions", parseSessionsOptions, []],
+  ["attach", parseAttachOptions, ["abc", "--follow"]],
+  ["logs", parseLogsOptions, ["abc"]],
+  ["providers", parseProvidersOptions, []],
+  ["doctor", parseDoctorOptions, []],
+  ["auth", parseAuthOptions, ["status"]],
+  ["send", parseSendOptions, ["abc", "--draft", "ok"]],
+  ["keys", parseKeysOptions, ["abc", "enter"]],
+  ["workflow create", parseWorkflowCreateOptions, ["test.yaml"]],
+  ["workflow list", parseWorkflowListOptions, []],
+  ["workflow show", parseWorkflowShowOptions, ["abc"]],
+  ["workflow run", parseWorkflowRunOptions, ["abc", "-v", "A=1"]],
+  ["workflow status", parseWorkflowStatusOptions, ["abc"]],
+  ["workflow cancel", parseWorkflowCancelOptions, ["abc"]],
+  ["workflow logs", parseWorkflowLogsOptions, ["abc", "--follow"]],
+];
+
+describe("selected daemon", () => {
+  const previousSocket = process.env.CODEPIPER_SOCKET;
+  beforeEach(() => {
+    process.env.CODEPIPER_SOCKET = envSocket;
+  });
+  afterEach(() => {
+    if (previousSocket === undefined) delete process.env.CODEPIPER_SOCKET;
+    else process.env.CODEPIPER_SOCKET = previousSocket;
+  });
+
+  test("an unset daemon uses the standard socket", () => {
+    delete process.env.CODEPIPER_SOCKET;
+    for (const [, parse, args] of parsers) expect(parse(args).socket).toBe("/tmp/codepiper.sock");
+  });
+
+  for (const [name, parse, args] of parsers) {
+    test(`${name} prefers an explicit path to the selected daemon`, () => {
+      expect(parse(args).socket).toBe(envSocket);
+      expect(parse(["-s", override, ...args]).socket).toBe(override);
+      expect(parse([...args, "--socket", override]).socket).toBe(override);
+      for (const path of ["", "  ", "--follow", "-s", "--"]) {
+        expect(() => parse([...args, "--socket", path])).toThrow("--socket requires");
+      }
+      expect(() => parse([...args, "-s"])).toThrow("-s requires");
+      expect(() => parse([...args, "--sockt", override])).toThrow();
+    });
+  }
+
+  test("shared command helpers skip the socket path when looking up object IDs", () => {
+    const args = ["-s", override, "one", "two", "--", "--socket", "payload"];
+    expect(getSocket(args)).toBe(override);
+    expect(getPositional(args, 0)).toBe("one");
+    expect(getPositional(args, 1)).toBe("two");
+    expect(getPositional(["--days", "30", "--default", "tokens"], 0)).toBe("tokens");
+    expect(getSocket(["show", "--", "-s", "literal"])).toBe(envSocket);
+    expect(() => getSocket(["abc", "--socket"])).toThrow("requires a value");
+    expect(() => getSocket(["abc", "--socket", "--follow"])).toThrow("requires a value");
+  });
+
+  test("model prefers the explicit socket, then the selected daemon, then the legacy setting", () => {
+    const previous = process.env.CODEPIPER_UNIX_SOCK;
+    try {
+      process.env.CODEPIPER_UNIX_SOCK = "/legacy.sock";
+      expect(parseModelOptions(["abc"]).socketPath).toBe(envSocket);
+      expect(parseModelOptions(["-s", override, "abc"])).toEqual({
+        sessionId: "abc",
+        socketPath: override,
+      });
+      expect(() => parseModelOptions(["abc", "sonnet"])).toThrow("/model");
+      expect(parseModelOptions(["abc", "--socket", override]).socketPath).toBe(override);
+      expect(() => parseModelOptions(["abc", "-s"])).toThrow("requires a value");
+      delete process.env.CODEPIPER_SOCKET;
+      expect(parseModelOptions(["abc"]).socketPath).toBe("/legacy.sock");
+    } finally {
+      if (previous === undefined) delete process.env.CODEPIPER_UNIX_SOCK;
+      else process.env.CODEPIPER_UNIX_SOCK = previous;
+    }
+  });
+
+  test("an option after a missing value cannot change the selected daemon", () => {
+    expect(() => parseLogsOptions(["abc", "--since", "--socket", override])).toThrow("--since");
+    expect(() => parseSessionsOptions(["-p", "-s", override])).toThrow("-p");
+    expect(parseLogsOptions(["abc", "--since", "-1", "-s", override])).toMatchObject({
+      socket: override,
+      since: "-1",
+    });
+  });
+
+  test("a provider payload can contain literal socket options", () => {
+    const payload = ["--socket", "literal", "-s", "--", "-1"];
+    expect(parseStartOptions(["-p", "codex", "--", ...payload])).toMatchObject({
+      socket: envSocket,
+      additionalArgs: payload,
+    });
+    expect(parseAttachOptions(["abc", "--", ...payload]).socket).toBe(envSocket);
+    expect(parseLogsOptions(["abc", "--", ...payload]).socket).toBe(envSocket);
+  });
+
+  test("stop, kill and resize separate the session ID and dimensions from socket values", async () => {
+    const id = "7d3f7f0a-9a44-4d6f-9c1c-2f1c5a1f0e01";
+    using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
+    using _output = spyOn(console, "log").mockImplementation(() => {});
+    await runStopCommand(["-s", override, id]);
+    await runKillCommand(["--socket", override, id]);
+    await runResizeCommand([id, "120", "-s", override, "40"]);
+    await runStopCommand([id]);
+    const requests = request.mock.calls.map(([url, init]) => [
+      url,
+      init && "unix" in init ? init.unix : undefined,
+      init?.body && JSON.parse(String(init.body)),
+    ]);
+    expect(requests).toEqual([
+      [`http://localhost/sessions/${id}/stop`, override, undefined],
+      [`http://localhost/sessions/${id}/kill`, override, undefined],
+      [`http://localhost/sessions/${id}/resize`, override, { cols: 120, rows: 40 }],
+      [`http://localhost/sessions/${id}/stop`, envSocket, undefined],
+    ]);
+  });
+
+  test("incomplete or ambiguous mutations never reach either daemon", async () => {
+    using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
+    for (const run of [runStopCommand, runKillCommand]) {
+      for (const args of [
+        ["abc", "-s"],
+        ["-s", override],
+        ["abc", "--sockt", override],
+        ["abc", "other"],
+      ]) {
+        await expect(run(args)).rejects.toThrow();
+      }
+    }
+    await expect(runResizeCommand(["-s", override, "abc", "95"])).rejects.toThrow();
+    await expect(runResizeCommand(["abc", "95", "30", "--socket", " "])).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+});

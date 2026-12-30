@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,22 +10,18 @@ describe("GitUtils", () => {
   const createdWorktrees: string[] = [];
 
   beforeAll(() => {
-    // Create a temporary directory for all tests
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitutils-test-"));
     repoDir = path.join(tempDir, "test-repo");
     fs.mkdirSync(repoDir, { recursive: true });
 
-    // Initialize git repo
     Bun.spawnSync(["git", "init", "-b", "main"], { cwd: repoDir });
     Bun.spawnSync(["git", "config", "user.email", "test@test.com"], { cwd: repoDir });
     Bun.spawnSync(["git", "config", "user.name", "Test User"], { cwd: repoDir });
 
-    // Create initial commit
     fs.writeFileSync(path.join(repoDir, "README.md"), "# Test Repo\n");
     Bun.spawnSync(["git", "add", "README.md"], { cwd: repoDir });
     Bun.spawnSync(["git", "commit", "-m", "Initial commit"], { cwd: repoDir });
 
-    // Create a test branch
     Bun.spawnSync(["git", "branch", "test-branch"], { cwd: repoDir });
   });
 
@@ -39,7 +35,6 @@ describe("GitUtils", () => {
       }
     }
 
-    // Clean up temp directory
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {
@@ -178,12 +173,9 @@ describe("GitUtils", () => {
         createBranch: false,
       });
 
-      // Verify worktree directory exists
       expect(fs.existsSync(worktreePath)).toBe(true);
-      // Verify it has the repo contents
       expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
 
-      // Verify branch is now checked out in the worktree
       const result = await GitUtils.isBranchCheckedOut(repoDir, "test-branch");
       expect(result.checkedOut).toBe(true);
     });
@@ -192,7 +184,6 @@ describe("GitUtils", () => {
       const worktreePath = path.join(tempDir, "wt-to-remove");
       const branchName = "branch-for-remove-test";
 
-      // Create a branch and worktree
       await GitUtils.createWorktree({
         repoPath: repoDir,
         worktreePath,
@@ -201,13 +192,10 @@ describe("GitUtils", () => {
       });
       createdWorktrees.push(worktreePath);
 
-      // Verify it exists
       expect(fs.existsSync(worktreePath)).toBe(true);
 
-      // Remove the worktree
       await GitUtils.removeWorktree(repoDir, worktreePath);
 
-      // Verify it is gone
       expect(fs.existsSync(worktreePath)).toBe(false);
     });
 
@@ -223,14 +211,11 @@ describe("GitUtils", () => {
       });
       createdWorktrees.push(worktreePath);
 
-      // Create uncommitted changes in the worktree
       fs.writeFileSync(path.join(worktreePath, "dirty.txt"), "dirty\n");
       Bun.spawnSync(["git", "add", "dirty.txt"], { cwd: worktreePath });
 
-      // Normal remove should fail
       await expect(GitUtils.removeWorktree(repoDir, worktreePath, false)).rejects.toThrow();
 
-      // Force remove should succeed
       await GitUtils.removeWorktree(repoDir, worktreePath, true);
       expect(fs.existsSync(worktreePath)).toBe(false);
     });
@@ -249,15 +234,12 @@ describe("GitUtils", () => {
         createBranch: true,
       });
 
-      // Verify branch was created
       const exists = await GitUtils.branchExists(repoDir, newBranch);
       expect(exists).toBe(true);
 
-      // Verify worktree directory exists with repo contents
       expect(fs.existsSync(worktreePath)).toBe(true);
       expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
 
-      // Verify branch is checked out in the worktree
       const result = await GitUtils.isBranchCheckedOut(repoDir, newBranch);
       expect(result.checkedOut).toBe(true);
       const wtPath = result.worktreePath ?? "";
@@ -282,19 +264,20 @@ describe("GitUtils", () => {
       expect(fs.existsSync(worktreePath)).toBe(true);
     });
 
-    test("throws when creating a worktree for nonexistent branch", async () => {
-      const worktreePath = path.join(tempDir, "wt-nonexistent");
-      createdWorktrees.push(worktreePath);
-
-      await expect(
-        GitUtils.createWorktree({
-          repoPath: repoDir,
-          worktreePath,
-          branch: "this-branch-does-not-exist",
-          createBranch: false,
-        })
-      ).rejects.toThrow("Failed to create worktree");
-    });
+    for (const branch of ["does-not-exist", "tag-only"]) {
+      test(`rejects ${branch} before creating an existing-branch worktree`, async () => {
+        if (branch === "tag-only") {
+          expect(Bun.spawnSync(["git", "tag", branch], { cwd: repoDir }).exitCode).toBe(0);
+        }
+        const worktreePath = path.join(tempDir, `wt-${branch}`);
+        createdWorktrees.push(worktreePath);
+        await expect(
+          GitUtils.createWorktree({ repoPath: repoDir, worktreePath, branch, createBranch: false })
+        ).rejects.toThrow("Existing local branch required");
+        expect(fs.existsSync(worktreePath)).toBe(false);
+        expect(await GitUtils.branchExists(repoDir, branch)).toBe(false);
+      });
+    }
   });
 
   describe("getWorktreePath", () => {
@@ -312,60 +295,153 @@ describe("GitUtils", () => {
 
     test("handles trailing slash in repo path", () => {
       const sessionId = "sess-789";
-      // path.basename handles trailing slash correctly
       const result = GitUtils.getWorktreePath("/home/user/repo", sessionId);
       expect(result).toBe("/home/user/repo-worktrees/sess-789");
     });
   });
+});
 
-  describe("stashChanges", () => {
-    test("stashes when worktree has uncommitted changes", async () => {
-      const worktreePath = path.join(tempDir, "wt-stash-dirty");
-      const branchName = "branch-stash-dirty";
-      createdWorktrees.push(worktreePath);
+describe("reviewing a checkout", () => {
+  let dir: string;
+  const at = (file: string) => path.join(dir, file);
+  const write = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+    fs.writeFileSync(at(file), text);
+  };
+  const git = (...args: string[]) => {
+    const author = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    const result = Bun.spawnSync(["git", "-C", dir, ...author, ...args]);
+    if (result.exitCode) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  const commit = (files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    git("add", ".");
+    git("commit", "-qm", "saved");
+  };
+  const hash = async (file: string) =>
+    (await GitUtils.getFileAtRef(dir, "WORKING_TREE", file)).hash;
 
-      await GitUtils.createWorktree({
-        repoPath: repoDir,
-        worktreePath,
-        branch: branchName,
-        createBranch: true,
-      });
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitutils-review-")));
+    git("init", "-qb", "main");
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-      // Create uncommitted changes
-      fs.writeFileSync(path.join(worktreePath, "stash-test.txt"), "stash me\n");
-      Bun.spawnSync(["git", "add", "stash-test.txt"], { cwd: worktreePath });
+  test("staging a file keeps an edit listed that was made in the second of the last staging", async () => {
+    commit({ "early.txt": "0\n", "read.txt": "old\n" });
+    git("config", "core.trustctime", "false");
+    const second = 1_700_000_000;
+    const edit = (text: string) => {
+      write("early.txt", text);
+      fs.utimesSync(at("early.txt"), second, second);
+    };
+    edit("1\n");
+    git("add", "early.txt");
+    edit("2\n");
+    fs.utimesSync(at(".git/index"), second, second);
+    write("read.txt", "new\n");
+    // Without this option, `git status` would repair the index before the test.
+    const status = git("--no-optional-locks", "status", "--porcelain");
+    expect(status).toBe("MM early.txt\n M read.txt\n");
 
-      const stashed = await GitUtils.stashChanges(worktreePath, "test-session-1");
-      expect(stashed).toBe(true);
+    await GitUtils.stageFiles(dir, ["read.txt"], { "read.txt": await hash("read.txt") });
+    expect(git("status", "--porcelain")).toBe("MM early.txt\nM  read.txt\n");
+  });
 
-      // Verify the working tree is now clean
-      const dirty = await GitUtils.hasUncommittedChanges(worktreePath);
-      expect(dirty).toBe(false);
+  test("a stash that the user shows in git status is not a changed file", async () => {
+    commit({ "a.txt": "1\n" });
+    write("a.txt", "2\n");
+    git("stash");
+    git("config", "status.showStash", "true");
+    expect(await GitUtils.getStatus(dir)).toEqual([]);
+    expect(await GitUtils.hasWorktreeFiles(dir)).toBe(false);
+    write("a.txt", "3\n");
+    expect(await GitUtils.getStatus(dir)).toMatchObject([{ path: "a.txt", workTreeStatus: "M" }]);
+    expect(await GitUtils.hasWorktreeFiles(dir)).toBe(true);
+  });
 
-      // Verify stash exists with our message
-      const result = Bun.spawnSync(["git", "stash", "list"], {
-        cwd: worktreePath,
-        stdout: "pipe",
-      });
-      const stashList = result.stdout.toString("utf-8");
-      expect(stashList).toContain("codepiper-session-test-session-1");
-    });
+  test("a folder that takes the name of a file is a deletion, and its files stay unstaged", async () => {
+    commit({ name: "old\n" });
+    fs.rmSync(at("name"));
+    write("name/unread.txt", "unread\n");
+    const status = await GitUtils.getStatus(dir, ["name"]);
+    expect(status[0]).toMatchObject({ path: "name", workTreeStatus: "D", workTreeHash: null });
+    await expect(GitUtils.getFileAtRef(dir, "WORKING_TREE", "name")).rejects.toThrow("not on disk");
+    for (const expected of [undefined, { name: null }]) {
+      await GitUtils.stageFiles(dir, ["name"], expected);
+      expect(git("status", "--porcelain", "-uall")).toBe("D  name\n?? name/unread.txt\n");
+      if (!expected) await expect(GitUtils.stageFiles(dir, ["name"])).rejects.toThrow("directory");
+      expect(git("status", "--porcelain", "-uall")).toBe("D  name\n?? name/unread.txt\n");
+      git("reset", "-q");
+    }
+  }, 15000);
 
-    test("returns false when worktree is clean", async () => {
-      const worktreePath = path.join(tempDir, "wt-stash-clean");
-      const branchName = "branch-stash-clean";
-      createdWorktrees.push(worktreePath);
+  test("a file that became executable after it was read is not staged", async () => {
+    commit({ "run.sh": "old\n" });
+    write("run.sh", "new\n");
+    const read = await hash("run.sh");
+    fs.chmodSync(at("run.sh"), 0o755);
+    const [entry] = await GitUtils.getStatus(dir, ["run.sh"]);
+    expect(entry?.workTreeHash).toBe(`${read}+x`);
+    const stage = (hash: string) => GitUtils.stageFiles(dir, ["run.sh"], { "run.sh": hash });
+    await expect(stage(read)).rejects.toThrow("changed after you read them");
+    expect(git("status", "--porcelain")).toBe(" M run.sh\n");
 
-      await GitUtils.createWorktree({
-        repoPath: repoDir,
-        worktreePath,
-        branch: branchName,
-        createBranch: true,
-      });
+    // Git ignores the bit on disk here, so the file keeps the one that it has in the index.
+    git("config", "core.fileMode", "false");
+    expect(await hash("run.sh")).toBe(read);
+    git("update-index", "--chmod=+x", "run.sh");
+    expect(await hash("run.sh")).toBe(`${read}+x`);
+    git("config", "core.fileMode", "true");
 
-      const stashed = await GitUtils.stashChanges(worktreePath, "test-session-2");
-      expect(stashed).toBe(false);
-    });
+    await stage(await hash("run.sh"));
+    const [staged] = await GitUtils.getStatus(dir);
+    expect(staged?.headHash).not.toEndWith("+x");
+    expect((await GitUtils.getFileAtRef(dir, "INDEX", "run.sh")).hash).toBe(
+      String(staged?.indexHash)
+    );
+    expect(staged?.indexHash).toEndWith("+x");
+  }, 15000);
+
+  test("an untracked repository inside the checkout can be read and staged", async () => {
+    commit({ "a.txt": "1\n" });
+    write("a.txt", "2\n");
+    git("init", "-q", "nested");
+    git("-C", "nested", "commit", "--allow-empty", "-qm", "inside");
+    const head = git("-C", "nested", "rev-parse", "HEAD").trim();
+    const status = await GitUtils.getStatus(dir, ["nested"]);
+    expect(status).toMatchObject([{ path: "a.txt" }, { path: "nested", workTreeHash: head }]);
+    const { content, hash } = await GitUtils.getFileAtRef(dir, "WORKING_TREE", "nested");
+    expect(content).toBe(`Subproject commit ${head}\n`);
+    const paths = status.map((entry) => entry.path);
+    await GitUtils.stageFiles(dir, paths, { nested: hash });
+    expect(git("status", "--porcelain")).toBe("M  a.txt\nA  nested\n");
+  });
+
+  test("a new commit in a submodule moves its stamp", async () => {
+    git("init", "-q", "nested");
+    const stamp = async () => {
+      git("-C", "nested", "commit", "--allow-empty", "-qm", "next");
+      return (await GitUtils.getStatus(dir))[0]?.stamp;
+    };
+    const before = await stamp();
+    expect(before).toBeDefined();
+    expect(await stamp()).not.toBe(before);
+  });
+
+  test("a folder can have another letter case or Unicode form on disk than in Git", async () => {
+    commit({ "Src/a.txt": "1\n" });
+    fs.renameSync(at("Src"), at("moved"));
+    fs.renameSync(at("moved"), at("src"));
+    write("src/a.txt", "2\n");
+    write("cafe\u0301/b.txt", "3\n");
+    const paths = (await GitUtils.getStatus(dir)).map((entry) => entry.path);
+    for (const entry of await GitUtils.getStatus(dir, paths)) {
+      // Where the file system tells these names apart, Git lists a deletion.
+      if (entry.workTreeStatus === "D") expect(entry.workTreeHash).toBeNull();
+      else expect(entry.workTreeHash).toBe(await hash(entry.path));
+    }
   });
 });
 
@@ -374,6 +450,7 @@ describe("validateGitRef", () => {
     expect(() => validateGitRef("abc123")).not.toThrow();
     expect(() => validateGitRef("HEAD")).not.toThrow();
     expect(() => validateGitRef("main")).not.toThrow();
+    expect(() => validateGitRef("propuesta/añadir-日本語")).not.toThrow();
     expect(() => validateGitRef("feature/my-branch")).not.toThrow();
     expect(() => validateGitRef("HEAD~3")).not.toThrow();
     expect(() => validateGitRef("HEAD^2")).not.toThrow();

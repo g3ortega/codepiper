@@ -1,51 +1,23 @@
-# Security Policy
+# Security
 
-## Supported Versions
+## Report a vulnerability
 
-Security fixes are applied to the latest development line.
+Open the repository's **Security** tab on GitHub and choose **Report a vulnerability**. Include the steps, the impact and the version. Do not open a public issue.
 
-| Version | Supported |
-|---------|-----------|
-| `main`  | Yes |
-| older branches/tags | No |
+Fixes go to `main` and the next release. Older releases do not get them.
 
-## Reporting a Vulnerability
+## What to protect
 
-Please report vulnerabilities privately using GitHub Security Advisories:
+- Anyone who can open the Unix socket controls the daemon and can run commands as its user.
+- So can anyone who signs in to the dashboard. [Remote access](packages/site/src/content/docs/guides/remote-access/overview.mdx) explains the settings to use before you open it to other devices.
+- Policies and worktrees do not isolate a session from the machine. [Security](packages/site/src/content/docs/concepts/security.mdx) explains what each one covers.
 
-- Go to `Security` tab in the repository
-- Click `Report a vulnerability`
-- Include reproduction steps, impact, and affected paths
+## Changes that need a careful review
 
-Do not open a public issue for undisclosed vulnerabilities.
+- Sign-in: `packages/daemon/src/auth`
+- Hooks and their secret: `packages/daemon/src/api/hooks.ts`
+- Policies and input checks: `packages/daemon/src/sessions`, `packages/daemon/src/api/inputPolicy.ts`
+- Encrypted environment sets: `packages/daemon/src/crypto`
+- Database migrations: `packages/daemon/src/db`
 
-## What We Treat as Security-Sensitive
-
-- Authentication/session handling (`packages/daemon/src/auth`)
-- Hook ingestion and secret validation (`packages/daemon/src/api/hooks.ts`)
-- Policy enforcement and audit paths (`packages/daemon/src/sessions`, `packages/daemon/src/api/inputPolicy.ts`)
-- Encrypted env storage and secret handling (`packages/daemon/src/crypto`)
-- Database migrations and integrity constraints (`packages/daemon/src/db`)
-
-## Built-in Security Checks
-
-Run locally:
-
-```bash
-bun run security:secrets
-bun run security:deps
-```
-
-CI enforces:
-
-- Dependency vulnerability scanning (`bun run security:deps`)
-- Secret leak scanning (`bun run security:secrets`)
-- Format/lint/type/test/build gates
-- Packaging allowlist verification (`bun run pack:check:fast`)
-
-## Secure Development Expectations
-
-- Never log plaintext secrets or credentials.
-- Keep hook authentication (`X-CodePiper-Secret`) mandatory.
-- Preserve policy semantics (`allow|deny|ask`) and no-hook provider input preflight checks.
-- Prefer additive API changes and strict request validation.
+`bun run security:secrets` looks for committed secrets and `bun run security:deps` for vulnerable dependencies. CI runs both.

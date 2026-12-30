@@ -1,135 +1,92 @@
 ---
-title: Web Dashboard
-description: A page-by-page guide to the CodePiper web dashboard, from session management to analytics.
+title: Web dashboard
+description: Find a session, search a saved conversation and review changes.
 section: getting-started
 order: 4
 ---
 
-## Starting the Dashboard
+[Start the daemon and sign in](/codepiper/docs/getting-started/quick-start/#start-the-daemon), then open `http://127.0.0.1:3000`. This page describes the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
-Launch the daemon with the `--web` flag:
+## Return to a session
 
-```bash
-codepiper daemon --web
-```
+In **Sessions**, choose a project to see its terminals and managed worktrees. On a phone, **Filters** opens the status, provider, tag and kept options. Use the up and down arrows from the search field to reach a result. Press Enter to open it. Browser Back returns you to that row and page.
 
-The dashboard is served at `http://127.0.0.1:3000` by default. To use a custom port:
+While you’re on **Sessions**, **New Session** and the **+** buttons fill in the project and provider you selected. A managed worktree points back to its original repository. You can change the folder or provider before you choose **Create Session**. Other pages start with a blank folder.
 
-```bash
-codepiper daemon --web --port 8080
-```
+To try different approaches in separate Git worktrees, choose **New parallel run**. The project fills in the repository and your provider goes in terminal A. Check the starting commit, pick two to four terminals and start the run. You can [draft the same task for several terminals](/codepiper/docs/guides/parallel-sessions/#give-each-terminal-the-same-task) before sending it to each one.
 
-The daemon also starts a WebSocket server on port 9999 for real-time updates (terminal streaming, live events).
+For a quick jump, choose **Switch sessions** or press Ctrl+K or ⌘+K outside a terminal, editor or text field.
 
-## First-Time Setup
+- Type words in any order. Try `codex "checkout total" #review` to match a phrase and a tag, or `#"needs review"` for a tag with spaces.
+- Use the arrows to move between results and actions. Enter opens the selected session. Shift+Enter on a result opens its Git review.
+- **Include past** also searches stopped and crashed sessions. Opening one does not restart it. The waiting shortcut always covers every project.
 
-On the first visit, the dashboard walks you through a three-step onboarding:
+The **More actions** menu has [**Recover** and **Resume**](/codepiper/docs/concepts/sessions/#recovery-and-resume) for a session that stopped.
 
-1. **Bootstrap password.** Enter the one-time password printed to the terminal when the daemon started
-2. **Set your password.** Choose a permanent password (minimum 8 characters, hashed with Argon2)
-3. **Configure MFA.** Scan the TOTP QR code with your authenticator app, enter the 6-digit verification code, and save your recovery codes
+## Choose a folder
 
-MFA is mandatory. After setup, every login requires your password plus a TOTP code.
+Choose **Browse** next to **Working directory** or **Repository directory**. Even on your phone, you’re browsing the machine running CodePiper. Open a folder or choose **Recent** to revisit a session folder. To see hidden folders, use the eye button or start a name with a dot, as in `~/.config`. The next time you open the picker those folders stay hidden until you ask again.
 
-## Dashboard Pages
+Type a name to filter the list, or paste a path such as `~/projects/shop`. A trailing slash lists the folder’s contents. The house takes you home. To go back several levels, choose a parent in the path above the search field. On a phone, tap the current folder name to open the same list.
 
-### Sessions
+Use the arrow keys to highlight a folder and Enter to open it. Check the full path at the bottom. **Use folder**, Ctrl+Enter or ⌘+Enter fills in the form. Escape closes the picker and keeps your previous path.
 
-The main workspace. From here you can:
+For a folder you use often, choose **Save workspace** after the directory check. Give the folder a name and choose **Save**. This keeps your launch form open. CodePiper remembers the name and path only.
 
-- **View all sessions** with status indicators (Running, Stopped, Crashed, Waiting)
-- **Create new sessions** with the provider, directory, billing mode, and env set options
-- **Click into a session** to open the detail view
+Choose it from **Saved workspace** next time you start a session or parallel run. **Use typed path** goes back to the path you entered. You can rename or remove the bookmark in **Settings → Workspaces**.
 
-#### Session Detail View
+In an open session, use the folder icon beside its ID to [check and copy the full path](/codepiper/docs/guides/multi-device/#check-the-session-folder).
 
-Each session has a tabbed interface:
+## Check an alert
 
-- **Terminal**: Live terminal output (xterm.js), with sub-views for Tmux output, Conversation rendering, and interactive Attach mode
-- **Git**: Branch list, commit log, file diffs, stage/unstage controls
-- **Policies**: Policies applied to this session
-- **Logs**: Hook events and system events
-- **Events**: Raw event stream with filtering
+Open the bell and choose **Unread**. Each alert names the provider and session. Select one to open its terminal. **Mark all read** covers every page, including alerts you haven’t loaded.
 
-The terminal sub-tab shows a "live" indicator when the session is actively streaming output.
+Claude Code can report a permission request, a question or the end of a turn. Any provider can report a crash. If the inbox stays empty, [check the notification settings](/codepiper/docs/guides/troubleshooting/#policies-or-alerts-do-nothing-in-claude-code).
 
-### Analytics
+## Find a message or event
 
-Token usage and cost tracking across all sessions:
+This works for Claude Code sessions. Open the session and choose **Logs** for messages or **Events** for hooks and other events.
 
-- **Token usage chart**: Input, output, and cache read tokens over time
-- **Model distribution**: Breakdown by model (Sonnet, Opus, Haiku)
-- **Cache hit rate**: Percentage of tokens served from cache
-- **Cost estimation**: Estimated API cost based on token counts and model pricing
-- **Activity timeline**: Session creation and event density over time
-- **Tool usage**: Most-used tools across all sessions
+1. Enter a phrase and press Enter. Case and accents do not matter. Filter by role or source if you want.
+2. Choose **Show in context** to read the entries around a result, then **Back to results**.
+3. Use the arrows beside the result count, or press Enter and Shift+Enter in the search field, to move through the messages shown.
+4. Choose **Search earlier** to look beyond those results. You can stop a long search.
 
-Analytics data is extracted from Claude Code transcripts (JSONL). Codex sessions have limited analytics (PTY output only).
+Each entry has a number that links to it.
 
-### Policies
+To save a copy, choose [**Export conversation**](/codepiper/docs/concepts/sessions/#export-a-conversation) in the session menu. Choose Markdown for reading or JSON for processing.
 
-Manage permission policies and review the audit log:
+### Search without losing your place
 
-- **Policy list**: Create, edit, enable/disable, and delete policies
-- **Policy sets**: Group policies for easy assignment to sessions
-- **Audit log**: Every permission decision with timestamp, session, tool, matched rule, and outcome
+Open **Terminal** and choose **Conversation** (**Chat** on a phone). A stopped session opens at its first message. Expand a group of tool steps to read them, or choose a timestamp to open the message in **Logs**.
 
-See [Permission Policies](/codepiper/docs/concepts/policies/) for details on rule syntax and evaluation.
+Choose the magnifying glass or press Ctrl+F or ⌘+F while reading. The search includes saved messages that you haven’t scrolled to yet. Use **Show in context** to read nearby messages. Press Escape to return to the results, then Escape again to return to your place in the conversation. The shortcut leaves the terminal, editor and text fields alone.
 
-### Workflows
+### Keep a session
 
-Create and run multi-session workflows:
+To protect a session from [automatic cleanup](/codepiper/docs/concepts/sessions/#cleanup), choose **More actions → Keep history**. It then shows **Kept**. To undo it, choose **Stop keeping history…**.
 
-- **Workflow editor**: Define workflows in YAML or JSON with session steps, conditionals, parallel execution, and loops
-- **Execution view**: Watch workflow progress in real time, inspect step results
-- **Execution history**: Past runs with status and logs
+To remove a stopped session, choose **Delete history…**.
 
-### Settings
+## Review changed files
 
-Configure the daemon and manage resources:
+Open **Git** in a session and choose a file. A file with staged and unstaged changes has one entry for each.
 
-- **Daemon settings**: Session preservation, default policy action (ask/deny), SSH agent forwarding, terminal feature flags
-- **Workspaces**: Named scopes for organizing sessions
-- **Environment sets**: Encrypted variable bundles (AES-256-GCM) for API keys and secrets
-- **Security**: Password change, MFA management, active session list with revoke controls
+- **Previous change** and **Next change** move inside the file. The left and right arrow keys change files.
+- **Unified** shows one column and **Split** two. **Show spaces and tabs** makes indentation visible.
+- Select lines and press Ctrl+Enter or ⌘+Enter to write a note. If the editor does not load, choose **Try the editor again**, or select text in **Old file** or **New file** and choose **Note selection**.
+- In **Notes**, choose **Preview prompt** to read all notes as one message, then **Send to this session** or **Copy prompt**.
 
-## Mobile and PWA
+Notes stay in this browser tab. Reloading, closing the tab or signing out deletes them.
 
-The dashboard is a responsive PWA (Progressive Web App). On mobile devices:
+## Other tasks
 
-- The layout adapts to smaller screens with a collapsible sidebar
-- You can **install it as an app** from the browser menu ("Add to Home Screen")
-- Push notifications alert you when sessions finish, crash, or need attention
-
-The PWA manifest configures standalone display mode with the CodePiper icon and dark theme.
-
-## Remote Access
-
-The dashboard binds to `127.0.0.1` by default. For access from other devices:
-
-### SSH Tunnel (simplest)
-
-```bash
-ssh -L 3000:localhost:3000 -L 9999:localhost:9999 your-server
-```
-
-Then open `http://localhost:3000` on your local machine.
-
-### Reverse Proxy
-
-For persistent remote access, put Nginx or Caddy in front of the daemon with TLS:
-
-```bash
-# Set these environment variables for the daemon
-TRUST_PROXY_HEADERS=true
-FORCE_SECURE_COOKIES=true
-ALLOWED_ORIGINS=https://codepiper.yourdomain.com
-```
-
-See [Remote Access](/codepiper/docs/guides/remote-access/) for complete configuration examples.
-
-## What's next
-
-- **[Multi-Device Setup](/codepiper/docs/guides/multi-device/)**: Access sessions from any device
-- **[Remote Access](/codepiper/docs/guides/remote-access/)**: SSH tunnels and reverse proxy configuration
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and encryption details
+| Goal | Page |
+| --- | --- |
+| Edit a workflow | [Edit a workflow](/codepiper/docs/guides/workflow-authoring/#edit-a-workflow) |
+| Compare several attempts | [Parallel sessions](/codepiper/docs/guides/parallel-sessions/) |
+| Read usage and cost | [Analytics](/codepiper/docs/concepts/analytics/) |
+| See why a request was denied | [Audit log](/codepiper/docs/concepts/policies/#audit-log) |
+| Send screenshots with a prompt | [Compose on a phone](/codepiper/docs/guides/multi-device/#compose-on-a-phone) |
+| Connect from another device | [Remote access](/codepiper/docs/guides/remote-access/overview/) |
+| Add it to a home screen | [Install the dashboard](/codepiper/docs/guides/pwa-install/) |

@@ -12,7 +12,7 @@ import micromatch from "micromatch";
  * - Exact matching: "Read" matches "Read"
  * - Glob patterns: "Read*" matches "ReadFile"
  * - Wildcards: "*Read*" matches "FileRead"
- * - Negation: "!*.env" matches anything except *.env
+ * - Negation: ["*", "!*.env"] matches anything except *.env. An exclusion alone matches nothing.
  * - Arrays: ["Read", "Write"] matches either
  *
  * @param value The value to match
@@ -71,22 +71,6 @@ export function matchPattern(value: string, pattern: string | string[]): boolean
 
   // No patterns at all
   return false;
-}
-
-/**
- * Normalize a path for consistent matching
- * Removes trailing slashes and resolves relative paths
- */
-export function normalizePath(path: string): string {
-  // Remove trailing slash
-  let normalized = path.replace(/\/+$/, "");
-
-  // If empty after removing slashes, it was root
-  if (normalized === "") {
-    normalized = "/";
-  }
-
-  return normalized;
 }
 
 /**

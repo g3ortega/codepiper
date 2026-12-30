@@ -1,33 +1,41 @@
-# Provider Capability Matrix (Codex vs Claude Code)
+# Provider capabilities
 
-This matrix clarifies what is currently available per provider in CodePiper.
+`codepiper providers` prints this list for your daemon. `codepiper doctor` checks which CLIs are installed.
 
-## Session and Runtime Capabilities
+|                                         | ![](../../assets/providers/claude.svg) Claude Code | ![](../../assets/providers/codex.svg) Codex | ![](../../assets/providers/opencode.svg) OpenCode |
+| --------------------------------------- | -------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| Provider ID                             | `claude-code`                                      | `codex`                                     | `opencode`                                        |
+| Reconnect to a running terminal         | Yes                                                | Yes                                         | Yes                                               |
+| Resume or fork by conversation ID       | Yes                                                | Yes                                         | No                                                |
+| [Model and effort at launch](models.md) | Yes                                                | Yes                                         | No                                                |
+| Extra provider arguments                | Yes                                                | Yes                                         | No                                                |
+| Dangerous mode                          | Yes                                                | Yes                                         | No                                                |
+| Hooks                                   | Yes                                                | No                                          | No                                                |
+| Messages, events and token usage        | Yes                                                | No                                          | No                                                |
+| Shows whether a turn is running         | Yes                                                | No                                          | No                                                |
+| Policies check                          | Tool permission requests                           | Text sent through CodePiper                 | Text sent through CodePiper                       |
 
-| Capability | Claude Code | Codex | Notes |
-|------------|-------------|-------|-------|
-| Runtime transport | Yes | Yes | Both run inside tmux sessions (`codepiper-<session-id>`). |
-| Native hook events | Yes | No | Claude uses native hooks (`SessionStart`, `Notification`, `PermissionRequest`, `Stop`). |
-| Policy channel | `native-hooks` | `input-preflight` | Codex is enforced on send/keys/ws input preflight path. |
-| Dangerous mode support | Yes | Yes | Provider-native dangerous flags are applied for both providers. |
-| Provider resume by session ID | Yes | Yes | Resume/fork mode supported for both providers. |
-| Tmux recover (adopt active runtime) | Yes | Yes | Both support tmux re-adoption when runtime is alive. |
-| Transcript tailing | Yes | No | Claude transcript JSONL path supports richer structured ingestion. |
-| Model switch API | Yes | No | `GET/PUT /sessions/:id/model` is provider-capability gated. |
-| Token/cost analytics fidelity | High | Partial | Claude is transcript-driven; Codex metrics are PTY-derived. |
-| Session detail `logs/events` tabs | Yes | No | Web UI hides unsupported tabs when provider lacks hook/transcript channels. |
+## Run OpenCode
 
-## Workflow Compatibility
+CodePiper starts `opencode --standalone` in the project folder, so `opencode --help` must list that option.
 
-| Workflow Feature | Claude Code | Codex | Notes |
-|------------------|-------------|-------|-------|
-| Session steps | Yes | Yes | Core workflow execution works for both. |
-| Wait conditions based on native hook events | Yes | Limited | Hook-dependent wait types are rejected for Codex sessions. |
-| Transcript extraction (`extract`) | Yes | No | Codex currently does not provide transcript-based extraction channel. |
-| Retry / conditional / parallel orchestration | Yes | Yes | Control-flow features are provider-agnostic. |
+```sh
+codepiper start -p opencode -d /path/to/repo
+codepiper attach <session-id>
+```
 
-## Practical Guidance
+OpenCode handles its own settings, sign-in and permission questions. Choose a model with `/models` and reopen a conversation with `/sessions`. When the process has ended, start a new session in the same folder.
 
-- Use **Claude Code** when you need native hook-driven approvals, transcript extraction, and model switching.
-- Use **Codex** when you prefer Codex runtime flow with preflight policy enforcement and tmux-managed session control.
-- For mixed-provider workflows, design steps so Codex branches do not depend on hook-derived wait/extract semantics.
+## Policy and workflow limits
+
+Claude Code asks CodePiper only when it is about to ask you. In [auto mode](https://code.claude.com/docs/en/permission-modes) it runs many tools without asking, and those calls never reach a policy. The hooks need Claude Code 2.1.101 or later.
+
+For Codex and OpenCode, CodePiper checks the text, keys and pastes that you send through its API. A matching `deny` or `ask` rule blocks them. With no match, the default `ask` lets the input through and `deny` blocks it. CodePiper cannot check what you type directly in tmux or the tools that the provider runs.
+
+| Workflow step                     | Claude Code | Codex | OpenCode |
+| --------------------------------- | ----------- | ----- | -------- |
+| Start a session and send a prompt | Yes         | Yes   | No       |
+| Wait for the end of a turn        | Yes         | No    | No       |
+| Extract a value from the reply    | Yes         | No    | No       |
+
+CodePiper cannot tell when Codex has finished, so leave `wait` out of Codex steps. A `timeout` only sets when the step fails.

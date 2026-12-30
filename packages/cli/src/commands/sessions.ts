@@ -1,19 +1,46 @@
-import type { ProviderId, SessionHandle, SessionStatus } from "@codepiper/core";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { resolve } from "node:path";
+import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import { modelLabel, requestedModel } from "../../../core/src/launchModel";
+import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
+import {
+  buildSessionDisplayNameMap,
+  filterSessions,
+  getSessionDisplayName,
+  isWaiting,
+  libraryOrder,
+  MAX_SESSION_QUERY_LENGTH,
+  normalizeSessionTags,
+} from "../../../core/src/sessionLibrary";
+import { daemonFetch, daemonJson, getSocketPath, readJson } from "../lib/api";
+import { commandValue } from "../lib/args";
+import { formatAge, formatStatus, table, terminalText, truncate } from "../lib/format";
 
 export interface SessionsOptions {
   socket: string;
   format: "table" | "json";
   provider?: ProviderId;
   status?: SessionStatus;
+  kept?: boolean;
+  waiting?: boolean;
+  q?: string;
+  project?: string;
+  tag?: string;
+  launchId?: string;
 }
 
 const VALID_FORMATS = ["table", "json"];
 
 export function parseSessionsOptions(args: string[]): SessionsOptions {
-  let socket = "/tmp/codepiper.sock";
-  let format: "table" | "json" = "table";
+  let socket = getSocketPath();
+  let format: "table" | "json" | undefined;
+  let launchId: string | undefined;
+  let json = false;
+  let kept = false;
+  let waiting = false;
+  let q: string | undefined;
+  let project: string | undefined;
+  let tag: string | undefined;
+  const lookup = args.some((arg) => arg === "--launch-id" || arg.startsWith("--launch-id="));
   let provider: ProviderId | undefined;
   let status: SessionStatus | undefined;
 
@@ -23,31 +50,70 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
       continue;
     }
 
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+    if (arg === "--launch-id" || arg.startsWith("--launch-id=")) {
+      if (launchId !== undefined) throw new Error("Supply --launch-id only once.");
+      const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
+      if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+      launchId = value;
+    } else if (arg === "--project") {
+      if (lookup) throw new Error("Use --launch-id without filters.");
+      if (project) throw new Error("Supply --project only once.");
+      project = resolve(commandValue(args, i, arg));
+      i++;
+    } else if (arg === "--search" || arg === "--tag") {
+      if (lookup) throw new Error("Use --launch-id without filters.");
+      const value = commandValue(args, i, arg);
+      if (arg === "--tag") {
+        if (tag !== undefined) throw new Error("Supply --tag only once.");
+        tag = normalizeSessionTags([value])[0];
+      } else {
+        if (q !== undefined || value.length > MAX_SESSION_QUERY_LENGTH)
+          throw new Error(`Supply one search of up to ${MAX_SESSION_QUERY_LENGTH} characters.`);
+        q = value;
+      }
+      i++;
+    } else if (arg === "--kept") {
+      if (kept) throw new Error("Supply --kept only once.");
+      kept = true;
+    } else if (arg === "--waiting") {
+      waiting = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--socket" || arg === "-s") {
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--format" || arg === "-f") {
-      const formatValue = getRequiredValue(args, i, arg);
+      const formatValue = commandValue(args, i, arg);
       i++;
-      if (!VALID_FORMATS.includes(formatValue)) {
-        throw new Error(
-          `Invalid format: ${formatValue}. Valid options: ${VALID_FORMATS.join(", ")}`
-        );
-      }
+      if (!VALID_FORMATS.includes(formatValue))
+        throw new Error("Invalid format. Choose table or json.");
       format = formatValue as "table" | "json";
     } else if (arg === "--provider" || arg === "-p") {
-      provider = getRequiredValue(args, i, arg) as ProviderId;
+      provider = commandValue(args, i, arg) as ProviderId;
       i++;
     } else if (arg === "--status") {
-      status = getRequiredValue(args, i, arg) as SessionStatus;
+      status = commandValue(args, i, arg) as SessionStatus;
       i++;
+    } else if (lookup) {
+      throw new Error("Only --socket and output options can be used with --launch-id.");
+    } else {
+      throw new Error("Unknown argument. Check sessions --help.");
     }
   }
-
+  if (lookup && (kept || waiting)) throw new Error("Use --launch-id without filters.");
+  if (lookup && (!launchId || provider !== undefined || status !== undefined))
+    throw new Error("Use --launch-id without provider or status filters.");
+  if (json && format === "table") throw new Error("Choose --json or --format table.");
   const options: SessionsOptions = {
     socket,
-    format,
+    format: json ? "json" : (format ?? "table"),
   };
+  if (launchId) options.launchId = launchId;
+  if (kept) options.kept = true;
+  if (waiting) options.waiting = true;
+  if (q) options.q = q;
+  if (project) options.project = project;
+  if (tag) options.tag = tag;
   if (provider !== undefined) {
     options.provider = provider;
   }
@@ -58,145 +124,151 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   return options;
 }
 
-export async function listSessions(options: SessionsOptions): Promise<SessionHandle[]> {
-  const params = new URLSearchParams();
-  if (options.provider) {
-    params.append("provider", options.provider);
-  }
-  if (options.status) {
-    params.append("status", options.status);
-  }
-
-  const queryString = params.toString();
-  const url = `http://localhost/sessions${queryString ? `?${queryString}` : ""}`;
-
-  try {
-    const response = await fetch(url, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<{ sessions?: any[] }>(response);
-    const sessions = data.sessions || [];
-
-    return sessions.map((s: any) => ({
-      id: s.id,
-      provider: s.provider,
-      cwd: s.cwd,
-      status: s.status,
-      createdAt: new Date(s.createdAt),
-      updatedAt: new Date(s.updatedAt),
-      pid: s.pid,
-      transcriptPath: s.transcriptPath,
-      metadata: s.metadata,
-    }));
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-// ANSI color codes
-const colors = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  // Status colors
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  red: "\x1b[31m",
-  blue: "\x1b[34m",
-  cyan: "\x1b[36m",
-  gray: "\x1b[90m",
+type SessionRow = Omit<SessionHandle, "createdAt" | "updatedAt"> & {
+  createdAt: string;
+  updatedAt: string;
 };
 
-function getStatusColor(status: SessionStatus): string {
-  switch (status) {
-    case "RUNNING":
-      return colors.green;
-    case "STARTING":
-      return colors.yellow;
-    case "STOPPED":
-      return colors.gray;
-    case "CRASHED":
-      return colors.red;
-    case "NEEDS_PERMISSION":
-      return colors.blue;
-    case "NEEDS_INPUT":
-      return colors.cyan;
-    default:
-      return colors.reset;
-  }
+async function readLibrary(options: SessionsOptions) {
+  const params = new URLSearchParams();
+  if (options.provider) params.set("provider", options.provider);
+  if (options.status) params.set("status", options.status);
+  if (options.kept) params.set("kept", "1");
+  const path = params.size ? `/sessions?${params}` : "/sessions";
+  const { sessions } = await daemonJson<{ sessions: SessionRow[] }>(path, {
+    method: "GET",
+    socket: options.socket,
+  });
+  if (!Array.isArray(sessions)) throw new Error("The daemon did not return a session list.");
+  if (options.kept && sessions.some((s) => s.kept !== true))
+    throw new Error("The daemon does not support --kept. Update the daemon first.");
+  const rows = sessions.map((s) => ({
+    ...s,
+    createdAt: new Date(s.createdAt),
+    updatedAt: new Date(s.updatedAt),
+  }));
+  const names = buildSessionDisplayNameMap(rows);
+  return {
+    names,
+    sessions: filterSessions(
+      options.waiting ? rows.filter(isWaiting) : rows,
+      {
+        ...(options.q && { q: options.q }),
+        ...(options.tag && { tag: options.tag }),
+        ...(options.project && { project: options.project }),
+      },
+      names
+    ),
+  };
 }
 
-function formatTable(sessions: SessionHandle[]): void {
-  if (sessions.length === 0) {
-    console.log(`${colors.dim}No sessions found.${colors.reset}`);
-    return;
-  }
+export async function listSessions(options: SessionsOptions): Promise<SessionHandle[]> {
+  return (await readLibrary(options)).sessions;
+}
 
-  // Calculate column widths
-  const idWidth = Math.max(8, ...sessions.map((s) => s.id.slice(0, 8).length));
-  const providerWidth = Math.max(12, ...sessions.map((s) => s.provider.length));
-  const statusWidth = Math.max(8, ...sessions.map((s) => s.status.length));
+function cell(value: string, max: number) {
+  return truncate(terminalText(value).replace(/\s+/g, " "), max);
+}
 
-  // Print header with bold
-  console.log(
-    `${colors.bold}${"ID".padEnd(idWidth)}  ${"PROVIDER".padEnd(providerWidth)}  ${"STATUS".padEnd(statusWidth)}  ${"DIRECTORY".padEnd(35)}  ${"CREATED"}${colors.reset}`
-  );
-  console.log(
-    colors.dim +
-      "─".repeat(idWidth + 2 + providerWidth + 2 + statusWidth + 2 + 35 + 2 + 25) +
-      colors.reset
-  );
+export function sessionTable(
+  sessions: SessionHandle[],
+  names = buildSessionDisplayNameMap(sessions)
+) {
+  if (!sessions.length) return "No sessions found.";
+  const hasKept = sessions.some((s) => s.kept);
+  const showModels = sessions.some((s) => requestedModel(s));
+  const showTags = sessions.some((s) => s.tags?.length);
+  const headings = [
+    "ID",
+    "NAME",
+    "PROVIDER",
+    "STATUS",
+    ...(hasKept ? ["KEPT"] : []),
+    ...(showModels ? ["REQUESTED"] : []),
+    ...(showTags ? ["TAGS"] : []),
+    "DIRECTORY",
+    "UPDATED",
+  ];
+  const rows = [...sessions]
+    .sort(libraryOrder)
+    .map((s) => [
+      cell(s.id.slice(0, 8), 8),
+      cell(getSessionDisplayName(s, names), 26),
+      cell(s.provider, 20),
+      formatStatus(cell(sessionState(s), 20)),
+      ...(hasKept ? [s.kept ? "yes" : ""] : []),
+      ...(showModels ? [cell(modelLabel(requestedModel(s)), 36)] : []),
+      ...(showTags ? [cell(s.tags?.join(", ") ?? "", 30)] : []),
+      cell(s.cwd, 35),
+      formatAge(s.updatedAt),
+    ]);
+  return table(headings, rows);
+}
 
-  // Print rows with colored status
-  for (const session of sessions) {
-    const shortId = session.id.slice(0, 8);
-    const cwd = session.cwd.length > 35 ? `...${session.cwd.slice(-32)}` : session.cwd;
-    const created = session.createdAt.toLocaleString();
-    const statusColor = getStatusColor(session.status);
+/** What the CLI does, when it says so. Codex and OpenCode only have an open terminal. */
+function sessionState({ status, activity }: SessionHandle) {
+  if (status !== "RUNNING" || !activity) return status;
+  return activity.state === "unknown" ? "OPEN" : activity.state.toUpperCase();
+}
 
-    console.log(
-      `${colors.cyan}${shortId.padEnd(idWidth)}${colors.reset}  ${session.provider.padEnd(providerWidth)}  ${statusColor}${session.status.padEnd(statusWidth)}${colors.reset}  ${colors.dim}${cwd.padEnd(35)}${colors.reset}  ${colors.dim}${created}${colors.reset}`
+async function lookupLaunch(launchId: string, socket: string): Promise<SessionLaunch> {
+  const response = await daemonFetch(`/session-launches/${launchId}`, {
+    socket,
+    method: "GET",
+    redirect: "error",
+    acceptedStatus: 404,
+  }).catch(() => {
+    throw new Error(
+      "Could not check the launch. Verify the daemon connection and repeat the lookup."
+    );
+  });
+  if (response.status === 404) {
+    throw new Error(
+      "No launch record found. It may be too early, the record may have expired, or this daemon may not support lookup. Check codepiper sessions and local terminals before starting again."
     );
   }
-
-  // Summary with counts by status
-  const statusCounts = sessions.reduce(
-    (acc, s) => {
-      acc[s.status] = (acc[s.status] || 0) + 1;
-      return acc;
-    },
-    {} as Record<string, number>
+  const data = await readJson<{ launch: SessionLaunch }>(response).catch(() => null);
+  const launch = data?.launch;
+  if (launch?.launchId === launchId) {
+    const { state } = launch;
+    if (state === "registered" && isLaunchId(launch.sessionId)) {
+      return { launchId, state, sessionId: launch.sessionId };
+    }
+    if (state === "starting" || state === "failed" || state === "interrupted") {
+      return { launchId, state };
+    }
+  }
+  throw new Error(
+    "Could not verify the launch record. Check existing terminals before starting again."
   );
+}
 
-  const statusSummary = Object.entries(statusCounts)
-    .map(([status, count]) => {
-      const color = getStatusColor(status as SessionStatus);
-      return `${color}${count} ${status.toLowerCase()}${colors.reset}`;
-    })
-    .join(", ");
-
+function formatLaunch(launch: SessionLaunch) {
+  const next = {
+    starting: "Wait a moment, then check this launch again.",
+    registered: "Check codepiper sessions for the current terminal status.",
+    failed: "Check for a leftover worktree before starting again.",
+    interrupted: "Inspect existing terminals and worktrees before starting again.",
+  };
   console.log(
-    `\n${colors.bold}Total:${colors.reset} ${sessions.length} session(s) (${statusSummary})`
+    `${launch.launchId}  ${launch.state}${launch.state === "registered" ? `  ${launch.sessionId}` : ""}`
   );
+  console.log(next[launch.state]);
 }
 
 export async function runSessionsCommand(args: string[]): Promise<void> {
   const options = parseSessionsOptions(args);
-  const sessions = await listSessions(options);
+  if (options.launchId) {
+    const launch = await lookupLaunch(options.launchId, options.socket);
+    if (options.format === "json") console.log(JSON.stringify({ launch }, null, 2));
+    else formatLaunch(launch);
+    return;
+  }
+  const { sessions, names } = await readLibrary(options);
 
   if (options.format === "json") {
     console.log(JSON.stringify(sessions, null, 2));
   } else {
-    formatTable(sessions);
+    console.log(sessionTable(sessions, names));
   }
 }

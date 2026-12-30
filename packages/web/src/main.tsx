@@ -5,7 +5,6 @@ import { getServiceWorkerUrl, sendSkipWaiting } from "./lib/serviceWorker";
 import "./styles/globals.css";
 
 const SW_UPDATE_INTERVAL_MS = 60_000;
-let swReloadHandled = false;
 
 function setupRegistrationAutoActivation(registration: ServiceWorkerRegistration): void {
   const handleInstallingWorker = () => {
@@ -47,14 +46,6 @@ function registerServiceWorker(): void {
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
     return;
   }
-
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (swReloadHandled) {
-      return;
-    }
-    swReloadHandled = true;
-    window.location.reload();
-  });
 
   window.addEventListener("load", () => {
     void navigator.serviceWorker

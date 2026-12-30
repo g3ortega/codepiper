@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderInfo } from "../types/api";
 import {
+  canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
+  describeProvider,
   FALLBACK_PROVIDER_OPTIONS,
+  getProviderCapabilityLabels,
   getProviderInfo,
   getSessionDetailTabsByCapabilities,
   getSessionDetailTabsForProvider,
@@ -20,12 +23,73 @@ describe("providerCapabilities", () => {
     ]);
   });
 
+  test("offers OpenCode as an interactive terminal with live recovery only", () => {
+    const provider = getProviderInfo("opencode");
+    expect(provider.label).toBe("OpenCode");
+    expect(provider.capabilities).toEqual({
+      interactiveOnly: true,
+      nativeHooks: false,
+      supportsDangerousMode: false,
+      supportsTranscriptTailing: false,
+      supportsTmuxAdoption: true,
+      policyChannel: "input-preflight",
+      metricsChannel: "none",
+    });
+    expect(provider.launchHints).toEqual({ dangerousModeFlags: [] });
+    expect(describeProvider(provider)).toContain("interactive terminal");
+    expect(getProviderCapabilityLabels(provider)).toEqual([
+      "No native hooks",
+      "Input checks",
+      "No metrics",
+    ]);
+    expect(getSessionDetailTabsForProvider("opencode")).toEqual(["terminal", "git", "policies"]);
+    expect(canResumeProviderSession({ id: "test", provider: "opencode", status: "STOPPED" })).toBe(
+      false
+    );
+    expect(canResumeProviderSession({ id: "test", provider: "codex", status: "CRASHED" })).toBe(
+      false
+    );
+    expect(
+      canResumeProviderSession({
+        id: "test",
+        provider: "codex",
+        status: "CRASHED",
+        metadata: { providerSession: { mode: "resume", id: "confirmed" } },
+      })
+    ).toBe(true);
+    for (const provider of ["codex", "claude-code"] as const) {
+      expect(
+        canResumeProviderSession({
+          id: "test",
+          provider,
+          status: "STOPPED",
+          metadata: { providerSession: { id: "parent", mode: "fork" } },
+        })
+      ).toBe(false);
+      expect(
+        canResumeProviderSession({
+          id: "test",
+          provider,
+          status: "STOPPED",
+          metadata: { providerSession: { parentId: "parent", mode: "fork" } },
+        })
+      ).toBe(false);
+    }
+    expect(
+      canResumeProviderSession({ id: "original", provider: "claude-code", status: "STOPPED" })
+    ).toBe(true);
+    expect(
+      canResumeProviderSession({ id: "test", provider: "claude-code", status: "RUNNING" })
+    ).toBe(false);
+  });
+
   test("formats unknown providers and defaults to safe capabilities", () => {
     const unknown = getProviderInfo("new-provider");
     expect(unknown.id).toBe("new-provider");
     expect(unknown.label).toBe("New Provider");
     expect(unknown.capabilities.nativeHooks).toBe(false);
     expect(unknown.capabilities.supportsTranscriptTailing).toBe(false);
+    expect(getProviderCapabilityLabels(unknown)).toContain("No policy checks");
   });
 
   test("returns full session-detail tabs when hooks/transcript capabilities are available", () => {
@@ -60,7 +124,6 @@ describe("providerCapabilities", () => {
         capabilities: {
           nativeHooks: true,
           supportsDangerousMode: true,
-          supportsModelSwitch: false,
           supportsTranscriptTailing: false,
           supportsTmuxAdoption: true,
           policyChannel: "native-hooks",

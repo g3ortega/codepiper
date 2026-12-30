@@ -1,261 +1,123 @@
-# Production Deployment Guide
+# Run CodePiper on a server
 
-This guide is for Linux/macOS hosts running CodePiper for day-to-day use with reliable startup, HTTPS access, and push support.
+[Install CodePiper](../../packages/site/src/content/docs/getting-started/installation.mdx) under the user that owns the projects and is signed in to the provider. The daemon listens only on `127.0.0.1`. To reach the dashboard from another device, choose a [remote access method](../../packages/site/src/content/docs/guides/remote-access/overview.mdx), or an SSH tunnel:
 
-## 1) Platform and Architecture Targets
-
-CodePiper target matrix:
-
-| OS | Architecture | Status |
-|----|--------------|--------|
-| Linux | `x64` | Supported |
-| Linux | `arm64` | Supported |
-| macOS | `arm64` | Supported |
-| macOS | `x64` | Supported |
-
-Notes:
-
-- Windows should run through WSL.
-- Bun compatibility follows Bun upstream platform support.
-- CI smoke currently runs on `ubuntu-latest` (Linux x64) and `macos-14` (Apple Silicon).
-- Run the validation checklist in section 11 on additional target architectures before each release.
-
-## 2) Runtime Dependencies
-
-Required:
-
-- Bun `>=1.3.5`
-- tmux `>=3.0`
-- At least one provider CLI: `claude` and/or `codex`
-
-Optional:
-
-- `git` for Git routes/worktree features
-- HTTPS + VAPID keys for cross-device push notifications
-
-## 3) Install Paths (npm vs source)
-
-### Recommended: npm global install
-
-```bash
-npm i -g codepiper
-codepiper doctor
+```sh
+ssh -N -L 3000:127.0.0.1:3000 your-server
 ```
 
-Important:
+If you already have sessions, [back up](#back-up-before-an-upgrade) before you start a new version, even to try it. Opening the database can change its format.
 
-- npm package includes CodePiper files and prebuilt web assets.
-- Bun runtime is required on host and is not bundled.
+## First sign-in
 
-### Source install (contributors/dev)
+With `--web` and no password yet, the daemon makes one and prints it, but only in a terminal. Sign in with it, scan the QR code, enter the code from your authenticator and save the recovery codes.
 
-```bash
-bun install
-bun link
-bun run build:web
-codepiper doctor
+A service has no terminal, so its log does not have the password. Make a new one as the same user, with the same `CODEPIPER_SOCKET`:
+
+```sh
+bun run cli auth reset-password --generate
 ```
 
-## 4) Production Topology
+This also signs out every browser.
 
-Keep daemon bound to localhost and expose through a reverse proxy:
+## Run with systemd
 
-```text
-Internet / LAN
-    |
-    v
-TLS Reverse Proxy (Nginx/Caddy/Traefik)
-    |
-    v
-127.0.0.1:3000  (codepiper daemon --web)
-```
-
-Why:
-
-- default localhost binding is safer,
-- TLS termination + headers handled in proxy,
-- easier multi-device access.
-
-## 5) Environment Variables
-
-Core:
-
-- `CODEPIPER_HTTP_PORT` (or `codepiper daemon --web --port`)
-- `CODEPIPER_WS_PORT` (only needed for custom WS transport setups)
-- `CODEPIPER_DB_PATH` (optional custom DB location)
-- `CODEPIPER_SOCKET` (optional custom Unix socket path)
-
-Security/proxy:
-
-- `CODEPIPER_ALLOWED_ORIGINS` — comma-separated hostnames trusted for WebSocket upgrades and
-  browser-originated state-changing API requests (CSRF gate). Required when the dashboard is
-  accessed from a non-localhost domain (reverse proxy, Cloudflare Tunnel, etc.).
-  Accepts bare hostnames (`app.example.com`) or full origins (`https://app.example.com`);
-  the scheme is stripped and only the hostname is matched.
-  Localhost (`127.0.0.1`, `::1`, `localhost`) is always allowed implicitly.
-- `CODEPIPER_FORCE_SECURE_COOKIES=1` behind TLS-terminating proxy
-- `CODEPIPER_TRUST_PROXY_HEADERS=1` when proxy forwards client IP headers and `X-Forwarded-Proto` (for secure-cookie inference)
-
-Authentication onboarding note:
-
-- On first startup with web enabled and no password configured, CodePiper generates a bootstrap password.
-- The password is shown only when daemon stdout is a TTY (to avoid leaking secrets into service logs).
-- In non-interactive service startup flows, generate/rotate from CLI:
-  - `codepiper auth reset-password --generate`
-
-How `CODEPIPER_ALLOWED_ORIGINS` protects the daemon:
-
-```text
-Browser (app.example.com)
-    |
-    |  Origin: https://app.example.com
-    v
-TLS Reverse Proxy ──────────────────────> Daemon (127.0.0.1:3000)
-                                            |
-                                            ├── WebSocket /ws upgrade
-                                            |   └── rejectNonLocalOrigin()
-                                            |       hostname ∈ {localhost, ALLOWED_ORIGINS}? ── yes → upgrade
-                                            |                                                   no  → 403
-                                            |
-                                            └── POST/PUT/PATCH/DELETE /api/*
-                                                └── rejectCrossSiteApiRequest()
-                                                    Origin matches target? ── yes → allow
-                                                    hostname ∈ ALLOWED_ORIGINS? ── yes → allow
-                                                                                   no  → 403
-```
-
-Example — Cloudflare Tunnel to `codepiper.example.com`:
-
-```bash
-CODEPIPER_ALLOWED_ORIGINS=codepiper.example.com
-CODEPIPER_FORCE_SECURE_COOKIES=1
-CODEPIPER_TRUST_PROXY_HEADERS=1
-```
-
-Push (optional):
-
-- `CODEPIPER_PUSH_ENABLED=1`
-- `CODEPIPER_PUSH_PUBLIC_KEY=<base64url>`
-- `CODEPIPER_PUSH_PRIVATE_KEY=<base64url>`
-- `CODEPIPER_PUSH_SUBJECT=mailto:ops@example.com` (or HTTPS URL)
-- `VITE_PUSH_PUBLIC_KEY` should match daemon public key for enrollment UX consistency
-
-## 6) systemd Service (Linux)
-
-Create `/etc/systemd/system/codepiper.service`:
+This example has a user `codepiper` with a built checkout in `/srv/codepiper`. Change the paths, and add your provider's folder to `PATH`. Save it as `/etc/systemd/system/codepiper.service`.
 
 ```ini
 [Unit]
-Description=CodePiper Daemon
+Description=CodePiper
 After=network.target
 
 [Service]
 Type=simple
 User=codepiper
 Group=codepiper
+WorkingDirectory=/srv/codepiper
 Environment=HOME=/home/codepiper
-Environment=CODEPIPER_HTTP_PORT=3000
-Environment=CODEPIPER_ALLOWED_ORIGINS=codepiper.example.com
-Environment=CODEPIPER_FORCE_SECURE_COOKIES=1
-Environment=CODEPIPER_TRUST_PROXY_HEADERS=1
-ExecStart=/usr/local/bin/codepiper daemon --web
-Restart=always
-RestartSec=2
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-ProtectHome=true
+Environment=PATH=/home/codepiper/.bun/bin:/home/codepiper/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CODEPIPER_SOCKET=/home/codepiper/.codepiper/daemon.sock
+EnvironmentFile=-/etc/codepiper/daemon.env
+UMask=0077
+ExecStart=/home/codepiper/.bun/bin/bun --no-env-file --no-install /srv/codepiper/packages/daemon/src/main.ts --web
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Then:
-
-```bash
+```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now codepiper
-sudo systemctl status codepiper
+sudo systemctl enable --now codepiper.service
 ```
 
-## 7) Nginx Reverse Proxy Example
+Put other [environment variables](../features/daemon-settings.md#environment-variables) in `/etc/codepiper/daemon.env`. The unit does not read `.env` files.
 
-Daemon env (must include the proxy hostname):
+systemd can end the tmux server when it stops the unit, and the sessions with it, even when **Session Preservation** is on.
 
-```bash
-CODEPIPER_ALLOWED_ORIGINS=codepiper.example.com
-CODEPIPER_FORCE_SECURE_COOKIES=1
-CODEPIPER_TRUST_PROXY_HEADERS=1
+To check it, open a shell as `codepiper`.
+
+```sh
+cd /srv/codepiper
+export CODEPIPER_SOCKET="$HOME/.codepiper/daemon.sock"
+bun run cli daemon status
+bun run cli doctor
+curl -fsS http://127.0.0.1:3000/api/health
 ```
 
-```nginx
-server {
-  listen 443 ssl http2;
-  server_name codepiper.example.com;
+## Back up before an upgrade
 
-  ssl_certificate     /etc/letsencrypt/live/codepiper.example.com/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/codepiper.example.com/privkey.pem;
+1. Finish the work in open sessions. Review notes and unsaved workflow drafts are only in the browser tab, so copy them.
+2. Stop the daemon: `systemctl stop`, Ctrl+C in its terminal, or `codepiper daemon stop`. The sessions stop too, unless **Settings → Daemon → Session Preservation** is on.
+3. As the daemon's user, make a copy of the database and its keys. If you use `CODEPIPER_DB_PATH`, set it first. This needs the `sqlite3` command.
 
-  location / {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-  }
-
-  location /ws {
-    proxy_pass http://127.0.0.1:3000/ws;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-  }
-}
+```sh
+(
+  set -eu
+  umask 077
+  db=${CODEPIPER_DB_PATH:-"$HOME/.codepiper/codepiper.db"}
+  case "$db" in /*) ;; *) echo "Use an absolute database path" >&2; exit 1 ;; esac
+  test -s "$db"
+  test -s "$HOME/.codepiper/secrets.json"
+  backup=$(mktemp -d "$HOME/codepiper-backup.XXXXXXXX")
+  cd "$backup"
+  sqlite3 -init /dev/null "$db" ".backup codepiper.db"
+  test -s codepiper.db
+  test "$(sqlite3 -init /dev/null codepiper.db 'PRAGMA journal_mode=DELETE')" = delete
+  test "$(sqlite3 -init /dev/null -readonly codepiper.db 'PRAGMA quick_check')" = ok
+  cp "$HOME/.codepiper/secrets.json" .
+  printf 'Verified SQLite snapshot in %s\n' "$backup"
+)
 ```
 
-## 8) Release/Upgrade Workflow
+`.backup` also copies changes that are still in the `-wal` file, which a plain copy of the `.db` file can miss. Never delete a `-wal` file to fix an error.
 
-Recommended upgrade path:
+The backup can be read with the keys beside it, so protect it. It does not have the provider's conversation files, `~/.codepiper/sessions` or uncommitted work in your projects.
 
-1. `npm i -g codepiper@latest`
-2. restart service (`systemctl restart codepiper`)
-3. run smoke checks:
+### First start after upgrading
 
-```bash
-codepiper doctor
-codepiper daemon status
-curl -sS http://127.0.0.1:3000/api/health
+1. Install the new version. In a checkout, run `bun install --frozen-lockfile` and `bun run build:web`.
+2. Run `bun run cli retention`. It shows what the next start would delete, which is [nothing unless you set a limit](../api/metrics-and-maintenance.md#history-cleanup).
+3. Start the daemon, sign in and open an old session.
+
+### Restore a snapshot
+
+1. Stop the daemon. Move the current database, its `-wal` and `-shm` files and `secrets.json` to another folder, and keep them.
+2. Copy the snapshot to a new folder that only the daemon's user can read. Set `CODEPIPER_DB_PATH` to the copied `codepiper.db`, and copy `secrets.json` back to `~/.codepiper/secrets.json`, with mode `0600`.
+3. Start the version that made the backup. An older version may not read a newer database correctly.
+
+Keep the snapshot and the moved files until you have checked your history, settings and sign-in.
+
+## Enable Web Push
+
+Push needs an HTTPS address, and a VAPID key pair in the daemon's environment.
+
+```ini
+CODEPIPER_PUSH_ENABLED=1
+CODEPIPER_PUSH_PUBLIC_KEY=<public key>
+CODEPIPER_PUSH_PRIVATE_KEY=<private key>
+CODEPIPER_PUSH_SUBJECT=mailto:you@example.com
 ```
 
-## 9) Backup and Restore
-
-Back up at minimum:
-
-- `~/.codepiper/codepiper.db`
-- any local environment/config files used to launch daemon
-
-Restore by replacing DB and restarting daemon.
-
-## 10) Security Hardening Checklist
-
-1. Keep daemon on localhost only.
-2. Require HTTPS at proxy edge.
-3. Keep MFA enabled for all web users.
-4. Restrict `CODEPIPER_ALLOWED_ORIGINS` to exact trusted hostnames.
-5. Rotate credentials and VAPID keys via secret manager.
-6. Run `bun run security:secrets` and `bun run security:deps` in CI.
-7. Avoid running daemon as root.
-
-## 11) Validation Checklist for Linux Hosts
-
-```bash
-bun --version
-tmux -V
-codepiper doctor
-codepiper daemon --help
-```
-
-If deploying to both `linux/x64` and `linux/arm64`, run the same smoke checklist on each architecture before tagging a release.
+Restart the daemon. On each device, open **Settings → Daemon → Notifications**, turn on **Enable notifications** and **System notifications**, and allow them in the browser. Under **Push delivery health**, choose **Resync** and then **Test push**. If nothing arrives, see [push notifications](troubleshooting.md#push-notifications).

@@ -1,118 +1,95 @@
-/**
- * ResultExtractor - extracts results from transcript events using regex or JSONPath
- */
-
 import { JSONPath } from "jsonpath-plus";
-import type { Database } from "../db/db.ts";
-import type { ExtractConfig } from "./workflowTypes.ts";
+import type { Database } from "../db/db";
+import type { ExtractConfig } from "./workflowTypes";
+
+function replyText(payload: unknown): string {
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    ("isSidechain" in payload && payload.isSidechain) ||
+    ("isMeta" in payload && payload.isMeta)
+  )
+    return "";
+  const message = "message" in payload ? payload.message : payload;
+  if (
+    !message ||
+    typeof message !== "object" ||
+    !("content" in message) ||
+    ("role" in message && message.role !== "assistant")
+  )
+    return "";
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n");
+}
+
+function extractValue(content: string, config: ExtractConfig): unknown {
+  if (config.type !== "regex" && config.type !== "jsonpath")
+    throw new Error(`Unknown extract type: ${config.type}`);
+  if (!content) return null;
+  if (config.type === "regex") {
+    if (!config.pattern) throw new Error("pattern is required for regex extraction");
+    const match = new RegExp(config.pattern).exec(content);
+    if (!match) return null;
+    if (match.length > 2) return match.slice(1);
+    return match.length === 2 ? match[1] : match[0];
+  }
+  if (!config.path) throw new Error("path is required for jsonpath extraction");
+  let json: unknown;
+  try {
+    json = JSON.parse(content);
+  } catch {
+    throw new Error("The final assistant reply must contain a JSON value for JSONPath extraction.");
+  }
+  const matches: unknown = JSONPath({ path: config.path, json, wrap: true });
+  if (!Array.isArray(matches)) throw new Error("Expected a list of JSONPath matches");
+  return matches.length > 1 ? matches : (matches[0] ?? null);
+}
 
 export class ResultExtractor {
-  private db: Database;
+  constructor(private readonly db: Database) {}
 
-  constructor(db: Database) {
-    this.db = db;
-  }
-
-  /**
-   * Extract result from transcript events
-   * @param sessionId - Session to extract from
-   * @param config - Extraction configuration
-   * @returns Extracted value or null if not found
-   */
-  async extract(sessionId: string, config: ExtractConfig): Promise<any> {
-    // Validate extract type first
-    const configType = config.type as string;
-    if (configType !== "regex" && configType !== "jsonpath") {
-      throw new Error(`Unknown extract type: ${configType}`);
-    }
-
-    // Get all transcript events for session
-    const events = this.db.getEventsBySessionId(sessionId, {
-      source: "transcript",
+  private lastReply(sessionId: string): string {
+    // The transcript can still miss the last line when Stop arrives. Stop carries the reply.
+    const [stop] = this.db.getEventsBySessionId(sessionId, {
+      source: "hook",
+      type: "Stop",
+      order: "desc",
+      limit: 1,
     });
+    const final = (stop?.payload as { last_assistant_message?: unknown } | undefined)
+      ?.last_assistant_message;
+    if (typeof final === "string" && final.trim()) return final;
 
-    // Concatenate all content
-    const allContent = events
-      .map((e) => {
-        const payload = e.payload as any;
-        return payload?.content;
+    const rows = this.db.db.query<{ type: string; payload_json: string }, [string]>(
+      `SELECT type,payload_json FROM events
+        WHERE session_id=? AND source='transcript' AND type IN ('assistant','AssistantMessage')
+        ORDER BY id DESC`
+    );
+    // Older transcripts stored fragments of one answer as AssistantMessage events.
+    const fragments: string[] = [];
+    for (const row of rows.iterate(sessionId)) {
+      const text = replyText(JSON.parse(row.payload_json));
+      if (row.type === "AssistantMessage") fragments.push(text);
+      else if (text.trim()) return text;
+    }
+    return fragments.reverse().join("");
+  }
+
+  extractAll(sessionId: string, fields: Record<string, ExtractConfig>): Record<string, unknown> {
+    const reply = this.lastReply(sessionId);
+    return Object.fromEntries(
+      Object.entries(fields).map(([key, config]) => {
+        const value = extractValue(reply, config);
+        if (config.required && (value == null || (typeof value === "string" && !value.trim()))) {
+          throw new Error(`The final reply is missing the required field "${key}".`);
+        }
+        return [key, value];
       })
-      .filter((content) => content !== null && content !== undefined)
-      .join("");
-
-    if (!allContent) {
-      return null;
-    }
-
-    switch (configType) {
-      case "regex":
-        return this.extractRegex(allContent, config);
-
-      case "jsonpath":
-        return this.extractJsonPath(allContent, config);
-
-      default:
-        throw new Error(`Unknown extract type: ${configType}`);
-    }
-  }
-
-  /**
-   * Extract using regex pattern
-   */
-  private extractRegex(content: string, config: ExtractConfig): any {
-    if (!config.pattern) {
-      throw new Error("pattern is required for regex extraction");
-    }
-
-    const match = content.match(new RegExp(config.pattern));
-    if (!match) {
-      return null;
-    }
-
-    // If there are capture groups, return them
-    if (match.length > 2) {
-      // Multiple capture groups: return array excluding full match
-      return match.slice(1);
-    }
-
-    if (match.length === 2) {
-      // Single capture group: return just the captured value
-      return match[1];
-    }
-
-    // No capture groups: return full match
-    return match[0];
-  }
-
-  /**
-   * Extract using JSONPath
-   */
-  private extractJsonPath(content: string, config: ExtractConfig): any {
-    if (!config.path) {
-      throw new Error("path is required for jsonpath extraction");
-    }
-
-    try {
-      // Parse content as JSON
-      const parsed = JSON.parse(content);
-
-      // Apply JSONPath query
-      const results = JSONPath({ path: config.path, json: parsed });
-
-      if (results.length === 0) {
-        return null;
-      }
-
-      // Return single result if only one match
-      if (results.length === 1) {
-        return results[0];
-      }
-
-      // Return array if multiple matches
-      return results;
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to parse JSON for JSONPath extraction: ${errorMsg}`);
-    }
+    );
   }
 }

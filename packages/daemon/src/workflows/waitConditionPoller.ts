@@ -1,8 +1,6 @@
-/**
- * WaitConditionPoller - polls database for wait condition satisfaction
- */
-
+import { setTimeout as delay } from "node:timers/promises";
 import type { Database } from "../db/db.ts";
+import { claudePrompt } from "../sessions/claudeWaiting.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
 
 export class WaitConditionPoller {
@@ -15,12 +13,9 @@ export class WaitConditionPoller {
   }
 
   /**
-   * Wait for any of the given conditions to be satisfied
-   * @param sessionId - Session to monitor
-   * @param conditions - Array of conditions to check
-   * @throws Error if timeout occurs or conditions array is empty
+   * Ends when any condition is met. Throws after the shortest timeout, or when the signal aborts.
    */
-  async wait(sessionId: string, conditions: WaitCondition[]): Promise<void> {
+  async wait(sessionId: string, conditions: WaitCondition[], signal?: AbortSignal): Promise<void> {
     if (conditions.length === 0) {
       throw new Error("At least one wait condition is required");
     }
@@ -29,37 +24,42 @@ export class WaitConditionPoller {
     const minTimeout = this.getMinTimeout(conditions);
 
     while (true) {
-      // Check timeout
+      signal?.throwIfAborted();
       if (minTimeout !== Infinity && Date.now() - startTime > minTimeout) {
         throw new Error(`Wait condition timeout after ${minTimeout}ms for session ${sessionId}`);
       }
 
-      // Check each condition
       for (const condition of conditions) {
-        const satisfied = await this.checkCondition(sessionId, condition);
-        if (satisfied) {
-          return; // Condition met, resolve
+        if (this.checkCondition(sessionId, condition)) {
+          return;
         }
       }
+      this.assertRunning(sessionId);
 
-      // Poll interval delay
-      await new Promise((resolve) => setTimeout(resolve, this.pollInterval));
+      await delay(this.pollInterval, undefined, { signal });
     }
   }
 
-  /**
-   * Get minimum timeout from all conditions
-   */
-  private getMinTimeout(conditions: WaitCondition[]): number {
-    const timeouts = conditions.map((c) => c.timeout ?? Infinity).filter((t) => t !== undefined);
-
-    return timeouts.length > 0 ? Math.min(...timeouts) : Infinity;
+  /** Nothing more can arrive after an API error or once the terminal is gone. */
+  private assertRunning(sessionId: string) {
+    const [failure] = this.db.getEventsBySessionId(sessionId, {
+      source: "hook",
+      type: "StopFailure",
+      order: "desc",
+      limit: 1,
+    });
+    const reason = (failure?.payload as { error?: unknown } | undefined)?.error;
+    if (failure) throw new Error(`Claude stopped with an API error: ${reason ?? "unknown"}`);
+    const status = this.db.getSession(sessionId)?.status;
+    if (status === "STOPPED" || status === "CRASHED")
+      throw new Error("The session ended before its wait condition was met.");
   }
 
-  /**
-   * Check if a specific condition is satisfied
-   */
-  private async checkCondition(sessionId: string, condition: WaitCondition): Promise<boolean> {
+  private getMinTimeout(conditions: WaitCondition[]): number {
+    return Math.min(...conditions.map((condition) => condition.timeout ?? Infinity));
+  }
+
+  private checkCondition(sessionId: string, condition: WaitCondition): boolean {
     switch (condition.type) {
       case "idle_prompt":
         return this.checkNotification(sessionId, "idle_prompt");
@@ -77,7 +77,6 @@ export class WaitConditionPoller {
         return this.checkCustomEvent(sessionId, condition.eventType);
 
       case "timeout":
-        // Timeout is handled separately in the main loop
         return false;
 
       default:
@@ -85,29 +84,16 @@ export class WaitConditionPoller {
     }
   }
 
-  /**
-   * Check if a notification of given type exists
-   */
   private checkNotification(sessionId: string, notificationType: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: "Notification",
-      limit: 10, // Check recent events
+      order: "desc",
+      limit: 10,
     });
 
-    // Check if any event has matching notification type
-    for (const event of events) {
-      const payload = event.payload as any;
-      if (payload?.type === notificationType) {
-        return true;
-      }
-    }
-
-    return false;
+    return events.some((event) => claudePrompt(event.payload) === notificationType);
   }
 
-  /**
-   * Check if Stop event exists
-   */
   private checkStopEvent(sessionId: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: "Stop",
@@ -117,9 +103,6 @@ export class WaitConditionPoller {
     return events.length > 0;
   }
 
-  /**
-   * Check if custom event exists
-   */
   private checkCustomEvent(sessionId: string, eventType: string): boolean {
     const events = this.db.getEventsBySessionId(sessionId, {
       type: eventType,

@@ -1,76 +1,47 @@
-# Contributing to CodePiper
+# Contributing
 
-Thanks for contributing.
+Read [AGENTS.md](AGENTS.md) for the rules that every change must keep, and [How CodePiper works](docs/architecture/overview.md) for the code. The development checks use Bun 1.5.0, Node 24.22.1, tmux 3 or later, and at least one provider CLI.
 
-This repository is a Bun + TypeScript monorepo with a daemon (`packages/daemon`), CLI (`packages/cli`), shared core (`packages/core`), provider adapters (`packages/providers/*`), and web dashboard (`packages/web`).
-
-## Before You Start
-
-1. Read `AGENTS.md` for workflow rules and verification requirements.
-2. Read `CLAUDE.md` for architecture context.
-3. Check open explorations in `.explorations/` when changing behavior-heavy flows.
-
-## Local Setup
-
-```bash
+```sh
 bun install
-bun link
-codepiper doctor
+bun run cli doctor
 ```
 
-Core runtime prerequisites:
+Before you commit, `bun run pre-commit` fixes the formatting and runs the type checks and all Bun tests.
 
-- Bun `>=1.3.5`
-- tmux `>=3.0`
-- Claude Code and/or Codex CLI (depending on provider you test)
+## Send a change
 
-## Development Workflow
+1. Branch from `main`.
+2. Fix the cause with the smallest change, and add a test that fails without it.
+3. Update the documentation in the same pull request.
+4. Run the checks below, and list the commands and results in the pull request.
 
-1. Create a branch from `main`.
-2. Implement the smallest safe change that solves the root issue.
-3. Add or update tests in the same change.
-4. Update docs in the same PR when behavior or contracts change.
-5. Run verification commands before opening a PR.
+Say so when a change touches sessions, authentication, the database or an API reply. New fields are easier to accept than changed ones.
 
-## Required Checks
+## Checks
 
-Run these before submitting:
-
-```bash
-bun run format:check
-bun run lint
-bun run typecheck
-bun run typecheck:strict
-bun test
-bun run --cwd packages/web lint
-bun run --cwd packages/web build
-bun run security:secrets
-bun run pack:check:fast
+```sh
+bun run check
 ```
 
-For dependency security validation (requires registry access):
+This runs the formatter, lint, type checks and all Bun tests. Add the ones that match your change.
 
-```bash
-bun run security:deps
-```
+| Change                        | Run                                                                                                                    |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Dashboard                     | `bun run --cwd packages/web lint`, `bun run build:web`, `bun run --cwd packages/web test:e2e`                          |
+| Website and its documentation | `bun run --cwd packages/site test`, `bun run check:site`, `bun run build:site`, `bun run --cwd packages/site test:e2e` |
+| Sessions, recovery or cleanup | The [terminal tests](scripts/README.md#terminal-recovery)                                                              |
+| Sign-in                       | `bun run test:onboarding-smoke`                                                                                        |
+| Package contents              | `bun run pack:check:fast`, after `bun run build:web`                                                                   |
+| Dependencies                  | `bun run security:deps`, which needs the network                                                                       |
 
-## PR Guidelines
+The browser tests need Chromium: `./node_modules/.bin/playwright install chromium`, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
-- Keep PRs focused and reviewable.
-- Include risk notes for session lifecycle, auth/security, and API contract changes.
-- Include test evidence (command list + outcomes).
-- Include doc updates for any user-visible behavior changes.
-- Prefer additive compatibility for API payload evolution.
+## Documentation
 
-## Documentation Guidelines
+- The user guide is in `packages/site/src/content/docs`. A new page also needs a link in [`DocsLayout.astro`](packages/site/src/layouts/DocsLayout.astro).
+- `docs/` has the details that the guide leaves out.
+- Write each fact in one place and link to it. Check commands, options, routes and defaults against the code.
+- Use short, plain sentences.
 
-- User-facing behavior: `README.md`
-- Architecture and subsystem detail: `CLAUDE.md`
-- API contracts: `docs/api/*`
-- Operations/runbooks: `docs/operations/*`
-- Exploratory design work: `.explorations/<topic>/EXPLORATION.md`
-- Local archive notes (untracked): `.local-exclude/docs-historical/*`
-
-## Security
-
-If you find a security vulnerability, do not open a public issue first. Follow `SECURITY.md`.
+To report a vulnerability, follow [SECURITY.md](SECURITY.md) and do not open a public issue.

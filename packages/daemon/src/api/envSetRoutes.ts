@@ -1,7 +1,4 @@
-/**
- * Environment Variable Set API route handlers
- */
-
+import { isRecord } from "../../../core";
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import { getErrorMessage, isSqliteUniqueConstraintError } from "./sqliteErrors";
@@ -40,7 +37,7 @@ export async function handleCreateEnvSet(req: Request, ctx: RouteContext): Promi
   ) {
     return jsonError(400, "Field 'description' must be a string or null");
   }
-  if (!body.vars || typeof body.vars !== "object" || Array.isArray(body.vars)) {
+  if (!isRecord(body.vars)) {
     return jsonError(400, "Missing required field: vars (must be an object)");
   }
 
@@ -131,16 +128,28 @@ export async function handleUpdateEnvSet(
       }
     }
   }
-  if (!hasAnyDefinedField(body, ["name", "description", "vars"])) {
-    return jsonError(422, "At least one field must be provided: name, description, or vars");
+  const { set = {}, unset = [] } = body;
+  if (!isRecord(set) || Object.values(set).some((value) => typeof value !== "string")) {
+    return jsonError(400, "set must be an object with string values");
+  }
+  if (!Array.isArray(unset) || unset.some((key) => typeof key !== "string")) {
+    return jsonError(400, "unset must be an array of names");
+  }
+  const changes = body.set !== undefined || body.unset !== undefined;
+  if (changes && body.vars !== undefined) {
+    return jsonError(400, "Use vars to replace every variable, or set and unset to change some.");
+  }
+  if (!hasAnyDefinedField(body, ["name", "description", "vars", "set", "unset"])) {
+    return jsonError(422, "Provide at least one of name, description, vars, set or unset.");
   }
 
   try {
-    ctx.db.updateEnvSet(envSetId, {
-      name: body.name,
-      description: body.description,
-      vars: body.vars,
-    });
+    let { vars } = body;
+    if (changes) {
+      vars = { ...ctx.db.decryptEnvSetVars(envSetId), ...set };
+      for (const key of unset) delete vars[key];
+    }
+    ctx.db.updateEnvSet(envSetId, { name: body.name, description: body.description, vars });
     const envSet = ctx.db.getEnvSet(envSetId);
     return Response.json({ envSet });
   } catch (error) {

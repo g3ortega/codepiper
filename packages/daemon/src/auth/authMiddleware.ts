@@ -36,7 +36,6 @@ export function extractToken(req: Request): string | null {
     }
   }
 
-  // 2. Cookie
   const cookieHeader = req.headers.get("Cookie");
   if (cookieHeader) {
     const match = cookieHeader.match(/codepiper_session=([a-f0-9]{64})/);
@@ -56,9 +55,6 @@ export function extractAndHashToken(req: Request): string | null {
   return hashToken(token);
 }
 
-/**
- * Extract onboarding token from request cookies.
- */
 export function extractOnboardingToken(req: Request): string | null {
   const cookieHeader = req.headers.get("Cookie");
   if (!cookieHeader) {
@@ -73,9 +69,6 @@ export function extractOnboardingToken(req: Request): string | null {
   return token;
 }
 
-/**
- * Extract onboarding token and hash it for DB lookup.
- */
 export function extractAndHashOnboardingToken(req: Request): string | null {
   const token = extractOnboardingToken(req);
   if (!token) {
@@ -123,9 +116,6 @@ export function buildOnboardingCookie(
   return flags.join("; ");
 }
 
-/**
- * Build Set-Cookie header to clear the session cookie.
- */
 export function buildClearSessionCookie(isSecure = false): string {
   const flags = ["codepiper_session=", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=0"];
   if (isSecure) {
@@ -134,9 +124,6 @@ export function buildClearSessionCookie(isSecure = false): string {
   return flags.join("; ");
 }
 
-/**
- * Build Set-Cookie header to clear the onboarding cookie.
- */
 export function buildClearOnboardingCookie(isSecure = false): string {
   const flags = ["codepiper_onboarding=", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=0"];
   if (isSecure) {
@@ -200,7 +187,11 @@ export function addSecurityHeaders(response: Response): Response {
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   // Permissions-Policy: restrict access to sensitive browser APIs
-  headers.set("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=(), usb=()");
+  // The composer dictates with the microphone.
+  headers.set(
+    "Permissions-Policy",
+    "geolocation=(), microphone=(self), camera=(), payment=(), usb=()"
+  );
   headers.set(
     "Content-Security-Policy",
     [
@@ -274,7 +265,8 @@ export function isImageBodyTooLarge(req: Request): boolean {
 
 /**
  * Extract client IP from request.
- * Only trusts X-Forwarded-For when explicitly configured with a trusted proxy.
+ * Only trusts X-Forwarded-For when explicitly configured with a trusted proxy, and then only the
+ * last address. The proxy added that one. A client can send any others.
  * Falls back to connection IP or "127.0.0.1".
  */
 export function getClientIp(
@@ -282,17 +274,9 @@ export function getClientIp(
   _server?: { requestIP?: (req: Request) => { address: string } | null }
 ): string {
   if (process.env.CODEPIPER_TRUST_PROXY_HEADERS === "1") {
-    const xForwardedFor = req.headers.get("X-Forwarded-For");
-    const forwardedCandidate = xForwardedFor ? (xForwardedFor.split(",")[0] ?? null) : null;
-    const forwardedIp = normalizeProxyIpCandidate(forwardedCandidate);
-    if (forwardedIp) {
-      return forwardedIp;
-    }
-
-    const xRealIp = normalizeProxyIpCandidate(req.headers.get("X-Real-IP"));
-    if (xRealIp) {
-      return xRealIp;
-    }
+    const added = req.headers.get("X-Forwarded-For")?.split(",").at(-1) ?? null;
+    const forwardedIp = normalizeProxyIpCandidate(added);
+    if (forwardedIp) return forwardedIp;
   }
 
   // Use the actual connection IP when available (Bun.serve provides this)

@@ -1,8 +1,7 @@
-/**
- * Tests for workflow database operations
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Database } from "./db";
 import { createWorkflowDb } from "./workflowDb";
 
@@ -69,44 +68,59 @@ describe("WorkflowDb", () => {
       expect(retrieved).toBeUndefined();
     });
 
-    test("updateWorkflow - updates workflow fields", () => {
-      const workflow = {
-        id: "wf-3",
-        name: "Original Name",
-        definition: { steps: [] },
-      };
-
-      workflowDb.createWorkflow(workflow);
-
-      workflowDb.updateWorkflow("wf-3", {
-        name: "Updated Name",
-        description: "Added description",
-      });
-
-      const retrieved = workflowDb.getWorkflow("wf-3");
-      expect(retrieved?.name).toBe("Updated Name");
-      expect(retrieved?.description).toBe("Added description");
+    test("updateWorkflow replaces only the revision that was read", () => {
+      const first = { id: "wf-3", name: "Original", definition: { steps: [] } };
+      workflowDb.createWorkflow(first);
+      const revision = Number(workflowDb.getWorkflow("wf-3")?.revision);
+      const source = { text: "# why\nname: Updated\nsteps: []\n", format: "yaml" as const };
+      const edited = { ...first, name: "Updated", description: "Added", source };
+      const saved = { ...edited, revision: revision + 1 };
+      expect(workflowDb.updateWorkflow(edited, revision)).toBe(true);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject(saved);
+      expect(workflowDb.updateWorkflow({ ...edited, name: "Too late" }, revision)).toBe(false);
+      expect(workflowDb.getWorkflow("wf-3")).toMatchObject(saved);
     });
 
-    test("updateWorkflow - updates definition", () => {
-      const workflow = {
-        id: "wf-4",
-        name: "Test",
-        definition: { steps: [] },
-      };
+    test("an edit of a deleted workflow never replaces a new one with the same ID", () => {
+      const first = { id: "wf-4", name: "First", definition: { steps: [] } };
+      workflowDb.createWorkflow(first);
+      // Workflows from before the upgrade have revision 1.
+      db.db.run("UPDATE workflows SET revision = 1 WHERE id = 'wf-4'");
+      workflowDb.deleteWorkflow("wf-4");
+      workflowDb.createWorkflow({ ...first, name: "Second" });
+      expect(workflowDb.updateWorkflow({ ...first, name: "Stale" }, 1)).toBe(false);
+      expect(workflowDb.getWorkflow("wf-4")?.name).toBe("Second");
+    });
 
-      workflowDb.createWorkflow(workflow);
-
-      const newDefinition = {
-        steps: [{ name: "new-step", type: "session" }],
-      };
-
-      workflowDb.updateWorkflow("wf-4", {
-        definition: newDefinition,
-      });
-
-      const retrieved = workflowDb.getWorkflow("wf-4");
-      expect(retrieved?.definition).toEqual(newDefinition);
+    test("a database from an older version keeps its workflows and runs", async () => {
+      const definition = { name: "Old", env: { CI: "1" }, steps: [{ name: "a", type: "log" }] };
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-db-"));
+      const file = path.join(dir, "old.db");
+      const old = new Database(file);
+      old.db.exec(`
+        CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+          definition_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE workflow_executions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL,
+          status TEXT NOT NULL, started_at INTEGER NOT NULL, completed_at INTEGER,
+          error_message TEXT, context_json TEXT,
+          FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE);
+        INSERT INTO workflows VALUES ('old', 'Old', NULL, '${JSON.stringify(definition)}', 1, 2);
+        INSERT INTO workflow_executions VALUES ('run', 'old', 'completed', 3, 4, NULL, NULL);
+      `);
+      const again = new Database(file);
+      try {
+        for (const db of [old, again]) {
+          await db.init();
+          const opened = createWorkflowDb(db);
+          expect(opened.getWorkflow("old")).toMatchObject({ definition, revision: 1 });
+          expect(opened.getWorkflow("old")?.source).toBeUndefined();
+          expect(opened.getExecution("run")).toMatchObject({ status: "completed" });
+        }
+      } finally {
+        old.close();
+        again.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     test("deleteWorkflow - deletes a workflow", () => {
@@ -149,7 +163,6 @@ describe("WorkflowDb", () => {
 
   describe("Workflow Execution CRUD", () => {
     beforeEach(() => {
-      // Create a workflow for execution tests
       workflowDb.createWorkflow({
         id: "wf-test",
         name: "Test Workflow",
@@ -313,7 +326,6 @@ describe("WorkflowDb", () => {
       const stepsBefore = workflowDb.getSteps("exec-del");
       expect(stepsBefore).toHaveLength(1);
 
-      // Delete execution (should cascade)
       const bunDb = (db as any).db;
       const stmt = bunDb.prepare("DELETE FROM workflow_executions WHERE id = ?");
       stmt.run("exec-del");
@@ -326,7 +338,6 @@ describe("WorkflowDb", () => {
 
   describe("Workflow Step CRUD", () => {
     beforeEach(() => {
-      // Create workflow and execution for step tests
       workflowDb.createWorkflow({
         id: "wf-test",
         name: "Test Workflow",
@@ -362,7 +373,6 @@ describe("WorkflowDb", () => {
     });
 
     test("createStep - creates step with session", () => {
-      // Create a session first
       db.createSession({
         id: "session-1",
         provider: "claude-code",
@@ -505,7 +515,6 @@ describe("WorkflowDb", () => {
     });
 
     test("deleteSession - sets session_id to null in steps", () => {
-      // Create workflow and execution
       workflowDb.createWorkflow({
         id: "wf-session",
         name: "Test",
@@ -518,7 +527,6 @@ describe("WorkflowDb", () => {
         status: "running",
       });
 
-      // Create session
       db.createSession({
         id: "session-test",
         provider: "claude-code",
@@ -534,7 +542,6 @@ describe("WorkflowDb", () => {
         status: "running",
       });
 
-      // Delete session
       db.deleteSession("session-test");
 
       // Step should still exist but session_id should be null

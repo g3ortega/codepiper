@@ -1,0 +1,61 @@
+---
+title: Parallel sessions
+description: Start two to four terminals from the same Git commit and compare the results.
+section: guides
+order: 7
+---
+
+This needs the [source checkout](/codepiper/docs/getting-started/installation/#from-source) and Git.
+
+Each terminal gets its own branch and Git worktree, starting from the same commit. Uncommitted changes stay in your original folder. The worktrees do not isolate the agents from the rest of your machine.
+
+## Start a run
+
+In **Sessions**, choose a project and **New parallel run**. CodePiper fills in the original repository, even when you selected a project with several worktrees. To change it, choose a **Saved workspace** or [**Browse**](/codepiper/docs/getting-started/dashboard/#choose-a-folder) beside **Repository directory**. Switching folders clears the old branch or commit.
+
+Choose **Save workspace** to reuse this repository by name. Saving the current folder keeps your starting branch or commit in the form.
+
+A provider selected in the filters goes in terminal A. You can name the run and pick a starting branch or commit. Choose two to four terminals. You can use one provider with different models.
+
+```bash
+codepiper parallel start -d /path/to/project -p codex -p claude-code --label "Receipt totals"
+```
+
+`--model` and `--effort` apply to the `-p` before them.
+
+```bash
+codepiper parallel start -p claude-code --model sonnet --effort low \
+  -p claude-code --model sonnet --effort high
+```
+
+If you lose the reply, choose **Check run history**, or run `codepiper parallel list`, before you start again.
+
+If a saved link says **Choose a run from your history**, select the run by name and ID in **Run history**. If the list failed to load, **Retry** fetches it again without starting any terminals.
+
+## Give each terminal the same task
+
+1. Open the run and choose **Draft task**. Write the instructions once.
+2. Check the letters beside the providers. Clear any terminal you want to leave out, then save the drafts. Only running terminals with empty composers are available.
+3. Open each terminal in this tab. Check any trust question, edit the draft if needed and choose **Send**.
+
+Saving drafts sends nothing to the terminals. Each copy is independent. An existing message, attachment or unresolved send stays in place.
+
+## Compare the results
+
+Open the run and choose **Refresh**. Start with the files that more than one terminal changed. Choose a file and what to compare it with: the starting commit or another terminal. New files show only their name until you stage them.
+
+```bash
+codepiper parallel show "$RUN"
+codepiper parallel diff "$RUN" --left 1 --right 2 --path 'src/total amount.ts'
+codepiper parallel report "$RUN" --out receipt-review.zip
+```
+
+`RUN` is the full run ID. The report has file names and line counts, without source text.
+
+To give feedback, [review the files](/codepiper/docs/getting-started/dashboard/#review-changed-files) and copy your notes into the terminal. **Reuse setup** starts a new run with the same commit and providers.
+
+## Keep or remove the work
+
+The worktrees stay on disk when you stop or delete the sessions. CodePiper does not merge or delete branches.
+
+To find worktrees whose history is gone, choose **Find checkouts**. Browse to the original repository or enter its path, then choose **Inspect worktrees**. Or run `git worktree list` there. Save what you need before you run `git worktree remove`.

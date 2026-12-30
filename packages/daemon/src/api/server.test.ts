@@ -1,16 +1,14 @@
-/**
- * Tests for the daemon API server
- */
-
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventBus } from "@codepiper/core";
+import { version } from "../../../../package.json";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import { SessionManager } from "../sessions/sessionManager";
+import { chooseGzip } from "./dashboardAssets";
 import { createServer, type DaemonServer, isPathWithinBaseDir } from "./server";
 
 async function getAvailablePort(): Promise<number> {
@@ -85,7 +83,6 @@ describe("DaemonServer", () => {
 
   beforeEach(
     async () => {
-      // Create temp directory for socket
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-test-"));
       socketPath = path.join(tempDir, "test.sock");
 
@@ -100,12 +97,10 @@ describe("DaemonServer", () => {
       originalPath = process.env.PATH;
       process.env.PATH = originalPath ? `${binDir}:${originalPath}` : binDir;
 
-      // Initialize database and event bus
       db = new Database(":memory:");
       await db.init();
       eventBus = new EventBus();
 
-      // Create session manager
       sessionManager = new SessionManager(db, eventBus);
     },
     { timeout: 20_000 }
@@ -124,20 +119,11 @@ describe("DaemonServer", () => {
         process.env.PATH = originalPath;
       }
 
-      // Clean up server
       if (server) {
         await server.stop();
       }
 
-      // Clean up temp directory
-      try {
-        if (fs.existsSync(socketPath)) {
-          fs.unlinkSync(socketPath);
-        }
-        fs.rmdirSync(tempDir);
-      } catch (_err) {
-        // Ignore cleanup errors
-      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
     },
     { timeout: 20_000 }
   );
@@ -159,6 +145,22 @@ describe("DaemonServer", () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
       expect(server).toBeDefined();
       expect(fs.existsSync(socketPath)).toBe(true);
+    });
+
+    test("an explicit zero disables the dashboard even with an HTTP port in the environment", async () => {
+      const previous = process.env.CODEPIPER_HTTP_PORT;
+      try {
+        process.env.CODEPIPER_HTTP_PORT = String(await getAvailablePort());
+        server = await createServer(socketPath, sessionManager, db, eventBus, {
+          webDir: tempDir,
+          httpPort: 0,
+        });
+        expect(server.httpPort).toBe(0);
+        expect(fs.existsSync(socketPath)).toBe(true);
+      } finally {
+        if (previous === undefined) delete process.env.CODEPIPER_HTTP_PORT;
+        else process.env.CODEPIPER_HTTP_PORT = previous;
+      }
     });
 
     test("should throw if socket already exists", async () => {
@@ -257,6 +259,26 @@ describe("DaemonServer", () => {
       });
     });
 
+    test("health counts missing waiting terminals before detail and list reconcile them", async () => {
+      const input = crypto.randomUUID();
+      const permission = crypto.randomUUID();
+      const base = { provider: "claude-code", cwd: tempDir } as const;
+      db.createSession({ ...base, id: input, status: "NEEDS_INPUT" });
+      db.createSession({ ...base, id: permission, status: "NEEDS_PERMISSION" });
+      const read = async (path: string) => {
+        const response = await fetch(`http://localhost${path}`, { unix: socketPath });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect(await read("/health")).toMatchObject({ zombieSessionCount: 2 });
+      expect(db.getSession(input)?.status).toBe("NEEDS_INPUT");
+      expect(await read(`/sessions/${input}`)).toMatchObject({ session: { status: "STOPPED" } });
+      expect(db.getSession(permission)?.status).toBe("NEEDS_PERMISSION");
+      await read("/sessions");
+      expect(db.getSession(permission)?.status).toBe("STOPPED");
+      expect(await read("/health")).toMatchObject({ zombieSessionCount: 0 });
+    });
+
     test("GET /version should return version info", async () => {
       const response = await fetch("http://localhost/version", {
         unix: socketPath,
@@ -264,7 +286,7 @@ describe("DaemonServer", () => {
 
       expect(response.status).toBe(200);
       const data = await response.json();
-      expect(data).toHaveProperty("version");
+      expect(data.version).toBe(version);
       expect(data).toHaveProperty("bun");
     });
 
@@ -398,7 +420,6 @@ describe("DaemonServer", () => {
     });
 
     test("GET /sessions/:id should return session details", async () => {
-      // Create a session first
       const createResponse = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,
@@ -411,7 +432,6 @@ describe("DaemonServer", () => {
 
       const { session } = await createResponse.json();
 
-      // Get session details
       const response = await fetch(`http://localhost/sessions/${session.id}`, {
         unix: socketPath,
       });
@@ -634,7 +654,6 @@ describe("DaemonServer", () => {
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
 
-      // Create a session
       const response = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,
@@ -701,7 +720,6 @@ describe("DaemonServer", () => {
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
 
-      // Create a session
       const response = await fetch("http://localhost/sessions", {
         method: "POST",
         unix: socketPath,
@@ -922,6 +940,92 @@ describe("DaemonServer", () => {
       }
     });
 
+    test("negotiates gzip and validators only for hashed dashboard bundles", async () => {
+      const dir = path.join(webDir, "assets");
+      fs.mkdirSync(dir);
+      const filename = "entry-abc12345.js";
+      const source = "const value=1;\n".repeat(500);
+      fs.writeFileSync(path.join(dir, filename), source);
+      const zipped = Bun.gzipSync(source);
+      fs.writeFileSync(path.join(dir, `${filename}.gz`), zipped);
+      const base = `http://127.0.0.1:${server.httpPort}`;
+      const asset = `${base}/assets/${filename}`;
+      const compressed = await fetch(asset, {
+        decompress: false,
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get("Content-Encoding")).toBe("gzip");
+      expect(compressed.headers.get("Content-Type")).toContain("javascript");
+      expect(compressed.headers.get("Cache-Control")).toContain("immutable");
+      expect(compressed.headers.get("Vary")).toBe("Accept-Encoding");
+      expect(compressed.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(await compressed.bytes()).toEqual(zipped);
+      const identity = await fetch(asset, { headers: { "Accept-Encoding": "gzip;q=0, *;q=1" } });
+      expect(identity.headers.get("Content-Encoding")).toBeNull();
+      expect(await identity.text()).toBe(source);
+      const tag = identity.headers.get("ETag");
+      expect(tag).toBeTruthy();
+      const same = await fetch(asset, { headers: { "If-None-Match": `"different", ${tag}` } });
+      expect(same.status).toBe(304);
+      expect(await same.text()).toBe("");
+      const head = await fetch(asset, {
+        method: "HEAD",
+        headers: { "Accept-Encoding": "gzip" },
+        decompress: false,
+      });
+      expect(head.headers.get("Content-Length")).toBe(String(zipped.length));
+      expect(await head.text()).toBe("");
+      for (const route of ["/", "/parallel", "/api/health"]) {
+        const response = await fetch(base + route);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(response.headers.get("Content-Encoding")).toBeNull();
+        await response.text();
+      }
+      fs.unlinkSync(path.join(dir, `${filename}.gz`));
+      expect(
+        (await fetch(asset, { headers: { "Accept-Encoding": "identity;q=0, gzip" } })).status
+      ).toBe(406);
+      expect(await (await fetch(asset)).text()).toBe(source);
+      expect(chooseGzip("GZIP; q=0.5, identity;q=0.7", true)).toBe("identity");
+      expect(chooseGzip("gzip;q=0, *;q=0", true)).toBe("unacceptable");
+      expect(chooseGzip("*;q=0.1", true)).toBe("gzip");
+      expect(chooseGzip(null, true)).toBe("identity");
+      expect(chooseGzip("gzip;q=invalid", true)).toBe("identity");
+    });
+
+    test("serves npm-extracted gzip even when older, but rejects a stale same-length source", async () => {
+      const dir = path.join(webDir, "assets");
+      fs.mkdirSync(dir);
+      const filename = "bundle-zip12345.css";
+      const file = path.join(dir, filename);
+      const zipped = `${file}.gz`;
+      const source = "body{color:red}\n".repeat(1000);
+      fs.writeFileSync(file, source);
+      fs.writeFileSync(zipped, Bun.gzipSync(source, { library: "libdeflate" }));
+      fs.utimesSync(zipped, 1, 1);
+      const url = `http://127.0.0.1:${server.httpPort}/assets/${filename}`;
+      const options = { decompress: false, headers: { "Accept-Encoding": "gzip" } };
+      const first = await fetch(url, options);
+      expect(first.headers.get("Content-Encoding")).toBe("gzip");
+      expect(new TextDecoder().decode(Bun.gunzipSync(await first.bytes()))).toBe(source);
+      const next = source.replaceAll("red", "tan");
+      expect(next.length).toBe(source.length);
+      fs.writeFileSync(file, next);
+      fs.utimesSync(file, 5, 5);
+      const changed = await fetch(url, options);
+      expect(changed.headers.get("Content-Encoding")).toBeNull();
+      expect(await changed.text()).toBe(next);
+      expect(
+        (await fetch(url, { headers: { "Accept-Encoding": "gzip, identity;q=0" } })).status
+      ).toBe(406);
+      fs.writeFileSync(zipped, Bun.gzipSync(next));
+      fs.utimesSync(zipped, 3, 3);
+      const fresh = await fetch(url, options);
+      expect(fresh.headers.get("Content-Encoding")).toBe("gzip");
+      expect(new TextDecoder().decode(Bun.gunzipSync(await fresh.bytes()))).toBe(next);
+    });
+
     test("returns 409 for duplicate policy-set creation on both transports", async () => {
       for (const transport of ["unix", "http"] as const) {
         const setId = `dup-policy-set-${transport}`;
@@ -997,6 +1101,27 @@ describe("DaemonServer", () => {
           }
         );
         expect(applyB.status).toBe(409);
+      }
+    });
+
+    test("serves only session-relative path names on both transports", async () => {
+      const cwd = path.join(tempDir, "sample project");
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, "notes.md"), "fixture");
+      db.createSession({ id: "path-list", provider: "codex", cwd, status: "RUNNING" });
+      for (const transport of ["unix", "http"] as const) {
+        const response = await requestVia(transport, "/sessions/path-list/paths", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "notes" }),
+        });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toEqual({
+          git: false,
+          paths: ["notes.md"],
+          nextOffset: null,
+        });
       }
     });
 
@@ -1227,6 +1352,12 @@ describe("DaemonServer", () => {
       expect(response.status).toBe(200);
       const text = await response.text();
       expect(text).toBe("safe file");
+    });
+
+    test("lets the dashboard itself, and nobody else, ask for the microphone", async () => {
+      const response = await fetch(`http://127.0.0.1:${server.httpPort}/sessions/one`);
+      expect(await response.text()).toContain("<body>ok</body>");
+      expect(response.headers.get("Permissions-Policy")).toContain("microphone=(self)");
     });
 
     test("blocks raw path traversal to sibling directories", async () => {

@@ -1,6 +1,7 @@
 import { daemonJson } from "../lib/api";
 import { getOption, getSocket } from "../lib/args";
 import { colors, formatDate, table } from "../lib/format";
+import { resolveSessionId } from "../lib/sessionId";
 
 interface PolicyDecision {
   id: number;
@@ -18,7 +19,7 @@ export async function runAuditCommand(args: string[]): Promise<void> {
   const limit = getOption(args, "limit") || "50";
 
   const params = new URLSearchParams();
-  if (sessionId) params.set("sessionId", sessionId);
+  if (sessionId) params.set("sessionId", await resolveSessionId(sessionId, socket));
   params.set("limit", limit);
 
   const query = params.toString();

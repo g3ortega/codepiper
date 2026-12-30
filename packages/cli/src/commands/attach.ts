@@ -1,6 +1,17 @@
-import * as os from "node:os";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { StringDecoder } from "node:string_decoder";
+import {
+  daemonFetch,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
+import { commandValue } from "../lib/args";
+import { terminalScreen } from "../lib/screen";
+import { resolveSessionId } from "../lib/sessionId";
+
+/** Ctrl+], as in telnet. Ctrl+C belongs to the program in the terminal. */
+const DETACH = "\x1d";
 
 export interface AttachOptions {
   sessionId: string;
@@ -10,7 +21,7 @@ export interface AttachOptions {
 
 export function parseAttachOptions(args: string[]): AttachOptions {
   let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -20,11 +31,16 @@ export function parseAttachOptions(args: string[]): AttachOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
-    } else if (!(arg.startsWith("-") || sessionId)) {
+    } else if (arg === "--") {
+      sessionId ??= args[i + 1];
+      break;
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check attach --help.");
+    } else if (!sessionId) {
       sessionId = arg;
     }
   }
@@ -36,264 +52,153 @@ export function parseAttachOptions(args: string[]): AttachOptions {
   return { sessionId, socket, follow };
 }
 
-interface TerminalState {
-  originalRawMode: boolean;
-  originalIsTTY: boolean;
-}
-
 class SessionOutputUnavailableError extends Error {}
 
-function getHomeDir(): string {
-  return process.env.HOME || os.homedir();
+/** The provider of the session. */
+export async function verifySessionExists(sessionId: string, socket: string) {
+  const response = await daemonFetch(`/sessions/${sessionId}`, { socket, acceptedStatus: 404 });
+  if (response.status === 404) throw new Error(`Session not found: ${sessionId}`);
+  return (await readJson<{ session?: { provider?: string } }>(response)).session?.provider;
 }
 
-export async function verifySessionExists(sessionId: string, socket: string): Promise<void> {
+/**
+ * Shows the session in tmux itself, or returns false when its tmux is not here. Codex and OpenCode
+ * stay on the daemon, because it checks their input against the policies.
+ */
+async function attachWithTmux(sessionId: string, socket: string) {
+  // Inside another tmux, its detach key would leave that one.
+  if (process.env.TMUX || !(process.stdin.isTTY && process.stdout.isTTY)) return false;
+  const target = `=codepiper-${sessionId}`;
+  let status = "";
   try {
-    const response = await fetch(`http://localhost/sessions/${sessionId}`, {
-      unix: socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error(`Session not found: ${sessionId}`);
-      }
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${socket}. Is the daemon running?`);
-    }
-    throw error;
+    const args = ["display-message", "-p", "-t", `${target}:`, "#{status} #{prefix}"];
+    const query = Bun.spawnSync(["tmux", ...args], { timeout: 1500, killSignal: "SIGKILL" });
+    status = query.stdout.toString().trim();
+  } catch {
+    // tmux is not installed for this user.
   }
-}
+  const [bar, prefix] = status.split(" ");
+  if (!prefix) return false;
 
-async function displayHistoricalOutput(sessionId: string): Promise<void> {
-  // Try to read historical output from log file
-  const outputLogPath = `${getHomeDir()}/.codepiper/sessions/${sessionId}/output.log`;
-
-  try {
-    const fs = require("node:fs");
-    const content = await fs.promises.readFile(outputLogPath, "utf-8");
-    if (content) {
-      process.stdout.write(content);
-    }
-  } catch (_err) {
-    // Log file doesn't exist yet, or is empty - that's okay
-  }
-}
-
-async function setupTerminal(follow: boolean): Promise<TerminalState> {
-  const originalRawMode = process.stdin.isRaw ?? false;
-  const originalIsTTY = process.stdin.isTTY ?? false;
-
-  if (!follow && originalIsTTY) {
-    // Interactive mode: enable raw mode for direct key forwarding
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-  }
-
-  return {
-    originalRawMode,
-    originalIsTTY,
-  };
-}
-
-async function restoreTerminal(state: TerminalState): Promise<void> {
-  if (process.stdin.setRawMode && state.originalIsTTY) {
-    process.stdin.setRawMode(state.originalRawMode);
-  }
-  if (!state.originalRawMode) {
-    process.stdin.pause();
-  }
-}
-
-export async function fetchSessionOutput(sessionId: string, socket: string): Promise<string> {
-  try {
-    const response = await fetch(`http://localhost/sessions/${sessionId}/output`, {
-      unix: socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      const message = responseErrorMessage(response, errorData);
-      if (response.status === 404 || response.status === 409) {
-        throw new SessionOutputUnavailableError(message);
-      }
-      throw new Error(message);
-    }
-
-    const data = await readJson<{ output?: string }>(response);
-    return typeof data.output === "string" ? data.output : "";
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-export function writeOutputDelta(previous: string, current: string): void {
-  if (current.length === 0 || current === previous) {
-    return;
-  }
-
-  if (!previous) {
-    process.stdout.write(current);
-    return;
-  }
-
-  // Fast path for append-only changes.
-  if (current.startsWith(previous)) {
-    process.stdout.write(current.slice(previous.length));
-    return;
-  }
-
-  // Fallback: emit changed suffix from common prefix.
-  const max = Math.min(previous.length, current.length);
-  let idx = 0;
-  while (idx < max && previous[idx] === current[idx]) {
-    idx++;
-  }
-  process.stdout.write(current.slice(idx));
-}
-
-async function connectAndStream(sessionId: string, socket: string, follow: boolean): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let isClosing = false;
-    let polling = false;
-    let lastOutput = "";
-    let pollTimer: Timer | undefined;
-
-    const stop = (finish: "resolve" | "reject", error?: unknown) => {
-      if (isClosing) {
-        return;
-      }
-      isClosing = true;
-
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = undefined;
-      }
-      process.off("SIGINT", sigintHandler);
-
-      if (!follow) {
-        process.stdin.off("data", stdinHandler);
-      }
-
-      if (finish === "resolve") {
-        resolve();
-      } else {
-        reject(error);
-      }
-    };
-
-    const pollOutput = async () => {
-      if (isClosing || polling) {
-        return;
-      }
-      polling = true;
-
-      try {
-        const output = await fetchSessionOutput(sessionId, socket);
-        if (!isClosing) {
-          writeOutputDelta(lastOutput, output);
-          lastOutput = output;
-        }
-      } catch (error) {
-        if (!isClosing) {
-          if (error instanceof SessionOutputUnavailableError) {
-            stop("resolve");
-            return;
-          }
-          stop("reject", error);
-        }
-      } finally {
-        polling = false;
-      }
-    };
-
-    // Handle stdin in interactive mode
-    const stdinHandler = async (chunk: Buffer) => {
-      const text = chunk.toString();
-
-      // Check for Ctrl+C (0x03)
-      if (text === "\x03") {
-        stop("resolve");
-        return;
-      }
-
-      // Echo input locally in raw mode (so user can see what they're typing)
-      // Output polling will also reflect terminal state.
-      process.stdout.write(text);
-
-      // Send input to session
-      try {
-        await fetch(`http://localhost/sessions/${sessionId}/send`, {
-          unix: socket,
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            text,
-            newline: false,
-          }),
-        });
-      } catch (err) {
-        if (!isClosing) {
-          stop("reject", err);
-        }
-      }
-    };
-
-    if (!follow) {
-      process.stdin.on("data", stdinHandler);
-    }
-
-    // Handle SIGINT (Ctrl+C from terminal, not from stdin in raw mode)
-    const sigintHandler = () => {
-      if (!isClosing) {
-        stop("resolve");
-      }
-    };
-
-    process.on("SIGINT", sigintHandler);
-
-    pollTimer = setInterval(() => {
-      void pollOutput();
-    }, 100);
-    void pollOutput();
+  // The daemon sets the size of the window, so that the dashboard and tmux agree on it.
+  const statusRows = bar === "off" ? 0 : Number(bar) || 1;
+  const resize = () =>
+    daemonFetch(`/sessions/${sessionId}/resize`, {
+      socket,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cols: process.stdout.columns,
+        rows: process.stdout.rows - statusRows,
+      }),
+    }).catch(() => undefined);
+  await resize();
+  console.error(`Attached to ${sessionId}. Press ${prefix}, then d, to detach.`);
+  const client = Bun.spawn(["tmux", "attach-session", "-t", target], {
+    stdio: ["inherit", "inherit", "inherit"],
   });
-}
-
-export async function attachToSession(options: AttachOptions): Promise<void> {
-  // 1. Verify session exists
-  await verifySessionExists(options.sessionId, options.socket);
-
-  console.log(`Attaching to session ${options.sessionId}...`);
-  console.log(`Mode: ${options.follow ? "follow (read-only)" : "interactive"}`);
-  console.log(`Press Ctrl+C to detach.\n`);
-
-  // 2. Setup terminal
-  const terminalState = await setupTerminal(options.follow);
-
+  const stop = () => client.kill();
+  process.on("SIGTERM", stop);
+  process.stdout.on("resize", resize);
   try {
-    // 3. Display historical output first
-    await displayHistoricalOutput(options.sessionId);
-
-    // 4. Connect and stream new output
-    await connectAndStream(options.sessionId, options.socket, options.follow);
+    process.exitCode = await client.exited;
   } finally {
-    // 5. Always restore terminal state
-    await restoreTerminal(terminalState);
-    console.log("\nDetached.");
+    process.off("SIGTERM", stop);
+    process.stdout.off("resize", resize);
   }
+  return true;
 }
 
-export async function runAttachCommand(args: string[]): Promise<void> {
+export async function fetchSessionOutput(sessionId: string, socket: string, signal?: AbortSignal) {
+  const response = await daemonFetch(`/sessions/${sessionId}/output`, {
+    socket,
+    acceptedStatus: 409,
+    ...(signal && { signal }),
+  });
+  if (!response.ok)
+    throw new SessionOutputUnavailableError(
+      responseErrorMessage(response, await readErrorJson(response))
+    );
+  const data = await readJson<{ output?: string }>(response);
+  return typeof data.output === "string" ? data.output : "";
+}
+
+export async function attachToSession({ sessionId, socket, follow }: AttachOptions) {
+  const provider = await verifySessionExists(sessionId, socket);
+  if (!follow && provider === "claude-code" && (await attachWithTmux(sessionId, socket))) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stop = () => controller.abort();
+  const decoder = new StringDecoder("utf8");
+  let pending = Promise.resolve();
+  let failed: unknown;
+  const raw = !follow && process.stdin.isTTY;
+  const onInput = (chunk: Buffer) => {
+    const typed = decoder.write(chunk);
+    const detach = raw ? typed.indexOf(DETACH) : -1;
+    const text = detach < 0 ? typed : typed.slice(0, detach);
+    // A daemon that does not answer must not hold this terminal.
+    if (detach >= 0) setTimeout(stop, 2000).unref();
+    // Serialize input without echoing it. Programs such as password prompts can disable echo.
+    pending = pending
+      .then(async () => {
+        if (!text || signal.aborted) return;
+        const response = await daemonFetch(`/sessions/${sessionId}/send`, {
+          socket,
+          signal,
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, raw: true }),
+        });
+        await response.body?.cancel();
+      })
+      .then(detach < 0 ? undefined : stop)
+      .catch((error) => {
+        if (!signal.aborted) {
+          failed = error;
+          stop();
+        }
+      });
+  };
+  const wasRaw = process.stdin.isRaw ?? false;
+  if (process.stderr.isTTY)
+    console.error(
+      `Attached to ${sessionId}${follow ? " (read-only)" : ""}. Press Ctrl+${raw ? "]" : "C"} to detach.`
+    );
+  const screen = terminalScreen();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  let opened = false;
+  try {
+    if (raw) process.stdin.setRawMode(true);
+    if (!follow) process.stdin.on("data", onInput);
+    while (!signal.aborted) {
+      const current = await fetchSessionOutput(sessionId, socket, signal);
+      if (signal.aborted) break;
+      opened = true;
+      screen.update(current);
+      await Bun.sleep(100);
+    }
+  } catch (error) {
+    if (!(signal.aborted || (opened && error instanceof SessionOutputUnavailableError)))
+      throw error;
+  } finally {
+    stop();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    if (!follow) {
+      process.stdin.off("data", onInput);
+      if (raw) process.stdin.setRawMode(wasRaw);
+      process.stdin.pause();
+    }
+    screen.close();
+    await pending;
+  }
+  if (failed) throw failed;
+}
+
+export async function runAttachCommand(args: string[]) {
   const options = parseAttachOptions(args);
+  options.sessionId = await resolveSessionId(options.sessionId, options.socket);
   await attachToSession(options);
 }

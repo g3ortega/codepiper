@@ -6,48 +6,22 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EventBusAdapter, SQLiteEventBus } from "@codepiper/core";
+import { EventBus } from "../../core";
+import { daemonDatabasePath, parseDaemonStart } from "../../core/src/daemonOptions";
+import { assertRuntime } from "../../core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
 import { Database } from "./db/db";
+import { sessionRetention } from "./db/retention";
+import { reconcileStartupHistory, startSessionCleanup } from "./maintenance";
+import { clearWaitingOnReply } from "./sessions/claudeWaiting";
 import { SessionManager } from "./sessions/sessionManager";
+import { reconcileSessions } from "./sessions/sessionRecovery";
 
 const DEFAULT_SOCKET_PATH = "/tmp/codepiper.sock";
-const DEFAULT_DB_PATH = path.join(os.homedir(), ".codepiper", "codepiper.db");
 const DEFAULT_WEB_DIR = path.resolve(__dirname, "../../web/dist");
 const DETACHED_STARTUP_GRACE_MS = 1500;
 
 const PID_FILE = path.join(os.homedir(), ".codepiper", "daemon.pid");
-
-function parseArgs(argv: string[]) {
-  const args = argv.slice(2);
-  let web = false;
-  let port: number | undefined;
-  let webDir: string | undefined;
-  let socketPath: string | undefined;
-  let detach = false;
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const next = args[i + 1];
-
-    if (arg === "--web") {
-      web = true;
-    } else if (arg === "--port" && next) {
-      port = Number.parseInt(next, 10);
-      i++;
-    } else if (arg === "--web-dir" && next) {
-      webDir = next;
-      i++;
-    } else if (arg === "--socket" && next) {
-      socketPath = next;
-      i++;
-    } else if (arg === "--detach") {
-      detach = true;
-    }
-  }
-
-  return { web, port, webDir, socketPath, detach };
-}
 
 function cleanupPidFile(expectedPid?: number) {
   try {
@@ -141,84 +115,29 @@ async function waitForDetachedStartup(child: ReturnType<typeof Bun.spawn>): Prom
   ]);
 }
 
-/**
- * Reconcile DB session states against actual tmux sessions on startup.
- * - RUNNING/STARTING sessions with a live tmux → re-adopt into SessionManager
- * - RUNNING/STARTING sessions without a tmux session → mark STOPPED
- * - Orphaned tmux sessions (no matching RUNNING DB record) → kill them
- */
 async function reconcileOrphanedSessions(
   db: Database,
-  sessionManager?: SessionManager
+  sessionManager: SessionManager
 ): Promise<void> {
-  // 1. Find DB sessions that claim to be active
-  const activeSessions = [
-    ...db.listSessions({ status: "RUNNING" }),
-    ...db.listSessions({ status: "STARTING" }),
-  ];
-
-  // 2. Get actual tmux codepiper sessions
-  const tmuxResult = Bun.spawnSync(["tmux", "list-sessions", "-F", "#{session_name}"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const tmuxSessionNames = new Set(
-    (tmuxResult.stdout?.toString() || "")
-      .split("\n")
-      .filter((name) => name.startsWith("codepiper-"))
-  );
-
-  // 3. Reconcile each DB session
-  let reconciled = 0;
-  let adopted = 0;
-  for (const session of activeSessions) {
-    const tmuxName = `codepiper-${session.id}`;
-    if (!tmuxSessionNames.has(tmuxName)) {
-      // Tmux is gone — mark STOPPED
-      db.updateSession(session.id, { status: "STOPPED" });
-      reconciled++;
-    } else if (sessionManager) {
-      // Tmux is alive — re-adopt into SessionManager
-      try {
-        await sessionManager.adoptSession(session.id);
-        adopted++;
-      } catch (err) {
-        console.warn(`Failed to adopt session ${session.id}:`, err);
-        db.updateSession(session.id, { status: "STOPPED" });
-        reconciled++;
-      }
-    }
-  }
-  if (reconciled > 0) {
-    console.log(`Reconciled ${reconciled} orphaned session(s) → STOPPED (no tmux session)`);
+  const { adopted, stopped, orphaned } = await reconcileSessions(db, sessionManager);
+  if (stopped > 0) {
+    console.log(`Marked ${stopped} session(s) STOPPED after checking tmux`);
   }
   if (adopted > 0) {
     console.log(`Re-adopted ${adopted} live session(s) from previous daemon run`);
   }
 
-  // 4. Kill orphaned tmux sessions that have no matching active DB record
-  const activeIds = new Set(activeSessions.map((s) => `codepiper-${s.id}`));
-  let killedTmux = 0;
-  for (const tmuxName of tmuxSessionNames) {
-    if (!activeIds.has(tmuxName)) {
-      try {
-        Bun.spawnSync(["tmux", "kill-session", "-t", tmuxName], {
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        killedTmux++;
-      } catch {
-        // ignore kill errors
-      }
-    }
-  }
-  if (killedTmux > 0) {
-    console.log(`Killed ${killedTmux} orphaned tmux session(s)`);
+  if (orphaned.size) {
+    // Multiple databases can share a tmux server. A name prefix cannot prove ownership.
+    console.warn(
+      `Left ${orphaned.size} unregistered CodePiper terminal(s) running. Check tmux list-sessions before starting replacements.`
+    );
   }
 }
 
 async function main() {
-  const cliArgs = parseArgs(process.argv);
+  assertRuntime();
+  const cliArgs = parseDaemonStart(process.argv.slice(2));
 
   // Handle --detach: re-spawn self in background without --detach flag
   if (cliArgs.detach) {
@@ -229,10 +148,13 @@ async function main() {
     }
 
     const filteredArgs = process.argv.slice(2).filter((a) => a !== "--detach");
-    const child = Bun.spawn([runtimeBin, entryScript, ...filteredArgs], {
-      stdio: ["ignore", "ignore", "ignore"],
-      env: process.env,
-    });
+    const child = Bun.spawn(
+      [runtimeBin, "--no-env-file", "--no-install", entryScript, ...filteredArgs],
+      {
+        stdio: ["ignore", "ignore", "ignore"],
+        env: process.env,
+      }
+    );
     const earlyExitCode = await waitForDetachedStartup(child);
     if (earlyExitCode !== null) {
       console.error(`Failed to start daemon in background (exit code: ${earlyExitCode})`);
@@ -247,7 +169,7 @@ async function main() {
 
   // Get socket path from environment or use default
   const socketPath = cliArgs.socketPath || process.env.CODEPIPER_SOCKET || DEFAULT_SOCKET_PATH;
-  const dbPath = process.env.CODEPIPER_DB_PATH || DEFAULT_DB_PATH;
+  const dbPath = daemonDatabasePath();
 
   // Create .codepiper directory if it doesn't exist (for persistent DB)
   // Use restrictive permissions (owner-only) to protect session data and credentials
@@ -263,15 +185,13 @@ async function main() {
   await ensureSocketPathAvailable(socketPath);
 
   // Check tmux availability (warn only — daemon can serve API/web without it)
-  const tmuxCheck = Bun.spawnSync(["tmux", "-V"], { stdout: "pipe", stderr: "pipe" });
-  if (tmuxCheck.exitCode !== 0) {
+  if (!Bun.which("tmux")) {
     console.warn(
       "Warning: tmux not found. Session management requires tmux 3.0+.\n" +
         "  Install tmux: https://github.com/tmux/tmux/wiki/Installing"
     );
   }
 
-  // Initialize database
   const db = new Database(dbPath);
   await db.init();
 
@@ -294,64 +214,12 @@ async function main() {
 
   console.log(`Database initialized: ${dbPath === ":memory:" ? "in-memory" : dbPath}`);
 
-  // Clean up old STOPPED/CRASHED sessions on startup (older than 24 hours)
-  const cleanupAgeMs = 24 * 60 * 60 * 1000; // 24 hours
-  const cleaned = db.cleanupOldSessions(cleanupAgeMs);
-  if (cleaned > 0) {
-    console.log(`Cleaned up ${cleaned} old session(s) from database`);
-  }
+  const { ms: retentionMs } = sessionRetention(process.env.CODEPIPER_RETENTION_HOURS);
 
-  // Backfill token_usage from existing transcript assistant events
-  const backfillRows = db.query(`
-    SELECT e.id, e.session_id, e.payload_json FROM events e
-    WHERE e.source = 'transcript' AND e.type = 'assistant'
-    AND e.id NOT IN (SELECT event_id FROM token_usage WHERE event_id IS NOT NULL)
-  `) as Array<{ id: number; session_id: string; payload_json: string }>;
+  const eventBus = new EventBus();
 
-  let backfilled = 0;
-  for (const row of backfillRows) {
-    try {
-      const parsed = JSON.parse(row.payload_json);
-      if (parsed.message?.usage) {
-        const usage = parsed.message.usage;
-        const promptTokens = usage.input_tokens || 0;
-        const completionTokens = usage.output_tokens || 0;
-        const cacheCreation = usage.cache_creation_input_tokens || 0;
-        const cacheRead = usage.cache_read_input_tokens || 0;
-        db.insertTokenUsage({
-          sessionId: row.session_id,
-          eventId: row.id,
-          model: parsed.message.model || "unknown",
-          promptTokens,
-          completionTokens,
-          cacheCreationInputTokens: cacheCreation,
-          cacheReadInputTokens: cacheRead,
-          totalTokens: promptTokens + completionTokens + cacheCreation + cacheRead,
-        });
-        backfilled++;
-      }
-    } catch {
-      // Skip unparseable events
-    }
-  }
-  if (backfilled > 0) {
-    console.log(`Backfilled ${backfilled} token usage record(s) from existing events`);
-  }
-
-  // Create SQLite event bus (shares same database file for zero dependencies)
-  const sqliteEventBus = new SQLiteEventBus({
-    dbPath,
-    consumerGroup: "codepiper-daemon",
-    consumerName: "daemon-main",
-    pollingIntervalMs: 100,
-  });
-
-  // Wrap with adapter to provide synchronous emit/on API
-  const eventBus = new EventBusAdapter<Record<string, any>>(sqliteEventBus);
-  console.log(`EventBus initialized: SQLite-based (polling interval: 100ms)`);
-
-  // Create session manager
-  const sessionManager = new SessionManager(db, eventBus);
+  const sessionManager = new SessionManager(db, eventBus, socketPath);
+  clearWaitingOnReply({ db, eventBus, sessionManager });
 
   // Reconcile DB sessions against actual tmux sessions (re-adopt live ones)
   await reconcileOrphanedSessions(db, sessionManager);
@@ -420,6 +288,7 @@ async function main() {
   let shutdownInProgress = false;
   let restartRequested = false;
   let server: DaemonServer | null = null;
+  let stopSessionCleanup: (() => void) | undefined;
 
   const spawnReplacementDaemon = (): boolean => {
     const runtimeBin = process.argv[0];
@@ -431,7 +300,7 @@ async function main() {
 
     const args = process.argv.slice(2).filter((arg) => arg !== "--detach");
     try {
-      const child = Bun.spawn([runtimeBin, entryScript, ...args], {
+      const child = Bun.spawn([runtimeBin, "--no-env-file", "--no-install", entryScript, ...args], {
         stdio: ["ignore", "ignore", "ignore"],
         env: process.env,
       });
@@ -447,6 +316,7 @@ async function main() {
   const shutdown = async (mode: "stop" | "restart" = "stop") => {
     if (shutdownInProgress) return;
     shutdownInProgress = true;
+    stopSessionCleanup?.();
 
     console.log(`\n${mode === "restart" ? "Restarting daemon..." : "Shutting down..."}`);
     let restartSpawned = false;
@@ -463,7 +333,6 @@ async function main() {
       } else {
         await sessionManager.stopAll();
       }
-      await eventBus.close();
       if (server) {
         await server.stop();
       }
@@ -507,8 +376,29 @@ async function main() {
   // Wire WebSocket manager to session manager for PTY streaming
   sessionManager.setWebSocketManager(server.wsManager);
 
-  // Write PID only after startup succeeds to avoid stale/clobbered pid files.
-  writePidFile(process.pid);
+  // A busy port or failed PID write must leave the user's saved history intact.
+  try {
+    writePidFile(process.pid);
+    const managed = sessionManager.listSessions().map((session) => session.id);
+    const { cleaned, backfilled } = reconcileStartupHistory(db, retentionMs, managed);
+    if (cleaned.length > 0) {
+      sessionManager.forgetSessions(cleaned);
+      console.log(`Cleaned up ${cleaned.length} old session(s) from database`);
+    }
+    if (backfilled > 0)
+      console.log(`Backfilled ${backfilled} token usage record(s) from existing events`);
+  } catch (error) {
+    await server.stop();
+    throw error;
+  }
+
+  stopSessionCleanup = startSessionCleanup({
+    db,
+    sessionManager,
+    hasPendingRequests: server.hasPendingRequests,
+    intervalMinutes: process.env.CODEPIPER_CLEANUP_INTERVAL_MINUTES,
+    retentionMs,
+  });
 
   const bannerLines = [
     "",

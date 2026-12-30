@@ -1,21 +1,13 @@
 import { GitBranch } from "lucide-react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { refLabel } from "./review";
 
 interface BranchSelectorProps {
   branches: string[];
   currentBranch: string;
-  selectedBase: string | null;
-  onSelectBase: (branch: string | null) => void;
+  selectedBase?: string;
+  onSelectBase: (branch: string | undefined) => void;
 }
-
-const WORKING_TREE = "__working_tree__";
 
 export function BranchSelector({
   branches,
@@ -23,44 +15,41 @@ export function BranchSelector({
   selectedBase,
   onSelectBase,
 }: BranchSelectorProps) {
-  // Sort branches: main/master first, then alphabetically, exclude current
-  const sorted = branches
+  const choices = branches
     .filter((b) => b !== currentBranch)
     .sort((a, b) => {
-      const aMain = a === "main" || a === "master";
-      const bMain = b === "main" || b === "master";
-      if (aMain && !bMain) return -1;
-      if (!aMain && bMain) return 1;
-      return a.localeCompare(b);
+      const priority = (name: string) => Number(name === "main" || name === "master");
+      return priority(b) - priority(a) || a.localeCompare(b);
     });
-
-  if (sorted.length === 0) return null;
+  if (selectedBase && !choices.includes(selectedBase)) choices.unshift(selectedBase);
+  if (!choices.length) return null;
 
   return (
-    <div className="hidden sm:flex items-center gap-1.5">
-      <span className="text-[10px] uppercase tracking-wider text-muted-foreground/60 font-semibold">
-        vs
-      </span>
-      <Select
-        value={selectedBase ?? WORKING_TREE}
-        onValueChange={(v) => onSelectBase(v === WORKING_TREE ? null : v)}
+    <Select
+      value={selectedBase ?? ""}
+      onValueChange={(value) => onSelectBase(value === " " ? undefined : value)}
+    >
+      <SelectTrigger
+        aria-label="Compare with a base branch"
+        className="min-h-11 max-w-40 gap-0.5 px-1.5 text-xs sm:gap-1.5 sm:px-2 md:min-h-9"
       >
-        <SelectTrigger className="h-7 w-auto min-w-[120px] max-w-[200px] gap-1.5 border-border/60 bg-muted/30 text-xs font-mono px-2">
-          <GitBranch className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={WORKING_TREE} className="text-xs">
-            Working tree
+        <GitBranch className="size-4 shrink-0" />
+        <span className="hidden min-w-0 truncate sm:block">
+          {selectedBase ? `vs ${refLabel(selectedBase)}` : "Compare"}
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value=" ">Working tree</SelectItem>
+        {choices.map((branch) => (
+          <SelectItem
+            key={branch}
+            value={branch}
+            className="max-w-[80vw] break-all font-mono text-xs"
+          >
+            {branch}
           </SelectItem>
-          <SelectSeparator />
-          {sorted.map((b) => (
-            <SelectItem key={b} value={b} className="text-xs font-mono">
-              {b}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

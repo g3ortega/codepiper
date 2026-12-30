@@ -18,7 +18,7 @@ export function SessionsByProviderChart({ data }: SessionsByProviderChartProps) 
           <CardTitle className="text-base">Sessions by Provider</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex h-[280px] items-center justify-center text-sm text-muted-foreground/50">
+          <div className="flex h-28 items-center justify-center text-sm text-muted-foreground">
             No session data yet
           </div>
         </CardContent>
@@ -56,7 +56,7 @@ export function SessionsByProviderChart({ data }: SessionsByProviderChartProps) 
                 fontSize: "12px",
                 color: "hsl(var(--foreground))",
               }}
-              formatter={(value: number | undefined) => [`${value ?? 0} sessions`, "Count"]}
+              formatter={(value) => [`${value ?? 0} sessions`, "Count"]}
             />
             <Bar dataKey="count" fill="#8b5cf6" radius={[4, 4, 0, 0]} maxBarSize={48} />
           </BarChart>

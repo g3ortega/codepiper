@@ -1,3 +1,8 @@
+import { getSocketPath } from "./api";
+
+/** Options without a value. The word after any other option belongs to it. */
+const switches = new Set(["--default", "--replace"]);
+
 export function getFlag(args: string[], flag: string): boolean {
   return args.includes(`--${flag}`);
 }
@@ -39,28 +44,12 @@ export function getAllOptions(args: string[], flag: string): string[] {
   return values;
 }
 
-export function getSubcommand(args: string[]): string | undefined {
-  for (const arg of args) {
-    if (!arg.startsWith("-")) return arg;
-  }
-  return undefined;
-}
-
 export function getPositional(args: string[], index: number): string | undefined {
-  let count = 0;
-  for (const arg of args) {
-    if (!arg.startsWith("-")) {
-      if (count === index) return arg;
-      count++;
-    }
-  }
-  return undefined;
+  return parseSocketArgs(args, getSocketPath(), "skip").positionals[index];
 }
 
 export function getSocket(args: string[]): string {
-  return (
-    getOptionShort(args, "socket", "s") || process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock"
-  );
+  return parseSocketArgs(args, getSocketPath(), "skip").socket;
 }
 
 export function getRequiredValue(args: string[], index: number, flag: string): string {
@@ -69,4 +58,48 @@ export function getRequiredValue(args: string[], index: number, flag: string): s
     throw new Error(`${flag} requires a value`);
   }
   return value;
+}
+
+export function commandValue(
+  args: string[],
+  index: number,
+  flag: string,
+  allowNegative = false
+): string {
+  const value = getRequiredValue(args, index, flag);
+  if (!value.trim() || (value.startsWith("-") && !(allowNegative && /^-\d/.test(value)))) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
+}
+
+export function socketPositionals(args: string[], socket = getSocketPath()) {
+  return parseSocketArgs(args, socket, "reject");
+}
+
+function parseSocketArgs(
+  args: string[],
+  socket: string,
+  otherFlags: "skip" | "reject"
+): { socket: string; positionals: string[] } {
+  const positionals: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (arg === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === "--socket" || arg === "-s") {
+      socket = commandValue(args, i, arg);
+      i++;
+    } else if (arg.startsWith("-")) {
+      if (otherFlags === "reject")
+        throw new Error("Unknown option. Check the command's --help for supported options.");
+      if (!switches.has(arg)) i++;
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { socket, positionals };
 }

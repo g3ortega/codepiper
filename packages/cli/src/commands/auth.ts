@@ -1,5 +1,5 @@
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 interface AuthOptions {
   socket: string;
@@ -8,7 +8,7 @@ interface AuthOptions {
 }
 
 export function parseAuthOptions(args: string[]): AuthOptions {
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   const positional: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -17,8 +17,10 @@ export function parseAuthOptions(args: string[]): AuthOptions {
       continue;
     }
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
+    } else if (arg.startsWith("-") && positional[0] !== "reset-password") {
+      throw new Error("Unknown option. Check auth --help.");
     } else {
       positional.push(arg);
     }

@@ -1,429 +1,118 @@
-/**
- * Test automatic permission request handling via PolicyEngine
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
+import type { PolicyRule } from "../sessions/policyTypes";
 import { SessionManager } from "../sessions/sessionManager";
-import type { HookContext } from "./hooks";
-import { handleHookEvent } from "./hooks";
+import { type HookContext, handleHookEvent } from "./hooks";
 
-describe("Permission Request Auto-Handling", () => {
+// The fields Claude Code 2.1.358 sends when it is about to ask for permission.
+const request = {
+  session_id: "8de3a592-234e-4b4b-9f39-106f8f0d7f68",
+  permission_mode: "default",
+  hook_event_name: "PermissionRequest",
+  tool_name: "Bash",
+  tool_input: { command: "rm -rf node_modules", description: "Remove packages" },
+};
+
+describe("Claude permission requests", () => {
+  const sessionId = "permission-test";
   let db: Database;
-  let eventBus: EventBus;
-  let policyEngine: PolicyEngine;
-  let auditLogger: AuditLogger;
-  let sessionManager: SessionManager;
-  let sessionId: string;
-
-  function mockManagedSession(): void {
-    sessionManager.getSession = mock((_sessionId: string) => ({
-      id: sessionId,
-      provider: "claude-code",
-      cwd: "/tmp/test",
-      status: "RUNNING",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })) as any;
-  }
+  let ctx: HookContext;
+  let sendKeys: ReturnType<typeof mock>;
 
   beforeEach(async () => {
-    // Setup in-memory database
     db = new Database(":memory:");
     await db.init();
-
-    eventBus = new EventBus();
-    policyEngine = new PolicyEngine({ defaultAction: "ask" });
-    auditLogger = new AuditLogger(db);
-    sessionManager = new SessionManager(db, eventBus);
-
-    // Create test session
-    sessionId = crypto.randomUUID();
-    db.createSession({
-      id: sessionId,
-      provider: "claude-code",
-      cwd: "/tmp/test",
-      status: "RUNNING",
-    });
-  });
-
-  afterEach(async () => {
-    await db.close();
-  });
-
-  test("auto-approves permission when policy allows", async () => {
-    // Create policy that allows write operations to /tmp/**
-    db.createPolicy({
-      name: "Allow /tmp writes",
-      enabled: true,
-      priority: 100,
-      sessionId,
-      rules: [
-        {
-          id: "rule-1",
-          action: "allow",
-          tool: "write",
-          args: { input: "/tmp/**" },
-          reason: "Safe temporary directory",
-        },
-      ],
-    });
-
-    // Mock SessionManager.sendKeys to verify it's called
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {});
-    sessionManager.sendKeys = sendKeysMock;
-    mockManagedSession();
-
-    // Create hook context
-    const ctx: HookContext = {
+    db.createSession({ id: sessionId, provider: "claude-code", cwd: "/work", status: "RUNNING" });
+    const eventBus = new EventBus();
+    const sessionManager = new SessionManager(db, eventBus);
+    sendKeys = mock(async () => {});
+    sessionManager.sendKeys = sendKeys;
+    const session = db.getSession(sessionId);
+    if (!session) throw new Error("Missing test session");
+    sessionManager.registerSession(session, { closed: false, pid: 1 } as any);
+    ctx = {
       db,
       eventBus,
       sessionManager,
-      policyEngine,
-      auditLogger,
+      policyEngine: new PolicyEngine({ defaultAction: "ask" }),
+      auditLogger: new AuditLogger(db),
     };
-
-    // Simulate permission request hook
-    const hookPayload = {
-      sessionId,
-      event: "PermissionRequest",
-      data: {
-        input: "/tmp/test-file.txt",
-        requestedPermissions: [{ operation: "write", path: "/tmp/test-file.txt" }],
-      },
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(hookPayload),
-    });
-
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-
-    const result = await response.json();
-    expect(result.allow).toBe(true);
-    expect(result.decision).toBe("allow");
-    expect(result.message).toContain("Safe temporary directory");
-
-    // Verify sendKeys was called with approval
-    expect(sendKeysMock).toHaveBeenCalledTimes(1);
-    expect(sendKeysMock).toHaveBeenCalledWith(sessionId, ["1", "enter"]);
-
-    // Verify event was stored
-    const events = db.getEventsBySessionId(sessionId);
-    expect(events.length).toBe(1);
-    expect(events[0].type).toBe("PermissionRequest");
-    expect(events[0].payload).toHaveProperty("policyAction", "allow");
-
-    // Verify audit log
-    const decisions = db.getPolicyDecisionsBySessionId(sessionId);
-    expect(decisions.length).toBe(1);
-    expect(decisions[0].decision).toBe("allow");
   });
 
-  test("bypasses policy engine when session is in dangerous mode", async () => {
-    db.updateSession(sessionId, {
-      metadata: {
-        security: {
-          dangerousMode: true,
-        },
-      },
-    });
+  // Every prompt has its own options. Typing "2" once meant "always allow" to Claude.
+  afterEach(() => {
+    expect(sendKeys).not.toHaveBeenCalled();
+    db.close();
+  });
 
+  function policy(...rules: Omit<PolicyRule, "id">[]) {
     db.createPolicy({
-      id: "deny-everything",
-      name: "Deny all writes",
+      name: "Example",
       enabled: true,
-      priority: 100,
+      priority: 1,
       sessionId,
-      rules: [
-        {
-          id: "rule-deny-all",
-          action: "deny",
-          tool: "write",
-          reason: "Would normally deny",
-        },
-      ],
+      rules: rules.map((rule, index) => ({ id: `rule-${index}`, ...rule })),
     });
+  }
 
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {});
-    sessionManager.sendKeys = sendKeysMock;
-    mockManagedSession();
-
-    const ctx: HookContext = {
-      db,
-      eventBus,
-      sessionManager,
-      policyEngine,
-      auditLogger,
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sessionId,
-        event: "PermissionRequest",
-        data: {
-          input: "/etc/passwd",
-          requestedPermissions: [{ operation: "write", path: "/etc/passwd" }],
-        },
+  async function ask(data: object = request, context = ctx) {
+    const response = await handleHookEvent(
+      new Request("http://localhost/hooks/claude", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, event: "PermissionRequest", data }),
       }),
+      context
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+
+  test("matches rules against the tool and the input Claude sends", async () => {
+    policy(
+      { action: "allow", tool: "Bash", args: { command: "git status*" }, reason: "Only reads" },
+      { action: "deny", tool: "Bash", args: { command: "rm *" }, reason: "Removes files" }
+    );
+    expect(await ask()).toEqual({
+      decision: "deny",
+      allow: false,
+      message: "Removes files",
+      denialMessage: "Removes files",
+    });
+    expect(await ask({ ...request, tool_input: { command: "git status --short" } })).toMatchObject({
+      decision: "allow",
+      allow: true,
+    });
+    expect(await ask({ ...request, tool_name: "Edit", tool_input: {} })).toMatchObject({
+      decision: "ask",
     });
 
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-
-    const result = await response.json();
-    expect(result.decision).toBe("allow");
-    expect(result.message).toContain("Dangerous mode");
-
-    expect(sendKeysMock).toHaveBeenCalledTimes(1);
-    expect(sendKeysMock).toHaveBeenCalledWith(sessionId, ["1", "enter"]);
-
-    const decisions = db.getPolicyDecisionsBySessionId(sessionId);
-    expect(decisions.length).toBe(1);
-    expect(decisions[0].decision).toBe("allow");
-    expect(decisions[0].toolName).toBe("dangerous_mode_bypass");
+    const saved = db.getPolicyDecisionsBySessionId(sessionId);
+    expect(saved.map((row) => [row.toolName, row.decision]).sort()).toEqual([
+      ["Bash", "allow"],
+      ["Bash", "deny"],
+      ["Edit", "ask"],
+    ]);
+    expect(saved.find((row) => row.decision === "deny")?.args).toEqual(request.tool_input);
+    const [event] = db.getEventsBySessionId(sessionId);
+    expect(event.payload).toMatchObject({ tool_name: "Bash", policyAction: "deny" });
   });
 
-  test("auto-denies permission when policy denies", async () => {
-    // Create policy that denies write operations to sensitive paths
-    db.createPolicy({
-      name: "Deny sensitive writes",
-      enabled: true,
-      priority: 100,
-      sessionId,
-      rules: [
-        {
-          id: "rule-1",
-          action: "deny",
-          tool: "write",
-          args: { input: "~/.ssh/**" },
-          reason: "Sensitive SSH directory",
-        },
-      ],
-    });
-
-    // Mock SessionManager.sendKeys
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {});
-    sessionManager.sendKeys = sendKeysMock;
-    mockManagedSession();
-
-    const ctx: HookContext = {
-      db,
-      eventBus,
-      sessionManager,
-      policyEngine,
-      auditLogger,
-    };
-
-    const hookPayload = {
-      sessionId,
-      event: "PermissionRequest",
-      data: {
-        input: "~/.ssh/config",
-        requestedPermissions: [{ operation: "write", path: "~/.ssh/config" }],
-      },
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(hookPayload),
-    });
-
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-
-    const result = await response.json();
-    expect(result.allow).toBe(false);
-    expect(result.decision).toBe("deny");
-    expect(result.message).toContain("Sensitive SSH directory");
-
-    // Verify sendKeys was called with denial
-    expect(sendKeysMock).toHaveBeenCalledTimes(1);
-    expect(sendKeysMock).toHaveBeenCalledWith(sessionId, ["2", "enter"]);
-
-    // Verify audit log
-    const decisions = db.getPolicyDecisionsBySessionId(sessionId);
-    expect(decisions.length).toBe(1);
-    expect(decisions[0].decision).toBe("deny");
+  test("dangerous mode allows the request and records the tool it allowed", async () => {
+    policy({ action: "deny", tool: "*" });
+    db.updateSession(sessionId, { metadata: { security: { dangerousMode: true } } });
+    expect(await ask()).toMatchObject({ decision: "allow" });
+    const [saved] = db.getPolicyDecisionsBySessionId(sessionId);
+    expect(saved).toMatchObject({ toolName: "Bash", decision: "allow" });
+    expect(saved.reason).toContain("Dangerous mode");
   });
 
-  test("skips auto-send when session is not actively managed", async () => {
-    db.createPolicy({
-      name: "Allow write for test",
-      enabled: true,
-      priority: 100,
-      sessionId,
-      rules: [
-        {
-          id: "rule-1",
-          action: "allow",
-          tool: "write",
-          reason: "Managed session required for key injection",
-        },
-      ],
-    });
-
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {});
-    sessionManager.sendKeys = sendKeysMock;
-    // Intentionally do not mock getSession() to simulate DB-only session.
-
-    const ctx: HookContext = {
-      db,
-      eventBus,
-      sessionManager,
-      policyEngine,
-      auditLogger,
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sessionId,
-        event: "PermissionRequest",
-        data: {
-          input: "/tmp/test-file.txt",
-          requestedPermissions: [{ operation: "write", path: "/tmp/test-file.txt" }],
-        },
-      }),
-    });
-
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-    const result = await response.json();
-    expect(result.allow).toBe(true);
-    expect(result.decision).toBe("allow");
-    expect(sendKeysMock).not.toHaveBeenCalled();
-  });
-
-  test("does not send keys when policy action is 'ask'", async () => {
-    // Create policy that asks user for confirmation
-    db.createPolicy({
-      name: "Ask for important operations",
-      enabled: true,
-      priority: 100,
-      sessionId,
-      rules: [
-        {
-          id: "rule-1",
-          action: "ask",
-          tool: "write",
-          args: { input: "/etc/**" },
-          reason: "System configuration - needs user confirmation",
-        },
-      ],
-    });
-
-    // Mock SessionManager.sendKeys
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {});
-    sessionManager.sendKeys = sendKeysMock;
-
-    const ctx: HookContext = {
-      db,
-      eventBus,
-      sessionManager,
-      policyEngine,
-      auditLogger,
-    };
-
-    const hookPayload = {
-      sessionId,
-      event: "PermissionRequest",
-      data: {
-        input: "/etc/hosts",
-        requestedPermissions: [{ operation: "write", path: "/etc/hosts" }],
-      },
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(hookPayload),
-    });
-
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-
-    const result = await response.json();
-    expect(result.decision).toBe("ask");
-    expect(result.message).toContain("user confirmation");
-
-    // Verify sendKeys was NOT called (user must respond manually)
-    expect(sendKeysMock).not.toHaveBeenCalled();
-
-    // Verify event was still stored
-    const events = db.getEventsBySessionId(sessionId);
-    expect(events.length).toBe(1);
-    expect(events[0].payload).toHaveProperty("policyAction", "ask");
-  });
-
-  test("handles sendKeys errors gracefully", async () => {
-    // Create allow policy
-    db.createPolicy({
-      name: "Allow writes",
-      enabled: true,
-      priority: 100,
-      sessionId,
-      rules: [
-        {
-          id: "rule-1",
-          action: "allow",
-          tool: "write",
-          reason: "Test policy",
-        },
-      ],
-    });
-
-    // Mock sendKeys to throw error
-    const sendKeysMock = mock(async (_sessionId: string, _keys: string[]) => {
-      throw new Error("Session not found");
-    });
-    sessionManager.sendKeys = sendKeysMock;
-    mockManagedSession();
-
-    const ctx: HookContext = {
-      db,
-      eventBus,
-      sessionManager,
-      policyEngine,
-      auditLogger,
-    };
-
-    const hookPayload = {
-      sessionId,
-      event: "PermissionRequest",
-      data: {
-        input: "/tmp/test.txt",
-        requestedPermissions: [{ operation: "write", path: "/tmp/test.txt" }],
-      },
-    };
-
-    const req = new Request("http://localhost/hooks/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(hookPayload),
-    });
-
-    // Should not throw even if sendKeys fails
-    const response = await handleHookEvent(req, ctx);
-    expect(response.status).toBe(200);
-
-    const result = await response.json();
-    expect(result.allow).toBe(true);
-    expect(result.decision).toBe("allow");
-
-    // Decision should still be recorded even if sendKeys failed
-    const decisions = db.getPolicyDecisionsBySessionId(sessionId);
-    expect(decisions.length).toBe(1);
-    expect(decisions[0].decision).toBe("allow");
+  test("leaves the choice to the person when there is no policy to apply", async () => {
+    expect(await ask()).toMatchObject({ decision: "ask" });
+    expect(await ask({})).toMatchObject({ decision: "ask" });
+    const { policyEngine: _, auditLogger: __, ...bare } = ctx;
+    expect(await ask(request, bare)).toEqual({ decision: "ask", allow: false });
   });
 });

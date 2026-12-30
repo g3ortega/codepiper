@@ -18,6 +18,7 @@ run_step format:check
 run_step lint
 run_step typecheck
 run_step typecheck:strict
+run_step typecheck:native
 run_step test
 if [[ "${RUN_ONBOARDING_SMOKE:-0}" == "1" ]]; then
   run_step test:onboarding-smoke

@@ -1,3 +1,4 @@
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
 import {
   ArrowLeft,
   Bell,
@@ -6,28 +7,35 @@ import {
   GitBranch,
   OctagonX,
   Pencil,
+  Play,
   RotateCw,
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { EventsView } from "../components/events/EventsView";
+import { isActiveSession } from "@/lib/utils";
+import { HistoryView } from "../components/events/HistoryView";
 import { GitView } from "../components/git/GitView";
+import { reviewIdentity } from "../components/git/reviewDraft";
+import { useGitStatus } from "../components/git/useGitStatus";
+import { useSessionNavigation } from "../components/layout/SessionNavigation";
+import { sessionLabel, sessionVariant } from "../components/layout/sessionOrder";
 import { ThemeMenuButton } from "../components/layout/ThemePicker";
-import { LogsView } from "../components/logs/LogsView";
 import { SessionPoliciesView } from "../components/policies/SessionPoliciesView";
-import { ProviderBadge } from "../components/sessions/ProviderBadge";
+import { CreateSessionDialog } from "../components/sessions/CreateSessionDialog";
+import { SessionFolder } from "../components/sessions/SessionFolder";
+import { SessionModel } from "../components/sessions/SessionModel";
 import { TerminalView } from "../components/terminal/TerminalView";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { useNotifications } from "../contexts/NotificationContext";
-import { api } from "../lib/api";
-import { useSessions } from "../lib/hooks/useSessions";
+import { ApiError, api } from "../lib/api";
 import {
+  canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
   FALLBACK_PROVIDER_OPTIONS,
   getProviderInfo,
@@ -36,12 +44,11 @@ import {
   supportsSessionHistoryViews,
 } from "../lib/providerCapabilities";
 import {
-  buildSessionDisplayNameMap,
+  defaultSessionName,
   getSessionCustomName,
-  getSessionDefaultLabel,
   getSessionDisplayName,
 } from "../lib/sessionPresentation";
-import { formatRelativeTime, getStatusColor, truncate } from "../lib/utils";
+import { cn, formatRelativeTime } from "../lib/utils";
 import type { ProviderInfo, Session } from "../types/api";
 
 const TAB_LABELS: Record<SessionDetailTab, string> = {
@@ -53,16 +60,28 @@ const TAB_LABELS: Record<SessionDetailTab, string> = {
 };
 
 export function SessionDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <SessionDetail key={id} />;
+}
+
+function SessionDetail() {
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
-  const { sessions: allSessions, refresh: refreshSessions } = useSessions();
+  const { names: sessionDisplayNames, refresh: refreshSessions } = useSessionNavigation();
   const { counts } = useNotifications();
   const [session, setSession] = useState<Session | null>(null);
-  const [branch, setBranch] = useState<string | null>(null);
+  const branch = useGitStatus(id ?? "", !!id).status?.branch;
   const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState<string>();
+  const retrySession = useRef<(() => Promise<void>) | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [savingName, setSavingName] = useState(false);
+  const [reopening, setReopening] = useState<"resume" | "recover">();
+  const actionInFlight = useRef(false);
+  const [restarts, setRestarts] = useState(0);
+  const [ending, setEnding] = useState(false);
+  const sessionRevision = useRef(0);
   const [providerOptions, setProviderOptions] = useState<ProviderInfo[]>([
     ...FALLBACK_PROVIDER_OPTIONS,
   ]);
@@ -86,7 +105,6 @@ export function SessionDetailPage() {
     tab && availableTabs.includes(tab as SessionDetailTab)
       ? (tab as SessionDetailTab)
       : (availableTabs[0] ?? "terminal");
-  const sessionDisplayNames = useMemo(() => buildSessionDisplayNameMap(allSessions), [allSessions]);
   const sessionCustomName = useMemo(
     () => (session ? getSessionCustomName(session) : null),
     [session]
@@ -138,43 +156,52 @@ export function SessionDetailPage() {
   useEffect(() => {
     if (!id) return;
 
+    let cancelled = false;
+    let missing = false;
+    let pendingSession: AbortController | undefined;
     const fetchSession = async () => {
+      if (actionInFlight.current || pendingSession) return;
+      const revision = sessionRevision.current;
+      const request = new AbortController();
+      pendingSession = request;
+      const timeout = setTimeout(() => request.abort(), 15_000);
       try {
-        setLoading(true);
-        const response = await api.getSession(id);
+        const response = await api.getSession(id, request.signal);
+        if (cancelled || revision !== sessionRevision.current) return;
+        if (response.session?.id !== id) throw new Error("Unexpected session");
+        missing = false;
         setSession(response.session);
+        setReadError(undefined);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to fetch session");
-        navigate("/sessions");
+        if (cancelled || revision !== sessionRevision.current) return;
+        if (err instanceof ApiError && err.status === 404) {
+          // Retention runs do not send a deletion event. Close stale actions now
+          // and let the refreshed list confirm which review to discard.
+          setSession(null);
+          setReadError("Session not found. Its history may have expired.");
+          if (!missing) void refreshSessions();
+          missing = true;
+        } else {
+          setReadError("Couldn’t check this session. Check the daemon and try again.");
+        }
       } finally {
-        setLoading(false);
+        clearTimeout(timeout);
+        pendingSession = undefined;
+        if (!cancelled && revision === sessionRevision.current) setLoading(false);
       }
     };
 
-    const fetchBranch = async () => {
-      try {
-        const res = await api.getGitStatus(id);
-        setBranch(res.branch || null);
-      } catch {
-        // not a git repo or session not ready
-      }
+    retrySession.current = fetchSession;
+    void fetchSession();
+    const interval = setInterval(fetchSession, 5000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      retrySession.current = null;
+      pendingSession?.abort();
     };
-
-    fetchSession();
-    fetchBranch();
-
-    const interval = setInterval(async () => {
-      try {
-        const response = await api.getSession(id);
-        setSession(response.session);
-      } catch {
-        // ignore polling errors
-      }
-      fetchBranch();
-    }, 5000);
-
-    return () => clearInterval(interval);
-  }, [id, navigate]);
+  }, [id, refreshSessions]);
 
   useEffect(() => {
     if (!id) return;
@@ -227,51 +254,60 @@ export function SessionDetailPage() {
     setNameDraft(sessionCustomName ?? "");
   }, [renaming, sessionCustomName]);
 
-  const handleStop = async () => {
-    if (!id) return;
+  const endSession = async (action: "stop" | "kill") => {
+    if (!id || actionInFlight.current) return;
+    actionInFlight.current = true;
+    sessionRevision.current++;
+    setEnding(true);
     try {
-      await api.stopSession(id);
-      toast.success("Session stopped");
-      const response = await api.getSession(id);
-      setSession(response.session);
+      if (action === "stop") await api.stopSession(id);
+      else await api.killSession(id);
+      toast.success(action === "stop" ? "Session stopped" : "Session killed");
+      setSession((previous) => previous && { ...previous, status: "STOPPED" });
+      void refreshSessions();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to stop session");
+      toast.error(err instanceof Error ? err.message : `Failed to ${action} session`);
+    } finally {
+      actionInFlight.current = false;
+      setEnding(false);
     }
   };
+  const handleStop = () => void endSession("stop");
+  const handleKill = () => void endSession("kill");
 
-  const handleKill = async () => {
-    if (!id) return;
+  const reopen = async (
+    action: "resume" | "recover",
+    options?: LaunchModel & { restart?: boolean }
+  ) => {
+    if (!id || actionInFlight.current) return false;
+    actionInFlight.current = true;
+    sessionRevision.current++;
+    setReopening(action);
     try {
-      await api.killSession(id);
-      toast.success("Session killed");
-      const response = await api.getSession(id);
+      const response = await (action === "resume"
+        ? api.resumeSession(id, options)
+        : api.recoverSession(id));
+      toast.success(
+        options?.restart
+          ? "Session restarted"
+          : action === "resume"
+            ? "Session resumed"
+            : "Session recovered"
+      );
       setSession(response.session);
+      if (options?.restart) setRestarts((count) => count + 1);
+      void refreshSessions();
+      return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to kill session");
+      toast.error(err instanceof Error ? err.message : `Failed to ${action} session`);
+      return false;
+    } finally {
+      actionInFlight.current = false;
+      setReopening(undefined);
     }
   };
-
-  const handleResume = async () => {
-    if (!id) return;
-    try {
-      const response = await api.resumeSession(id);
-      toast.success("Session resumed");
-      setSession(response.session);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to resume session");
-    }
-  };
-
-  const handleRecover = async () => {
-    if (!id) return;
-    try {
-      const response = await api.recoverSession(id);
-      toast.success("Session recovered");
-      setSession(response.session);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to recover session");
-    }
-  };
+  const handleResume = () => void reopen("resume");
+  const handleRecover = () => void reopen("recover");
 
   const handleStartRename = useCallback(() => {
     if (!session) return;
@@ -295,7 +331,14 @@ export function SessionDetailPage() {
       const response = await api.updateSessionName(id, {
         name: nextName.length > 0 ? nextName : null,
       });
-      setSession(response.session);
+      sessionRevision.current++;
+      setSession(
+        (current) =>
+          current && {
+            ...current,
+            metadata: { ...current.metadata, ui: response.session.metadata?.ui },
+          }
+      );
       setRenaming(false);
       await refreshSessions();
       toast.success(nextName.length > 0 ? "Session name updated" : "Session name reset");
@@ -305,25 +348,6 @@ export function SessionDetailPage() {
       setSavingName(false);
     }
   }, [id, nameDraft, refreshSessions, savingName, session]);
-
-  const getStatusVariant = (
-    status: string
-  ): "default" | "secondary" | "destructive" | "outline" | "success" | "warning" => {
-    const color = getStatusColor(status);
-    switch (color) {
-      case "green":
-        return "success";
-      case "yellow":
-        return "warning";
-      case "red":
-        return "destructive";
-      case "blue":
-      case "cyan":
-        return "default";
-      default:
-        return "secondary";
-    }
-  };
 
   if (loading) {
     return (
@@ -339,119 +363,165 @@ export function SessionDetailPage() {
   if (!session) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-center">
-          <p className="text-muted-foreground mb-3">Session not found</p>
-          <button
-            type="button"
-            onClick={() => navigate("/sessions")}
-            className="text-sm text-primary hover:underline"
-          >
-            Back to sessions
-          </button>
+        <div className="p-4 text-center">
+          <p role="status" className="text-muted-foreground mb-3">
+            {readError}
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button
+              type="button"
+              className="min-h-11"
+              onClick={() => {
+                setLoading(true);
+                void retrySession.current?.();
+              }}
+            >
+              Retry session
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => navigate("/sessions")}
+            >
+              Back to sessions
+            </Button>
+          </div>
         </div>
       </div>
     );
   }
 
-  const canStop = session.status === "RUNNING" || session.status === "STARTING";
-  const canKill = session.status !== "STOPPED" && session.status !== "CRASHED";
-  const canResume = session.status === "STOPPED" || session.status === "CRASHED";
+  const reviewing = activeTab === "git";
+  const scrollHeader = reviewing || activeTab === "logs" || activeTab === "events";
+  const canResume = canResumeProviderSession(session, providerOptions);
   const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
-  const isActive = session.status === "RUNNING" || session.status === "STARTING";
+  const isActive = isActiveSession(session);
   const sessionUnreadCount = counts.bySession[session.id] ?? 0;
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Session header */}
-      <div className="border-b border-border px-4 md:px-6 py-2 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 md:gap-3 md:mb-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => navigate("/sessions")}
-                className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span className="hidden sm:inline">Sessions</span>
-              </button>
-              <span className="text-muted-foreground/30 hidden sm:inline">/</span>
-              {renaming ? (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Input
-                    value={nameDraft}
-                    onChange={(event) => setNameDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void handleSaveRename();
-                      }
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        handleCancelRename();
-                      }
-                    }}
-                    disabled={savingName}
-                    placeholder={getSessionDefaultLabel(session.cwd)}
-                    className="h-8 w-[170px] md:w-[250px] text-sm"
-                    maxLength={80}
-                    autoFocus
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    onClick={() => void handleSaveRename()}
-                    disabled={savingName}
-                  >
-                    <Check className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    onClick={handleCancelRename}
-                    disabled={savingName}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <h1 className="text-base md:text-lg font-semibold truncate max-w-[210px] md:max-w-[360px]">
-                    {sessionDisplayName}
-                  </h1>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                    onClick={handleStartRename}
-                    aria-label="Rename session"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              )}
-              <Badge variant="outline" className="font-mono text-[10px] shrink-0">
-                {truncate(session.id, 8)}
-              </Badge>
-              <ProviderBadge provider={session.provider} />
-              <Badge variant={getStatusVariant(session.status)} className="shrink-0">
-                {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
-                {session.status}
-              </Badge>
-              {sessionUnreadCount > 0 && (
-                <Badge variant="warning" className="shrink-0">
-                  <Bell className="h-3 w-3 mr-1" />
-                  {sessionUnreadCount > 99 ? "99+" : sessionUnreadCount} unread
+    <div
+      className={
+        scrollHeader
+          ? "grid min-h-full grid-cols-1 grid-rows-[auto_minmax(24rem,1fr)]"
+          : "flex flex-col h-full"
+      }
+    >
+      <header className="border-b border-border px-[12px] md:px-6 pb-1 md:py-5 pt-safe md:pt-5 bg-gradient-to-b from-primary/10 via-primary/[0.04] to-transparent">
+        <div
+          className={cn(
+            "flex items-center gap-x-[4px] max-md:flex-wrap md:items-start md:justify-between md:gap-2",
+            reviewing && "md:flex-wrap"
+          )}
+        >
+          <div className="contents min-w-0 md:block">
+            <div className="contents md:mb-2 md:flex md:flex-wrap md:items-center md:gap-3">
+              <div className="flex min-w-0 flex-[1_0_min(100%,9rem)] items-center gap-[2px] md:contents">
+                <button
+                  type="button"
+                  onClick={() => navigate("/sessions")}
+                  aria-label="Sessions"
+                  className="flex shrink-0 items-center justify-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground max-md:-ml-[8px] max-md:size-[44px]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span className="hidden md:inline">Sessions</span>
+                </button>
+                <span className="text-muted-foreground/30 hidden md:inline">/</span>
+                {renaming ? (
+                  <div className="flex min-w-0 items-center gap-1.5 max-md:flex-1">
+                    <Input
+                      aria-label="Session name"
+                      value={nameDraft}
+                      onChange={(event) => setNameDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleSaveRename();
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          handleCancelRename();
+                        }
+                      }}
+                      disabled={savingName}
+                      placeholder={defaultSessionName(session)}
+                      className="h-10 min-w-0 flex-1 text-base md:h-8 md:w-[250px] md:flex-none md:text-sm"
+                      maxLength={80}
+                      autoFocus
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="max-md:size-[44px] md:size-8"
+                      aria-label="Save session name"
+                      onClick={() => void handleSaveRename()}
+                      disabled={savingName}
+                    >
+                      <Check className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="max-md:size-[44px] md:size-8"
+                      aria-label="Cancel rename"
+                      onClick={handleCancelRename}
+                      disabled={savingName}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-[2px] min-w-0 md:gap-1.5">
+                    <h1
+                      className="truncate text-base font-semibold md:max-w-[360px] md:text-lg"
+                      title={sessionDisplayName}
+                    >
+                      {sessionDisplayName}
+                    </h1>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-[44px] md:size-7"
+                      onClick={handleStartRename}
+                      aria-label="Rename session"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:order-last max-md:w-full md:contents">
+                <SessionFolder session={session} branch={branch} />
+                <SessionModel
+                  session={session}
+                  provider={getProviderInfo(session.provider, providerOptions)}
+                  busy={!!reopening || ending}
+                  reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
+                />
+                <Badge variant={sessionVariant(session)} className="shrink-0">
+                  {isActive && <Circle className="h-1.5 w-1.5 fill-current mr-1.5 pulse-live" />}
+                  {sessionLabel(session)}
                 </Badge>
-              )}
+                {readError && (
+                  <span role="status" className="text-xs text-amber-800 dark:text-amber-300">
+                    Last known status. {readError}
+                  </span>
+                )}
+                {sessionUnreadCount > 0 && (
+                  <Badge variant="warning" className="shrink-0">
+                    <Bell className="h-3 w-3 mr-1" />
+                    {sessionUnreadCount > 99 ? "99+" : sessionUnreadCount} unread
+                  </Badge>
+                )}
+              </div>
             </div>
             <div className="hidden md:flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
-              <span className="font-mono text-xs truncate">{session.cwd}</span>
+              <bdi title={session.cwd} className="select-all font-mono text-xs truncate">
+                {session.cwd}
+              </bdi>
               <span className="text-border">&middot;</span>
               <span>Created {formatRelativeTime(session.createdAt)}</span>
               {session.pid && (
@@ -472,16 +542,25 @@ export function SessionDetailPage() {
             </div>
           </div>
 
-          <div className="flex gap-1.5 md:gap-2 shrink-0">
-            <ThemeMenuButton className="md:hidden h-9 w-9 border border-border bg-background/80 hover:bg-accent/80" />
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-[4px] max-md:ml-auto md:gap-2",
+              renaming && "max-md:hidden",
+              reviewing && "max-w-full flex-wrap"
+            )}
+          >
+            <ThemeMenuButton className="md:hidden max-md:size-[44px] border border-border bg-background/80 hover:bg-accent/80" />
             {canResume && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleResume}
-                className="border-primary/30 text-primary hover:bg-primary/10 text-xs md:text-sm h-8"
+                aria-label="Resume"
+                title="Resume this conversation in a new process"
+                disabled={!!reopening}
+                className="border-primary/30 text-primary hover:bg-primary/10 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0"
               >
-                <RotateCw className="h-3 w-3 mr-1" />
+                <Play className="size-4 sm:mr-1 sm:size-3" />
                 <span className="hidden sm:inline">Resume</span>
               </Button>
             )}
@@ -490,9 +569,12 @@ export function SessionDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={handleRecover}
-                className="border-blue-500/30 text-blue-400 hover:bg-blue-500/10 text-xs md:text-sm h-8"
+                aria-label="Recover"
+                title="Reconnect to a running terminal"
+                disabled={!!reopening}
+                className="border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0"
               >
-                <RotateCw className="h-3 w-3 mr-1" />
+                <RotateCw className="size-4 sm:mr-1 sm:size-3" />
                 <span className="hidden sm:inline">Recover</span>
               </Button>
             )}
@@ -500,28 +582,36 @@ export function SessionDetailPage() {
               variant="outline"
               size="sm"
               onClick={handleStop}
-              disabled={!canStop}
-              className="border-border hover:bg-accent/60 text-xs md:text-sm h-8"
+              aria-label="Stop"
+              disabled={!isActive || ending}
+              className={cn(
+                "border-border hover:bg-accent/60 text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0",
+                !isActive && "max-md:hidden"
+              )}
             >
-              <Square className="h-3 w-3 mr-1" />
+              <Square className="size-4 sm:mr-1 sm:size-3" />
               <span className="hidden sm:inline">Stop</span>
             </Button>
             <Button
               variant="destructive"
               size="sm"
               onClick={handleKill}
-              disabled={!canKill}
-              className="text-xs md:text-sm h-8"
+              aria-label="Kill"
+              disabled={!isActive || ending}
+              className={cn(
+                "text-xs md:text-sm h-8 max-sm:size-[44px] max-sm:p-0",
+                !isActive && "max-md:hidden"
+              )}
             >
-              <OctagonX className="h-3 w-3 mr-1" />
+              <OctagonX className="size-4 sm:mr-1 sm:size-3" />
               <span className="hidden sm:inline">Kill</span>
             </Button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Tabs content */}
-      <div className="flex-1 min-h-0">
+      {/* At large text sizes, the header can scroll away before the results run out of space. */}
+      <div className={cn("flex-1 min-h-0", scrollHeader && "[contain:size]")}>
         <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
           <div className="border-b border-border px-4 md:px-6 overflow-x-auto scrollbar-none">
             <TabsList className="bg-transparent h-8 md:h-10 gap-0">
@@ -538,31 +628,61 @@ export function SessionDetailPage() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto">
-            <TabsContent value="terminal" className="h-full m-0">
+            <TabsContent value="terminal" className="h-full !mt-0">
               <TerminalView
+                key={restarts}
                 sessionId={session.id}
+                cwd={session.cwd}
                 sessionStatus={session.status}
+                canResume={canResume}
+                reopening={reopening}
+                onResume={handleResume}
+                onRecover={handleRecover}
+                manualResume={
+                  canRecover &&
+                  !canResume &&
+                  (session.provider === "codex" || session.provider === "claude-code") ? (
+                    <CreateSessionDialog resumeFrom={session}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11"
+                        disabled={!!reopening}
+                      >
+                        Resume by ID
+                      </Button>
+                    </CreateSessionDialog>
+                  ) : undefined
+                }
                 supportsConversationView={supportsConversationView}
               />
             </TabsContent>
 
-            <TabsContent value="policies" className="h-full m-0">
+            <TabsContent value="policies" className="h-full !mt-0">
               <SessionPoliciesView sessionId={session.id} />
             </TabsContent>
 
-            <TabsContent value="git" className="h-full m-0">
-              <GitView sessionId={session.id} cwd={session.cwd} />
+            <TabsContent
+              value="git"
+              forceMount
+              className="h-full !mt-0 data-[state=inactive]:hidden"
+            >
+              <GitView
+                key={reviewIdentity(session)}
+                session={session}
+                active={activeTab === "git"}
+              />
             </TabsContent>
 
             {availableTabs.includes("logs") && (
-              <TabsContent value="logs" className="h-full m-0">
-                <LogsView sessionId={session.id} />
+              <TabsContent value="logs" className="h-full !mt-0">
+                <HistoryView key={session.id} sessionId={session.id} view="logs" />
               </TabsContent>
             )}
 
             {availableTabs.includes("events") && (
-              <TabsContent value="events" className="h-full m-0">
-                <EventsView sessionId={session.id} />
+              <TabsContent value="events" className="h-full !mt-0">
+                <HistoryView key={session.id} sessionId={session.id} view="events" />
               </TabsContent>
             )}
           </div>

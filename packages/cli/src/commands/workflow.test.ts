@@ -1,7 +1,3 @@
-/**
- * Tests for workflow CLI commands
- */
-
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +13,7 @@ import {
   parseWorkflowRunOptions,
   parseWorkflowShowOptions,
   parseWorkflowStatusOptions,
+  runWorkflow,
   showWorkflowLogs,
 } from "./workflow";
 
@@ -27,7 +24,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowCreateOptions(args);
 
       expect(options.file).toBe("workflow.yaml");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses create command with custom socket", () => {
@@ -63,7 +60,7 @@ describe("Workflow CLI Options Parsing", () => {
       const args: string[] = [];
       const options = parseWorkflowListOptions(args);
 
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses list command with custom socket", () => {
@@ -80,7 +77,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowShowOptions(args);
 
       expect(options.workflowId).toBe("wf-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses show command with custom socket", () => {
@@ -102,7 +99,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowRunOptions(args);
 
       expect(options.workflowId).toBe("wf-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
       expect(options.variables).toEqual({});
     });
 
@@ -140,7 +137,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowStatusOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses status command with custom socket", () => {
@@ -162,7 +159,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowCancelOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses cancel command with custom socket", () => {
@@ -184,7 +181,7 @@ describe("Workflow CLI Options Parsing", () => {
       const options = parseWorkflowLogsOptions(args);
 
       expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
       expect(options.follow).toBe(false);
     });
 
@@ -236,6 +233,8 @@ describe("Workflow Logs Command", () => {
             {
               stepName: "step1",
               status: "running",
+              result: { note: "\u009b2J" },
+              errorMessage: "\u001b[2Jgone",
             },
           ],
         }),
@@ -259,6 +258,33 @@ describe("Workflow Logs Command", () => {
     expect(output).toContain("Execution: exec-123");
     expect(output).toContain("Status: running");
     expect(output).toContain("[step1] running");
+    // Text of a model must not reach the terminal as a command.
+    expect(output).toContain('{"note":"\\u009b2J"}');
+    expect(output).toContain("Error: [2Jgone");
+  });
+
+  test("runs a workflow by its name", async () => {
+    console.log = mock(() => {}) as any;
+    const urls: string[] = [];
+    globalThis.fetch = mock((url: string) => {
+      urls.push(url);
+      return Response.json(
+        url.endsWith("/workflows")
+          ? { workflows: [{ id: "wf-9f2c", name: "Nightly review" }] }
+          : { execution: { id: "exec-1", status: "pending" } }
+      );
+    }) as any;
+
+    await runWorkflow({
+      workflowId: "nightly review",
+      variables: {},
+      socket: "/tmp/codepiper.sock",
+    });
+
+    expect(urls).toEqual([
+      "http://localhost/workflows",
+      "http://localhost/workflows/wf-9f2c/execute",
+    ]);
   });
 
   test("follows logs until execution reaches terminal state", async () => {
@@ -392,6 +418,7 @@ steps:
           validationErrors: [
             {
               path: "steps.broken-step.cwd",
+              line: 3,
               message: "Session step requires 'cwd' field",
             },
           ],
@@ -412,8 +439,26 @@ steps:
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       expect(message).toContain("Workflow validation failed");
-      expect(message).toContain("steps.broken-step.cwd");
-      expect(message).toContain("Session step requires 'cwd' field");
+      expect(message).toContain("line 3, steps.broken-step.cwd: Session step requires 'cwd' field");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("sends the file as it is, and names the ID to repeat after a lost reply", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "codepiper-workflow-test-"));
+    const file = path.join(tempDir, "notes.yaml");
+    const text = "# Keep this comment\nname: Notes\nsteps: []\n";
+    writeFileSync(file, text);
+    const bodies: any[] = [];
+    globalThis.fetch = mock(async (_: string, { body }: { body: string }) => {
+      bodies.push(JSON.parse(body));
+      throw Object.assign(new Error("The socket connection was closed"), { code: "ECONNRESET" });
+    }) as any;
+    try {
+      const failed = await createWorkflow({ file, socket: "/tmp/codepiper.sock" }).catch(String);
+      expect(bodies[0].source).toEqual({ text, format: "yaml" });
+      expect(failed).toContain(`--id ${bodies[0].id}`);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

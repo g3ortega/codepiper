@@ -1,6 +1,6 @@
-import type { EventBus } from "@codepiper/core";
-import webpush from "web-push";
-import type { IDatabase, PushSubscriptionRecord } from "../db/db";
+import * as webpush from "web-push";
+import { type EventBus, isRecord } from "../../../core";
+import type { Database, PushSubscriptionRecord } from "../db/db";
 
 const DEFAULT_PUSH_SUBJECT = "mailto:push@codepiper.dev";
 const PUSH_ENABLED_ENV = "CODEPIPER_PUSH_ENABLED";
@@ -47,7 +47,7 @@ interface WebPushClient {
   ): Promise<unknown>;
 }
 
-type PushNotifierDatabase = Pick<IDatabase, "listPushSubscriptions" | "deletePushSubscription">;
+type PushNotifierDatabase = Pick<Database, "listPushSubscriptions" | "deletePushSubscription">;
 
 export interface PushNotifierOptions {
   enabled?: boolean;
@@ -60,10 +60,6 @@ export interface PushNotifierOptions {
 
 function toTrimmedEnv(value: string | null | undefined): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function isNotificationCreatedEvent(value: unknown): value is NotificationCreatedEvent {
@@ -148,9 +144,13 @@ function toNotificationPayload(event: NotificationCreatedEvent): string {
       ? `${sessionLabel} is ready for your next prompt.`
       : event.eventType === "session.permission_required"
         ? `${sessionLabel} is waiting for your permission approval.`
-        : event.eventType === "session.input_required"
-          ? `${sessionLabel} is waiting for your input.`
-          : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
+        : event.eventType === "session.turn_failed"
+          ? `${sessionLabel} stopped on an API error.`
+          : event.eventType === "session.input_required"
+            ? `${sessionLabel} is waiting for your input.`
+            : event.eventType === "session.crashed"
+              ? `${sessionLabel} crashed.`
+              : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
   const body = ensureBodyIncludesSessionLabel(event.body, sessionLabel) ?? fallbackBody;
   const title = ensureTitleIncludesSessionLabel(event.title, sessionLabel);
   const payload = {

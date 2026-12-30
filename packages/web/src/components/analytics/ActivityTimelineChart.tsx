@@ -28,7 +28,7 @@ export function ActivityTimelineChart({ data }: ActivityTimelineChartProps) {
           <CardTitle className="text-base">Activity Timeline</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex h-[280px] items-center justify-center text-sm text-muted-foreground/50">
+          <div className="flex h-28 items-center justify-center text-sm text-muted-foreground">
             No activity data yet
           </div>
         </CardContent>
@@ -63,7 +63,7 @@ export function ActivityTimelineChart({ data }: ActivityTimelineChartProps) {
               axisLine={false}
               tickFormatter={(v) => {
                 const d = new Date(v);
-                return `${d.getMonth() + 1}/${d.getDate()}`;
+                return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
               }}
             />
             <YAxis

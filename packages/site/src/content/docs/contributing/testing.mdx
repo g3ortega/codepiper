@@ -1,116 +1,31 @@
 ---
-title: Testing Guide
-description: Running and writing tests for CodePiper.
+title: Testing
+description: Run the tests for the code and for this site.
 section: contributing
 order: 3
 ---
 
-## Running Tests
-
-### All tests
+## Code
 
 ```bash
 bun test
+bun test packages/daemon/src/sessions/policyEngine.test.ts
+bun run check
 ```
 
-### With coverage
+`bun run check` runs the format check, lint, type checks and tests. For dashboard changes, also run `bun run build:web`.
+
+## Site
 
 ```bash
-bun test --coverage
+bun test packages/site
+bun run --cwd packages/site test
+bun run check:site
+bun run build:site
 ```
 
-### Watch mode
+- `bun test packages/site` checks the workflow examples in the guide and on the landing page.
+- The `test` script checks search and the install commands.
+- `check:site` checks types.
 
-```bash
-bun test --watch
-```
-
-### Specific package
-
-```bash
-bun test packages/core
-bun test packages/daemon
-bun test packages/cli
-```
-
-### Specific file
-
-```bash
-bun test packages/daemon/src/services/policy-engine.test.ts
-```
-
-## Test Structure
-
-Tests live alongside source files or in `__tests__` directories. Bun's built-in test runner is used (no Jest or Vitest).
-
-```typescript
-import { describe, test, expect, beforeEach } from "bun:test";
-
-describe("PolicyEngine", () => {
-  let engine: PolicyEngine;
-
-  beforeEach(() => {
-    engine = new PolicyEngine();
-  });
-
-  test("matches exact tool name", () => {
-    const rule = { action: "allow", tool: "Read" };
-    expect(engine.evaluate("Read", {}, [rule])).toBe("allow");
-  });
-});
-```
-
-## Key Areas to Test
-
-### Policy engine
-
-The policy engine (`packages/daemon/src/services/policy-engine.ts`) is the most critical component for testing. Cover:
-
-- Exact tool name matching
-- Glob pattern matching (wildcards, negation, arrays)
-- Argument pattern matching
-- Priority ordering across multiple policies
-- Default action fallback
-- Session-scoped vs global policies
-
-### Workflow executor
-
-The workflow runner has complex state management. Test:
-
-- Sequential step execution
-- Parallel branch completion (all, any, none)
-- Conditional branching
-- Loop iteration with variable scoping
-- Error recovery strategies (continue, fail, retry)
-- Cancellation mid-execution
-- Variable substitution across steps
-
-### Auth service
-
-- Password hashing and verification (Argon2)
-- TOTP generation and verification
-- Session token creation and validation
-- Rate limiting behavior
-- Bootstrap password flow
-
-### Provider integration
-
-- tmux session creation and cleanup
-- Input forwarding (text and key sequences)
-- Event emission and handling
-- Billing mode environment scrubbing
-
-## Pre-commit
-
-Always run the full quality check before submitting:
-
-```bash
-bun run pre-commit
-```
-
-This runs linting, type checking, and all tests.
-
-## What's next
-
-- **[Development Setup](/codepiper/docs/contributing/development/)**: Local environment setup
-- **[Adding a Provider](/codepiper/docs/contributing/adding-provider/)**: Provider implementation guide
+After the build, `bun run --cwd packages/site test:e2e` checks the pages in a browser. It needs Chromium for Playwright. To use a Chrome that you have, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.

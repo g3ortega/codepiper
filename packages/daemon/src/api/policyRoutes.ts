@@ -1,9 +1,6 @@
-/**
- * Policy API route handlers
- */
-
 import type { PolicyRule } from "../db/policyDb";
 import { createPolicyDb } from "../db/policyDb";
+import { policyRulesError } from "../sessions/policyTypes";
 import type { RouteContext } from "./routes";
 import { jsonError, parseJsonBody } from "./routeUtils";
 import {
@@ -48,28 +45,18 @@ export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promi
   }
   const body = parsed.body as any;
 
-  // Validate required fields
-  if (!body.id) {
-    return jsonError(400, "Missing required field: id");
-  }
+  body.id ||= crypto.randomUUID();
+  body.enabled ??= true;
+  body.priority ??= 0;
+  body.sessionId ??= null;
   if (!body.name) {
     return jsonError(400, "Missing required field: name");
-  }
-  if (body.enabled === undefined) {
-    return jsonError(400, "Missing required field: enabled");
-  }
-  if (body.priority === undefined) {
-    return jsonError(400, "Missing required field: priority");
-  }
-  if (body.sessionId === undefined) {
-    return jsonError(400, "Missing required field: sessionId");
   }
   if (!body.rules) {
     return jsonError(400, "Missing required field: rules");
   }
-  if (!Array.isArray(body.rules)) {
-    return jsonError(400, "Field 'rules' must be an array");
-  }
+  const problem = policyRulesError(body.rules);
+  if (problem) return jsonError(400, problem);
   if (typeof body.enabled !== "boolean") {
     return jsonError(400, "Field 'enabled' must be a boolean");
   }
@@ -147,9 +134,8 @@ export async function handleUpdatePolicy(
   const body = parsed.body as any;
 
   // Validate rules if provided
-  if (body.rules !== undefined && !Array.isArray(body.rules)) {
-    return jsonError(400, "Field 'rules' must be an array");
-  }
+  const problem = body.rules === undefined ? undefined : policyRulesError(body.rules);
+  if (problem) return jsonError(400, problem);
   if (body.name !== undefined && typeof body.name !== "string") {
     return jsonError(400, "Field 'name' must be a string");
   }

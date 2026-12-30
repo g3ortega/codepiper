@@ -3,6 +3,7 @@ import {
   checkClaudeInstallation,
   checkCodexInstallation,
   checkDaemon,
+  checkOpenCodeInstallation,
   checkTmux,
   evaluatePlatform,
   parseDoctorOptions,
@@ -13,7 +14,7 @@ const originalFetch = globalThis.fetch;
 /** Build a mock Bun.spawn result with the given exit code and stdout content. */
 function mockSpawnResult(exitCode: number, stdout = "", stderr = "") {
   return {
-    exited: Promise.resolve(),
+    exited: Promise.resolve(exitCode),
     exitCode: Promise.resolve(exitCode),
     stdout: {
       async *[Symbol.asyncIterator]() {
@@ -52,10 +53,18 @@ describe("doctor command", () => {
     globalThis.fetch = originalFetch;
   });
 
+  test("does not report a failed version probe as installed", async () => {
+    const result = await withMockSpawn(
+      [mockSpawnResult(0, "/bin/claude"), mockSpawnResult(1, "bad version")],
+      checkClaudeInstallation
+    );
+    expect(result.installed).toBe(false);
+  });
+
   describe("parseDoctorOptions", () => {
     test("parses default options", () => {
       const options = parseDoctorOptions([]);
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("parses socket path", () => {
@@ -90,6 +99,19 @@ describe("doctor command", () => {
 
       expect(result.version).toBe("claude 2.1.0");
     });
+
+    test.each([
+      ["2.1.100 (Claude Code)", false],
+      ["2.1.101 (Claude Code)", true],
+      ["2.1.358 (Claude Code)", true],
+      ["unknown", false],
+    ])("checks that %s knows the installed hooks", async (version, expected) => {
+      const result = await withMockSpawn(
+        [mockSpawnResult(0, "/usr/local/bin/claude\n"), mockSpawnResult(0, version)],
+        checkClaudeInstallation
+      );
+      expect(result.versionOk).toBe(expected);
+    });
   });
 
   describe("checkCodexInstallation", () => {
@@ -117,6 +139,40 @@ describe("doctor command", () => {
       );
 
       expect(result.version).toBe("codex-cli 0.101.0");
+    });
+  });
+
+  describe("checkOpenCodeInstallation", () => {
+    test("reports OpenCode only when the private server option is available", async () => {
+      const path = "/usr/local/bin/opencode";
+      const version = "opencode v2.3.0";
+      const result = await withMockSpawn(
+        [
+          mockSpawnResult(0, path),
+          mockSpawnResult(0, version),
+          mockSpawnResult(0, "  --standalone    Run with a private server"),
+        ],
+        () => checkOpenCodeInstallation()
+      );
+      expect(result).toEqual({ installed: true, path, version });
+    });
+
+    test("reports an unsupported CLI without falling back to a shared server", async () => {
+      const result = await withMockSpawn(
+        [
+          mockSpawnResult(0, "/bin/opencode"),
+          mockSpawnResult(0, "older"),
+          mockSpawnResult(0, "--help"),
+        ],
+        () => checkOpenCodeInstallation()
+      );
+      expect(result.installed).toBe(false);
+      if (!result.installed) expect(result.error).toContain("--standalone");
+    });
+
+    test("reports a missing OpenCode binary", async () => {
+      const result = await withMockSpawn([mockSpawnResult(1)], () => checkOpenCodeInstallation());
+      expect(result.installed).toBe(false);
     });
   });
 

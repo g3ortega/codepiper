@@ -80,7 +80,6 @@ export function SessionPoliciesView({ sessionId }: SessionPoliciesViewProps) {
 
   return (
     <div className="p-6 space-y-6 max-w-4xl">
-      {/* Applied Policy Sets */}
       <div>
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-semibold flex items-center gap-2">
@@ -141,7 +140,6 @@ export function SessionPoliciesView({ sessionId }: SessionPoliciesViewProps) {
         )}
       </div>
 
-      {/* Effective Policies */}
       <div>
         <h3 className="text-sm font-semibold flex items-center gap-2 mb-3">
           <Shield className="h-4 w-4 text-emerald-400" />

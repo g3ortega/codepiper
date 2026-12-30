@@ -1,55 +1,31 @@
-# TODO
+# To do
 
-Planned work and known improvements for CodePiper.
+Finished work is in the [changelog](CHANGELOG.md). Questions that need a measurement first are in [open questions](docs/architecture/enhancements.md).
 
-## Web Dashboard
+## Dashboard
 
-- [ ] E2E tests (Playwright)
-- [ ] Virtual scrolling for large session lists (if needed beyond pagination)
-- [ ] Accessibility audit (keyboard navigation, ARIA, screen reader)
-- [ ] Export analytics to CSV
-- [ ] Workflow execution sequence visualization
-- [ ] Monaco editor for workflow YAML/JSON editing
-- [ ] Visual policy rule builder
+- [ ] Virtual scrolling for long session lists, if pages are not enough
+- [ ] Test settings, terminal, dialogs and the workflow editor with a screen reader
 
-## Notifications
+## Sessions
 
-- [x] Add "Send test notification" action (daemon endpoint + settings button) for end-to-end push/system validation
+- [ ] Limit the folders that a session can write to
+- [ ] Block patterns for `.env`, secrets and credentials
 
-## Session Management
+## Releases
 
-- [ ] Configurable cleanup schedule (periodic, not just on daemon startup)
-- [ ] Per-session "writable roots" (restrict file access scope)
-- [ ] Denylist patterns for `.env`, secrets, credentials
-- [ ] Session tagging and search
+- [ ] Docker image
+- [ ] Rehearse the next release and check the published files
+- [ ] npm trusted publishing instead of `NPM_TOKEN`
 
-## Infrastructure
+## Tests
 
-- [ ] `/metrics` endpoint for Prometheus monitoring
-- [x] Health check includes zombie session count
-- [ ] Docker containerization
-- [x] CI quality + security pipeline (GitHub Actions)
-- [x] Production deployment guide
-- [ ] Release workflow dry-run + first publish validation
-- [x] Linux arm64 CI smoke path
-- [x] npm Trusted Publishing (OIDC) migration (remove long-lived NPM token)
-- [x] CONTRIBUTING.md
-
-## Testing
-
-- [ ] E2E tests with real Claude Code instance (requires API key)
-- [ ] Load testing for concurrent sessions
+- [ ] End-to-end tests with a real Claude Code (needs API billing)
+- [ ] A signed-in OpenCode session on each platform, with the versions that work
+- [ ] Load for hours with a realistic mix of sessions
 
 ## Performance
 
-- [ ] Tmux control mode for structured output (replace capture-pane polling)
-- [ ] WebSocket-based terminal streaming (replace HTTP polling)
-- [ ] Reduce process spawns per poll tick (currently ~10/sec/session)
-- [ ] Connection pooling for multi-session scenarios
-
-## Documentation
-
-- [x] API reference with request/response examples (`docs/api/`)
-- [x] Architecture diagrams (`docs/architecture/`)
-- [x] Troubleshooting guide
-- [x] FAQ
+- [ ] tmux control mode instead of reading the screen with `capture-pane`
+- [ ] Measure tmux CPU and process counts with busy and idle sessions on Linux and macOS
+- [ ] Connection pooling for many sessions

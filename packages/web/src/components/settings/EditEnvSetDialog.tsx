@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import type { EnvSet } from "@/types/api";
+import { envSetChanges } from "./envSetChanges";
 
 interface EditEnvSetDialogProps {
   envSet: EnvSet;
@@ -41,6 +42,8 @@ export function EditEnvSetDialog({ envSet, open, onOpenChange, onUpdated }: Edit
     return entries.length > 0 ? entries.map(([key]) => newEditRow(key, "")) : [newEditRow()];
   });
 
+  const saved = new Set(Object.keys(envSet.maskedVars ?? {}));
+
   const addRow = () => setRows([...rows, newEditRow()]);
 
   const removeRow = (index: number) => {
@@ -58,11 +61,10 @@ export function EditEnvSetDialog({ envSet, open, onOpenChange, onUpdated }: Edit
       return;
     }
 
-    const vars: Record<string, string> = {};
-    for (const row of rows) {
-      if (row.key.trim()) {
-        vars[row.key.trim()] = row.value;
-      }
+    const { set, unset, missing } = envSetChanges(Object.keys(envSet.maskedVars ?? {}), rows);
+    if (missing.length > 0) {
+      toast.error(`Enter a value for ${missing.join(", ")}`);
+      return;
     }
 
     try {
@@ -70,7 +72,8 @@ export function EditEnvSetDialog({ envSet, open, onOpenChange, onUpdated }: Edit
       await api.updateEnvSet(envSet.id, {
         name: name.trim(),
         description: description.trim() || undefined,
-        vars,
+        set,
+        unset,
       });
       toast.success("Env set updated");
       onUpdated();
@@ -87,7 +90,7 @@ export function EditEnvSetDialog({ envSet, open, onOpenChange, onUpdated }: Edit
         <DialogHeader>
           <DialogTitle>Edit Env Set</DialogTitle>
           <DialogDescription className="text-muted-foreground/60">
-            Update variables. Re-enter any values you want to change (shown masked).
+            Saved values are not shown. Leave a value empty to keep it.
           </DialogDescription>
         </DialogHeader>
 
@@ -125,7 +128,7 @@ export function EditEnvSetDialog({ envSet, open, onOpenChange, onUpdated }: Edit
                   <span className="text-muted-foreground/40 text-xs">=</span>
                   <Input
                     type="password"
-                    placeholder="value"
+                    placeholder={saved.has(row.key.trim()) ? "Unchanged" : "value"}
                     value={row.value}
                     onChange={(e) => updateRow(i, "value", e.target.value)}
                     className="bg-background border-border font-mono text-xs flex-[3]"

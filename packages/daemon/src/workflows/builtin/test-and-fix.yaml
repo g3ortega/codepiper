@@ -1,51 +1,45 @@
-name: "Test and Fix"
-description: "Run tests, fix failures if needed, and rerun tests"
-
-# This workflow demonstrates conditional branching where:
-# 1. Test runner executes all tests
-# 2. If tests fail, fixer agent addresses the issues
-# 3. Tests are run again to verify fixes
-
+name: Test and Fix
+description: Run the tests and retry after a fix when failures were reported.
 steps:
-  - name: run-tests
+  - name: tests
     type: session
     provider: claude-code
     cwd: ${CWD}
-    prompt: "Run all tests with 'bun test'"
+    prompt: |
+      Run bun test without editing files. Report the number of failed tests
+      on a line by itself, for example FAILURES: 3. If the runner cannot
+      finish, describe the problem and omit the count.
     wait:
       - type: stop
+        timeout: 300000
     extract:
-      test_status:
-        type: regex
-        pattern: "Tests: (\\d+) pass"
       failures:
         type: regex
-        pattern: "Tests: \\d+ pass, (\\d+) fail"
-
-  - name: check-results
+        pattern: '(?:^|\n)FAILURES: (\d+)(?:\n|$)'
+        required: true
+  - name: check
     type: if
-    condition: "${steps.run-tests.failures} > 0"
+    condition: "${steps.tests.failures} > 0"
     then:
-      - name: fix-tests
+      - name: fix
         type: session
         provider: claude-code
         cwd: ${CWD}
-        prompt: "Fix the failing tests identified in the previous run"
+        prompt: |
+          Run bun test to reproduce the ${steps.tests.failures} reported failures.
+          Fix their cause without weakening tests. Leave the changes uncommitted.
         wait:
           - type: stop
-
-      - name: rerun-tests
+            timeout: 300000
+      - name: verify
         type: session
         provider: claude-code
         cwd: ${CWD}
-        prompt: "Run tests again to verify fixes with 'bun test'"
+        prompt: Run bun test again without editing files and report the result.
         wait:
           - type: stop
-        extract:
-          final_status:
-            type: regex
-            pattern: "Tests: (\\d+) pass"
+            timeout: 300000
     else:
-      - name: success
+      - name: clean
         type: log
-        message: "All tests passing!"
+        message: No test failures were reported.

@@ -1,424 +1,104 @@
-# Workflow DSL & Parser
+# Write a workflow
 
-**Status:** ✅ COMPLETE
-**Version:** Current
-
-## Overview
-
-Complete implementation of the Workflow DSL (Domain-Specific Language) for defining multi-session orchestration workflows. The system enables users to define complex workflows using YAML or JSON that coordinate multiple CLI sessions with dependencies, wait conditions, and result propagation.
-
-## Architecture
-
-### Components
-
-1. **Type Definitions** (`workflowTypes.ts`)
-   - Comprehensive TypeScript interfaces for all workflow elements
-   - Type-safe step definitions
-   - Validation error types
-
-2. **Parser** (`workflowParser.ts`)
-   - Parses JSON and YAML workflow definitions
-   - Variable substitution engine
-   - Robust error handling
-
-3. **Validator** (`workflowValidator.ts`)
-   - Validates workflow structure and configuration
-   - Detects circular dependencies
-   - Validates all step types and configurations
-
-## DSL Syntax
-
-### Basic Structure
+A workflow is a named list of steps. Start with a log, which needs no provider, API key or files. In the dashboard, choose **Workflows**, enter a new ID and paste this YAML. The editor also accepts JSON.
 
 ```yaml
-name: "Workflow Name"
-description: "Optional description"
-env:
-  GLOBAL_VAR: "value"
-cwd: /default/path
-
+name: Check a release
 steps:
-  - name: step-name
-    type: session | if | parallel | foreach | log
-    # Step-specific configuration
+  - name: report
+    type: log
+    message: "Checking ${branch}"
 ```
 
-### Step Types
+Save it as `check.yaml` to try the same definition from the CLI. Use an unused ID.
 
-#### 1. Session Step
+```sh
+codepiper workflow create check.yaml --id check-release
+codepiper workflow run check-release --var branch=main
+```
 
-Spawns a CLI session (Claude Code).
+Use the returned execution ID with `codepiper workflow status ID` or `codepiper workflow logs ID`. The first command reports progress. The second includes step results, which can contain excerpts from private files.
+
+**Edit** in the dashboard changes the saved text and keeps its comments. Runs that started before the edit keep their own steps.
+
+## Pass a reply to the next step
+
+This example starts one Claude Code session. Configure `ANTHROPIC_API_KEY` in the daemon environment before running it. A workflow uses API billing even if you use a subscription in the interactive terminal. Use a checkout you are comfortable letting the provider read. Set the run variable `CWD` to its absolute path.
 
 ```yaml
-- name: developer
-  type: session
-  provider: claude-code
-  cwd: /path/to/repo
-  args: ["--verbose"]
-  env:
-    KEY: "value"
-  prompt: "Initial prompt"
-  wait:
-    - type: idle_prompt
-      timeout: 30000
-  extract:
-    result:
-      type: regex
-      pattern: "Result: (.*)"
-  onError: retry
-  retry:
-    maxAttempts: 3
-    delay: 1000
-```
-
-**Fields:**
-- `provider`: `claude-code`
-- `cwd`: Working directory (required)
-- `args`: Additional CLI arguments
-- `env`: Environment variables
-- `prompt`: Initial text to send
-- `wait`: Array of wait conditions
-- `extract`: Result extraction configuration
-- `onError`: Error handling strategy (`continue` | `fail` | `retry`)
-- `retry`: Retry configuration (if onError=retry)
-
-#### 2. Conditional Step
-
-Executes different steps based on a condition.
-
-```yaml
-- name: check-results
-  type: if
-  condition: "${steps.previous.status} == 'success'"
-  then:
-    - name: success-step
-      type: log
-      message: "Success!"
-  else:
-    - name: failure-step
-      type: log
-      message: "Failed!"
-```
-
-#### 3. Parallel Step
-
-Executes multiple steps concurrently.
-
-```yaml
-- name: parallel-tasks
-  type: parallel
-  waitFor: all  # all | any | none
-  steps:
-    - name: task1
-      type: session
-      provider: claude-code
-      cwd: /tmp
-    - name: task2
-      type: session
-      provider: claude-code
-      cwd: /tmp
-```
-
-#### 4. Foreach Step
-
-Iterates over items and executes a step template for each.
-
-```yaml
-- name: process-files
-  type: foreach
-  items: "${files}"
-  step:
-    name: process-file
-    type: session
-    provider: claude-code
-    cwd: /tmp
-    prompt: "Process ${item}"
-```
-
-#### 5. Log Step
-
-Outputs a message (useful for debugging and status updates).
-
-```yaml
-- name: log-message
-  type: log
-  message: "Processing complete!"
-```
-
-### Wait Conditions
-
-Wait conditions control when a step completes and the workflow continues.
-
-```yaml
-wait:
-  - type: idle_prompt    # Session waiting for input
-    timeout: 30000
-
-  - type: permission_prompt  # Session needs approval
-
-  - type: stop  # Turn completed (Stop hook fired)
-
-  - type: event  # Custom event
-    eventType: "custom-event"
-
-  - type: timeout  # Time-based
-    timeout: 60000
-```
-
-### Result Extraction
-
-Extract data from session transcripts to pass between steps.
-
-```yaml
-extract:
-  # Regex extraction
-  files:
-    type: regex
-    pattern: "Created file: (.*)"
-
-  # JSONPath extraction
-  data:
-    type: jsonpath
-    path: "$.results[0].value"
-
-  # XPath extraction
-  element:
-    type: xpath
-    path: "//div[@id='result']"
-```
-
-### Variable Substitution
-
-Use `${variable}` syntax to reference variables and step results.
-
-**Supported Patterns:**
-- `${variable}` - Global variable
-- `${steps.stepName.field}` - Step result field
-- `${steps.stepName.extractedData.key}` - Extracted data
-- `${CWD}`, `${FEATURE}` - Environment-style variables
-
-**Examples:**
-```yaml
-prompt: "Process ${FEATURE} in ${steps.previous.result}"
-condition: "${steps.test.status} == 'success'"
-items: "${files}"
-```
-
-## API
-
-### Parser Functions
-
-```typescript
-import { parseWorkflow, parseWorkflowFromYaml, substituteVariables } from "./workflowParser";
-
-// Parse JSON
-const workflow = parseWorkflow(jsonString);
-
-// Parse YAML
-const workflow = parseWorkflowFromYaml(yamlString);
-
-// Substitute variables
-const context: WorkflowContext = {
-  steps: {
-    step1: { status: "completed", extractedData: { result: "success" } }
-  },
-  variables: { name: "value" }
-};
-const result = substituteVariables("Status: ${steps.step1.status}", context);
-```
-
-### Validator Functions
-
-```typescript
-import { validateWorkflow } from "./workflowValidator";
-
-const errors = validateWorkflow(workflow);
-
-if (errors.length > 0) {
-  console.error("Validation errors:", errors);
-  // [{ message: "...", path: "...", stepName: "..." }]
-}
-```
-
-## Validation Rules
-
-The validator checks:
-
-1. **Structure**
-   - At least one step required
-   - No duplicate step names
-   - Valid step types
-
-2. **Session Steps**
-   - Required: `provider`, `cwd`
-   - Valid provider names
-   - Valid wait condition types
-   - Valid extract configurations
-   - Retry config required if onError=retry
-
-3. **Conditional Steps**
-   - Non-empty condition
-   - At least one step in `then` branch
-   - Valid nested steps
-
-4. **Parallel Steps**
-   - At least one step
-   - Valid `waitFor` value
-   - Valid nested steps
-
-5. **Foreach Steps**
-   - Non-empty `items`
-   - Valid step template
-
-6. **Dependencies**
-   - Detects circular dependencies
-   - Validates variable references
-
-## Example Workflows
-
-### Sequential Review Workflow
-
-```yaml
-name: "Sequential Code Review"
-description: "Developer → Reviewer → Fixer"
-
+name: Review a change
 steps:
-  - name: developer
+  - name: review
     type: session
     provider: claude-code
-    cwd: /tmp/repo
-    prompt: "Implement the login feature"
-    wait:
-      - type: idle_prompt
-        timeout: 300000
-    extract:
-      files:
-        type: regex
-        pattern: "Created file: (.*)"
-
-  - name: reviewer
-    type: session
-    provider: claude-code
-    cwd: /tmp/repo
-    prompt: "Review: ${steps.developer.files}"
+    model: sonnet
+    effort: high
+    cwd: ${CWD}
+    prompt: |
+      Review the current diff without editing files.
+      Return one line starting with FINDING: followed by the most important
+      issue. Return FINDING: none if you have no findings.
     wait:
       - type: stop
-
-  - name: fixer
-    type: session
-    provider: claude-code
-    cwd: /tmp/repo
-    prompt: "Fix issues"
-    wait:
-      - type: idle_prompt
+        timeout: 120000
+    extract:
+      finding:
+        type: regex
+        pattern: "FINDING: (.+)"
+        required: true
+  - name: report
+    type: log
+    message: "First finding — ${steps.review.finding}"
 ```
 
-### Parallel Research Workflow
+`model` and `effort` are optional [launch settings](../../../../docs/features/models.md). Leave both out for provider defaults. A Codex step can start a terminal and send input. It cannot wait for Claude hooks or extract a transcript. A [policy](../sessions/POLICY_ENGINE.md) that blocks `terminal_input` fails the step before its prompt is typed. Use OpenCode interactively.
+
+For a session step, put `cwd`, `args` and `env` on the step itself. The working directory and prompt accept variables. Arguments are an array of strings and environment values are strings. Leave credentials out of saved definitions.
+
+## Decide when to continue
+
+A session without `wait` can complete its step while the provider is still working. With multiple conditions the first match wins. Set a deadline in milliseconds. The smallest specified timeout applies to the whole wait.
+
+| Condition           | What the runner observes                                                           |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `stop`              | Claude ended a turn. Use this to read the reply.                                   |
+| `idle_prompt`       | Claude has been waiting for more input, often for about a minute.                  |
+| `permission_prompt` | Claude needs a permission decision. The wait does not grant permission.            |
+| `event`             | An event matching the supplied `eventType`.                                        |
+| `timeout`           | Adds a deadline. Expiry fails the wait, including when this is the only condition. |
+
+## Extract fields
+
+Each entry under `extract` names a field. All fields use the same final assistant text. The runner skips user prompts, tool records and side conversations. Earlier `AssistantMessage` fragments are joined in event order for compatibility.
+
+- `regex` takes a `pattern`. No capture groups returns the match. One group returns a string. More groups return an array.
+- `jsonpath` takes a `path` such as `$.checks[0].name`. Ask for a JSON reply without Markdown fences.
+- A missing match returns `null`. Set `required: true` to fail the step on a missing or blank value. Zero and false are valid values. Malformed JSON fails a JSONPath step.
+
+## Branch and repeat
+
+Step names identify results, so give each one a unique name. Refer to run variables as `${name}` and earlier results as `${steps.stepName.field}`. The CLI passes `--var` values as strings. The dashboard accepts a JSON object and can pass arrays.
 
 ```yaml
-name: "Parallel Research"
-
+name: List affected packages
 steps:
-  - name: research
-    type: parallel
-    waitFor: all
-    steps:
-      - name: docs
-        type: session
-        provider: claude-code
-        cwd: /tmp
-        prompt: "Research documentation"
-      - name: code
-        type: session
-        provider: claude-code
-        cwd: /tmp
-        prompt: "Analyze code"
-
-  - name: synthesize
-    type: session
-    provider: claude-code
-    cwd: /tmp
-    prompt: "Synthesize: ${steps.docs.result} + ${steps.code.result}"
+  - name: packages
+    type: foreach
+    items: ${packages}
+    step:
+      name: report
+      type: log
+      message: "Package ${index} — ${item}"
 ```
 
-## Testing
+- `foreach` runs `step` once per item, in order. `index` starts at zero.
+- `if` evaluates a value or a comparison, for example `'${steps.tests.failures} > 0'`. Put lists of steps in `then` and optionally `else`.
+- `parallel` runs its `steps` concurrently. Set `waitFor` to `all`, `any` for the first success, or `none` to continue immediately. A branch can keep working after the workflow continues. Separate the working directories of concurrent writers.
 
-### Test Coverage
+## Stop or retry
 
-- **Parser Tests**: 27 tests
-  - JSON parsing
-  - YAML parsing
-  - Variable substitution
-  - All step types
-  - Error handling
+A failed session normally stops the run. Use `onError: continue` to proceed without its result or `onError: retry` with `retry: { maxAttempts: 2, delay: 1000 }` to try once more. The delay is in milliseconds. Retrying can start another session, repeat edits and incur charges.
 
-- **Validator Tests**: 27 tests
-  - Structure validation
-  - Required fields
-  - Configuration validation
-  - Circular dependency detection
-  - Nested step validation
+`codepiper workflow cancel ID` interrupts waits and requests stops for unfinished sessions. Check `codepiper sessions` and the diff before rerunning. Cancellation cannot undo changes already made.
 
-- **Golden File Tests**: 9 tests
-  - Real workflow examples
-  - End-to-end parsing and validation
-
-**Total: 63 tests, 92.79% line coverage**
-
-### Running Tests
-
-```bash
-# All workflow tests
-bun test packages/daemon/src/workflows/
-
-# Specific test files
-bun test packages/daemon/src/workflows/workflowParser.test.ts
-bun test packages/daemon/src/workflows/workflowValidator.test.ts
-bun test packages/daemon/src/workflows/workflowGolden.test.ts
-
-# With coverage
-bun test packages/daemon/src/workflows/ --coverage
-```
-
-## Files
-
-```
-packages/daemon/src/workflows/
-├── index.ts                    # Public exports
-├── workflowTypes.ts            # Type definitions
-├── workflowParser.ts           # Parser implementation
-├── workflowParser.test.ts      # Parser tests
-├── workflowValidator.ts        # Validator implementation
-├── workflowValidator.test.ts   # Validator tests
-└── workflowGolden.test.ts      # Golden file tests
-
-test/fixtures/workflows/
-├── sequential-review.yaml
-├── parallel-research.yaml
-├── conditional-test-fix.yaml
-├── foreach-files.yaml
-├── retry-strategy.yaml
-└── invalid-missing-cwd.yaml
-```
-
-## Future Enhancements
-
-1. **Schema Validation**
-   - JSON Schema generation
-   - IDE autocomplete support
-
-2. **Advanced Features**
-   - Workflow templates/inheritance
-   - Macro expansion
-   - Custom validators
-
-3. **Tooling**
-   - Workflow visualization
-   - Dry-run mode
-   - Interactive workflow builder
-
-## References
-
-- [Workflow system feature doc](../../../../docs/features/workflow-system.md)
-- [Claude Code Hooks](https://code.claude.com/docs/en/hooks) - Hook integration
-- [js-yaml Documentation](https://github.com/nodeca/js-yaml) - YAML parsing
+See the [runnable examples](builtin/README.md) and [execution troubleshooting](README.md).

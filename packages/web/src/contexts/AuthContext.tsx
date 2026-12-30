@@ -5,9 +5,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import { type AuthStatus, authApi } from "@/lib/auth";
+import { clearAttempt } from "@/lib/sessionAttempt";
+import { clearInputDrafts } from "@/lib/terminalInputDrafts";
 
 interface AuthState {
   isAuthenticated: boolean;
@@ -39,21 +43,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [status, setStatus] = useState<AuthStatus>(DEFAULT_STATUS);
 
-  const checkAuth = useCallback(async () => {
-    try {
-      const s = await authApi.getStatus();
-      setStatus(s);
-    } catch {
-      // If we can't reach the API, assume not authenticated
-      setStatus(DEFAULT_STATUS);
-    } finally {
-      setIsLoading(false);
-    }
+  const revision = useRef(0);
+  const channel = useRef<BroadcastChannel | null>(null);
+
+  const signOutTab = useCallback((next?: AuthStatus) => {
+    ++revision.current;
+    clearAttempt();
+    clearInputDrafts();
+    setStatus((current) => next ?? { ...DEFAULT_STATUS, mfaEnabled: current.mfaEnabled });
+    setIsLoading(false);
   }, []);
 
+  const checkAuth = useCallback(async () => {
+    const check = ++revision.current;
+    try {
+      const next = await authApi.getStatus();
+      if (check !== revision.current) return;
+      if (next?.authenticated === false) signOutTab(next);
+      else if (next?.authenticated === true) setStatus(next);
+    } catch {
+      // An outage must not discard a signed-in tab's in-memory review.
+    } finally {
+      if (check === revision.current) setIsLoading(false);
+    }
+  }, [signOutTab]);
+
   useEffect(() => {
-    checkAuth();
-  }, [checkAuth]);
+    void checkAuth();
+    let events: BroadcastChannel;
+    try {
+      events = new BroadcastChannel("codepiper.auth");
+    } catch {
+      // Tabs that block messaging will still recheck when they regain focus.
+      return;
+    }
+    channel.current = events;
+    events.onmessage = ({ data }) => {
+      if (data === "signed-out") signOutTab();
+    };
+    return () => {
+      channel.current = null;
+      events.close();
+    };
+  }, [checkAuth, signOutTab]);
+
+  useEffect(() => {
+    if (!status.authenticated) return;
+    const onReturn = () => {
+      if (document.visibilityState === "visible") void checkAuth();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [status.authenticated, checkAuth]);
 
   const login = useCallback(
     async (password: string, totpCode?: string) => {
@@ -102,12 +147,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      await authApi.logout();
-    } catch (error) {
-      console.warn("[auth] Server-side logout failed — session may remain active:", error);
+      const result = await authApi.logout();
+      if (!result.ok) throw new Error("Logout failed");
+    } catch {
+      toast.error("Couldn’t confirm sign-out. Check the connection and try again.");
+      await checkAuth();
+      return;
     }
-    await checkAuth();
-  }, [checkAuth]);
+    signOutTab();
+    try {
+      channel.current?.postMessage("signed-out");
+    } catch {
+      // The server has already signed out this browser.
+    }
+  }, [checkAuth, signOutTab]);
 
   const value = useMemo<AuthState>(
     () => ({

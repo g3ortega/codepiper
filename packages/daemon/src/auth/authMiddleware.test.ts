@@ -267,20 +267,14 @@ describe("authMiddleware", () => {
       expect(getClientIp(req)).toBe("127.0.0.1");
     });
 
-    it("can trust X-Forwarded-For when explicitly enabled", () => {
+    it("trusts only the address that the proxy added, when explicitly enabled", () => {
       process.env.CODEPIPER_TRUST_PROXY_HEADERS = "1";
-      const req = new Request("http://localhost/api/test", {
-        headers: { "X-Forwarded-For": "10.0.0.1, 10.0.0.2" },
-      });
-      expect(getClientIp(req)).toBe("10.0.0.1");
-    });
-
-    it("can trust X-Real-IP when explicitly enabled", () => {
-      process.env.CODEPIPER_TRUST_PROXY_HEADERS = "1";
-      const req = new Request("http://localhost/api/test", {
-        headers: { "X-Real-IP": "192.168.1.44" },
-      });
-      expect(getClientIp(req)).toBe("192.168.1.44");
+      const from = (headers: Record<string, string>) =>
+        getClientIp(new Request("http://localhost/api/test", { headers }));
+      expect(from({ "X-Forwarded-For": "10.0.0.2" })).toBe("10.0.0.2");
+      // The first address and X-Real-IP can come from the client, to escape the sign-in lock.
+      expect(from({ "X-Forwarded-For": "10.0.0.1, 10.0.0.2" })).toBe("10.0.0.2");
+      expect(from({ "X-Real-IP": "10.0.0.1" })).toBe("127.0.0.1");
     });
 
     it("should use server requestIP when available", () => {

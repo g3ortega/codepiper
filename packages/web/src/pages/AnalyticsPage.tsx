@@ -1,7 +1,13 @@
+import { displayCost } from "@codepiper/core/src/costEstimate";
 import { Activity, DollarSign, Download, MessageSquare, Server, Zap } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ActivityTimelineChart } from "@/components/analytics/ActivityTimelineChart";
+import {
+  type AnalyticsReport,
+  downloadAnalytics,
+  loadAnalytics,
+} from "@/components/analytics/analyticsReport";
 import { SessionsByProviderChart } from "@/components/analytics/SessionsByProviderChart";
 import { StatsCard } from "@/components/analytics/StatsCard";
 import { TokensByModelChart } from "@/components/analytics/TokensByModelChart";
@@ -16,196 +22,146 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatNumber } from "@/lib/formatting";
-import type { ProviderInfo } from "@/types/api";
-
-interface OverviewData {
-  sessionsCount: number;
-  activeSessions: number;
-  totalTokens: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  totalMessages: number;
-  cacheHitRate: number;
-  costEstimate: number;
-}
+import { getProviderInfo } from "@/lib/providerCapabilities";
 
 export function AnalyticsPage() {
-  const [timeRange, setTimeRange] = useState("7d");
-  const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [activityTimeline, setActivityTimeline] = useState<any[]>([]);
-  const [tokensByModel, setTokensByModel] = useState<any[]>([]);
-  const [tokenUsage, setTokenUsage] = useState<any[]>([]);
-  const [toolUsage, setToolUsage] = useState<any[]>([]);
-  const [sessionsByProvider, setSessionsByProvider] = useState<any[]>([]);
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const loadAnalytics = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [overviewRes, activityRes, modelRes, tokenRes, toolRes, providerRes, providersRes] =
-        await Promise.all([
-          fetch(`/api/analytics/overview?range=${timeRange}`),
-          fetch(`/api/analytics/activity-timeline?range=${timeRange}`),
-          fetch(`/api/analytics/tokens-by-model?range=${timeRange}`),
-          fetch(`/api/analytics/token-usage?range=${timeRange}`),
-          fetch(`/api/analytics/tool-usage?range=${timeRange}`),
-          fetch(`/api/analytics/sessions-by-provider?range=${timeRange}`),
-          fetch("/api/providers"),
-        ]);
-
-      if (!overviewRes.ok) throw new Error("Failed to load overview");
-
-      const [
-        overviewData,
-        activityData,
-        modelData,
-        tokenData,
-        toolData,
-        providerData,
-        providersData,
-      ] = await Promise.all([
-        overviewRes.json(),
-        activityRes.json(),
-        modelRes.json(),
-        tokenRes.json(),
-        toolRes.json(),
-        providerRes.json(),
-        providersRes.ok ? providersRes.json() : Promise.resolve({ providers: [] }),
-      ]);
-
-      setOverview(overviewData);
-      setActivityTimeline(activityData);
-      setTokensByModel(modelData);
-      setTokenUsage(tokenData);
-      setToolUsage(toolData);
-      setSessionsByProvider(providerData);
-      setProviders(Array.isArray(providersData.providers) ? providersData.providers : []);
-    } catch (error) {
-      console.error("Error loading analytics:", error);
-      toast.error("Failed to load analytics data");
-    } finally {
-      setLoading(false);
-    }
-  }, [timeRange]);
+  const [filter, setFilter] = useState({ range: "7d" });
+  const [report, setReport] = useState<AnalyticsReport | "loading" | "error">("loading");
 
   useEffect(() => {
-    loadAnalytics();
-  }, [loadAnalytics]);
-
-  const exportCSV = () => {
-    const headers = ["Date", "Prompt Tokens", "Completion Tokens", "Cache Read", "Cache Creation"];
-    const rows = tokenUsage.map((row: any) => [
-      row.date,
-      row.prompt,
-      row.completion,
-      row.cacheRead,
-      row.cacheCreation,
-    ]);
-    const csv = [headers, ...rows].map((row) => row.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `analytics-${timeRange}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("CSV exported successfully");
-  };
-
-  if (loading || !overview) {
-    return (
-      <div className="p-4 md:p-8 max-w-7xl mx-auto">
-        <div className="mb-6 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Analytics</h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Token usage, activity patterns, and session metrics
-            </p>
-          </div>
-        </div>
-        <div className="flex h-64 items-center justify-center">
-          <div className="flex items-center gap-3 text-muted-foreground">
-            <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-            <span className="text-sm">Loading analytics...</span>
-          </div>
-        </div>
-      </div>
+    const controller = new AbortController();
+    loadAnalytics(filter.range, controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setReport(data);
+      },
+      () => {
+        if (!controller.signal.aborted) setReport("error");
+      }
     );
+    return () => controller.abort();
+  }, [filter]);
+
+  function refresh(range: string) {
+    setReport("loading");
+    setFilter({ range });
   }
 
-  const providerById = new Map<string, ProviderInfo>(
-    providers.map((provider) => [provider.id, provider])
-  );
-  const limitedMetricsProviders = sessionsByProvider
-    .filter((row: any) => Number(row.count) > 0)
-    .map((row: any) => providerById.get(String(row.provider)))
-    .filter(
-      (provider: ProviderInfo | undefined): provider is ProviderInfo =>
-        !!provider && provider.capabilities.metricsChannel !== "transcript"
-    );
-  const hasLimitedMetricsProviders = limitedMetricsProviders.length > 0;
-  const limitedMetricsProviderLabels = Array.from(
-    new Set(limitedMetricsProviders.map((provider) => provider.label))
-  );
+  function exportCSV() {
+    if (typeof report !== "object") return;
+    try {
+      downloadAnalytics(report);
+    } catch {
+      toast.error("Could not download the CSV. Try again.");
+    }
+  }
 
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto">
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Analytics</h1>
           <p className="text-sm text-muted-foreground mt-1">
             Token usage, activity patterns, and session metrics
           </p>
         </div>
-        <div className="flex gap-3">
-          <Select value={timeRange} onValueChange={setTimeRange}>
-            <SelectTrigger className="w-36 border-border bg-muted/30">
+        <div className="flex flex-wrap gap-2">
+          <Select value={filter.range} onValueChange={refresh}>
+            <SelectTrigger
+              aria-label="Time range"
+              className="min-h-11 !w-36 border-border bg-muted/30"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="today">Today</SelectItem>
-              <SelectItem value="7d">Last 7 Days</SelectItem>
-              <SelectItem value="30d">Last 30 Days</SelectItem>
-              <SelectItem value="all">All Time</SelectItem>
+              <SelectItem value="7d">Last 7 days</SelectItem>
+              <SelectItem value="30d">Last 30 days</SelectItem>
+              <SelectItem value="all">All time</SelectItem>
             </SelectContent>
           </Select>
           <Button
+            type="button"
             variant="outline"
             onClick={exportCSV}
-            className="border-border hover:bg-accent/60"
+            disabled={typeof report !== "object"}
+            className="min-h-11 border-border hover:bg-accent/60"
           >
-            <Download className="h-3.5 w-3.5 mr-1.5" />
-            Export
+            <Download aria-hidden="true" className="h-3.5 w-3.5 mr-1.5" />
+            Export CSV
           </Button>
         </div>
       </div>
 
-      {/* Stats Grid */}
-      <div className="mb-6 grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-5">
+      {report === "loading" ? (
+        <p
+          role="status"
+          className="flex h-64 items-center justify-center text-sm text-muted-foreground"
+        >
+          Loading analytics…
+        </p>
+      ) : report === "error" ? (
+        <div className="rounded-lg border bg-card p-5">
+          <p role="alert">Could not load analytics for this range.</p>
+          <Button
+            type="button"
+            className="mt-3 min-h-11"
+            variant="outline"
+            onClick={() => refresh(filter.range)}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <AnalyticsResults report={report} />
+      )}
+    </div>
+  );
+}
+
+function localDateTime(time: string) {
+  return new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function AnalyticsResults({ report }: { report: AnalyticsReport }) {
+  const {
+    overview,
+    activityTimeline,
+    tokensByModel,
+    tokenUsage,
+    toolUsage,
+    sessionsByProvider,
+    providers,
+  } = report;
+  const limitedMetricsProviderLabels = Array.from(
+    new Set(
+      sessionsByProvider
+        .filter((row) => row.count > 0)
+        .map((row) => getProviderInfo(row.provider, providers))
+        .filter((provider) => provider.capabilities.metricsChannel !== "transcript")
+        .map((provider) => provider.label)
+    )
+  );
+
+  return (
+    <>
+      <div className="mb-6 grid gap-3 min-[340px]:grid-cols-2 md:gap-4 md:grid-cols-3 lg:grid-cols-5">
         <StatsCard
           title="Total Sessions"
           value={overview.sessionsCount}
-          subtitle={`${overview.activeSessions} active`}
+          subtitle={`${overview.activeSessions} active now`}
           icon={<Server className="h-4 w-4 text-cyan-400" />}
         />
         <StatsCard
           title="Total Messages"
           value={formatNumber(overview.totalMessages)}
-          subtitle="User + assistant turns"
+          subtitle="Prompts + replies"
           icon={<MessageSquare className="h-4 w-4 text-emerald-400" />}
         />
         <StatsCard
           title="Tokens Used"
-          value={formatNumber(
-            overview.inputTokens != null
-              ? overview.inputTokens + overview.outputTokens
-              : overview.totalTokens
-          )}
+          value={formatNumber(overview.inputTokens + overview.outputTokens)}
           subtitle={
-            (overview.cacheReadTokens ?? 0) > 0
+            overview.cacheReadTokens > 0
               ? `${formatNumber(overview.cacheReadTokens)} cached`
               : undefined
           }
@@ -214,44 +170,70 @@ export function AnalyticsPage() {
         <StatsCard
           title="Cache Hit Rate"
           value={`${overview.cacheHitRate}%`}
-          subtitle={
-            overview.cacheHitRate >= 50 ? "Excellent" : overview.cacheHitRate >= 20 ? "Good" : "Low"
-          }
+          subtitle="Share of input read from cache"
           icon={<Zap className="h-4 w-4 text-amber-400" />}
         />
         <StatsCard
-          title="Est. API Cost"
-          value={`$${overview.costEstimate.toFixed(2)}`}
-          subtitle="Equivalent if billed per-token"
+          title={
+            overview.costEstimate === null && overview.pricedSubtotal != null
+              ? "Priced subtotal"
+              : "Estimated API cost"
+          }
+          value={displayCost(overview.costEstimate ?? overview.pricedSubtotal ?? null)}
+          subtitle={
+            overview.unpricedTokens
+              ? `${formatNumber(overview.unpricedTokens)} tokens without a price`
+              : overview.unpricedRequests
+                ? `${overview.unpricedRequests} unpriced ${overview.unpricedRequests === 1 ? "request" : "requests"}`
+                : "Standard token rates"
+          }
           icon={<DollarSign className="h-4 w-4 text-emerald-400" />}
         />
       </div>
 
-      {/* Cost disclaimer */}
-      {overview.costEstimate > 0 && (
-        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3">
-          <p className="text-xs text-muted-foreground/70">
-            <span className="font-medium text-muted-foreground">Cost estimate disclaimer:</span>{" "}
-            This is an approximate equivalent API cost based on published Anthropic pricing. Actual
-            costs may differ due to long-context pricing (&gt;200K tokens), internal requests not
-            captured in transcripts (e.g. context summarization), and pricing changes. Max plan
-            subscribers are not charged per-token.
+      {overview.totalTokens > 0 && (
+        <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+          {overview.costEstimate === null && (
+            <p className="mb-1 text-foreground">
+              See Tokens by Model for requests without prices. They count toward usage and are
+              excluded from the subtotal.
+            </p>
+          )}
+          <p>
+            Estimates use the standard Claude API rates for the day of each request
+            {overview.pricingDate ? `, checked on ${overview.pricingDate}` : ""}.
+            {overview.cacheUnspecifiedTokens
+              ? ` We used the five-minute rate for ${formatNumber(overview.cacheUnspecifiedTokens)} cache write tokens with no recorded duration.`
+              : ""}{" "}
+            Your plan and routing can change what you pay.
           </p>
         </div>
       )}
 
-      {hasLimitedMetricsProviders && (
+      <div className="mb-6 rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+        {overview.completeFrom && (
+          <p>
+            Usage is complete from {localDateTime(overview.completeFrom)}. Earlier totals omit
+            deleted sessions.
+          </p>
+        )}
+        <p>
+          {overview.subagentsFrom &&
+            `Subagent usage is available from ${localDateTime(overview.subagentsFrom)}. `}
+          Each subagent’s tokens appear when it finishes.
+        </p>
+      </div>
+
+      {limitedMetricsProviderLabels.length > 0 && (
         <div className="mb-6 rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3">
-          <p className="text-xs text-muted-foreground/80">
-            <span className="font-medium text-amber-300">Provider metrics note:</span> Token and
-            tool analytics are transcript-driven. Active sessions from{" "}
-            {limitedMetricsProviderLabels.join(", ")} may not fully appear in token charts.
+          <p className="text-sm text-muted-foreground">
+            Token and tool data may be incomplete for {limitedMetricsProviderLabels.join(", ")}.
+            These charts rely on session transcripts.
           </p>
         </div>
       )}
 
-      {/* Charts Grid */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="lg:col-span-2">
           <ActivityTimelineChart data={activityTimeline} />
         </div>
@@ -265,6 +247,6 @@ export function AnalyticsPage() {
 
         <SessionsByProviderChart data={sessionsByProvider} />
       </div>
-    </div>
+    </>
   );
 }

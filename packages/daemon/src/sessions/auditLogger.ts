@@ -40,16 +40,10 @@ export class AuditLogger {
     });
   }
 
-  /**
-   * Get policy decisions for a session
-   */
   getDecisions(sessionId: string, options?: GetPolicyDecisionsOptions): PolicyDecisionRecord[] {
     return this.db.getPolicyDecisionsBySessionId(sessionId, options);
   }
 
-  /**
-   * Export decisions in various formats
-   */
   exportDecisions(sessionId: string, format: "json" | "csv"): string {
     const decisions = this.getDecisions(sessionId);
 
@@ -87,9 +81,6 @@ export class AuditLogger {
     throw new Error(`Unsupported export format: ${format}`);
   }
 
-  /**
-   * Get decision statistics for a session
-   */
   getStatistics(sessionId: string): DecisionStatistics {
     const decisions = this.getDecisions(sessionId);
 

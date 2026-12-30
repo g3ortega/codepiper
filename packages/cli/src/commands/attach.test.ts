@@ -1,28 +1,10 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import {
-  fetchSessionOutput,
-  parseAttachOptions,
-  verifySessionExists,
-  writeOutputDelta,
-} from "./attach";
+import { fetchSessionOutput, parseAttachOptions, verifySessionExists } from "./attach";
 
 const originalFetch = globalThis.fetch;
-const originalStdoutWrite = process.stdout.write;
-
-function captureStdout(run: () => void): string {
-  const writes: string[] = [];
-  process.stdout.write = mock((chunk: string | Uint8Array) => {
-    writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    return true;
-  }) as any;
-  run();
-  return writes.join("");
-}
-
 describe("attach command", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    process.stdout.write = originalStdoutWrite;
   });
 
   describe("parseAttachOptions", () => {
@@ -31,7 +13,7 @@ describe("attach command", () => {
       const options = parseAttachOptions(args);
 
       expect(options.sessionId).toBe("session-123");
-      expect(options.socket).toBe("/tmp/codepiper.sock");
+      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
     });
 
     test("requires session ID", () => {
@@ -77,11 +59,11 @@ describe("attach command", () => {
   });
 
   describe("verifySessionExists", () => {
-    test("resolves for existing session", async () => {
-      globalThis.fetch = mock(async () => new Response(null, { status: 200 })) as any;
-      await expect(
-        verifySessionExists("session-123", "/tmp/codepiper.sock")
-      ).resolves.toBeUndefined();
+    test("returns the provider of an existing session", async () => {
+      globalThis.fetch = mock(async () => Response.json({ session: { provider: "codex" } })) as any;
+      await expect(verifySessionExists("session-123", "/tmp/codepiper.sock")).resolves.toBe(
+        "codex"
+      );
     });
 
     test("throws clear not found error for 404", async () => {
@@ -130,28 +112,6 @@ describe("attach command", () => {
       await expect(fetchSessionOutput("session-123", "/tmp/codepiper.sock")).rejects.toThrow(
         "Session output unavailable"
       );
-    });
-  });
-
-  describe("writeOutputDelta", () => {
-    test("writes full output when there is no previous content", () => {
-      const output = captureStdout(() => writeOutputDelta("", "line one\nline two\n"));
-      expect(output).toBe("line one\nline two\n");
-    });
-
-    test("writes only appended suffix when output grows", () => {
-      const output = captureStdout(() => writeOutputDelta("abc", "abcdef"));
-      expect(output).toBe("def");
-    });
-
-    test("writes changed suffix from first mismatch for non-append updates", () => {
-      const output = captureStdout(() => writeOutputDelta("abc123", "abcXYZ"));
-      expect(output).toBe("XYZ");
-    });
-
-    test("writes nothing when output is empty or unchanged", () => {
-      expect(captureStdout(() => writeOutputDelta("abc", "abc"))).toBe("");
-      expect(captureStdout(() => writeOutputDelta("abc", ""))).toBe("");
     });
   });
 });

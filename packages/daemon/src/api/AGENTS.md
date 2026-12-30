@@ -3,10 +3,12 @@
 Local guidance for `packages/daemon/src/api/*`.
 
 ## Scope
+
 - Applies to HTTP routes, WebSocket protocol handling, input validation, auth boundaries, and API contract behavior.
 - Follow root `AGENTS.md` first; this file adds API-specific constraints.
 
 ## Local Invariants
+
 - Preserve endpoint validation and status-code semantics unless a contract change is intentional and documented.
 - Keep hook endpoint authentication enforced (`X-CodePiper-Secret`) in daemon server paths.
 - Preserve no-hook provider policy preflight on all terminal input channels:
@@ -20,15 +22,18 @@ Local guidance for `packages/daemon/src/api/*`.
 - Do not introduce secret logging in route or server handlers.
 
 ## Change Expectations
+
 1. Identify route(s) and contract surface impacted.
 2. Implement the smallest safe fix.
 3. Update tests for status codes, payload shape, and edge paths.
 4. If API behavior changes, update docs under `docs/api/*` in the same change.
 
 ## Verification (Minimum)
+
 - `bun test packages/daemon/src/api`
 
 ## Verification (When Relevant)
+
 - Hook contract/auth changes:
   - `bun test packages/daemon/src/api/hooks.test.ts`
   - `bun test packages/daemon/src/api/hooks.permission.test.ts`

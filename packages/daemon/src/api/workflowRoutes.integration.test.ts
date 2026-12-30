@@ -1,9 +1,4 @@
-/**
- * Integration tests for workflow API routes
- */
-
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { unlinkSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { SessionManager } from "../sessions/sessionManager";
@@ -21,37 +16,40 @@ describe("Workflow Routes Integration", () => {
   beforeEach(async () => {
     clearActiveWorkflowRunnersForTests();
 
-    // Use unique socket path for each test to avoid conflicts
-    socketPath = `/tmp/codepiper-test-workflow-${Math.random().toString(36).substring(7)}.sock`;
-
-    // Clean up socket if it exists
-    try {
-      unlinkSync(socketPath);
-    } catch {
-      // Ignore
-    }
+    socketPath = `/tmp/codepiper-test-workflow-${crypto.randomUUID()}.sock`;
 
     db = new Database(":memory:");
     await db.init();
     eventBus = new EventBus();
 
     sessionManager = new SessionManager(db, eventBus);
+    sessionManager.createSession = async ({ provider, cwd }) => {
+      const id = crypto.randomUUID();
+      db.createSession({ id, provider, cwd, status: "RUNNING" });
+      const session = db.getSession(id);
+      if (!session) throw new Error("Missing workflow test session");
+      return session;
+    };
+    sessionManager.stopSession = mock(async (id: string) => {
+      db.updateSession(id, { status: "STOPPED" });
+    });
 
     server = await createServer(socketPath, sessionManager, db, eventBus);
   });
 
   afterEach(async () => {
     clearActiveWorkflowRunnersForTests();
-
-    // Stop all sessions before closing server/DB to avoid "closed database" errors
-    if (sessionManager) {
-      await sessionManager.stopAll();
-    }
     await server.stop();
   });
 
   test("full workflow lifecycle", async () => {
-    // 1. Create a workflow
+    const waiting = Promise.withResolvers<string>();
+    const readEvents = db.getEventsBySessionId.bind(db);
+    db.getEventsBySessionId = (id, options) => {
+      if (options?.type === "FixtureDone") waiting.resolve(id);
+      return readEvents(id, options);
+    };
+
     const createResponse = await fetch("http://localhost/workflows", {
       unix: socketPath,
       method: "POST",
@@ -67,7 +65,7 @@ describe("Workflow Routes Integration", () => {
               type: "session",
               provider: "claude-code",
               cwd: "/tmp",
-              prompt: "test",
+              wait: [{ type: "event", eventType: "FixtureDone" }],
             },
           ],
         },
@@ -78,7 +76,6 @@ describe("Workflow Routes Integration", () => {
     const created = await createResponse.json();
     expect(created.workflow.id).toBe("test-wf");
 
-    // 2. List workflows
     const listResponse = await fetch("http://localhost/workflows", {
       unix: socketPath,
     });
@@ -88,7 +85,6 @@ describe("Workflow Routes Integration", () => {
     expect(listed.workflows).toHaveLength(1);
     expect(listed.workflows[0].id).toBe("test-wf");
 
-    // 3. Get workflow
     const getResponse = await fetch("http://localhost/workflows/test-wf", {
       unix: socketPath,
     });
@@ -97,7 +93,6 @@ describe("Workflow Routes Integration", () => {
     const retrieved = await getResponse.json();
     expect(retrieved.workflow.name).toBe("Test Workflow");
 
-    // 4. Execute workflow
     const executeResponse = await fetch("http://localhost/workflows/test-wf/execute", {
       unix: socketPath,
       method: "POST",
@@ -111,8 +106,8 @@ describe("Workflow Routes Integration", () => {
     const executed = await executeResponse.json();
     expect(executed.executionId).toBeDefined();
     const executionId = executed.executionId;
+    const sessionId = await waiting.promise;
 
-    // 5. List executions
     const listExecResponse = await fetch("http://localhost/workflows/test-wf/executions", {
       unix: socketPath,
     });
@@ -122,7 +117,6 @@ describe("Workflow Routes Integration", () => {
     expect(listedExec.executions).toHaveLength(1);
     expect(listedExec.executions[0].id).toBe(executionId);
 
-    // 6. Get execution status (nested route)
     const getExecResponse = await fetch(
       `http://localhost/workflows/test-wf/executions/${executionId}`,
       {
@@ -133,11 +127,10 @@ describe("Workflow Routes Integration", () => {
     expect(getExecResponse.status).toBe(200);
     const execStatus = await getExecResponse.json();
     expect(execStatus.execution.id).toBe(executionId);
-    // Status may be "pending" or "running" depending on timing — the background
-    // runner may have started before this check fires
-    expect(["pending", "running"]).toContain(execStatus.execution.status);
+    expect(execStatus.execution.status).toBe("running");
+    expect(execStatus.steps).toHaveLength(1);
+    expect(execStatus.steps[0]).toMatchObject({ sessionId, status: "running" });
 
-    // 7. Get execution status (execution-centric route)
     const getExecByIdResponse = await fetch(
       `http://localhost/workflows/executions/${executionId}`,
       {
@@ -148,7 +141,6 @@ describe("Workflow Routes Integration", () => {
     const execByIdStatus = await getExecByIdResponse.json();
     expect(execByIdStatus.execution.id).toBe(executionId);
 
-    // 8. Nested route enforces workflow ownership
     const wrongWorkflowResponse = await fetch(
       `http://localhost/workflows/wrong-id/executions/${executionId}`,
       {
@@ -157,7 +149,6 @@ describe("Workflow Routes Integration", () => {
     );
     expect(wrongWorkflowResponse.status).toBe(404);
 
-    // 9. Cancel execution (execution-centric route)
     const cancelResponse = await fetch(
       `http://localhost/workflows/executions/${executionId}/cancel`,
       {
@@ -169,9 +160,11 @@ describe("Workflow Routes Integration", () => {
     expect(cancelResponse.status).toBe(200);
     const cancelBody = await cancelResponse.json();
     expect(cancelBody.success).toBe(true);
-    expect(["runner", "fallback"]).toContain(cancelBody.cancelMode);
+    expect(cancelBody.cancelMode).toBe("runner");
+    expect(sessionManager.stopSession).toHaveBeenCalledTimes(1);
+    expect(sessionManager.stopSession).toHaveBeenCalledWith(sessionId);
+    expect(db.getSession(sessionId)?.status).toBe("STOPPED");
 
-    // 10. Verify cancellation
     const verifyResponse = await fetch(
       `http://localhost/workflows/test-wf/executions/${executionId}`,
       {
@@ -181,11 +174,29 @@ describe("Workflow Routes Integration", () => {
 
     const verified = await verifyResponse.json();
     expect(verified.execution.status).toBe("cancelled");
-    expect(["runner", "fallback"]).toContain(
-      verified.execution.context?.__codepiperMeta?.cancellation?.mode
-    );
+    expect(verified.steps[0]).toMatchObject({ sessionId, status: "skipped" });
+    expect(verified.steps[0].startedAt).toBe(execStatus.steps[0].startedAt);
+    expect(verified.steps[0].completedAt).toBe(verified.execution.completedAt);
 
-    // 11. Delete workflow
+    const secondCancel = await fetch(
+      `http://localhost/workflows/test-wf/executions/${executionId}/cancel`,
+      { unix: socketPath, method: "POST" }
+    );
+    expect(secondCancel.status).toBe(400);
+    expect(sessionManager.stopSession).toHaveBeenCalledTimes(1);
+
+    for (const status of ["running", "cancelled"]) {
+      const response = await fetch(
+        `http://localhost/workflows/test-wf/executions?status=${status}`,
+        { unix: socketPath }
+      );
+      expect(response.status).toBe(200);
+      const { executions } = await response.json();
+      expect(executions.map(({ id }: { id: string }) => id)).toEqual(
+        status === "cancelled" ? [executionId] : []
+      );
+    }
+
     const deleteResponse = await fetch("http://localhost/workflows/test-wf", {
       unix: socketPath,
       method: "DELETE",
@@ -193,7 +204,6 @@ describe("Workflow Routes Integration", () => {
 
     expect(deleteResponse.status).toBe(200);
 
-    // 12. Verify deletion
     const verifyDeleteResponse = await fetch("http://localhost/workflows/test-wf", {
       unix: socketPath,
     });
@@ -202,7 +212,6 @@ describe("Workflow Routes Integration", () => {
   });
 
   test("workflow with multiple executions", async () => {
-    // Create workflow
     await fetch("http://localhost/workflows", {
       unix: socketPath,
       method: "POST",
@@ -222,7 +231,6 @@ describe("Workflow Routes Integration", () => {
       }),
     });
 
-    // Create multiple executions
     const execIds: string[] = [];
 
     for (let i = 0; i < 3; i++) {
@@ -237,7 +245,6 @@ describe("Workflow Routes Integration", () => {
       execIds.push(data.executionId);
     }
 
-    // List all executions
     const listResponse = await fetch("http://localhost/workflows/multi-exec-wf/executions", {
       unix: socketPath,
     });
@@ -245,14 +252,9 @@ describe("Workflow Routes Integration", () => {
     const listed = await listResponse.json();
     expect(listed.executions).toHaveLength(3);
 
-    // Verify all execution IDs are present
     const listedIds = listed.executions.map((e: any) => e.id);
     for (const id of execIds) {
       expect(listedIds).toContain(id);
     }
   });
-
-  // NOTE: "workflow execution filtering by status" integration test removed — empty-step
-  // workflows complete instantly in the background runner, making cancel-before-complete
-  // impossible. The filtering logic is covered by unit tests in workflowRoutes.test.ts.
 });

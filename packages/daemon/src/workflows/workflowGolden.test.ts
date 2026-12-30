@@ -13,6 +13,28 @@ import { validateWorkflow } from "./workflowValidator";
 const FIXTURES_DIR = path.join(__dirname, "../../../../test/fixtures/workflows");
 
 describe("Golden Workflow Files", () => {
+  for (const name of fs
+    .readdirSync(path.join(__dirname, "builtin"))
+    .filter((name) => name.endsWith(".yaml"))) {
+    test(`runs validation on the shipped ${name} example`, () => {
+      const source = fs.readFileSync(path.join(__dirname, "builtin", name), "utf8");
+      const definition = parseWorkflowFromYaml(source);
+      if (!definition) throw new Error(`Could not parse ${name}`);
+      expect(validateWorkflow(definition)).toEqual([]);
+    });
+  }
+
+  test("workflow guide examples parse and pass the same validation as the HTTP route", () => {
+    const guide = fs.readFileSync(path.join(__dirname, "WORKFLOW_DSL.md"), "utf8");
+    const examples = Array.from(guide.matchAll(/```yaml\n([\s\S]*?)\n```/g));
+    expect(examples.length).toBeGreaterThan(1);
+    for (const [, yaml] of examples) {
+      const definition = parseWorkflowFromYaml(yaml ?? "");
+      if (!definition) throw new Error("Invalid YAML in guide");
+      expect(validateWorkflow(definition)).toEqual([]);
+    }
+  });
+
   test("should parse and validate sequential-review.yaml", () => {
     const yamlPath = path.join(FIXTURES_DIR, "sequential-review.yaml");
     const yamlContent = fs.readFileSync(yamlPath, "utf-8");
@@ -24,14 +46,11 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Sequential Code Review");
       expect(workflow.description).toBe("Developer → Reviewer → Fixer workflow");
       expect(workflow.steps).toHaveLength(3);
-      expect(workflow.env?.GLOBAL_VAR).toBe("test");
 
-      // Validate step names
       expect(workflow.steps[0].name).toBe("developer");
       expect(workflow.steps[1].name).toBe("reviewer");
       expect(workflow.steps[2].name).toBe("fixer");
 
-      // Validate the workflow
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -48,7 +67,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Parallel Research");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check parallel step
       const parallelStep = workflow.steps[0];
       expect(parallelStep.type).toBe("parallel");
 
@@ -57,7 +75,6 @@ describe("Golden Workflow Files", () => {
         expect(parallelStep.waitFor).toBe("all");
       }
 
-      // Validate the workflow
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -74,7 +91,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Test and Fix");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check conditional step
       const conditionalStep = workflow.steps[1];
       expect(conditionalStep.type).toBe("if");
 
@@ -84,7 +100,6 @@ describe("Golden Workflow Files", () => {
         expect(conditionalStep.else).toHaveLength(1);
       }
 
-      // Validate the workflow
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -101,7 +116,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Process Files");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check foreach step
       const foreachStep = workflow.steps[0];
       expect(foreachStep.type).toBe("foreach");
 
@@ -110,7 +124,6 @@ describe("Golden Workflow Files", () => {
         expect(foreachStep.step.name).toBe("process-file");
       }
 
-      // Validate the workflow
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -127,7 +140,6 @@ describe("Golden Workflow Files", () => {
       expect(workflow.name).toBe("Retry Strategy");
       expect(workflow.steps).toHaveLength(2);
 
-      // Check retry configuration
       const retryStep = workflow.steps[0];
       expect(retryStep.type).toBe("session");
 
@@ -138,7 +150,6 @@ describe("Golden Workflow Files", () => {
         expect(retryStep.retry?.delay).toBe(1000);
       }
 
-      // Validate the workflow
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
@@ -154,7 +165,6 @@ describe("Golden Workflow Files", () => {
     if (workflow) {
       expect(workflow.name).toBe("Invalid Workflow - Missing CWD");
 
-      // Validation should fail
       const errors = validateWorkflow(workflow);
       expect(errors.length).toBeGreaterThan(0);
       expect(errors.some((e) => e.message.includes("cwd"))).toBe(true);
@@ -211,20 +221,18 @@ steps:
     if (workflow) {
       expect(workflow.steps).toHaveLength(5);
 
-      // Verify each step type
       expect(workflow.steps[0].type).toBe("session");
       expect(workflow.steps[1].type).toBe("parallel");
       expect(workflow.steps[2].type).toBe("if");
       expect(workflow.steps[3].type).toBe("foreach");
       expect(workflow.steps[4].type).toBe("log");
 
-      // Validate
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }
   });
 
-  test("should validate extract configurations", () => {
+  test("rejects unsupported extraction before launching the provider", () => {
     const yamlContent = `
 name: "Extract Test"
 steps:
@@ -255,12 +263,13 @@ steps:
         expect(step.extract).toBeDefined();
         expect(step.extract?.regex_result.type).toBe("regex");
         expect(step.extract?.json_result.type).toBe("jsonpath");
-        expect(step.extract?.xml_result.type).toBe("xpath");
       }
-
-      // Validate
-      const errors = validateWorkflow(workflow);
-      expect(errors).toHaveLength(0);
+      expect(validateWorkflow(workflow)).toMatchObject([
+        {
+          path: "steps.extract-step.extract.xml_result.type",
+          message: expect.stringContaining("xpath"),
+        },
+      ]);
     }
   });
 
@@ -297,7 +306,6 @@ steps:
         expect(step.wait?.[3].eventType).toBe("custom-event");
       }
 
-      // Validate
       const errors = validateWorkflow(workflow);
       expect(errors).toHaveLength(0);
     }

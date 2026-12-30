@@ -40,7 +40,6 @@ function createSettings(
       wsPtyPasteEnabled: true,
       latencyProbesEnabled: true,
       diagnosticsPanelEnabled: false,
-      codexAppServerSpikeEnabled: false,
       wsPtyPasteCanaryPercent: 100,
       latencyProbesCanaryPercent: 100,
       diagnosticsPanelCanaryPercent: 0,

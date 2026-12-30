@@ -1,559 +1,659 @@
-import { AlertTriangle, ArrowLeft, GitBranch, History, RefreshCw, TreePalm } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FileDiff as FileDiffIcon,
+  History,
+  MessageSquarePlus,
+  RefreshCw,
+} from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import type { GitDiffStatEntry, GitLogEntry, GitStatusEntry } from "@/types/api";
+import { Button } from "@/components/ui/button";
+import { type ApiError, api } from "@/lib/api";
+import { cn, isActiveSession } from "@/lib/utils";
+import type { Session } from "@/types/api";
 import { BranchSelector } from "./BranchSelector";
 import { CommitList } from "./CommitList";
 import { DiffViewer } from "./DiffViewer";
 import { FileTree } from "./FileTree";
+import { useReviewDraft } from "./ReviewDraftProvider";
+import { NoteEditor, ReviewNotes } from "./ReviewNotes";
+import {
+  type Anchor,
+  comparisonLabel,
+  expectedHashes,
+  modeChange,
+  parseBase,
+  type ReviewFile,
+  type ReviewNote,
+  refLabel,
+  type Status,
+  workingFiles,
+} from "./review";
+import { checkVersions, type FileDiff, readDiff } from "./reviewData";
+import {
+  dropStaleMarks,
+  emptyReview,
+  recordSend,
+  reviewTargets,
+  saveNote,
+  startDraft,
+} from "./reviewDraft";
+import { type Source, useGitFiles } from "./useGitFiles";
 
 interface GitViewProps {
-  sessionId: string;
-  cwd: string;
+  session: Session;
+  active: boolean;
 }
 
-type Mode = "working-tree" | "commits";
-type FileContext = "staged" | "unstaged" | "untracked" | "commit" | "branch";
+function storedBase(sessionId: string) {
+  try {
+    return localStorage.getItem(`codepiper:git:baseBranch:${sessionId}`) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-export function GitView({ sessionId }: GitViewProps) {
-  const [mode, setMode] = useState<Mode>("working-tree");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [branch, setBranch] = useState("");
+export function GitView({ session, active: tabActive }: GitViewProps) {
+  const sessionId = session.id;
+  const [foreground, setForeground] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setForeground(!document.hidden);
+    const hide = () => setForeground(false);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("pageshow", update);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("pageshow", update);
+      window.removeEventListener("pagehide", hide);
+    };
+  }, []);
+  const active = tabActive && foreground;
+  const [params, setParams] = useSearchParams();
+  const requested = parseBase(params.get("base"));
+  const [source, setSource] = useState<Source>(() => ({
+    kind: "changes",
+    base: requested ?? storedBase(sessionId),
+  }));
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<ReviewFile>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const [loaded, setLoaded] = useState<{ file: ReviewFile; diff: FileDiff }>();
+  const [failed, setFailed] = useState<string>();
+  const [review, updateReview] = useReviewDraft(session);
+  const { notes, draft } = review;
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [validation, setValidation] = useState<"pending" | "ready" | "failed">("pending");
+  const [versions, setVersions] = useState(new Map<string, string | null>());
+  const reviewed = validation === "ready" || !review.reviewed.size ? review.reviewed : undefined;
+  const outdatedDraft =
+    draft &&
+    versions.has(draft.note.file.key) &&
+    versions.get(draft.note.file.key) !== draft.note.version;
+  const [staging, setStaging] = useState(false);
+  const [inline, setInline] = useState(() => window.matchMedia("(max-width: 1023px)").matches);
+  const { status, reload, branches, commits, logError, loading, pending, files, ...errors } =
+    useGitFiles({ sessionId, active }, source, refresh);
+  const error = errors.comparisonError ?? (status ? undefined : errors.statusError);
+  const base = source.kind === "changes" ? source.base : undefined;
+  const index = files.findIndex((file) => file.key === selected?.key);
+  // After a commit or a rename, Git lists the same path as another change.
+  const latest = files[index] ?? files.find((file) => file.path === selected?.path);
+  const current = loaded?.file === selected ? loaded : undefined;
+  const mode = current && modeChange(current.diff.version);
+  const unlisted = !!selected && index < 0 && !pending;
+  const outdated =
+    unlisted ||
+    (current &&
+      versions.has(current.file.key) &&
+      versions.get(current.file.key) !== current.diff.version);
+  const fileNotes = useMemo(
+    () =>
+      current
+        ? notes.filter((n) => n.file.key === current.file.key && n.version === current.diff.version)
+        : [],
+    [current, notes]
+  );
+  const noteCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { file } of notes) counts.set(file.key, (counts.get(file.key) ?? 0) + 1);
+    return counts;
+  }, [notes]);
 
-  // Working tree state
-  const [status, setStatus] = useState<GitStatusEntry[]>([]);
-
-  // Commits state
-  const [commits, setCommits] = useState<GitLogEntry[]>([]);
-  const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
-  const [commitFiles, setCommitFiles] = useState<GitDiffStatEntry[]>([]);
-
-  // Diff state
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [_fileContext, setFileContext] = useState<FileContext>("unstaged");
-  const [originalContent, setOriginalContent] = useState("");
-  const [modifiedContent, setModifiedContent] = useState("");
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffError, setDiffError] = useState<string | null>(null);
-  const [originalRef, setOriginalRef] = useState<string | undefined>();
-  const [modifiedRef, setModifiedRef] = useState<string | undefined>();
-
-  // Branch comparison state
-  const [branches, setBranches] = useState<string[]>([]);
-  const [baseBranch, setBaseBranch] = useState<string | null>(() => {
-    return localStorage.getItem(`codepiper:git:baseBranch:${sessionId}`) || null;
-  });
-  const [branchFiles, setBranchFiles] = useState<GitDiffStatEntry[]>([]);
-
-  // Mobile: show diff panel
-  const [showDiff, setShowDiff] = useState(false);
-
-  const staged = status.filter((f) => f.indexStatus && !f.isUntracked);
-  const unstaged = status.filter((f) => f.workTreeStatus && !f.isUntracked);
-  const untracked = status.filter((f) => f.isUntracked);
-
-  const loadStatus = useCallback(async () => {
-    try {
-      const res = await api.getGitStatus(sessionId);
-      setStatus(res.status);
-      setBranch(res.branch);
-      setError(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load git status";
-      setError(msg);
-    }
-  }, [sessionId]);
-
-  const loadCommits = useCallback(async () => {
-    try {
-      const res = await api.getGitLog(sessionId, 100);
-      setCommits(res.log);
-    } catch (err) {
-      console.error("Failed to load git log:", err);
-    }
-  }, [sessionId]);
-
-  const loadBranches = useCallback(async () => {
-    try {
-      const res = await api.getGitBranches(sessionId);
-      setBranches(res.branches);
-    } catch {
-      // not critical
-    }
-  }, [sessionId]);
-
-  const loadBranchFiles = useCallback(
-    async (base: string) => {
+  const selectSource = useCallback(
+    (next: Source) => {
+      setSource(next);
+      setSelected(undefined);
+      if (params.has("base")) {
+        const updated = new URLSearchParams(params);
+        updated.delete("base");
+        setParams(updated, { replace: true });
+      }
+      if (next.kind !== "changes") return;
+      const key = `codepiper:git:baseBranch:${sessionId}`;
       try {
-        const res = await api.getGitDiffStat(sessionId, "HEAD", base);
-        setBranchFiles(res.files);
+        if (next.base) localStorage.setItem(key, next.base);
+        else localStorage.removeItem(key);
       } catch {
-        setBranchFiles([]);
-        toast.error(`Failed to compare against "${base}"`);
+        // Branch selection can still be used without browser storage.
       }
     },
-    [sessionId]
+    [params, sessionId, setParams]
   );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    await Promise.all([loadStatus(), loadCommits(), loadBranches()]);
-    setLoading(false);
-  }, [loadStatus, loadCommits, loadBranches]);
+  useEffect(() => {
+    if (!requested) return;
+    setSource({ kind: "changes", base: requested });
+    setSelected(undefined);
+  }, [requested]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  // Auto-refresh status every 5s
-  useEffect(() => {
-    const interval = setInterval(loadStatus, 5000);
-    return () => clearInterval(interval);
-  }, [loadStatus]);
-
-  const handleBaseChange = useCallback(
-    (branch: string | null) => {
-      setBaseBranch(branch);
-      if (branch) {
-        localStorage.setItem(`codepiper:git:baseBranch:${sessionId}`, branch);
-      } else {
-        localStorage.removeItem(`codepiper:git:baseBranch:${sessionId}`);
-      }
-      setSelectedFile(null);
-      setShowDiff(false);
-    },
-    [sessionId]
-  );
-
-  // Load branch diff files when baseBranch changes
-  useEffect(() => {
-    if (baseBranch) {
-      loadBranchFiles(baseBranch);
-    } else {
-      setBranchFiles([]);
+    if (
+      active &&
+      base &&
+      !parseBase(base) &&
+      branches.length &&
+      (!branches.includes(base) || base === status?.branch)
+    ) {
+      selectSource({ kind: "changes" });
+      toast.info("The comparison branch is no longer available.");
     }
-  }, [baseBranch, loadBranchFiles]);
+  }, [active, base, branches, status?.branch, selectSource]);
 
-  // Validate stored baseBranch against available branches
+  const onChecked = useCallback(
+    (versions: Map<string, string | null>) => {
+      setVersions((previous) => new Map([...previous, ...versions]));
+      updateReview((review) => dropStaleMarks(review, versions));
+    },
+    [updateReview]
+  );
+
+  // The last version on disk of each file that this person opened or marked.
+  const [read] = useState(
+    () =>
+      new Map(
+        [...review.reviewed.values()].flatMap(({ file, version }) =>
+          file.context === "unstaged" || file.context === "untracked"
+            ? [[file.path, version] as const]
+            : []
+        )
+      )
+  );
+  const stamps = useRef(new Map<string, string | undefined>());
+
   useEffect(() => {
-    if (baseBranch && branches.length > 0 && !branches.includes(baseBranch)) {
-      toast.info(`Branch "${baseBranch}" no longer exists`);
-      handleBaseChange(null);
+    setLoaded(undefined);
+    setFailed(undefined);
+    if (!selected) return;
+    let cancelled = false;
+    void readDiff(sessionId, selected).then(
+      (diff) => {
+        if (cancelled) return;
+        const { key, context, path, stamp } = selected;
+        setLoaded({ file: selected, diff });
+        if (context === "unstaged" || context === "untracked") read.set(path, diff.version);
+        stamps.current.set(key, stamp);
+        onChecked(new Map([[key, diff.version]]));
+      },
+      (error) => {
+        if (!cancelled) setFailed(error.message);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, selected, onChecked, read]);
+
+  // Hash a file again only when Git or its stamp says that it could have changed.
+  const checkMoved = useEffectEvent(async (status: Status, cancelled: () => boolean) => {
+    const now = new Map(workingFiles(status).map((file) => [file.key, file.stamp ?? ""]));
+    const stampOf = (file: ReviewFile) => (file.base ? status.head : now.get(file.key));
+    const moved = [...reviewTargets(review), ...(current ? [current.file] : [])].filter(
+      (file) =>
+        file.context !== "commit" &&
+        !(stamps.current.has(file.key) && stamps.current.get(file.key) === stampOf(file))
+    );
+    try {
+      const versions = await checkVersions(sessionId, moved);
+      if (cancelled()) return;
+      for (const file of moved) stamps.current.set(file.key, stampOf(file));
+      onChecked(versions);
+      setValidation("ready");
+    } catch {
+      if (!cancelled()) setValidation("failed");
     }
-  }, [baseBranch, branches, handleBaseChange]);
+  });
+  useEffect(() => {
+    if (!active) {
+      setEditorOpen(false);
+      setValidation("pending");
+    }
+    if (!(active && status) || loading) return;
+    let cancelled = false;
+    void checkMoved(status, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, status, loading]);
 
-  // Load diff when file is selected
-  const loadFileDiff = useCallback(
-    async (filePath: string, context: FileContext, commitHash?: string) => {
-      setDiffLoading(true);
-      setDiffError(null);
-      try {
-        // Resolve the original and modified refs based on context
-        let origRef: string | undefined;
-        let modRef: string;
-        switch (context) {
-          case "branch":
-            origRef = baseBranch ?? undefined;
-            modRef = "HEAD";
-            break;
-          case "commit":
-            origRef = commitHash ? `${commitHash}^` : undefined;
-            modRef = commitHash ?? "HEAD";
-            break;
-          case "staged":
-            origRef = "HEAD";
-            modRef = ":0";
-            break;
-          case "untracked":
-            origRef = undefined;
-            modRef = "WORKING_TREE";
-            break;
-          default:
-            // Unstaged: index vs working tree
-            origRef = ":0";
-            modRef = "WORKING_TREE";
-            break;
-        }
+  const refreshView = () => {
+    stamps.current.clear();
+    setValidation("pending");
+    setRefresh((n) => n + 1);
+    setSelected((file) => file && { ...file });
+    reload();
+  };
 
-        setOriginalRef(origRef);
-        setModifiedRef(modRef);
+  const stageFiles = async (paths: string[], stage: boolean) => {
+    if (staging) return;
+    setStaging(true);
+    try {
+      if (stage) await api.stageFiles(sessionId, paths, expectedHashes(paths, read));
+      else await api.unstageFiles(sessionId, paths);
+      toast.success(stage ? "Changes staged" : "Changes unstaged");
+    } catch (error) {
+      const { message, response } = error as ApiError;
+      const changed = (response as { changed?: string[] } | undefined)?.changed;
+      toast.error(stage ? "Could not stage changes" : "Could not unstage changes", {
+        description: changed ? `${message} ${changed.join(", ")}` : message,
+      });
+    } finally {
+      setStaging(false);
+      reload();
+    }
+  };
 
-        const emptyFile = { content: "" };
+  if (!active) return null;
 
-        const fetchBothSides = async () => {
-          let origFailed = false;
-          let modFailed = false;
-
-          const [origContent, modContent] = await Promise.all([
-            origRef
-              ? api.getGitFile(sessionId, origRef, filePath).catch((err) => {
-                  console.error(`Failed to load original (${origRef}):`, err);
-                  origFailed = true;
-                  return emptyFile;
-                })
-              : emptyFile,
-            api.getGitFile(sessionId, modRef, filePath).catch((err) => {
-              console.error(`Failed to load modified (${modRef}):`, err);
-              modFailed = true;
-              return emptyFile;
-            }),
-          ]);
-
-          return { origContent, modContent, origFailed, modFailed };
-        };
-
-        let result = await fetchBothSides();
-
-        // Auto-retry once if both sides failed (handles transient failures)
-        if (result.origFailed && result.modFailed) {
-          await new Promise((r) => setTimeout(r, 200));
-          result = await fetchBothSides();
-        }
-
-        setOriginalContent(result.origContent.content);
-        setModifiedContent(result.modContent.content);
-
-        // If both sides failed after retry, surface the error
-        if (result.origFailed && result.modFailed) {
-          const msg = "Failed to load file content from both sides";
-          setDiffError(msg);
-          toast.error(msg);
-        } else if (result.modFailed && context !== "untracked") {
-          toast.error(`Failed to load modified version (${modRef})`);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to load diff";
-        console.error("Failed to load diff:", err);
-        setDiffError(msg);
-        toast.error(msg);
-        setOriginalContent("");
-        setModifiedContent("");
-      } finally {
-        setDiffLoading(false);
-      }
-    },
-    [sessionId, baseBranch]
-  );
-
-  const handleSelectFile = useCallback(
-    (path: string, context: FileContext) => {
-      setSelectedFile(path);
-      setFileContext(context);
-      setDiffError(null);
-      setShowDiff(true);
-      loadFileDiff(path, context, selectedCommit || undefined);
-    },
-    [loadFileDiff, selectedCommit]
-  );
-
-  const handleSelectCommit = useCallback(
-    async (hash: string) => {
-      setSelectedCommit(hash);
-      setSelectedFile(null);
-      setShowDiff(false);
-      try {
-        const res = await api.getGitDiffStat(sessionId, hash);
-        setCommitFiles(res.files);
-      } catch (err) {
-        console.error("Failed to load commit files:", err);
-        setCommitFiles([]);
-      }
-    },
-    [sessionId]
-  );
-
-  const handleStage = useCallback(
-    async (paths: string[]) => {
-      try {
-        await api.stageFiles(sessionId, paths);
-        await loadStatus();
-        toast.success(`Staged ${paths.length} file${paths.length > 1 ? "s" : ""}`);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to stage files");
-      }
-    },
-    [sessionId, loadStatus]
-  );
-
-  const handleUnstage = useCallback(
-    async (paths: string[]) => {
-      try {
-        await api.unstageFiles(sessionId, paths);
-        await loadStatus();
-        toast.success(`Unstaged ${paths.length} file${paths.length > 1 ? "s" : ""}`);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to unstage files");
-      }
-    },
-    [sessionId, loadStatus]
-  );
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-          <span className="text-sm">Loading git info...</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-center">
-          <TreePalm className="h-10 w-10 mx-auto mb-3 text-muted-foreground/30" />
-          <p className="text-sm text-muted-foreground mb-1">Not a git repository</p>
-          <p className="text-xs text-muted-foreground/50">{error}</p>
-        </div>
-      </div>
-    );
-  }
-
+  const selectFile = (file: ReviewFile) => {
+    if (!selected && document.activeElement instanceof HTMLElement)
+      opener.current = document.activeElement;
+    setSelected({ ...file });
+    requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
+  };
+  const backToFiles = () => {
+    setSelected(undefined);
+    requestAnimationFrame(() => opener.current?.focus());
+  };
+  const editNote = (note: ReviewNote) => {
+    updateReview((review) => (review.draft ? review : { ...review, draft: startDraft(note) }));
+    setEditorOpen(true);
+  };
+  const addNote = (anchor: Anchor) => {
+    if (!current || outdated || draft) return;
+    editNote({
+      id: notes.reduce((max, note) => Math.max(max, note.id), 0) + 1,
+      file: current.file,
+      version: current.diff.version,
+      lines: current.diff.lines,
+      anchor,
+      text: "",
+    });
+  };
+  const committed = source.kind === "commits";
+  const done = current && reviewed?.get(current.file.key)?.version === current.diff.version;
   return (
-    <div className="flex flex-col h-full">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between border-b border-border px-3 md:px-4 py-2 bg-muted/20">
-        <div className="flex items-center gap-2">
-          {/* Mode toggle */}
-          <div className="flex items-center rounded-lg border border-border/60 bg-muted/30 p-0.5">
-            <button
-              type="button"
-              className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium transition-colors",
-                mode === "working-tree"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              onClick={() => {
-                setMode("working-tree");
-                setSelectedCommit(null);
-                setCommitFiles([]);
-                setSelectedFile(null);
-                setShowDiff(false);
-              }}
-            >
-              Changes
-            </button>
-            <button
-              type="button"
-              className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium transition-colors",
-                mode === "commits"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              onClick={() => {
-                setMode("commits");
-                setSelectedFile(null);
-                setShowDiff(false);
-              }}
-            >
-              <History className="h-3 w-3 inline mr-1" />
-              Commits
-            </button>
-          </div>
-
-          {/* Branch */}
-          {branch && (
-            <div className="hidden sm:flex items-center gap-1.5 text-xs text-muted-foreground">
-              <GitBranch className="h-3 w-3" />
-              <span className="font-mono">{branch}</span>
-            </div>
-          )}
-
-          {/* Base branch selector */}
-          {branch && branches.length > 1 && (
-            <BranchSelector
-              branches={branches}
-              currentBranch={branch}
-              selectedBase={baseBranch}
-              onSelectBase={handleBaseChange}
-            />
-          )}
+    <section className="flex h-full min-h-[19rem] min-w-0 flex-col" aria-label="Git review">
+      <div className="flex flex-wrap items-center gap-1 border-b bg-muted/20 p-2 md:gap-2 md:px-3">
+        <div className="flex items-center rounded-lg border bg-muted/30 p-0.5">
+          <button
+            type="button"
+            aria-pressed={!(committed || base)}
+            className="min-h-10 rounded-md px-1.5 text-xs sm:px-2 font-medium text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground md:min-h-8"
+            onClick={() => selectSource({ kind: "changes" })}
+          >
+            Changes
+          </button>
+          <button
+            type="button"
+            aria-pressed={committed}
+            className="min-h-10 rounded-md px-1.5 text-xs sm:px-2 font-medium text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground md:min-h-8"
+            onClick={() => selectSource({ kind: "commits" })}
+          >
+            <History className="mr-1 hidden size-3.5 sm:inline" />
+            Commits
+          </button>
         </div>
-
+        <div className="shrink-0">
+          <BranchSelector
+            branches={branches}
+            currentBranch={status?.branch ?? ""}
+            selectedBase={base}
+            onSelectBase={(base) => selectSource({ kind: "changes", base })}
+          />
+        </div>
         <button
           type="button"
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors px-2 py-1 rounded-md hover:bg-accent/50"
-          onClick={() => {
-            loadAll();
-            toast.success("Refreshed");
-          }}
+          className="ms-auto grid size-11 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:size-9"
+          aria-label="Refresh changes"
+          title="Refresh changes"
+          disabled={loading}
+          onClick={refreshView}
         >
-          <RefreshCw className="h-3 w-3" />
-          <span className="hidden sm:inline">Refresh</span>
+          <RefreshCw className={cn("size-4", loading && "motion-safe:animate-spin")} />
         </button>
+        <ReviewNotes
+          sessionId={sessionId}
+          running={isActiveSession(session)}
+          notes={notes}
+          current={current}
+          reviewedCount={review.reviewed.size}
+          hasDraft={!!draft}
+          onResume={() => setEditorOpen(true)}
+          onEdit={editNote}
+          onClear={() => {
+            updateReview(() => emptyReview);
+            refreshView();
+          }}
+          onRemove={(id) =>
+            updateReview((review) => ({
+              ...review,
+              notes: review.notes.filter((note) => note.id !== id),
+            }))
+          }
+          onSend={(ids, sent) => updateReview((review) => recordSend(review, ids, sent))}
+          onChecked={onChecked}
+        />
       </div>
-
-      {/* Main content */}
-      <div className="flex-1 min-h-0 flex">
-        {/* Left panel: file list or commit list */}
-        <div
-          className={cn(
-            "border-r border-border/60 flex flex-col overflow-hidden",
-            // On mobile: full width when diff is not shown, hidden when diff is shown
-            showDiff
-              ? "hidden md:flex md:w-[280px] lg:w-[320px]"
-              : "w-full md:w-[280px] lg:w-[320px]",
-            "shrink-0"
-          )}
-        >
-          {mode === "working-tree" ? (
-            baseBranch ? (
-              <FileTree
-                staged={[]}
-                unstaged={[]}
-                untracked={[]}
-                branchFiles={branchFiles}
-                branchBase={baseBranch}
-                selectedFile={selectedFile}
-                onSelectFile={(path) => {
-                  setSelectedFile(path);
-                  setFileContext("branch");
-                  setShowDiff(true);
-                  loadFileDiff(path, "branch");
-                }}
-              />
-            ) : (
-              <FileTree
-                staged={staged}
-                unstaged={unstaged}
-                untracked={untracked}
-                selectedFile={selectedFile}
-                onSelectFile={handleSelectFile}
-                onStage={handleStage}
-                onUnstage={handleUnstage}
-              />
-            )
+      {draft &&
+        (editorOpen ? (
+          <NoteEditor
+            key={draft.note.id}
+            draft={draft}
+            outdated={!!outdatedDraft}
+            onChange={(draft) => updateReview((review) => ({ ...review, draft }))}
+            onPause={() => setEditorOpen(false)}
+            onClose={() => {
+              updateReview((review) => ({ ...review, draft: undefined }));
+              setEditorOpen(false);
+            }}
+            onSave={(note) => {
+              updateReview((review) => saveNote(review, note));
+              setEditorOpen(false);
+            }}
+          />
+        ) : (
+          <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1 text-sm">
+            <span className="min-w-0 flex-1 truncate">
+              Draft · <bdi>{draft.note.file.path}</bdi>
+            </span>
+            <Button size="sm" variant="outline" onClick={() => setEditorOpen(true)}>
+              Resume draft
+            </Button>
+          </div>
+        ))}
+      {status && errors.statusError && (
+        <p role="alert" className="break-all border-b p-2 text-sm">
+          Couldn't read the latest changes. {errors.statusError}
+        </p>
+      )}
+      {validation === "failed" && (review.reviewed.size > 0 || notes.length > 0 || draft) && (
+        <p role="alert" className="border-b p-2 text-sm">
+          Couldn't verify the review. Marks are hidden until the files are checked.{" "}
+          <button type="button" className="underline" onClick={refreshView}>
+            Check again
+          </button>
+        </p>
+      )}
+      {validation === "pending" && review.reviewed.size > 0 && (
+        <p role="status" className="border-b p-2 text-sm">
+          Checking reviewed files…
+        </p>
+      )}
+      {error || (!status && loading) ? (
+        <div className="mx-auto max-w-md p-5 text-center text-sm text-muted-foreground">
+          {error ? (
+            <>
+              <p role="alert" className="mb-3 break-all">
+                {error}
+              </p>
+              <Button variant="outline" onClick={refreshView}>
+                Retry
+              </Button>
+            </>
           ) : (
-            <div className="flex flex-col h-full overflow-hidden">
-              <CommitList
-                commits={commits}
-                selectedCommit={selectedCommit}
-                onSelectCommit={handleSelectCommit}
-              />
-              {selectedCommit && commitFiles.length > 0 && (
-                <div className="border-t border-border/60 flex-shrink-0 max-h-[40%] overflow-y-auto">
-                  <FileTree
-                    staged={[]}
-                    unstaged={[]}
-                    untracked={[]}
-                    commitFiles={commitFiles}
-                    selectedFile={selectedFile}
-                    onSelectFile={(path) => {
-                      setSelectedFile(path);
-                      setFileContext("commit");
-                      setShowDiff(true);
-                      loadFileDiff(path, "commit", selectedCommit);
-                    }}
-                  />
-                </div>
-              )}
-            </div>
+            "Loading Git changes…"
           )}
         </div>
-
-        {/* Right panel: diff viewer */}
-        <div className={cn("flex-1 min-w-0 flex flex-col", !showDiff && "hidden md:flex")}>
-          {/* Mobile back button */}
-          {showDiff && (
-            <div className="md:hidden flex items-center gap-2 px-3 py-2 border-b border-border/60 bg-muted/10">
-              <button
-                type="button"
-                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                onClick={() => {
-                  setShowDiff(false);
-                  setSelectedFile(null);
-                }}
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back
-              </button>
-              {selectedFile && (
-                <span className="text-xs font-mono text-muted-foreground/70 truncate">
-                  {selectedFile}
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <div
+            className={cn(
+              "w-full shrink-0 flex-col border-e md:w-64 lg:w-72 xl:w-80",
+              selected ? "hidden md:flex" : "flex"
+            )}
+          >
+            {base && (
+              <p className="break-all border-b p-3 text-sm">
+                <span className="font-mono">
+                  {refLabel(base)}…{status?.branch}
                 </span>
-              )}
-            </div>
-          )}
-
-          {selectedFile && !diffLoading && diffError ? (
-            <div className="flex items-center justify-center h-full">
-              <div className="text-center">
-                <AlertTriangle className="h-10 w-10 mx-auto mb-3 text-yellow-500/60" />
-                <p className="text-sm text-muted-foreground mb-2">{diffError}</p>
-                <button
-                  type="button"
-                  className="text-xs px-3 py-1.5 rounded-md bg-accent/50 hover:bg-accent text-foreground transition-colors"
-                  onClick={() => {
-                    if (selectedFile) {
-                      loadFileDiff(selectedFile, _fileContext, selectedCommit || undefined);
-                    }
-                  }}
-                >
-                  Retry
-                </button>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  Committed changes since the common ancestor
+                </span>
+              </p>
+            )}
+            {committed && (
+              <div className={cn("flex min-h-0 flex-col", source.commit && "max-h-[40%] border-b")}>
+                {logError ? (
+                  <p className="p-3 text-sm" role="alert">
+                    Could not load commits. Refresh to retry.
+                  </p>
+                ) : (
+                  <CommitList
+                    commits={commits}
+                    selectedCommit={source.commit ?? null}
+                    onSelectCommit={(commit) => selectSource({ kind: "commits", commit })}
+                  />
+                )}
               </div>
-            </div>
-          ) : selectedFile && !diffLoading ? (
-            <div className="flex-1 min-h-0">
-              <DiffViewer
-                original={originalContent}
-                modified={modifiedContent}
-                filePath={selectedFile}
-                sessionId={sessionId}
-                originalRef={originalRef}
-                modifiedRef={modifiedRef}
+            )}
+            {pending ? (
+              <p className="p-3 text-sm">Comparing files…</p>
+            ) : files.length ? (
+              <FileTree
+                key={source.kind === "changes" ? (base ?? " ") : source.commit}
+                files={files}
+                selected={selected?.key}
+                reviewed={reviewed}
+                noteCounts={noteCounts}
+                onSelect={selectFile}
+                onStage={stageFiles}
+                busy={staging || loading}
               />
-            </div>
-          ) : diffLoading ? (
-            <div className="flex items-center justify-center h-full">
-              <div className="flex items-center gap-3 text-muted-foreground">
-                <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-                <span className="text-sm">Loading diff...</span>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-center h-full text-muted-foreground/40">
-              <div className="text-center">
-                <FileDiffIcon className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                <p className="text-sm">
-                  {mode === "commits" && !selectedCommit
-                    ? "Select a commit to view changes"
-                    : "Select a file to view diff"}
+            ) : !committed || source.commit ? (
+              <p className="p-4 text-center text-sm text-muted-foreground">
+                {base || committed ? "No files changed in this comparison." : "Clean working tree"}
+              </p>
+            ) : null}
+          </div>
+          <div className={cn("min-w-0 flex-1 flex-col", selected ? "flex" : "hidden md:flex")}>
+            {selected ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2 border-b bg-card/50 px-2 py-1.5">
+                  <button
+                    type="button"
+                    className="grid size-11 place-items-center md:hidden"
+                    aria-label="Back to files"
+                    onClick={backToFiles}
+                  >
+                    <ArrowLeft className="size-4" />
+                  </button>
+                  <div className="min-w-[min(6rem,100%)] flex-1">
+                    <h3
+                      ref={heading}
+                      tabIndex={-1}
+                      className="max-h-16 overflow-auto break-all font-mono text-sm"
+                    >
+                      {selected.origPath && (
+                        <>
+                          <bdi>{selected.origPath}</bdi> →{" "}
+                        </>
+                      )}
+                      <bdi>{selected.path}</bdi>
+                    </h3>
+                    <p className="max-h-10 overflow-auto break-all text-xs text-muted-foreground">
+                      {comparisonLabel(selected)}
+                      {current?.diff.kind === "text" &&
+                        current.diff.link &&
+                        " · Symbolic link. Its text is the path it points to."}
+                      {mode && ` · ${mode}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Previous file"
+                      className="grid size-11 place-items-center rounded hover:bg-accent disabled:opacity-35 md:size-8"
+                      disabled={index <= 0}
+                      onClick={() => selectFile(files[index - 1])}
+                    >
+                      <ChevronLeft className="size-4" />
+                    </button>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {index + 1}/{files.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Next file"
+                      className="grid size-11 place-items-center rounded hover:bg-accent disabled:opacity-35 md:size-8"
+                      disabled={index < 0 || index + 1 >= files.length}
+                      onClick={() => selectFile(files[index + 1])}
+                    >
+                      <ChevronRight className="size-4" />
+                    </button>
+                  </div>
+                </div>
+                {outdated && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-3 py-1 text-sm"
+                  >
+                    <span className="min-w-0 flex-1">
+                      {unlisted
+                        ? "This change is no longer listed. Your notes are still available."
+                        : "This file changed after you opened it."}
+                    </span>
+                    {latest && (
+                      <Button size="sm" variant="outline" onClick={() => selectFile(latest)}>
+                        Load the new version
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {current ? (
+                  <>
+                    {!outdated && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                          disabled={!!draft}
+                          onClick={() => addNote({ side: "file" })}
+                        >
+                          <MessageSquarePlus className="hidden size-4 min-[350px]:inline" />
+                          Add note
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={done ? "secondary" : "default"}
+                          aria-pressed={!!done}
+                          disabled={validation !== "ready" && review !== emptyReview}
+                          className="min-h-11 gap-1.5 px-2 sm:px-3 md:min-h-9"
+                          onClick={() => {
+                            const file = current.file;
+                            const version = current.diff.version;
+                            updateReview((review) => {
+                              const reviewed = new Map(review.reviewed);
+                              if (!done) reviewed.set(file.key, { file, version });
+                              else reviewed.delete(file.key);
+                              return { ...review, reviewed };
+                            });
+                          }}
+                        >
+                          {done && <Check className="size-4" />}
+                          {done ? "Reviewed" : "Mark reviewed"}
+                        </Button>
+                      </div>
+                    )}
+                    <div className="min-h-40 flex-1">
+                      <DiffViewer
+                        key={current.file.key + current.diff.version}
+                        sessionId={sessionId}
+                        file={current.file}
+                        diff={current.diff}
+                        inline={inline}
+                        toggleLayout={() => setInline(!inline)}
+                        hasDraft={!!draft}
+                        notes={fileNotes}
+                        onNote={addNote}
+                      />
+                    </div>
+                    <div className="max-h-[25%] overflow-auto border-t px-3 text-xs text-muted-foreground">
+                      {fileNotes.map((note) => (
+                        <button
+                          key={note.id}
+                          type="button"
+                          className="block w-full truncate py-2 text-start hover:text-foreground"
+                          disabled={!!draft}
+                          onClick={() => editNote(note)}
+                        >
+                          {note.anchor.side === "file"
+                            ? "File"
+                            : `${note.anchor.side} L${note.anchor.start}`}{" "}
+                          · {note.text}
+                        </button>
+                      ))}
+                      {!fileNotes.length && current.diff.kind === "text" && (
+                        <p className="hidden py-2 md:block">
+                          Choose a line number or select lines and press ⌘ / Ctrl + Enter to add a
+                          note.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="m-auto p-5 text-center text-sm text-muted-foreground">
+                    {failed ? (
+                      <>
+                        <p role="alert" className="mb-3">
+                          Could not read this change. {failed}
+                        </p>
+                        <Button variant="outline" onClick={refreshView}>
+                          Retry
+                        </Button>
+                      </>
+                    ) : (
+                      "Loading diff…"
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="m-auto max-w-md p-6 text-center">
+                <FileDiffIcon className="mx-auto mb-4 size-10 text-muted-foreground" />
+                <h2 className="text-lg font-semibold">
+                  {committed && !source.commit ? "Select a commit" : "Review changes"}
+                </h2>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Open a file, add notes to lines and send them to your agent as one prompt.
                 </p>
+                {files.length > 0 && (
+                  <Button className="mt-4" variant="outline" onClick={() => selectFile(files[0])}>
+                    Open first file
+                  </Button>
+                )}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-function FileDiffIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      role="img"
-      aria-label="File diff"
-    >
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6" />
-      <path d="M9 15h6" />
-      <path d="M12 12v6" />
-    </svg>
+      )}
+    </section>
   );
 }

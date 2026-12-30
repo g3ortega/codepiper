@@ -21,13 +21,6 @@ export function isActiveSession(session: Session): boolean {
 }
 
 /**
- * Returns true if the session needs user attention (permission or input).
- */
-export function needsAttention(session: Session): boolean {
-  return session.status === "NEEDS_PERMISSION" || session.status === "NEEDS_INPUT";
-}
-
-/**
  * Format relative time (e.g., "2 hours ago")
  */
 export function formatRelativeTime(date: string | Date): string {
@@ -42,56 +35,7 @@ export function formatRelativeTime(date: string | Date): string {
   return then.toLocaleDateString();
 }
 
-/**
- * Truncate string with ellipsis
- */
 export function truncate(str: string, length: number): string {
   if (str.length <= length) return str;
   return `${str.slice(0, length)}...`;
-}
-
-/**
- * Get status color for session status
- */
-export function getStatusColor(
-  status: string
-): "green" | "yellow" | "red" | "gray" | "blue" | "cyan" {
-  switch (status) {
-    case "RUNNING":
-      return "green";
-    case "STARTING":
-      return "yellow";
-    case "CRASHED":
-      return "red";
-    case "STOPPED":
-      return "gray";
-    case "NEEDS_PERMISSION":
-      return "blue";
-    case "NEEDS_INPUT":
-      return "cyan";
-    default:
-      return "gray";
-  }
-}
-
-/**
- * Get status emoji for session status
- */
-export function getStatusEmoji(status: string): string {
-  switch (status) {
-    case "RUNNING":
-      return "🟢";
-    case "STARTING":
-      return "🟡";
-    case "CRASHED":
-      return "🔴";
-    case "STOPPED":
-      return "⚫";
-    case "NEEDS_PERMISSION":
-      return "🔔";
-    case "NEEDS_INPUT":
-      return "❓";
-    default:
-      return "⚪";
-  }
 }

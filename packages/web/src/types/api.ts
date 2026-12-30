@@ -2,37 +2,17 @@
  * API types matching the daemon's API responses
  */
 
-export type KnownProviderId = "claude-code" | "codex";
-export type ProviderId = KnownProviderId | (string & {});
+import type { ObservedModel, ProviderId, SessionActivity } from "@codepiper/core";
+import type { LaunchModel } from "@codepiper/core/src/launchModel";
 
-export interface ProviderCapabilities {
-  nativeHooks: boolean;
-  supportsDangerousMode: boolean;
-  supportsModelSwitch: boolean;
-  supportsTranscriptTailing: boolean;
-  supportsTmuxAdoption: boolean;
-  policyChannel: "native-hooks" | "input-preflight" | "none";
-  metricsChannel: "transcript" | "pty" | "none";
-}
-
-export interface ProviderResumeCommandHints {
-  resume: string;
-  fork?: string;
-  idPlaceholder?: string;
-}
-
-export interface ProviderLaunchHints {
-  dangerousModeFlags: string[];
-  resumeCommands?: ProviderResumeCommandHints;
-}
-
-export interface ProviderInfo {
-  id: ProviderId;
-  label: string;
-  runtime: "tmux" | "pty";
-  capabilities: ProviderCapabilities;
-  launchHints?: ProviderLaunchHints;
-}
+export type {
+  KnownProviderId,
+  ProviderCapabilities,
+  ProviderId,
+  ProviderInfo,
+  ProviderLaunchHints,
+  ProviderResumeCommandHints,
+} from "@codepiper/core";
 
 export interface HealthStatus {
   status: string;
@@ -43,6 +23,8 @@ export interface Session {
   id: string;
   provider: ProviderId;
   cwd: string;
+  tags?: string[];
+  kept?: boolean;
   status: "STARTING" | "RUNNING" | "NEEDS_PERMISSION" | "NEEDS_INPUT" | "STOPPED" | "CRASHED";
   createdAt: string;
   updatedAt: string;
@@ -51,13 +33,15 @@ export interface Session {
   ptyCols?: number;
   transcriptPath?: string;
   metadata?: Record<string, unknown>;
+  activity?: SessionActivity;
+  observed?: ObservedModel;
 }
 
 export interface Event {
   id: number;
   sessionId: string;
   timestamp: string;
-  source: "pty" | "hook" | "transcript" | "statusline";
+  source: "pty" | "hook" | "transcript";
   type: string;
   payload: Record<string, unknown>;
 }
@@ -127,7 +111,7 @@ export interface PushTestResult {
   reason?: "not_available" | "no_subscriptions";
 }
 
-export interface CreateSessionRequest {
+export interface CreateSessionRequest extends LaunchModel {
   provider: ProviderId;
   cwd: string;
   env?: Record<string, string>;
@@ -143,6 +127,7 @@ export interface CreateSessionRequest {
     branch: string;
     createBranch: boolean;
     startPoint?: string;
+    keep?: boolean;
   };
 }
 
@@ -153,6 +138,8 @@ export interface UpdateSessionNameRequest {
 export interface SendTextRequest {
   text: string;
   newline?: boolean;
+  /** Typed characters for the live terminal. They may answer an open question. */
+  raw?: boolean;
 }
 
 export interface SendKeysRequest {
@@ -237,11 +224,19 @@ export interface PolicyDecision {
   timestamp: string;
 }
 
+export interface WorkflowSource {
+  text: string;
+  format: "yaml" | "json";
+}
+
 export interface Workflow {
   id: string;
   name: string;
   description?: string;
   definition: Record<string, unknown>;
+  /** The saved text with its comments. Workflows from older versions have none. */
+  source?: WorkflowSource;
+  revision: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -253,7 +248,28 @@ export interface WorkflowExecution {
   startedAt: string;
   completedAt?: string;
   error?: string;
+  errorMessage?: string;
   context?: Record<string, unknown>;
+  /** What this run executes. Lists of runs and runs from older versions have none. */
+  definition?: Record<string, unknown>;
+}
+
+export interface WorkflowValidationError {
+  message: string;
+  path?: string;
+  line?: number;
+}
+
+export interface WorkflowExecutionStep {
+  id: number;
+  executionId: string;
+  stepName: string;
+  sessionId?: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  startedAt?: string;
+  completedAt?: string;
+  result?: unknown;
+  errorMessage?: string;
 }
 
 export interface Workspace {
@@ -278,7 +294,6 @@ export interface DaemonTerminalFeaturesSettings {
   wsPtyPasteEnabled: boolean;
   latencyProbesEnabled: boolean;
   diagnosticsPanelEnabled: boolean;
-  codexAppServerSpikeEnabled: boolean;
   wsPtyPasteCanaryPercent: number;
   latencyProbesCanaryPercent: number;
   diagnosticsPanelCanaryPercent: number;
@@ -339,6 +354,13 @@ export interface GitStatusEntry {
   isUntracked: boolean;
   isRenamed: boolean;
   origPath?: string;
+  /** Blob IDs in the last commit and in the index. */
+  headHash?: string;
+  indexHash?: string;
+  /** Moves when the file on disk is written. */
+  stamp?: string;
+  /** Null when nothing is on disk. Only in the reply of getGitVersions. */
+  workTreeHash?: string | null;
 }
 
 export interface GitLogEntry {
@@ -351,6 +373,9 @@ export interface GitLogEntry {
 }
 
 export interface GitDiffStatEntry {
+  status?: string;
+  origPath?: string;
+  binary?: boolean;
   path: string;
   additions: number;
   deletions: number;
@@ -364,4 +389,11 @@ export interface TerminalInfo {
   rows: number;
   scrollPosition?: number;
   historySize?: number;
+}
+
+/** What a scroll, search or mode request leads to. */
+export interface TerminalScreen {
+  info: TerminalInfo;
+  output: string;
+  cursor?: { x: number; y: number; visible: boolean };
 }

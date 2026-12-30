@@ -1,990 +1,697 @@
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  FolderOpen,
-  GitBranch,
-  KeyRound,
-  Loader2,
-  Plus,
-} from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { modelLabel } from "@codepiper/core/src/launchModel";
+import { forkSource } from "@codepiper/core/src/providerSession";
+import { ChevronDown, GitBranch, Plus, X } from "lucide-react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
-import { describeProvider, FALLBACK_PROVIDER_OPTIONS } from "../../lib/providerCapabilities";
-import { getProviderPresentation } from "../../lib/providerPresentation";
+import { useLaunchCheck } from "../../lib/hooks/useLaunchCheck";
+import { useProviderCatalog } from "../../lib/hooks/useProviderCatalog";
+import { chooseProvider, providerBlocker } from "../../lib/providerAvailability";
 import { cn } from "../../lib/utils";
-import type {
-  EnvSet,
-  ProviderId,
-  ProviderInfo,
-  ValidateGitResult,
-  ValidateSessionResult,
-  Workspace,
-} from "../../types/api";
+import type { ProviderId, Session } from "../../types/api";
+import { recentFolders } from "../FolderPicker";
+import { useInitialLibraryVisit, useSessionNavigation } from "../layout/SessionNavigation";
+import { sessionPath } from "../layout/sessionOrder";
 import { Button } from "../ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
+import { LaunchDirectory } from "./LaunchDirectory";
+import { ModelPicker, useModelPicker } from "./ModelPicker";
+import { modelChoices } from "./modelChoice";
+import {
+  alertStyle,
+  CheckFeedback,
+  checkStyle,
+  inputStyle,
+  linkStyle,
+  ProviderChoice,
+  selectStyle,
+  warningStyle,
+} from "./SessionLaunchFields";
+import { SessionLaunchNotice, useSessionLaunch } from "./SessionLaunchProvider";
+import {
+  creationFailure,
+  defaultOptions,
+  directoryIssue,
+  type LaunchOptions,
+  launchOutcomeUnknown,
+  prepareLaunch,
+} from "./sessionLaunch";
 
 interface CreateSessionDialogProps {
+  initialProvider?: ProviderId;
+  resumeFrom?: Session;
+  onOpenChange?: (open: boolean) => void;
   onSessionCreated?: () => void;
-  children?: React.ReactNode;
+  children?: ReactNode;
 }
 
-function parseArgsInput(input: string): { args: string[]; error?: string } {
-  const text = input.trim();
-  if (!text) {
-    return { args: [] };
-  }
+const footerAction =
+  "min-h-[44px] max-w-full !h-auto !px-[14px] !py-[8px] [overflow-wrap:anywhere]";
+const loadEnvironments = (signal: AbortSignal) => api.getEnvSets(signal);
 
-  const args: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let escapeNext = false;
-
-  for (const ch of text) {
-    if (escapeNext) {
-      current += ch;
-      escapeNext = false;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escapeNext = true;
-      continue;
-    }
-
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-
-    if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        args.push(current);
-        current = "";
-      }
-      continue;
-    }
-
-    current += ch;
-  }
-
-  if (escapeNext) {
-    current += "\\";
-  }
-
-  if (quote) {
-    return { args: [], error: "Unclosed quote in arguments" };
-  }
-
-  if (current.length > 0) {
-    args.push(current);
-  }
-
-  return { args };
-}
-
-export function CreateSessionDialog({ onSessionCreated, children }: CreateSessionDialogProps) {
-  const navigate = useNavigate();
+export function CreateSessionDialog({
+  children,
+  initialProvider,
+  resumeFrom,
+  onOpenChange,
+  onSessionCreated,
+}: CreateSessionDialogProps) {
   const [open, setOpen] = useState(false);
+  const [previousId, setPreviousId] = useState<string>();
+  const { attempt } = useSessionLaunch();
   const [creating, setCreating] = useState(false);
-  const [providerOptions, setProviderOptions] = useState<ProviderInfo[]>([
-    ...FALLBACK_PROVIDER_OPTIONS,
-  ]);
-
-  // Form state
-  const [provider, setProvider] = useState<ProviderId>("claude-code");
-  const [dangerousMode, setDangerousMode] = useState(false);
-  const [sessionMode, setSessionMode] = useState<"new" | "resume">("new");
-  const [providerSessionId, setProviderSessionId] = useState("");
-  const [providerResumeMode, setProviderResumeMode] = useState<"resume" | "fork">("resume");
-  const [cwdMode, setCwdMode] = useState<"type" | "workspace">("type");
-  const [cwd, setCwd] = useState("");
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
-  const [args, setArgs] = useState("");
-  const [advancedExpanded, setAdvancedExpanded] = useState(true);
-
-  // Worktree
-  const [worktreeExpanded, setWorktreeExpanded] = useState(false);
-  const [useWorktree, setUseWorktree] = useState(false);
-  const [branch, setBranch] = useState("");
-  const [createBranch, setCreateBranch] = useState(false);
-
-  // Env sets
-  const [envSetsExpanded, setEnvSetsExpanded] = useState(false);
-  const [selectedEnvSetIds, setSelectedEnvSetIds] = useState<Set<string>>(new Set());
-
-  // Loaded data
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [envSets, setEnvSets] = useState<EnvSet[]>([]);
-
-  // Validation state
-  const [validating, setValidating] = useState(false);
-  const [sessionValidation, setSessionValidation] = useState<ValidateSessionResult | null>(null);
-  const [gitValidation, setGitValidation] = useState<ValidateGitResult | null>(null);
-  const [validatingGit, setValidatingGit] = useState(false);
-  const cwdDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const gitDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Load workspaces and env sets on dialog open
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-
-    void (async () => {
-      const [workspaceResult, envSetResult, providerResult] = await Promise.allSettled([
-        api.getWorkspaces(),
-        api.getEnvSets(),
-        api.getProviders(),
-      ]);
-
-      if (cancelled) {
-        return;
-      }
-
-      if (workspaceResult.status === "fulfilled") {
-        setWorkspaces(workspaceResult.value.workspaces);
-        if (workspaceResult.value.workspaces.length > 0) {
-          setCwdMode("workspace");
-          setSelectedWorkspaceId(workspaceResult.value.workspaces[0].id);
-        }
-      } else {
-        toast.error("Failed to load workspaces");
-      }
-
-      if (envSetResult.status === "fulfilled") {
-        setEnvSets(envSetResult.value.envSets);
-      } else {
-        toast.error("Failed to load environment sets");
-      }
-
-      if (providerResult.status === "fulfilled" && providerResult.value.providers.length > 0) {
-        setProviderOptions(providerResult.value.providers);
-        setProvider((currentProvider) => {
-          const exists = providerResult.value.providers.some(
-            (option) => option.id === currentProvider
-          );
-          return exists ? currentProvider : providerResult.value.providers[0].id;
-        });
-      } else {
-        setProviderOptions([...FALLBACK_PROVIDER_OPTIONS]);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  const selectedProvider = providerOptions.find((option) => option.id === provider);
-  const supportsDangerousMode = selectedProvider?.capabilities.supportsDangerousMode === true;
-  const providerLaunchHints = selectedProvider?.launchHints;
-  const providerResumeCommands = providerLaunchHints?.resumeCommands;
-
-  useEffect(() => {
-    if (!supportsDangerousMode && dangerousMode) {
-      setDangerousMode(false);
-    }
-  }, [dangerousMode, supportsDangerousMode]);
-
-  useEffect(() => {
-    if (sessionMode === "resume") {
-      setUseWorktree(false);
-      setWorktreeExpanded(false);
-    }
-  }, [sessionMode]);
-
-  // Effective CWD based on mode
-  const effectiveCwd =
-    cwdMode === "workspace"
-      ? workspaces.find((ws) => ws.id === selectedWorkspaceId)?.path || ""
-      : cwd;
-
-  // Validate session on CWD change
-  const validateCwd = useCallback(async (path: string) => {
-    if (!path) {
-      setSessionValidation(null);
-      return;
-    }
-    setValidating(true);
-    try {
-      const result = await api.validateSession({ cwd: path });
-      setSessionValidation(result);
-    } catch {
-      setSessionValidation(null);
-    } finally {
-      setValidating(false);
-    }
-  }, []);
-
-  // Debounced CWD validation
-  useEffect(() => {
-    if (cwdDebounceRef.current) clearTimeout(cwdDebounceRef.current);
-    if (!effectiveCwd) {
-      setSessionValidation(null);
-      return;
-    }
-    cwdDebounceRef.current = setTimeout(() => validateCwd(effectiveCwd), 500);
-    return () => {
-      if (cwdDebounceRef.current) clearTimeout(cwdDebounceRef.current);
-    };
-  }, [effectiveCwd, validateCwd]);
-
-  // Validate git on branch change
-  const validateGitBranch = useCallback(
-    async (path: string, branchName: string, shouldCreate: boolean) => {
-      if (!(path && branchName)) {
-        setGitValidation(null);
-        return;
-      }
-      setValidatingGit(true);
-      try {
-        const result = await api.validateGit({
-          cwd: path,
-          branch: branchName,
-          createBranch: shouldCreate,
-        });
-        setGitValidation(result);
-      } catch {
-        setGitValidation(null);
-      } finally {
-        setValidatingGit(false);
-      }
-    },
-    []
-  );
-
-  // Debounced git validation
-  useEffect(() => {
-    if (!useWorktree) {
-      setGitValidation(null);
-      return;
-    }
-    if (gitDebounceRef.current) clearTimeout(gitDebounceRef.current);
-    if (!branch) {
-      setGitValidation(null);
-      return;
-    }
-    gitDebounceRef.current = setTimeout(
-      () => validateGitBranch(effectiveCwd, branch, createBranch),
-      500
-    );
-    return () => {
-      if (gitDebounceRef.current) clearTimeout(gitDebounceRef.current);
-    };
-  }, [branch, createBranch, effectiveCwd, useWorktree, validateGitBranch]);
-
-  const toggleEnvSet = (id: string) => {
-    setSelectedEnvSetIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  // Determine if create is allowed
-  const hasValidationErrors = sessionValidation && !sessionValidation.valid;
-  const hasGitErrors =
-    sessionMode === "new" && useWorktree && gitValidation && !gitValidation.valid;
-  const requiresProviderSessionId =
-    sessionMode === "resume" && providerSessionId.trim().length === 0;
-  const canCreate =
-    effectiveCwd &&
-    !validating &&
-    !validatingGit &&
-    !hasValidationErrors &&
-    !hasGitErrors &&
-    !requiresProviderSessionId;
-
-  const handleCreate = async () => {
-    if (!effectiveCwd) {
-      toast.error("Working directory is required");
-      return;
-    }
-
-    try {
-      const parsedArgs = parseArgsInput(args);
-      if (parsedArgs.error) {
-        toast.error(parsedArgs.error);
-        return;
-      }
-
-      setCreating(true);
-      const { session } = await api.createSession({
-        provider,
-        cwd: effectiveCwd,
-        args: parsedArgs.args.length > 0 ? parsedArgs.args : undefined,
-        dangerousMode,
-        envSetIds: selectedEnvSetIds.size > 0 ? Array.from(selectedEnvSetIds) : undefined,
-        providerResume:
-          sessionMode === "resume"
-            ? {
-                providerSessionId: providerSessionId.trim(),
-                mode: providerResumeMode,
-              }
-            : undefined,
-        worktree:
-          sessionMode === "new" && useWorktree && branch ? { branch, createBranch } : undefined,
-      });
-
-      toast.success("Session created successfully");
-      setOpen(false);
-      resetForm();
-      onSessionCreated?.();
-      setTimeout(() => navigate(`/sessions/${session.id}`), 300);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to create session");
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const resetForm = () => {
-    setProvider("claude-code");
-    setDangerousMode(false);
-    setSessionMode("new");
-    setProviderSessionId("");
-    setProviderResumeMode("resume");
-    setCwdMode("type");
-    setCwd("");
-    setSelectedWorkspaceId("");
-    setArgs("");
-    setAdvancedExpanded(true);
-    setUseWorktree(false);
-    setBranch("");
-    setCreateBranch(false);
-    setSelectedEnvSetIds(new Set());
-    setSessionValidation(null);
-    setGitValidation(null);
-    setWorktreeExpanded(false);
-    setEnvSetsExpanded(false);
-  };
-
-  const dangerousFlags = (() => {
-    if (!dangerousMode) {
-      return [];
-    }
-    return providerLaunchHints?.dangerousModeFlags ?? [];
-  })();
-
-  const providerResumePreview = (() => {
-    if (sessionMode !== "resume" || !providerResumeCommands?.resume) {
-      return undefined;
-    }
-    const id = providerSessionId.trim() || "<provider-session-id>";
-    const template =
-      providerResumeMode === "fork"
-        ? (providerResumeCommands.fork ?? providerResumeCommands.resume)
-        : providerResumeCommands.resume;
-    return template.split("{id}").join(id);
-  })();
-
+  function changeOpen(next: boolean) {
+    if (next) setPreviousId(attempt?.id);
+    setOpen(next);
+    onOpenChange?.(next);
+  }
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!creating) changeOpen(next);
+      }}
+    >
       <DialogTrigger asChild>
-        {children || (
-          <Button className="bg-cyan-600 hover:bg-cyan-700 text-white border-0">
-            <Plus className="h-4 w-4 mr-1.5" />
-            New Session
+        {children ?? (
+          <Button className="gap-1.5">
+            <Plus aria-hidden className="size-4" /> New Session
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="border-border bg-popover max-w-lg max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Create New Session</DialogTitle>
-          <DialogDescription className="text-muted-foreground/60">
-            Start a new provider session in tmux.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-5 py-2">
-          <div className="grid gap-2">
-            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Provider *
-            </span>
-            <div className="grid gap-2">
-              {providerOptions.map((option) => {
-                const providerVisual = getProviderPresentation(option.id);
-                const ProviderIcon = providerVisual.icon;
-                const isSelected = provider === option.id;
-                const capabilityPills = [
-                  {
-                    label: option.capabilities.nativeHooks ? "Native Hooks" : "No Native Hooks",
-                    active: option.capabilities.nativeHooks,
-                  },
-                  {
-                    label:
-                      option.capabilities.policyChannel === "input-preflight"
-                        ? "Input Preflight Policy"
-                        : "Hook Policy Channel",
-                    active: option.capabilities.policyChannel !== "none",
-                  },
-                  {
-                    label:
-                      option.capabilities.metricsChannel === "transcript"
-                        ? "Transcript Metrics"
-                        : option.capabilities.metricsChannel === "pty"
-                          ? "PTY Metrics"
-                          : "No Metrics",
-                    active: option.capabilities.metricsChannel !== "none",
-                  },
-                ];
-
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    aria-pressed={isSelected}
-                    onClick={() => setProvider(option.id)}
-                    className={cn(
-                      "group rounded-xl border p-3 text-left transition-all",
-                      isSelected
-                        ? "border-primary/45 bg-gradient-to-r from-primary/14 via-primary/6 to-transparent shadow-[0_8px_20px_rgba(0,0,0,0.12)]"
-                        : "border-border/80 bg-muted/20 hover:border-border hover:bg-muted/35"
-                    )}
-                  >
-                    <div className="flex items-start gap-3">
-                      <div
-                        className={cn(
-                          "mt-0.5 inline-flex h-8 w-8 items-center justify-center rounded-lg border",
-                          providerVisual.className
-                        )}
-                      >
-                        <ProviderIcon className="h-4 w-4" />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-semibold text-foreground">
-                            {option.label}
-                          </span>
-                          <span className="rounded-full border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide text-muted-foreground">
-                            {option.runtime}
-                          </span>
-                          {option.capabilities.nativeHooks && (
-                            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
-                              Recommended
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {describeProvider(option)}
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {capabilityPills.map((pill) => (
-                            <span
-                              key={`${option.id}-${pill.label}`}
-                              className={cn(
-                                "rounded-full border px-1.5 py-0.5 text-[10px]",
-                                pill.active
-                                  ? "border-primary/25 bg-primary/10 text-primary"
-                                  : "border-border/70 bg-background/60 text-muted-foreground"
-                              )}
-                            >
-                              {pill.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "mt-1 inline-flex h-5 w-5 items-center justify-center rounded-full border transition-colors",
-                          isSelected
-                            ? "border-primary/50 bg-primary/15 text-primary"
-                            : "border-border/70 text-transparent group-hover:border-primary/25"
-                        )}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid gap-2">
-            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Session Mode
-            </span>
-            <div className="flex gap-1 bg-muted/40 rounded-md p-0.5">
-              <button
-                type="button"
-                onClick={() => setSessionMode("new")}
-                className={`flex-1 text-xs px-2.5 py-1.5 rounded transition-all ${
-                  sessionMode === "new"
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                New Session
-              </button>
-              <button
-                type="button"
-                onClick={() => setSessionMode("resume")}
-                className={`flex-1 text-xs px-2.5 py-1.5 rounded transition-all ${
-                  sessionMode === "resume"
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Resume by ID
-              </button>
-            </div>
-            <p className="text-[11px] text-muted-foreground/70">
-              {sessionMode === "new"
-                ? "Start a new provider conversation inside a CodePiper-managed tmux session."
-                : "Attach a new CodePiper runtime to an existing provider conversation/session ID."}
-            </p>
-          </div>
-
-          {/* Working Directory */}
-          <div className="grid gap-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                Working Directory *
-              </span>
-              {workspaces.length > 0 && (
-                <div className="flex gap-1 bg-muted/40 rounded-md p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setCwdMode("type")}
-                    className={`text-[10px] px-2 py-0.5 rounded transition-all ${
-                      cwdMode === "type"
-                        ? "bg-background text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    Type Path
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCwdMode("workspace")}
-                    className={`text-[10px] px-2 py-0.5 rounded transition-all ${
-                      cwdMode === "workspace"
-                        ? "bg-background text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    Workspace
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {cwdMode === "type" ? (
-              <Input
-                placeholder="/path/to/project"
-                value={cwd}
-                onChange={(e) => setCwd(e.target.value)}
-                className="border-border bg-muted/30 font-mono text-sm placeholder:text-muted-foreground/30"
-              />
-            ) : (
-              <Select value={selectedWorkspaceId} onValueChange={setSelectedWorkspaceId}>
-                <SelectTrigger className="border-border bg-muted/30">
-                  <SelectValue placeholder="Select a workspace..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {workspaces.map((ws) => (
-                    <SelectItem key={ws.id} value={ws.id}>
-                      <div className="flex items-center gap-2">
-                        <FolderOpen className="h-3 w-3 text-cyan-400" />
-                        <span>{ws.name}</span>
-                        <span className="text-muted-foreground/50 text-xs font-mono ml-1">
-                          {ws.path}
-                        </span>
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-
-            {/* Validation indicator */}
-            <ValidationIndicator validating={validating} result={sessionValidation} />
-          </div>
-
-          {sessionMode === "resume" && (
-            <div className="border border-cyan-500/20 rounded-lg p-3 space-y-3 bg-cyan-500/[0.04]">
-              <div className="grid gap-2">
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  Provider Session ID *
-                </span>
-                <Input
-                  placeholder={providerResumeCommands?.idPlaceholder ?? "provider session id"}
-                  value={providerSessionId}
-                  onChange={(e) => setProviderSessionId(e.target.value)}
-                  className="border-border bg-background/70 font-mono text-sm"
-                />
-                {requiresProviderSessionId && (
-                  <span className="text-[11px] text-red-400">
-                    Provider session ID is required in Resume mode.
-                  </span>
-                )}
-              </div>
-
-              <div className="grid gap-2">
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  Resume Strategy
-                </span>
-                <Select
-                  value={providerResumeMode}
-                  onValueChange={(value) => setProviderResumeMode(value as "resume" | "fork")}
-                >
-                  <SelectTrigger className="border-border bg-background/70">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="resume">Resume existing thread/session</SelectItem>
-                    <SelectItem value="fork">Fork from that thread/session</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-[11px] text-muted-foreground/70">
-                  {providerResumeCommands?.resume
-                    ? providerResumeMode === "fork"
-                      ? providerResumeCommands.fork
-                        ? `Uses \`${providerResumeCommands.fork}\`.`
-                        : `Uses \`${providerResumeCommands.resume}\` (provider does not expose a dedicated fork command).`
-                      : `Uses \`${providerResumeCommands.resume}\`.`
-                    : "Provider resume command preview unavailable for this provider."}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Git Worktree (collapsible, visible when isGitRepo) */}
-          {sessionMode === "new" && sessionValidation?.isGitRepo && (
-            <div className="border border-border rounded-lg overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setWorktreeExpanded(!worktreeExpanded)}
-                className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-muted/30 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  {worktreeExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  )}
-                  <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-                  <span className="text-xs font-medium text-foreground">Git Worktree</span>
-                </div>
-                {sessionValidation.gitInfo && (
-                  <span className="text-[10px] font-mono text-muted-foreground/60">
-                    {sessionValidation.gitInfo.currentBranch}
-                  </span>
-                )}
-              </button>
-
-              {worktreeExpanded && (
-                <div className="border-t border-border px-3 py-3 space-y-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={useWorktree}
-                      onChange={(e) => setUseWorktree(e.target.checked)}
-                      className="rounded border-border"
-                    />
-                    <span className="text-xs text-muted-foreground">
-                      Use Git Worktree (isolated branch work)
-                    </span>
-                  </label>
-
-                  {useWorktree && (
-                    <div className="space-y-3 pl-5">
-                      <div>
-                        <span className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                          Branch
-                        </span>
-                        <Input
-                          placeholder="feature/my-branch"
-                          value={branch}
-                          onChange={(e) => setBranch(e.target.value)}
-                          className="bg-background border-border font-mono text-xs h-8"
-                          list="branch-suggestions"
-                        />
-                        {sessionValidation.gitInfo?.branches && (
-                          <datalist id="branch-suggestions">
-                            {sessionValidation.gitInfo.branches.map((b) => (
-                              <option key={b} value={b} />
-                            ))}
-                          </datalist>
-                        )}
-                      </div>
-
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={createBranch}
-                          onChange={(e) => setCreateBranch(e.target.checked)}
-                          className="rounded border-border"
-                        />
-                        <span className="text-[10px] text-muted-foreground">
-                          Create branch if it doesn't exist
-                        </span>
-                      </label>
-
-                      {/* Git validation */}
-                      <GitValidationIndicator validating={validatingGit} result={gitValidation} />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Environment Sets (collapsible) */}
-          {envSets.length > 0 && (
-            <div className="border border-border rounded-lg overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setEnvSetsExpanded(!envSetsExpanded)}
-                className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-muted/30 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  {envSetsExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  )}
-                  <KeyRound className="h-3.5 w-3.5 text-violet-400" />
-                  <span className="text-xs font-medium text-foreground">Environment Sets</span>
-                </div>
-                {selectedEnvSetIds.size > 0 && (
-                  <span className="text-[10px] font-mono text-violet-400/80">
-                    {selectedEnvSetIds.size} selected
-                  </span>
-                )}
-              </button>
-
-              {envSetsExpanded && (
-                <div className="border-t border-border px-3 py-3 space-y-2">
-                  {envSets.map((es) => (
-                    <label key={es.id} className="flex items-center gap-2.5 cursor-pointer py-1">
-                      <input
-                        type="checkbox"
-                        checked={selectedEnvSetIds.has(es.id)}
-                        onChange={() => toggleEnvSet(es.id)}
-                        className="rounded border-border"
-                      />
-                      <div className="min-w-0">
-                        <span className="text-xs text-foreground">{es.name}</span>
-                        {es.description && (
-                          <span className="text-[10px] text-muted-foreground/60 ml-2">
-                            {es.description}
-                          </span>
-                        )}
-                      </div>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="border border-border rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setAdvancedExpanded(!advancedExpanded)}
-              className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-muted/30 transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                {advancedExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                )}
-                <span className="text-xs font-medium text-foreground">Advanced Options</span>
-              </div>
-              <span className="text-[10px] font-mono text-muted-foreground/60">
-                args + dangerous + preview
-              </span>
-            </button>
-
-            {advancedExpanded && (
-              <div className="border-t border-border px-3 py-3 space-y-3">
-                <div className="grid gap-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                    Arguments (optional)
-                  </span>
-                  <Input
-                    placeholder="--model opus --verbose"
-                    value={args}
-                    onChange={(e) => setArgs(e.target.value)}
-                    className="border-border bg-muted/30 font-mono text-sm placeholder:text-muted-foreground/30"
-                  />
-                  <p className="text-[11px] text-muted-foreground/70">
-                    Supports quoted values, e.g. <code>--prompt \"hello world\"</code>.
-                  </p>
-                </div>
-
-                <div className="border border-amber-500/40 rounded-lg p-3 space-y-2 bg-amber-500/5">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={dangerousMode}
-                      disabled={!supportsDangerousMode}
-                      onChange={(event) => setDangerousMode(event.target.checked)}
-                      className="rounded border-border"
-                    />
-                    <span className="text-xs font-medium text-amber-300">Dangerous Mode</span>
-                  </label>
-                  <p className="text-[11px] text-muted-foreground">
-                    {supportsDangerousMode
-                      ? "Bypasses CodePiper policy checks and enables provider-native dangerous mode flags for this session."
-                      : "This provider does not support dangerous mode."}
-                  </p>
-                  {dangerousFlags.length > 0 && (
-                    <p className="text-[11px] text-amber-200/90 font-mono">
-                      Effective flags: {dangerousFlags.join(" ")}
-                    </p>
-                  )}
-                </div>
-
-                {providerResumePreview && (
-                  <div className="border border-cyan-500/25 rounded-lg p-3 bg-cyan-500/[0.06]">
-                    <p className="text-[11px] text-muted-foreground mb-1">
-                      Provider resume preview
-                    </p>
-                    <p className="text-[11px] font-mono text-cyan-200/90 break-all">
-                      {providerResumePreview}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => setOpen(false)}
-            disabled={creating}
-            className="border-border"
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleCreate}
-            disabled={creating || !canCreate}
-            className="bg-cyan-600 hover:bg-cyan-700 text-white border-0"
-          >
-            {creating ? "Creating..." : "Create Session"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+      {open && attempt && previousId === attempt.id ? (
+        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Previous launch</DialogTitle>
+            <DialogDescription>
+              {attempt.sending
+                ? "Your request is still in progress."
+                : "Check the existing request before starting another session."}
+            </DialogDescription>
+          </DialogHeader>
+          <SessionLaunchNotice close={() => changeOpen(false)} />
+          <DialogClose asChild>
+            <Button variant="outline">Close</Button>
+          </DialogClose>
+        </DialogContent>
+      ) : (
+        open && (
+          <SessionForm
+            initialProvider={resumeFrom?.provider ?? initialProvider}
+            resumeFrom={resumeFrom}
+            creating={creating}
+            setCreating={setCreating}
+            onSessionCreated={() => {
+              changeOpen(false);
+              onSessionCreated?.();
+            }}
+          />
+        )
+      )}
     </Dialog>
   );
 }
 
-function ValidationIndicator({
-  validating,
-  result,
+function SessionForm({
+  initialProvider,
+  resumeFrom,
+  creating,
+  setCreating,
+  onSessionCreated,
 }: {
-  validating: boolean;
-  result: ValidateSessionResult | null;
+  initialProvider?: ProviderId;
+  resumeFrom?: Session;
+  creating: boolean;
+  setCreating: (busy: boolean) => void;
+  onSessionCreated: () => void;
 }) {
-  if (validating) {
-    return (
-      <div className="flex items-center gap-1.5 text-muted-foreground/60">
-        <Loader2 className="h-3 w-3 animate-spin" />
-        <span className="text-[11px]">Validating...</span>
-      </div>
-    );
-  }
-
-  if (!result) return null;
-
-  return (
-    <div className="space-y-1">
-      {result.errors.map((err) => (
-        <div key={err} className="flex items-center gap-1.5 text-red-400">
-          <AlertCircle className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">{err}</span>
-        </div>
-      ))}
-      {result.warnings.map((warn) => (
-        <div key={warn} className="flex items-center gap-1.5 text-amber-400">
-          <AlertTriangle className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">{warn}</span>
-        </div>
-      ))}
-      {result.valid && result.errors.length === 0 && (
-        <div className="flex items-center gap-1.5 text-emerald-400">
-          <CheckCircle2 className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">
-            Directory valid
-            {result.isGitRepo && " (git repository)"}
-          </span>
-        </div>
-      )}
-    </div>
+  const navigate = useNavigate();
+  const { sessions, refresh } = useSessionNavigation();
+  const { launch } = useSessionLaunch();
+  const query = useInitialLibraryVisit()?.query;
+  const [explicitProvider, setExplicitProvider] = useState(
+    initialProvider ?? (query?.provider || undefined)
   );
-}
+  const [cwd, setCwd] = useState(
+    resumeFrom ? (resumeFrom.metadata?.worktree ? "" : resumeFrom.cwd) : (query?.project ?? "")
+  );
+  const [options, setOptions] = useState<LaunchOptions>(
+    resumeFrom ? { ...defaultOptions, mode: "resume" } : defaultOptions
+  );
+  const [advanced, setAdvanced] = useState(!!resumeFrom);
+  const [accepted, setAccepted] = useState(false);
+  const [error, setError] = useState<{ message: string; uncertain: boolean }>();
+  const submitting = useRef(false);
+  const mounted = useRef(true);
+  const errorMessage = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorMessage.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  const branchList = useId();
+  const resumeInput = useId();
+  const branchInput = useId();
+  const argsInput = useId();
+  const fallbackInput = useId();
 
-function GitValidationIndicator({
-  validating,
-  result,
-}: {
-  validating: boolean;
-  result: ValidateGitResult | null;
-}) {
-  if (validating) {
-    return (
-      <div className="flex items-center gap-1.5 text-muted-foreground/60">
-        <Loader2 className="h-3 w-3 animate-spin" />
-        <span className="text-[11px]">Checking branch...</span>
-      </div>
-    );
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const providerList = useProviderCatalog();
+  const picker = useModelPicker(sessions);
+  const envList = useLaunchCheck(loadEnvironments);
+  const { providers } = providerList;
+  const selected = chooseProvider(providers, explicitProvider);
+  const envSets = envList.data?.envSets ?? [];
+  const pathError = directoryIssue(cwd);
+  const recentPaths = useMemo(() => recentFolders(sessions), [sessions]);
+  const readDirectory = useMemo(
+    () =>
+      cwd && !pathError ? (signal: AbortSignal) => api.validateSession({ cwd }, signal) : null,
+    [cwd, pathError]
+  );
+  const directory = useLaunchCheck(readDirectory, 300);
+  const interactive = selected?.capabilities.interactiveOnly;
+  const resuming = !interactive && options.mode !== "new";
+  const canUseWorktree = !resuming && directory.data?.valid && directory.data.isGitRepo;
+  const worktree = canUseWorktree ? options.worktree : undefined;
+  const branch = worktree?.branch.trim();
+  const createBranch = worktree?.createBranch;
+  const readBranch = useMemo(
+    () =>
+      branch && createBranch !== undefined
+        ? (signal: AbortSignal) => api.validateGit({ cwd, branch, createBranch }, signal)
+        : null,
+    [cwd, branch, createBranch]
+  );
+  const branchCheck = useLaunchCheck(readBranch, 300);
+  const { request, argsError, modelError } = selected
+    ? prepareLaunch(selected, cwd, { ...options, worktree })
+    : {};
+  const choice = options.choice ?? {};
+  const modelIssue =
+    modelError ?? (selected && modelChoices(selected, choice, picker.models).error);
+  const parent =
+    resumeFrom && resumeFrom.provider === selected?.id ? forkSource(resumeFrom) : undefined;
+  const sameAsParent = !!parent && options.resumeId.trim().toLowerCase() === parent.toLowerCase();
+  const ready = !!(
+    request &&
+    !providerList.pending &&
+    !providerList.failed &&
+    !providerBlocker(selected) &&
+    directory.data?.valid &&
+    (!worktree || branchCheck.data?.valid) &&
+    !argsError &&
+    !modelIssue &&
+    (!resuming || (request.providerResume?.providerSessionId && !sameAsParent)) &&
+    (!request.dangerousMode || accepted)
+  );
+
+  function edit(change: Partial<LaunchOptions>) {
+    setAccepted(false);
+    setError(undefined);
+    if (
+      selected &&
+      ("choice" in change || "args" in change || "dangerous" in change || "mode" in change)
+    ) {
+      setExplicitProvider(selected.id);
+    }
+    setOptions((current) => ({ ...current, ...change }));
   }
 
-  if (!result) return null;
+  function choose(id: ProviderId) {
+    if (selected?.id !== id) {
+      edit({ ...defaultOptions, worktree });
+      setAdvanced(false);
+    }
+    setExplicitProvider(id);
+  }
+
+  function changeDirectory(path: string) {
+    if (path === cwd) return;
+    setCwd(path);
+    edit({ worktree: undefined });
+  }
+
+  function toggleEnv(id: string) {
+    const ids = options.envSetIds;
+    edit({ envSetIds: ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id] });
+  }
+
+  async function create() {
+    if (!(ready && request) || submitting.current || error?.uncertain) return;
+    submitting.current = true;
+    setCreating(true);
+    setError(undefined);
+    try {
+      const session = await launch(request);
+      if (!mounted.current) return;
+      onSessionCreated();
+      navigate(sessionPath(session));
+      toast.success("Session created");
+    } catch (reason) {
+      if (mounted.current) {
+        setError({ message: creationFailure(reason), uncertain: launchOutcomeUnknown(reason) });
+        setAccepted(false);
+      }
+    } finally {
+      if (mounted.current) {
+        submitting.current = false;
+        setCreating(false);
+      }
+    }
+  }
+
+  const resumeCommands = selected?.launchHints?.resumeCommands;
+  const resumeTemplate = options.mode === "fork" ? resumeCommands?.fork : resumeCommands?.resume;
+  const selectedEnvs = envSets.filter(({ id }) => options.envSetIds.includes(id));
 
   return (
-    <div className="space-y-1">
-      {result.errors.map((err) => (
-        <div key={err} className="flex items-center gap-1.5 text-red-400">
-          <AlertCircle className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">{err}</span>
+    <DialogContent className="max-h-[calc(100dvh-16px)] !w-[calc(100%-16px)] max-w-xl grid-cols-1 grid-rows-[minmax(0,1fr)_auto] !gap-0 overflow-hidden rounded-2xl bg-popover !p-0">
+      <div className="min-h-0 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
+        <DialogHeader className="flex-row items-center justify-between gap-2 space-y-0 border-b px-4 py-3 text-left sm:px-6">
+          <div className="min-w-0">
+            <DialogTitle>Create New Session</DialogTitle>
+            <DialogDescription>
+              Run a provider in a project on the CodePiper machine.
+            </DialogDescription>
+          </div>
+          <DialogClose
+            aria-label="Close session form"
+            disabled={creating}
+            className="grid size-[44px] shrink-0 place-items-center rounded-lg hover:bg-accent"
+          >
+            <X size={18} aria-hidden />
+          </DialogClose>
+        </DialogHeader>
+
+        <fieldset
+          disabled={creating || error?.uncertain}
+          className="min-w-0 space-y-5 px-4 py-4 sm:px-6"
+        >
+          <ProviderChoice
+            options={providers}
+            selected={selected}
+            dangerous={!!request?.dangerousMode}
+            pending={providerList.pending}
+            failed={providerList.failed}
+            choose={choose}
+            retry={() => {
+              setAccepted(false);
+              providerList.retry();
+            }}
+          />
+          {selected &&
+            !providerList.pending &&
+            !providerList.failed &&
+            !providerBlocker(selected) && (
+              <ModelPicker
+                key={selected.id}
+                provider={selected}
+                choice={choice}
+                catalog={picker}
+                onChange={(value) => edit({ choice: value })}
+                error={modelIssue}
+              />
+            )}
+          <LaunchDirectory
+            value={cwd}
+            onChange={changeDirectory}
+            recent={recentPaths}
+            valid={!!directory.data?.valid}
+          >
+            {pathError ? (
+              <p role="alert" className={alertStyle}>
+                {pathError}
+              </p>
+            ) : (
+              <CheckFeedback check={directory} kind="directory" />
+            )}
+          </LaunchDirectory>
+          {selected && !interactive && !providerList.pending && (
+            <section className="space-y-2">
+              <h3 className="text-sm font-semibold">Session mode</h3>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1">
+                {(["new", "resume"] as const).map((mode) => {
+                  const active = mode === "new" ? !resuming : resuming;
+                  return (
+                    <button
+                      type="button"
+                      key={mode}
+                      aria-pressed={active}
+                      className={cn(
+                        "min-h-[44px] rounded-md px-1 text-sm font-medium",
+                        active ? "bg-background shadow-sm" : "text-muted-foreground"
+                      )}
+                      onClick={() => {
+                        if (active) return;
+                        edit({ mode, worktree: undefined, resumeId: "" });
+                        if (mode === "resume") setAdvanced(true);
+                      }}
+                    >
+                      {mode === "new" ? "New Session" : "Resume by ID"}
+                    </button>
+                  );
+                })}
+              </div>
+              {resuming && (
+                <>
+                  <label htmlFor={resumeInput} className="block space-y-1 text-sm">
+                    <span>Provider session ID</span>
+                    <Input
+                      id={resumeInput}
+                      placeholder={resumeCommands?.idPlaceholder || "ID from your provider"}
+                      value={options.resumeId}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      className={cn(inputStyle, "font-mono")}
+                      onChange={(event) => edit({ resumeId: event.target.value })}
+                    />
+                  </label>
+                  {parent ? (
+                    <p
+                      role={sameAsParent ? "alert" : undefined}
+                      className={sameAsParent ? alertStyle : "text-xs text-muted-foreground"}
+                    >
+                      {sameAsParent
+                        ? "That ID belongs to the original conversation. Enter the fork’s own ID."
+                        : "Enter the fork’s own conversation ID. Its parent will not be reopened."}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Use the original provider’s ID. A CodePiper session ID is different.
+                    </p>
+                  )}
+                  {resumeFrom?.metadata?.worktree != null && (
+                    <p className="text-xs text-muted-foreground">
+                      Choose a verified directory for this new session. The previous worktree may
+                      have moved.
+                    </p>
+                  )}
+                  <select
+                    className={selectStyle}
+                    aria-label="Resume strategy"
+                    value={options.mode}
+                    onChange={(event) =>
+                      edit({ mode: event.target.value === "fork" ? "fork" : "resume" })
+                    }
+                  >
+                    <option value="resume">Resume the conversation</option>
+                    {resumeCommands?.fork && <option value="fork">Fork a new conversation</option>}
+                  </select>
+                </>
+              )}
+            </section>
+          )}
+
+          {canUseWorktree && (
+            <section className="rounded-xl border px-3 py-1">
+              <label className={checkStyle}>
+                <input
+                  type="checkbox"
+                  checked={!!worktree}
+                  onChange={(event) =>
+                    edit({
+                      worktree: event.target.checked
+                        ? { branch: "", createBranch: false, keep: false }
+                        : undefined,
+                    })
+                  }
+                />
+                <GitBranch size={16} aria-hidden />
+                Use Git worktree
+              </label>
+              {worktree && (
+                <div className="mb-2 space-y-1.5 border-t pt-3">
+                  <label htmlFor={branchInput} className="block space-y-1 text-sm">
+                    <span>Branch</span>
+                    <Input
+                      id={branchInput}
+                      placeholder="feature/my-branch"
+                      value={worktree.branch}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      className={cn(inputStyle, "font-mono")}
+                      onChange={(event) =>
+                        edit({ worktree: { ...worktree, branch: event.target.value } })
+                      }
+                      list={branchList}
+                    />
+                  </label>
+                  <datalist id={branchList}>
+                    {directory.data?.gitInfo?.branches?.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                  <label className={checkStyle}>
+                    <input
+                      type="checkbox"
+                      checked={worktree.createBranch}
+                      onChange={(event) =>
+                        edit({ worktree: { ...worktree, createBranch: event.target.checked } })
+                      }
+                    />
+                    Create a new branch
+                  </label>
+                  <label className={checkStyle}>
+                    <input
+                      type="checkbox"
+                      checked={!!worktree.keep}
+                      onChange={(event) =>
+                        edit({ worktree: { ...worktree, keep: event.target.checked } })
+                      }
+                    />
+                    Keep even a clean checkout after stopping
+                  </label>
+                  <CheckFeedback check={branchCheck} kind="branch" />
+                </div>
+              )}
+            </section>
+          )}
+
+          {envList.failed && (
+            <div role="status" className={warningStyle}>
+              Couldn’t load environment sets.{" "}
+              <button type="button" className={linkStyle} onClick={envList.retry}>
+                Retry environment sets
+              </button>
+            </div>
+          )}
+          {!!envSets.length && (
+            <details className="rounded-xl border px-3 py-1">
+              <summary className="cursor-pointer py-3 text-sm font-medium">
+                Environment sets · {selectedEnvs.length} selected
+              </summary>
+              {envSets.map((entry) => (
+                <label
+                  key={entry.id}
+                  className={cn(checkStyle, "[overflow-wrap:anywhere] border-t")}
+                >
+                  <input
+                    type="checkbox"
+                    checked={options.envSetIds.includes(entry.id)}
+                    onChange={() => toggleEnv(entry.id)}
+                  />
+                  <span>
+                    {entry.name}{" "}
+                    <span className="text-muted-foreground">· {entry.varCount} variables</span>
+                    {entry.description && (
+                      <span className="block text-xs text-muted-foreground">
+                        {entry.description}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              ))}
+            </details>
+          )}
+
+          {selected && !interactive && !providerList.pending && (
+            <section className="rounded-xl border px-3 py-1">
+              <button
+                type="button"
+                className={cn(checkStyle, "w-full text-left font-semibold")}
+                aria-expanded={advanced}
+                onClick={() => setAdvanced(!advanced)}
+              >
+                <ChevronDown size={16} aria-hidden className={cn(advanced && "rotate-180")} />
+                Advanced Options
+                {!advanced &&
+                  (options.args.trim() || options.fallbacks?.trim() || request?.dangerousMode) && (
+                    <span
+                      className={cn(
+                        "ml-auto text-right text-xs font-medium",
+                        request?.dangerousMode && warningStyle
+                      )}
+                    >
+                      {request?.dangerousMode ? "Dangerous Mode on" : "Options set"}
+                    </span>
+                  )}
+              </button>
+              {advanced && (
+                <div className="mb-2 space-y-3 border-t pt-3">
+                  <label htmlFor={argsInput} className="block space-y-1 text-sm">
+                    <span>Provider arguments</span>
+                    <Input
+                      id={argsInput}
+                      value={options.args}
+                      placeholder="Optional command options"
+                      onChange={(event) => edit({ args: event.target.value })}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      className={cn(inputStyle, "font-mono")}
+                    />
+                  </label>
+                  {selected.launchHints?.model?.fallbacks && (
+                    <label htmlFor={fallbackInput} className="block space-y-1 text-sm">
+                      <span>Fallback models</span>
+                      <Input
+                        id={fallbackInput}
+                        value={options.fallbacks ?? ""}
+                        placeholder="sonnet, haiku"
+                        onChange={(event) => edit({ fallbacks: event.target.value })}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className={cn(inputStyle, "font-mono")}
+                      />
+                      <span className="block text-xs text-muted-foreground">
+                        Up to three. Claude Code tries them in order when the model is overloaded.
+                      </span>
+                    </label>
+                  )}
+                  {resuming && resumeTemplate && (
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      <p>Provider resume preview</p>
+                      <code className="break-all">
+                        {resumeTemplate
+                          .split("{id}")
+                          .join(options.resumeId.trim() || "<provider-session-id>")}
+                      </code>
+                    </div>
+                  )}
+                  {selected.capabilities.supportsDangerousMode && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+                      <label className={cn(checkStyle, warningStyle)}>
+                        <input
+                          type="checkbox"
+                          checked={options.dangerous}
+                          onChange={(event) => edit({ dangerous: event.target.checked })}
+                        />
+                        Dangerous Mode
+                      </label>
+                      <p className="text-sm text-muted-foreground">
+                        Skips CodePiper policy checks and enables the provider’s dangerous mode
+                        flags.
+                      </p>
+                      <code className="break-all text-xs">
+                        {selected.launchHints?.dangerousModeFlags?.join(" ")}
+                      </code>
+                    </div>
+                  )}
+                </div>
+              )}
+              {argsError && (
+                <p role="alert" className={alertStyle}>
+                  {argsError}. Edit provider arguments to continue.
+                </p>
+              )}
+            </section>
+          )}
+        </fieldset>
+
+        <div className="space-y-2 bg-muted/25 text-sm [overflow-wrap:anywhere]">
+          {selected && request && cwd && !providerList.pending && (
+            <section aria-label="Launch summary" className="space-y-1 border-t px-4 py-3 sm:px-6">
+              <p className="font-semibold">
+                {selected.label} ·{" "}
+                {resuming ? (options.mode === "fork" ? "Fork" : "Resume") : "New session"}
+              </p>
+              {modelLabel(request) && (
+                <p className="break-all">Requested · {modelLabel(request)}</p>
+              )}
+              <bdi className="block whitespace-pre-wrap break-all font-mono text-xs">{cwd}</bdi>
+              {worktree && (
+                <p>
+                  {createBranch ? "New branch" : "Existing branch"} ·{" "}
+                  {branch || "Enter a branch name"}
+                </p>
+              )}
+              {selectedEnvs.length > 0 && (
+                <p>Environment · {selectedEnvs.map((item) => item.name).join(", ")}</p>
+              )}
+              {!!request.args?.length && (
+                <p>
+                  {request.args.length} provider{" "}
+                  {request.args.length === 1 ? "argument" : "arguments"}
+                </p>
+              )}
+              {request.dangerousMode && (
+                <label className={cn(checkStyle, warningStyle)}>
+                  <input
+                    type="checkbox"
+                    checked={accepted}
+                    disabled={creating || error?.uncertain}
+                    onChange={(event) => setAccepted(event.target.checked)}
+                  />
+                  I confirm this launch can bypass policy checks.
+                </label>
+              )}
+            </section>
+          )}
+          {error && (
+            <div ref={errorMessage} role="alert" className={cn(alertStyle, "px-4 pb-2 sm:px-6")}>
+              {error.message}
+            </div>
+          )}
         </div>
-      ))}
-      {result.warnings.map((warn) => (
-        <div key={warn} className="flex items-center gap-1.5 text-amber-400">
-          <AlertTriangle className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">{warn}</span>
-        </div>
-      ))}
-      {result.valid && result.errors.length === 0 && (
-        <div className="flex items-center gap-1.5 text-emerald-400">
-          <CheckCircle2 className="h-3 w-3 shrink-0" />
-          <span className="text-[11px]">Branch ready</span>
-        </div>
-      )}
-    </div>
+      </div>
+      <div className="flex flex-wrap justify-end gap-[8px] border-t px-[14px] py-[12px] sm:px-6">
+        <DialogClose asChild>
+          <Button type="button" variant="outline" disabled={creating} className={footerAction}>
+            Cancel
+          </Button>
+        </DialogClose>
+        {error?.uncertain ? (
+          <DialogClose asChild>
+            <Button
+              type="button"
+              className={footerAction}
+              onClick={() => {
+                void refresh();
+                navigate("/sessions");
+              }}
+            >
+              Check Sessions
+            </Button>
+          </DialogClose>
+        ) : (
+          <Button
+            type="button"
+            onClick={create}
+            disabled={creating || !ready}
+            className={footerAction}
+          >
+            {creating ? "Creating…" : "Create Session"}
+          </Button>
+        )}
+      </div>
+    </DialogContent>
   );
 }

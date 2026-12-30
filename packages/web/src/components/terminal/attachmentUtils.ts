@@ -1,15 +1,8 @@
 export const IMAGE_ATTACHMENT_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENTS_PER_BATCH = 5;
-export const MAX_PENDING_IMAGE_ATTACHMENTS = 12;
 
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-export interface ImageAttachmentQueuePlan {
-  accepted: File[];
-  droppedByBatchLimit: number;
-  droppedByQueueLimit: number;
-}
 
 export function validateImageAttachment(file: File): string | null {
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
@@ -23,23 +16,6 @@ export function validateImageAttachment(file: File): string | null {
   return null;
 }
 
-export function planImageAttachmentQueue(
-  files: File[],
-  pendingCount: number
-): ImageAttachmentQueuePlan {
-  const safePendingCount =
-    Number.isFinite(pendingCount) && pendingCount > 0 ? Math.floor(pendingCount) : 0;
-  const remainingQueueCapacity = Math.max(0, MAX_PENDING_IMAGE_ATTACHMENTS - safePendingCount);
-  const withinQueueCapacity = files.slice(0, remainingQueueCapacity);
-  const accepted = withinQueueCapacity.slice(0, MAX_IMAGE_ATTACHMENTS_PER_BATCH);
-
-  return {
-    accepted,
-    droppedByQueueLimit: Math.max(0, files.length - remainingQueueCapacity),
-    droppedByBatchLimit: Math.max(0, withinQueueCapacity.length - accepted.length),
-  };
-}
-
 export function hasFilePayload(transfer: DataTransfer | null): boolean {
   if (!transfer) {
     return false;
@@ -50,72 +26,34 @@ export function hasFilePayload(transfer: DataTransfer | null): boolean {
   return Array.from(transfer.types ?? []).includes("Files");
 }
 
-export function extractImageFileFromDataTransfer(transfer: DataTransfer | null): File | null {
-  const files = extractImageFilesFromDataTransfer(transfer);
-  return files[0] ?? null;
-}
-
+/** The images to attach from a paste, or none if it has text of its own. */
 export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null): File[] {
   if (!transfer) {
     return [];
   }
 
-  const unique = new Map<string, File>();
-  const pushUnique = (file: File) => {
-    const key = `${file.name}:${file.type}:${file.size}:${file.lastModified}`;
-    if (!unique.has(key)) {
-      unique.set(key, file);
-    }
-  };
-
-  for (const file of Array.from(transfer.files ?? [])) {
-    if (file.type.startsWith("image/")) {
-      pushUnique(file);
-    }
-  }
-
+  const files = Array.from(transfer.files ?? []).filter((file) => file.type.startsWith("image/"));
+  // A clipboard can expose the same images twice, once through each list.
+  const unmatched = [...files];
   for (const item of Array.from(transfer.items ?? [])) {
-    if (!item.type.startsWith("image/")) {
-      continue;
-    }
+    if (!item.type.startsWith("image/")) continue;
     const file = item.getAsFile();
-    if (file) {
-      pushUnique(file);
-    }
+    if (!file) continue;
+    const i = unmatched.findIndex(
+      (other) =>
+        file.name === other.name &&
+        file.type === other.type &&
+        file.size === other.size &&
+        file.lastModified === other.lastModified
+    );
+    if (i === -1) files.push(file);
+    else unmatched.splice(i, 1);
   }
-
-  return Array.from(unique.values());
-}
-
-export function supportsClipboardImageRead(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof navigator !== "undefined" &&
-    Boolean(navigator.clipboard && typeof navigator.clipboard.read === "function")
-  );
-}
-
-export async function readImageFileFromClipboard(): Promise<File | null> {
-  if (!supportsClipboardImageRead()) {
-    return null;
-  }
-
-  const items = await navigator.clipboard.read();
-  for (const item of items) {
-    const imageType = item.types.find((type) => type.startsWith("image/"));
-    if (!imageType) {
-      continue;
-    }
-
-    const blob = await item.getType(imageType);
-    const extension = imageType.split("/")[1] || "png";
-    return new File([blob], `clipboard-${Date.now()}.${extension}`, {
-      type: imageType,
-      lastModified: Date.now(),
-    });
-  }
-
-  return null;
+  // A spreadsheet adds a picture of the cells to their text. A file manager adds the names of the files.
+  const names = new Set(files.map((file) => file.name));
+  const lines = transfer.getData("text/plain").split(/[\r\n]+/);
+  const named = lines.every((line) => !line.trim() || names.has(line.trim().replace(/^.*\//, "")));
+  return named ? files : [];
 }
 
 function extractErrorStatus(error: unknown): number | null {

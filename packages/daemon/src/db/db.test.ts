@@ -1,27 +1,131 @@
+import { Database as BunDatabase } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProviderId, SessionStatus } from "@codepiper/core";
 import { Database } from "./db";
+import { createWorkflowDb } from "./workflowDb";
 
 describe("Database", () => {
   let db: Database;
-  const testDbPath = "/tmp/codepiper-test.db";
+  let dir: string;
+  let testDbPath: string;
 
   beforeEach(async () => {
-    // Clean up any existing test database
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
+    dir = mkdtempSync(join(tmpdir(), "cp-db-"));
+    testDbPath = join(dir, "test.db");
     db = new Database(testDbPath);
     await db.init();
   });
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("saves an event while another process reads the file", () => {
+    db.createSession({ id: "live", provider: "claude-code", cwd: "/work", status: "RUNNING" });
+    const reader = new BunDatabase(testDbPath, { readonly: true });
+    try {
+      reader.run("BEGIN");
+      reader.query("SELECT * FROM events").all();
+      db.insertEvent({ sessionId: "live", source: "hook", type: "Stop", payload: {} });
+      expect(db.getEventsBySessionId("live")).toHaveLength(1);
+    } finally {
+      reader.close();
     }
+  });
+
+  it("waits until a commit is on disk", () => {
+    expect(db.query("PRAGMA synchronous")).toEqual([{ synchronous: 2 }]);
+    expect(db.query("PRAGMA fullfsync")).toEqual([{ fullfsync: 1 }]);
+  });
+
+  const text = "launch code 7391";
+  const copies = () =>
+    ["", "-wal"].filter((suffix) => {
+      const file = testDbPath + suffix;
+      return existsSync(file) && readFileSync(file).includes(text);
+    });
+
+  it("leaves no copy of a deleted conversation on disk", () => {
+    db.createSession({ id: "gone", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    db.insertEvent({ sessionId: "gone", source: "hook", type: "Stop", payload: { text } });
+    db.scrubDeleted();
+    expect(copies()).toEqual([""]);
+
+    db.deleteSession("gone");
+    db.scrubDeleted();
+    expect(copies()).toEqual([]);
+  });
+
+  it("a finished run loses the text of a deleted session, and nothing else", () => {
+    const workflows = createWorkflowDb(db);
+    workflows.createWorkflow({ id: "w", name: "Review", definition: { steps: [] } });
+    const run = (id: "completed" | "running", sessionId: string) => {
+      db.createSession({ id: sessionId, provider: "claude-code", cwd: "/", status: "STOPPED" });
+      workflows.createExecution({ id, workflowId: "w", status: id, context: { goal: "ship" } });
+      const save = (stepName: string, result: object, sessionId?: string) => {
+        const step = { executionId: id, stepName, status: "completed" as const };
+        const saved = { sessionId, result, completedAt: new Date() };
+        workflows.updateStep(workflows.createStep(step), saved);
+      };
+      save("review", { found: text }, sessionId);
+      save("note", { message: `Found ${text}` });
+      save("each", { iterations: 1 });
+    };
+    run("completed", "done");
+    db.deleteSession("done");
+    db.scrubDeleted();
+    expect(copies()).toEqual([]);
+    expect(workflows.listExecutions("w")).toMatchObject([
+      { status: "completed", context: { goal: "ship" } },
+    ]);
+    const steps = (id: string) =>
+      workflows.getSteps(id).map(({ stepName, status, result }) => [stepName, status, result]);
+    expect(steps("completed")).toEqual([
+      ["review", "completed", undefined],
+      ["note", "completed", undefined],
+      ["each", "completed", { iterations: 1 }],
+    ]);
+
+    run("running", "busy");
+    const before = steps("running");
+    db.deleteSession("busy");
+    expect(steps("running")).toEqual(before);
+  });
+
+  it("starts while an older file is being read, and switches it to WAL the next time", () => {
+    const path = join(dir, "older.db");
+    const reader = new BunDatabase(path);
+    reader.run("CREATE TABLE example (id)");
+    reader.run("BEGIN");
+    reader.query("SELECT * FROM example").all();
+    const mode = () => {
+      const opened = new Database(path);
+      const [row] = opened.query("PRAGMA journal_mode");
+      opened.close();
+      return row;
+    };
+    expect(mode()).toEqual({ journal_mode: "delete" });
+    reader.close();
+    expect(mode()).toEqual({ journal_mode: "wal" });
+  });
+
+  it("opening a database from an older version removes its queued event copies", async () => {
+    db.createSession({ id: "kept", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    db.insertEvent({ sessionId: "kept", source: "hook", type: "Stop", payload: {} });
+    db.db.exec(`CREATE TABLE event_bus_messages (id INTEGER PRIMARY KEY, data TEXT);
+      CREATE TABLE event_bus_consumers (channel TEXT);
+      CREATE TABLE event_bus_pending (
+        message_id INTEGER REFERENCES event_bus_messages(id) ON DELETE CASCADE
+      );
+      INSERT INTO event_bus_messages VALUES (1, 'private conversation');
+      INSERT INTO event_bus_pending VALUES (1)`);
+    await db.init();
+    expect(db.query("SELECT name FROM sqlite_master WHERE name LIKE 'event_bus%'")).toEqual([]);
+    expect(db.getEventsBySessionId("kept")).toHaveLength(1);
   });
 
   describe("Database Initialization", () => {
@@ -1120,7 +1224,6 @@ describe("Database", () => {
 
       const policies = db.listPolicies();
       expect(policies).toHaveLength(2);
-      // Should be ordered by priority DESC
       expect(policies[0].id).toBe("policy-2");
       expect(policies[1].id).toBe("policy-1");
     });
@@ -1404,7 +1507,6 @@ describe("Database", () => {
       expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(true);
       expect(settings.terminalFeatures.latencyProbesEnabled).toBe(true);
       expect(settings.terminalFeatures.diagnosticsPanelEnabled).toBe(false);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
       expect(settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(100);
       expect(settings.terminalFeatures.latencyProbesCanaryPercent).toBe(100);
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(0);
@@ -1485,7 +1587,6 @@ describe("Database", () => {
           wsPtyPasteEnabled: false,
           latencyProbesEnabled: false,
           diagnosticsPanelEnabled: true,
-          codexAppServerSpikeEnabled: true,
           wsPtyPasteCanaryPercent: 35,
           latencyProbesCanaryPercent: 15,
           diagnosticsPanelCanaryPercent: 5,
@@ -1495,7 +1596,6 @@ describe("Database", () => {
       expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(false);
       expect(settings.terminalFeatures.latencyProbesEnabled).toBe(false);
       expect(settings.terminalFeatures.diagnosticsPanelEnabled).toBe(true);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(true);
       expect(settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(35);
       expect(settings.terminalFeatures.latencyProbesCanaryPercent).toBe(15);
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(5);
@@ -1515,23 +1615,63 @@ describe("Database", () => {
       expect(settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(50);
     });
 
-    it("should handle migration (column added to existing table)", async () => {
-      // Simulate an existing database that was created before the column was added
-      // by verifying the ALTER TABLE migration in init() works
-      const db2 = new Database(":memory:");
-      await db2.init();
-      const settings = db2.getDaemonSettings();
-      expect(settings.defaultPolicyAction).toBe("ask");
-      expect(settings.forwardSshAuthSock).toBe(true);
-      expect(settings.codexHostAccessProfileEnabled).toBe(false);
-      expect(settings.terminalFeatures.wsPtyPasteEnabled).toBe(true);
-      expect(settings.terminalFeatures.codexAppServerSpikeEnabled).toBe(false);
-      expect(settings.notificationsEnabled).toBe(false);
-      expect(settings.systemNotificationsEnabled).toBe(false);
-      expect(settings.notificationSoundsEnabled).toBe(true);
-      expect(settings.notificationEventDefaults).toEqual({});
-      expect(settings.notificationSoundMap).toEqual({});
-      db2.close();
+    it("upgrades an existing settings row once and preserves unrelated choices on a partial write", async () => {
+      const previous = new Database(":memory:");
+      try {
+        previous.db.exec(`CREATE TABLE daemon_settings(id INTEGER PRIMARY KEY,preserve_sessions INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);
+          INSERT INTO daemon_settings VALUES (1,1,42);
+          CREATE TABLE auth_config(id INTEGER PRIMARY KEY, password_hash TEXT NOT NULL);
+          INSERT INTO auth_config VALUES (1,'old');`);
+        await previous.init();
+        expect(previous.getDaemonSettings()).toMatchObject({
+          preserveSessions: true,
+          defaultPolicyAction: "ask",
+          forwardSshAuthSock: true,
+          terminalFeatures: { wsPtyPasteEnabled: true },
+          notificationEventDefaults: {},
+          notificationSoundsEnabled: true,
+        });
+        expect(previous.query("SELECT password_hash, mfa_setup_pending FROM auth_config")).toEqual([
+          { password_hash: "old", mfa_setup_pending: 0 },
+        ]);
+        previous.updateDaemonSettings({
+          defaultPolicyAction: "deny",
+          terminalFeatures: { latencyProbesEnabled: false },
+        });
+        previous.updateDaemonSettings({
+          systemNotificationsEnabled: true,
+          notificationSoundMap: { "session.turn_completed": "bell" },
+        });
+        const expected = previous.getDaemonSettings();
+        expect(expected).toMatchObject({
+          preserveSessions: true,
+          defaultPolicyAction: "deny",
+          terminalFeatures: { latencyProbesEnabled: false },
+          systemNotificationsEnabled: true,
+        });
+        const schemaVersion = previous.query("PRAGMA schema_version");
+        await previous.init();
+        expect(previous.query("PRAGMA schema_version")).toEqual(schemaVersion);
+        expect(previous.getDaemonSettings()).toEqual(expected);
+      } finally {
+        previous.close();
+      }
+    });
+
+    it("rolls back the schema and earlier column additions when a migration fails", async () => {
+      const previous = new Database(":memory:");
+      try {
+        previous.db.exec(
+          "CREATE TABLE daemon_settings(id INTEGER PRIMARY KEY); CREATE VIEW auth_config AS SELECT 1 AS id;"
+        );
+        await expect(previous.init()).rejects.toThrow();
+        expect(previous.query("SELECT name FROM pragma_table_info('daemon_settings')")).toEqual([
+          { name: "id" },
+        ]);
+        expect(previous.query("SELECT name FROM sqlite_master WHERE name='sessions'")).toEqual([]);
+      } finally {
+        previous.close();
+      }
     });
 
     it("should update notification settings", () => {

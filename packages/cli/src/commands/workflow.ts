@@ -1,64 +1,49 @@
-/**
- * Workflow CLI commands
- */
-
 import { readFileSync } from "node:fs";
-import { load as parseYAML } from "js-yaml";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { terminalJson } from "../../../core/src/history";
+import {
+  daemonFetch,
+  daemonJson,
+  daemonPost,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+  responseErrorMessage,
+} from "../lib/api";
+import { commandValue, socketPositionals } from "../lib/args";
+import { terminalText } from "../lib/format";
+import { findRecord } from "../lib/records";
 
-/**
- * Workflow create command options
- */
 export interface WorkflowCreateOptions {
   file: string;
   id?: string;
   socket: string;
 }
 
-/**
- * Workflow list command options
- */
 export interface WorkflowListOptions {
   socket: string;
 }
 
-/**
- * Workflow show command options
- */
 export interface WorkflowShowOptions {
   workflowId: string;
   socket: string;
 }
 
-/**
- * Workflow run command options
- */
 export interface WorkflowRunOptions {
   workflowId: string;
   variables: Record<string, string>;
   socket: string;
 }
 
-/**
- * Workflow status command options
- */
 export interface WorkflowStatusOptions {
   executionId: string;
   socket: string;
 }
 
-/**
- * Workflow cancel command options
- */
 export interface WorkflowCancelOptions {
   executionId: string;
   socket: string;
 }
 
-/**
- * Workflow logs command options
- */
 export interface WorkflowLogsOptions {
   executionId: string;
   follow: boolean;
@@ -90,6 +75,7 @@ interface WorkflowSummary {
     steps?: unknown[];
     [key: string]: unknown;
   };
+  source?: { text: string };
 }
 
 interface WorkflowListResponse {
@@ -133,15 +119,13 @@ interface WorkflowStatusResponse {
 interface WorkflowValidationError {
   message?: string;
   path?: string;
+  line?: number;
 }
 
-/**
- * Parse workflow create command options
- */
 export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOptions {
   let file: string | undefined;
   let id: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -150,15 +134,17 @@ export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOption
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--id") {
-      id = getRequiredValue(args, i, arg);
+      id = commandValue(args, i, arg);
       i++;
-    } else if (!arg.startsWith("-")) {
-      if (!file) {
-        file = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (file !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      file = arg;
     }
   }
 
@@ -177,63 +163,23 @@ export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOption
   return options;
 }
 
-/**
- * Parse workflow list command options
- */
 export function parseWorkflowListOptions(args: string[]): WorkflowListOptions {
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    }
-  }
-
+  const { socket, positionals } = socketPositionals(args);
+  if (positionals.length) throw new Error("workflow list takes no positional arguments.");
   return { socket };
 }
 
-/**
- * Parse workflow show command options
- */
 export function parseWorkflowShowOptions(args: string[]): WorkflowShowOptions {
-  let workflowId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!workflowId) {
-        workflowId = arg;
-      }
-    }
-  }
-
-  if (!workflowId) {
-    throw new Error("workflow ID is required");
-  }
-
-  return { workflowId, socket };
+  const { socket, positionals } = socketPositionals(args);
+  const [workflowId] = positionals;
+  if (!workflowId) throw new Error("workflow ID is required");
+  if (positionals.length > 1) throw new Error("Expected a single workflow ID.");
+  return { socket, workflowId };
 }
 
-/**
- * Parse workflow run command options
- */
 export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
   let workflowId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   const variables: Record<string, string> = {};
 
   for (let i = 0; i < args.length; i++) {
@@ -243,25 +189,27 @@ export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--var" || arg === "-v") {
-      const varArg = getRequiredValue(args, i, arg);
+      const varArg = commandValue(args, i, arg);
       i++;
       const match = varArg.match(/^([^=]+)=(.*)$/);
       if (!match) {
-        throw new Error(`Invalid variable format: ${varArg}. Expected KEY=VALUE`);
+        throw new Error("Invalid variable format. Expected KEY=VALUE");
       }
       const key = match[1];
       const value = match[2];
       if (key === undefined || value === undefined) {
-        throw new Error(`Invalid variable format: ${varArg}. Expected KEY=VALUE`);
+        throw new Error("Invalid variable format. Expected KEY=VALUE");
       }
       variables[key] = value;
-    } else if (!arg.startsWith("-")) {
-      if (!workflowId) {
-        workflowId = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (workflowId !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      workflowId = arg;
     }
   }
 
@@ -272,72 +220,21 @@ export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
   return { workflowId, variables, socket };
 }
 
-/**
- * Parse workflow status command options
- */
 export function parseWorkflowStatusOptions(args: string[]): WorkflowStatusOptions {
-  let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
-    }
-  }
-
-  if (!executionId) {
-    throw new Error("execution ID is required");
-  }
-
-  return { executionId, socket };
+  const { socket, positionals } = socketPositionals(args);
+  const [executionId] = positionals;
+  if (!executionId) throw new Error("execution ID is required");
+  if (positionals.length > 1) throw new Error("Expected a single execution ID.");
+  return { socket, executionId };
 }
 
-/**
- * Parse workflow cancel command options
- */
 export function parseWorkflowCancelOptions(args: string[]): WorkflowCancelOptions {
-  let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === undefined) {
-      continue;
-    }
-
-    if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
-      i++;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
-    }
-  }
-
-  if (!executionId) {
-    throw new Error("execution ID is required");
-  }
-
-  return { executionId, socket };
+  return parseWorkflowStatusOptions(args);
 }
 
-/**
- * Parse workflow logs command options
- */
 export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
   let executionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -347,14 +244,16 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
-    } else if (!arg.startsWith("-")) {
-      if (!executionId) {
-        executionId = arg;
-      }
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check workflow --help.");
+    } else if (executionId !== undefined) {
+      throw new Error("Unexpected argument. Check workflow --help.");
+    } else {
+      executionId = arg;
     }
   }
 
@@ -365,300 +264,161 @@ export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
   return { executionId, follow, socket };
 }
 
-/**
- * Create workflow from file
- */
 export async function createWorkflow(options: WorkflowCreateOptions): Promise<void> {
-  // Read and parse file
-  const content = readFileSync(options.file, "utf-8");
-  let definition: any;
-
-  if (options.file.endsWith(".yaml") || options.file.endsWith(".yml")) {
-    definition = parseYAML(content);
-  } else if (options.file.endsWith(".json")) {
-    definition = JSON.parse(content);
-  } else {
-    throw new Error("File must be .yaml, .yml, or .json");
-  }
-
-  // Generate ID if not provided
+  const format = /\.ya?ml$/.test(options.file)
+    ? "yaml"
+    : options.file.endsWith(".json")
+      ? "json"
+      : undefined;
+  if (!format) throw new Error("File must be .yaml, .yml, or .json");
+  const text = readFileSync(options.file, "utf-8");
   const id = options.id ?? crypto.randomUUID();
 
-  // Extract name and description from definition
-  const name = definition.name ?? "Unnamed Workflow";
-  const description = definition.description;
-
-  // Create workflow via API
-  try {
-    const response = await fetch("http://localhost/workflows", {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        id,
-        name,
-        description,
-        definition,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      const validationErrors = Array.isArray(errorData.validationErrors)
-        ? (errorData.validationErrors as WorkflowValidationError[])
-        : [];
-
-      if (response.status === 422 && validationErrors.length > 0) {
-        const details = validationErrors
-          .map((error) => {
-            const prefix = error.path ? `${error.path}: ` : "";
-            return `- ${prefix}${error.message ?? "Unknown validation error"}`;
-          })
-          .join("\n");
-        throw new Error(`Workflow validation failed:\n${details}`);
-      }
-
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowCreateResponse>(response);
-    console.log(`Workflow created: ${data.workflow.id}`);
-    console.log(`Name: ${data.workflow.name}`);
-    if (data.workflow.description) {
-      console.log(`Description: ${data.workflow.description}`);
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * List all workflows
- */
-export async function listWorkflows(options: WorkflowListOptions): Promise<void> {
-  try {
-    const response = await fetch("http://localhost/workflows", {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowListResponse>(response);
-
-    if (data.workflows.length === 0) {
-      console.log("No workflows found");
-      return;
-    }
-
-    console.log(`Found ${data.workflows.length} workflow(s):\n`);
-
-    for (const workflow of data.workflows) {
-      console.log(`ID: ${workflow.id}`);
-      console.log(`Name: ${workflow.name}`);
-      if (workflow.description) {
-        console.log(`Description: ${workflow.description}`);
-      }
-      console.log(`Created: ${new Date(workflow.createdAt).toLocaleString()}`);
-      console.log(`Steps: ${workflow.definition.steps?.length ?? 0}`);
-      console.log("");
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Show workflow definition
- */
-export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/${options.workflowId}`, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowShowResponse>(response);
-
-    console.log(`ID: ${data.workflow.id}`);
-    console.log(`Name: ${data.workflow.name}`);
-    if (data.workflow.description) {
-      console.log(`Description: ${data.workflow.description}`);
-    }
-    console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
-    console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
-    console.log("\nDefinition:");
-    console.log(JSON.stringify(data.workflow.definition, null, 2));
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Run workflow
- */
-export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/${options.workflowId}/execute`, {
-      unix: options.socket,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        variables: options.variables,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowRunResponse>(response);
-
-    console.log(`Workflow execution started: ${data.executionId}`);
-    console.log(`Status: ${data.status}`);
-    console.log("\nUse 'codepiper workflow status <executionId>' to check progress");
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Get workflow execution status
- */
-export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
-  try {
-    const response = await fetch(`http://localhost/workflows/executions/${options.executionId}`, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<WorkflowStatusResponse>(response);
-
-    console.log(`Execution ID: ${data.execution.id}`);
-    console.log(`Workflow ID: ${data.execution.workflowId}`);
-    console.log(`Status: ${data.execution.status}`);
-    console.log(`Started: ${new Date(data.execution.startedAt).toLocaleString()}`);
-
-    if (data.execution.completedAt) {
-      console.log(`Completed: ${new Date(data.execution.completedAt).toLocaleString()}`);
-    }
-
-    if (data.execution.errorMessage) {
-      console.log(`Error: ${data.execution.errorMessage}`);
-    }
-
-    if (data.steps && data.steps.length > 0) {
-      console.log("\nSteps:");
-      for (const step of data.steps) {
-        console.log(`  - ${step.stepName}: ${step.status}`);
-        if (step.sessionId) {
-          console.log(`    Session: ${step.sessionId}`);
-        }
-        if (step.errorMessage) {
-          console.log(`    Error: ${step.errorMessage}`);
-        }
-      }
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Cancel workflow execution
- */
-export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<void> {
-  try {
-    const response = await fetch(
-      `http://localhost/workflows/executions/${options.executionId}/cancel`,
-      {
-        unix: options.socket,
-        method: "POST",
-      }
+  const response = await daemonFetch("/workflows", {
+    socket: options.socket,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name: "Unnamed Workflow", source: { text, format } }),
+    acceptedStatus: 422,
+  }).catch((error) => {
+    if (!error.code) throw error;
+    throw new Error(
+      `The daemon did not answer, so the workflow may be saved already. Run this again with --id ${id} to avoid a second copy.`
     );
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    console.log(`Workflow execution cancelled: ${options.executionId}`);
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Show workflow execution logs
- */
-export async function showWorkflowLogs(options: WorkflowLogsOptions): Promise<void> {
-  try {
-    const data = await fetchWorkflowExecution(options.executionId, options.socket);
-    printWorkflowExecution(data);
-
-    if (options.follow && !isTerminalExecutionStatus(data.execution.status)) {
-      console.log("Following execution updates... Press Ctrl+C to stop.\n");
-      await followWorkflowLogs(options, data);
-    }
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-async function fetchWorkflowExecution(
-  executionId: string,
-  socket: string
-): Promise<WorkflowExecutionView> {
-  const response = await fetch(`http://localhost/workflows/executions/${executionId}`, {
-    unix: socket,
-    method: "GET",
   });
 
   if (!response.ok) {
     const errorData = await readErrorJson(response);
+    const validationErrors = Array.isArray(errorData.validationErrors)
+      ? (errorData.validationErrors as WorkflowValidationError[])
+      : [];
+
+    if (validationErrors.length > 0) {
+      const details = validationErrors
+        .map(({ line, path, message }) => {
+          const place = [line && `line ${line}`, path].filter(Boolean).join(", ");
+          return `- ${place && `${place}: `}${message ?? "Unknown validation error"}`;
+        })
+        .join("\n");
+      throw new Error(`Workflow validation failed:\n${details}`);
+    }
+
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  return await readJson<WorkflowExecutionView>(response);
+  const data = await readJson<WorkflowCreateResponse>(response);
+  console.log(`Workflow created: ${data.workflow.id}`);
+  console.log(`Name: ${data.workflow.name}`);
+  if (data.workflow.description) {
+    console.log(`Description: ${data.workflow.description}`);
+  }
+}
+
+export async function listWorkflows(options: WorkflowListOptions): Promise<void> {
+  const data = await daemonJson<WorkflowListResponse>("/workflows", { socket: options.socket });
+
+  if (data.workflows.length === 0) {
+    console.log("No workflows found");
+    return;
+  }
+
+  console.log(`Found ${data.workflows.length} workflow(s):\n`);
+
+  for (const workflow of data.workflows) {
+    console.log(`ID: ${workflow.id}`);
+    console.log(`Name: ${workflow.name}`);
+    if (workflow.description) {
+      console.log(`Description: ${workflow.description}`);
+    }
+    console.log(`Created: ${new Date(workflow.createdAt).toLocaleString()}`);
+    console.log(`Steps: ${workflow.definition.steps?.length ?? 0}`);
+    console.log("");
+  }
+}
+
+export async function showWorkflow(options: WorkflowShowOptions): Promise<void> {
+  const id = await findRecord("workflow", options.workflowId, options.socket);
+  const data = await daemonJson<WorkflowShowResponse>(`/workflows/${encodeURIComponent(id)}`, {
+    socket: options.socket,
+  });
+
+  console.log(`ID: ${data.workflow.id}`);
+  console.log(`Name: ${data.workflow.name}`);
+  if (data.workflow.description) {
+    console.log(`Description: ${data.workflow.description}`);
+  }
+  console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
+  console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
+  console.log("\nDefinition:");
+  console.log(data.workflow.source?.text ?? JSON.stringify(data.workflow.definition, null, 2));
+}
+
+export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
+  const id = await findRecord("workflow", options.workflowId, options.socket);
+  const data = await daemonPost<WorkflowRunResponse>(
+    `/workflows/${encodeURIComponent(id)}/execute`,
+    { variables: options.variables },
+    { socket: options.socket }
+  );
+
+  console.log(`Workflow execution started: ${data.executionId}`);
+  console.log(`Status: ${data.status}`);
+  console.log("\nUse 'codepiper workflow status <executionId>' to check progress");
+}
+
+export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
+  const data = await daemonJson<WorkflowStatusResponse>(
+    `/workflows/executions/${options.executionId}`,
+    { socket: options.socket }
+  );
+
+  console.log(`Execution ID: ${data.execution.id}`);
+  console.log(`Workflow ID: ${data.execution.workflowId}`);
+  console.log(`Status: ${data.execution.status}`);
+  console.log(`Started: ${new Date(data.execution.startedAt).toLocaleString()}`);
+
+  if (data.execution.completedAt) {
+    console.log(`Completed: ${new Date(data.execution.completedAt).toLocaleString()}`);
+  }
+
+  if (data.execution.errorMessage) {
+    console.log(`Error: ${terminalText(data.execution.errorMessage)}`);
+  }
+
+  if (data.steps && data.steps.length > 0) {
+    console.log("\nSteps:");
+    for (const step of data.steps) {
+      console.log(`  - ${step.stepName}: ${step.status}`);
+      if (step.sessionId) {
+        console.log(`    Session: ${step.sessionId}`);
+      }
+      if (step.errorMessage) {
+        console.log(`    Error: ${terminalText(step.errorMessage)}`);
+      }
+    }
+  }
+}
+
+export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<void> {
+  await daemonPost(`/workflows/executions/${options.executionId}/cancel`, undefined, {
+    socket: options.socket,
+  });
+
+  console.log(`Workflow execution cancelled: ${options.executionId}`);
+}
+
+export async function showWorkflowLogs(options: WorkflowLogsOptions): Promise<void> {
+  const data = await fetchWorkflowExecution(options.executionId, options.socket);
+  printWorkflowExecution(data);
+
+  if (options.follow && !isTerminalExecutionStatus(data.execution.status)) {
+    console.log("Following execution updates... Press Ctrl+C to stop.\n");
+    await followWorkflowLogs(options, data);
+  }
+}
+
+function fetchWorkflowExecution(executionId: string, socket: string) {
+  return daemonJson<WorkflowExecutionView>(`/workflows/executions/${executionId}`, { socket });
 }
 
 function printWorkflowExecution(data: WorkflowExecutionView): void {
@@ -676,10 +436,10 @@ function printWorkflowExecution(data: WorkflowExecutionView): void {
         console.log(`  Completed: ${new Date(step.completedAt).toLocaleString()}`);
       }
       if (step.result !== undefined) {
-        console.log(`  Result: ${JSON.stringify(step.result)}`);
+        console.log(`  Result: ${terminalJson(step.result)}`);
       }
       if (step.errorMessage) {
-        console.log(`  Error: ${step.errorMessage}`);
+        console.log(`  Error: ${terminalText(step.errorMessage)}`);
       }
       console.log("");
     }
@@ -754,9 +514,6 @@ async function followWorkflowLogs(
   }
 }
 
-/**
- * Main workflow command dispatcher
- */
 export async function runWorkflowCommand(args: string[]): Promise<void> {
   if (args.length === 0) {
     throw new Error("workflow subcommand required (create, list, show, run, status, cancel, logs)");

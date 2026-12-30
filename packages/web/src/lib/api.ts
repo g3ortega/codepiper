@@ -1,7 +1,20 @@
-/**
- * API client for communicating with the daemon
- */
-
+import type { HistoryPage, HistoryQuery } from "@codepiper/core/src/history";
+import type {
+  BundledModel,
+  LaunchModel,
+  SessionModelDetails,
+} from "@codepiper/core/src/launchModel";
+import type {
+  ParallelComparison,
+  ParallelGroup,
+  ParallelLaunch,
+  ParallelPatch,
+  ParallelRequest,
+} from "@codepiper/core/src/parallel";
+import { isRecordedParallelFailure, PARALLEL_LAUNCH_HEADER } from "@codepiper/core/src/parallel";
+import type { RetainedWorktrees } from "@codepiper/core/src/retainedWorktrees";
+import { isLaunchId, LAUNCH_HEADER, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
+import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
   DaemonSettings,
@@ -30,6 +43,7 @@ import type {
   SessionNotificationPrefsRecord,
   SessionNotificationRecord,
   TerminalInfo,
+  TerminalScreen,
   UpdateSessionNameRequest,
   ValidateGitRequest,
   ValidateGitResult,
@@ -37,10 +51,13 @@ import type {
   ValidateSessionResult,
   Workflow,
   WorkflowExecution,
+  WorkflowExecutionStep,
+  WorkflowSource,
+  WorkflowValidationError,
   Workspace,
 } from "@/types/api";
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
@@ -51,6 +68,18 @@ class ApiError extends Error {
   }
 }
 
+/** Whether a failed request can have worked, such as a send whose text is in the terminal. */
+export function mayHaveArrived(error: unknown) {
+  if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) return true;
+  return (error.response as { textDelivered?: boolean } | undefined)?.textDelivered === true;
+}
+
+export class LaunchOutcomeUnknown extends Error {
+  constructor() {
+    super("We couldn’t confirm the launch. Check your run history before starting another run.");
+  }
+}
+
 export class ApiClient {
   private baseUrl: string;
 
@@ -58,7 +87,11 @@ export class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(
+    path: string,
+    init?: RequestInit,
+    read: (response: Response) => Promise<T> = (response) => response.json()
+  ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
 
     try {
@@ -87,7 +120,7 @@ export class ApiClient {
         throw new ApiError(errorMessage, response.status, errorData);
       }
 
-      return await response.json();
+      return await read(response);
     } catch (error) {
       if (error instanceof ApiError) {
         throw error;
@@ -105,17 +138,126 @@ export class ApiClient {
     return this.request("/version");
   }
 
-  async getProviders(): Promise<{ providers: ProviderInfo[] }> {
-    return this.request("/providers");
+  async getProviders(signal?: AbortSignal): Promise<{ providers: ProviderInfo[] }> {
+    return this.request("/providers", { signal });
+  }
+
+  bundledModels(signal: AbortSignal): Promise<{ models: BundledModel[] }> {
+    return this.request("/providers/codex/models", { signal });
+  }
+
+  sessionModel(id: string, signal: AbortSignal): Promise<SessionModelDetails> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/model`, { signal });
+  }
+
+  parallelGroups(signal: AbortSignal): Promise<{ groups: ParallelGroup[] }> {
+    return this.request("/parallel", { signal });
+  }
+
+  async launchParallel(
+    body: ParallelRequest,
+    signal?: AbortSignal,
+    launchId?: string
+  ): Promise<ParallelLaunch> {
+    try {
+      const result = await this.request<ParallelLaunch>("/parallel", {
+        method: "POST",
+        headers: launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : undefined,
+        signal,
+        body: JSON.stringify(body),
+      });
+      if (
+        !(
+          /^[a-f0-9-]{36}$/.test(result?.group?.id ?? "") &&
+          Array.isArray(result.group.members) &&
+          Array.isArray(result.failures)
+        ) ||
+        result.group.members.length + result.failures.length !== body.providers.length
+      )
+        throw new LaunchOutcomeUnknown();
+      return result;
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      if (err.status === 500 && isRecordedParallelFailure(err.response)) return err.response;
+      if (
+        err.status === 409 &&
+        launchId &&
+        typeof (err.response as { runId?: unknown })?.runId === "string"
+      )
+        throw new LaunchOutcomeUnknown();
+      if (!err.status || err.status === 408 || err.status >= 500) throw new LaunchOutcomeUnknown();
+      throw err;
+    }
+  }
+
+  compareParallel(id: string, signal: AbortSignal): Promise<ParallelComparison> {
+    return this.request(`/parallel/${encodeURIComponent(id)}`, { signal });
+  }
+
+  parallelPatch(
+    id: string,
+    params: { left: string; right: string; path: string },
+    signal: AbortSignal
+  ): Promise<ParallelPatch> {
+    return this.request(`/parallel/${encodeURIComponent(id)}/diff?${new URLSearchParams(params)}`, {
+      signal,
+    });
+  }
+
+  async parallelReport(id: string): Promise<Blob> {
+    const result = await fetch(`${this.baseUrl}/parallel/${encodeURIComponent(id)}/report.zip`, {
+      cache: "no-store",
+    });
+    if (!(result.ok && result.headers.get("content-type")?.startsWith("application/zip")))
+      throw new Error("Report unavailable. Refresh this run and try again.");
+    return result.blob();
   }
 
   // Sessions
-  async getSessions(): Promise<{ sessions: Session[] }> {
-    return this.request("/sessions");
+  async getSessions(
+    query: SessionListQuery = {}
+  ): Promise<{ sessions: Session[]; tmuxUnavailable?: true }> {
+    const params = new URLSearchParams();
+    for (const key of ["q", "tag", "provider", "status", "project"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    if (query.kept) params.set("kept", "1");
+    return this.request(params.size ? `/sessions?${params}` : "/sessions");
   }
 
-  async getSession(id: string): Promise<{ session: Session }> {
-    return this.request(`/sessions/${id}`);
+  async setSessionKept(id: string, kept: boolean) {
+    const saved = await this.request<{ kept: boolean }>(
+      `/sessions/${encodeURIComponent(id)}/keep`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ kept }),
+      }
+    );
+    if (saved?.kept !== kept)
+      throw new Error("The daemon did not confirm the history setting. Refresh and try again.");
+  }
+
+  async deleteSession(id: string) {
+    const saved = await this.request<{ deleted: true }>(`/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (saved?.deleted !== true)
+      throw new Error("The daemon did not confirm the deletion. Refresh and check the session.");
+  }
+
+  async updateSessionTags(id: string, tags: string[]): Promise<{ tags: string[] }> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/tags`, {
+      method: "PUT",
+      body: JSON.stringify({ tags }),
+    });
+  }
+
+  async getSession(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<{ session: Session; tmuxUnavailable?: true }> {
+    return this.request(`/sessions/${id}`, { signal });
   }
 
   async updateSessionName(
@@ -128,10 +270,42 @@ export class ApiClient {
     });
   }
 
-  async createSession(req: CreateSessionRequest): Promise<{ session: Session }> {
+  async createSession(
+    req: CreateSessionRequest,
+    signal?: AbortSignal,
+    launchId?: string
+  ): Promise<{ session: Session }> {
     return this.request("/sessions", {
       method: "POST",
+      headers: launchId ? { [LAUNCH_HEADER]: launchId } : undefined,
+      signal,
       body: JSON.stringify(req),
+    });
+  }
+
+  async lookupSessionLaunch(launchId: string, signal: AbortSignal): Promise<SessionLaunch | null> {
+    if (!isLaunchId(launchId)) throw new Error("Invalid launch reference");
+    try {
+      const { launch } = await this.request<{ launch: SessionLaunch }>(
+        `/session-launches/${launchId}`,
+        { signal }
+      );
+      if (launch?.launchId === launchId) {
+        if (launch.state === "registered" && isLaunchId(launch.sessionId)) return launch;
+        if (["failed", "interrupted", "starting"].includes(launch.state)) return launch;
+      }
+      throw new Error("Unrecognized launch result");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  inspectRetainedWorktrees(cwd: string, signal: AbortSignal): Promise<RetainedWorktrees> {
+    return this.request("/git/retained-worktrees", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({ cwd }),
     });
   }
 
@@ -143,8 +317,14 @@ export class ApiClient {
     return this.request(`/sessions/${id}/kill`, { method: "POST" });
   }
 
-  async resumeSession(id: string): Promise<{ session: Session }> {
-    return this.request(`/sessions/${id}/resume`, { method: "POST" });
+  async resumeSession(
+    id: string,
+    options: LaunchModel & { restart?: boolean } = {}
+  ): Promise<{ session: Session }> {
+    return this.request(`/sessions/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify(options),
+    });
   }
 
   async recoverSession(id: string): Promise<{ session: Session }> {
@@ -158,85 +338,40 @@ export class ApiClient {
     });
   }
 
-  async uploadImage(
-    sessionId: string,
-    file: File,
-    opts?: { onProgress?: (progressPercent: number) => void }
-  ): Promise<{ path: string; filename: string }> {
-    const url = `${this.baseUrl}/sessions/${sessionId}/upload-image`;
+  uploadImage(sessionId: string, file: File): Promise<{ path: string; filename: string }> {
     const formData = new FormData();
     formData.append("image", file);
 
-    if (opts?.onProgress) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", url, true);
-        xhr.responseType = "json";
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${this.baseUrl}/sessions/${sessionId}/upload-image`, true);
+      xhr.responseType = "json";
+      // Keys for this terminal wait for the upload, so it must end.
+      xhr.timeout = 120_000;
 
-        xhr.upload.onprogress = (event) => {
-          if (!event.lengthComputable) return;
-          const progressPercent = Math.max(
-            0,
-            Math.min(100, Math.round((event.loaded / event.total) * 100))
-          );
-          opts.onProgress?.(progressPercent);
-        };
-
-        xhr.onload = () => {
-          if (xhr.status < 200 || xhr.status >= 300) {
-            const responseError =
-              xhr.response && typeof xhr.response === "object" && "error" in xhr.response
-                ? String((xhr.response as Record<string, unknown>).error)
-                : `HTTP ${xhr.status}: ${xhr.statusText}`;
-            reject(new ApiError(responseError, xhr.status));
-            return;
-          }
-          const payload =
-            xhr.response && typeof xhr.response === "object"
-              ? (xhr.response as { path: string; filename: string })
-              : null;
-          if (!payload?.path) {
-            reject(new ApiError("Invalid upload response payload", xhr.status || 500));
-            return;
-          }
-          opts.onProgress?.(100);
-          resolve(payload);
-        };
-
-        xhr.onerror = () => {
-          reject(new ApiError("Network error during upload", xhr.status || 0));
-        };
-
-        xhr.send(formData);
-      });
-    }
-
-    const response = await fetch(url, {
-      method: "POST",
-      body: formData,
-      // Do NOT set Content-Type — browser sets it with multipart boundary
-    });
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData?.error) {
-          errorMessage = String(errorData.error);
+      xhr.onload = () => {
+        const { response, status, statusText } = xhr;
+        if (status < 200 || status >= 300) {
+          reject(new ApiError(String(response?.error ?? `HTTP ${status}: ${statusText}`), status));
+        } else if (response?.path) {
+          resolve(response);
+        } else {
+          reject(new ApiError("No file path was returned.", status));
         }
-      } catch {
-        // Ignore JSON parse errors
-      }
-      throw new ApiError(errorMessage, response.status);
-    }
+      };
 
-    return await response.json();
+      xhr.onerror = () => reject(new ApiError("Network error during upload", 0));
+      xhr.ontimeout = () => reject(new ApiError("The upload took too long", 0));
+
+      xhr.send(formData);
+    });
   }
 
   async transcribeAudio(
     sessionId: string,
     audioBlob: Blob,
-    filename = "voice.webm"
+    filename = "voice.webm",
+    signal?: AbortSignal
   ): Promise<{ transcript: string; backend: string; durationMs: number }> {
     const url = `${this.baseUrl}/sessions/${sessionId}/terminal/transcribe`;
     const formData = new FormData();
@@ -245,6 +380,7 @@ export class ApiClient {
     const response = await fetch(url, {
       method: "POST",
       body: formData,
+      signal,
     });
 
     if (!response.ok) {
@@ -281,9 +417,36 @@ export class ApiClient {
     return this.request(`/sessions/${id}/output`);
   }
 
-  async getEvents(id: string, query?: EventsQuery): Promise<{ events: Event[]; hasMore: boolean }> {
+  async getHistory(id: string, query: HistoryQuery, signal?: AbortSignal): Promise<HistoryPage> {
+    const page = await this.request<HistoryPage>(`/sessions/${id}/history`, {
+      method: "POST",
+      body: JSON.stringify(query),
+      signal,
+    });
+    if (
+      !(Array.isArray(page?.entries) && Number.isSafeInteger(page.scanned)) ||
+      page.scanned < 0 ||
+      !Number.isSafeInteger(page.head) ||
+      page.head < 0 ||
+      ![page.older, page.newer].every(
+        (cursor) => cursor === null || (Number.isSafeInteger(cursor) && cursor > 0)
+      )
+    )
+      throw new Error("The daemon returned an incomplete history page.");
+    return page;
+  }
+
+  exportUrl(id: string, format: "md" | "json") {
+    return `${this.baseUrl}/sessions/${encodeURIComponent(id)}/export?format=${format}`;
+  }
+
+  async getEvents(
+    id: string,
+    query?: EventsQuery,
+    signal?: AbortSignal
+  ): Promise<{ events: Event[]; hasMore: boolean }> {
     const params = new URLSearchParams();
-    if (query?.since) params.append("since", String(query.since));
+    if (query?.since !== undefined) params.append("since", String(query.since));
     if (query?.before) params.append("before", String(query.before));
     if (query?.limit) params.append("limit", String(query.limit));
     if (query?.source) params.append("source", query.source);
@@ -293,7 +456,7 @@ export class ApiClient {
     const queryString = params.toString();
     const url = `/sessions/${id}/events${queryString ? `?${queryString}` : ""}`;
 
-    return this.request(url);
+    return this.request(url, { signal });
   }
 
   // Policies
@@ -305,7 +468,9 @@ export class ApiClient {
     return this.request(`/policies/${id}`);
   }
 
-  async createPolicy(policy: Partial<Policy>): Promise<{ policy: Policy }> {
+  async createPolicy(
+    policy: Omit<Partial<Policy>, "sessionId"> & { sessionId: string | null }
+  ): Promise<{ policy: Policy }> {
     return this.request("/policies", {
       method: "POST",
       body: JSON.stringify(policy),
@@ -415,14 +580,31 @@ export class ApiClient {
     return this.request("/workflows");
   }
 
-  async getWorkflow(id: string): Promise<{ workflow: Workflow }> {
-    return this.request(`/workflows/${id}`);
-  }
-
-  async createWorkflow(workflow: Partial<Workflow>): Promise<{ workflow: Workflow }> {
+  async createWorkflow(id: string, source: WorkflowSource): Promise<{ workflow: Workflow }> {
     return this.request("/workflows", {
       method: "POST",
-      body: JSON.stringify(workflow),
+      body: JSON.stringify({ id, source }),
+    });
+  }
+
+  /** `revision` is the one that the person edited. The daemon refuses to replace another one. */
+  async updateWorkflow(
+    id: string,
+    revision: number,
+    source: WorkflowSource
+  ): Promise<{ workflow: Workflow }> {
+    return this.request(`/workflows/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ revision, source }),
+    });
+  }
+
+  async validateWorkflow(
+    source: WorkflowSource
+  ): Promise<{ validationErrors: WorkflowValidationError[] }> {
+    return this.request("/workflows/validate", {
+      method: "POST",
+      body: JSON.stringify({ source }),
     });
   }
 
@@ -443,7 +625,7 @@ export class ApiClient {
   async getWorkflowExecution(
     workflowId: string,
     execId: string
-  ): Promise<{ execution: WorkflowExecution }> {
+  ): Promise<{ execution: WorkflowExecution; steps: WorkflowExecutionStep[] }> {
     return this.request(`/workflows/${workflowId}/executions/${execId}`);
   }
 
@@ -454,14 +636,45 @@ export class ApiClient {
   }
 
   // Workspaces
-  async getWorkspaces(): Promise<{ workspaces: Workspace[] }> {
-    return this.request("/workspaces");
+  sessionPaths(
+    id: string,
+    params: { directory: string; query: string; offset: number },
+    signal: AbortSignal
+  ): Promise<{ paths: string[]; nextOffset: number | null; git: boolean }> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/paths`, {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal,
+    });
   }
 
-  async createWorkspace(params: { name: string; path: string }): Promise<{ workspace: Workspace }> {
+  async browseFolders(
+    params: { path: string; query: string; hidden: boolean; offset: number },
+    signal: AbortSignal
+  ): Promise<{
+    directory: string;
+    folders: { name: string; linked: boolean }[];
+    nextOffset: number | null;
+  }> {
+    return this.request("/workspaces/browse", {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal,
+    });
+  }
+
+  async getWorkspaces(signal?: AbortSignal): Promise<{ workspaces: Workspace[] }> {
+    return this.request("/workspaces", { signal });
+  }
+
+  async createWorkspace(
+    params: { name: string; path: string },
+    signal?: AbortSignal
+  ): Promise<{ workspace: Workspace }> {
     return this.request("/workspaces", {
       method: "POST",
       body: JSON.stringify(params),
+      signal,
     });
   }
 
@@ -480,8 +693,8 @@ export class ApiClient {
   }
 
   // Env Sets
-  async getEnvSets(): Promise<{ envSets: EnvSet[] }> {
-    return this.request("/env-sets");
+  async getEnvSets(signal?: AbortSignal): Promise<{ envSets: EnvSet[] }> {
+    return this.request("/env-sets", { signal });
   }
 
   async createEnvSet(params: {
@@ -497,7 +710,12 @@ export class ApiClient {
 
   async updateEnvSet(
     id: string,
-    params: { name?: string; description?: string; vars?: Record<string, string> }
+    params: {
+      name?: string;
+      description?: string;
+      set?: Record<string, string>;
+      unset?: string[];
+    }
   ): Promise<{ envSet: EnvSet }> {
     return this.request(`/env-sets/${id}`, {
       method: "PUT",
@@ -544,7 +762,8 @@ export class ApiClient {
 
   // Notifications
   async getNotifications(
-    query?: NotificationListQuery
+    query?: NotificationListQuery,
+    signal?: AbortSignal
   ): Promise<{ notifications: SessionNotificationRecord[] }> {
     const params = new URLSearchParams();
     if (query?.sessionId) params.append("sessionId", query.sessionId);
@@ -555,7 +774,7 @@ export class ApiClient {
     if (typeof query?.before === "number") params.append("before", String(query.before));
     if (typeof query?.limit === "number") params.append("limit", String(query.limit));
     const qs = params.toString();
-    return this.request(`/notifications${qs ? `?${qs}` : ""}`);
+    return this.request(`/notifications${qs ? `?${qs}` : ""}`, { signal });
   }
 
   async getNotificationCounts(): Promise<{ counts: SessionNotificationCounts }> {
@@ -634,63 +853,66 @@ export class ApiClient {
   }
 
   // Validation
-  async validateSession(req: ValidateSessionRequest): Promise<ValidateSessionResult> {
+  async validateSession(
+    req: ValidateSessionRequest,
+    signal?: AbortSignal
+  ): Promise<ValidateSessionResult> {
     return this.request("/sessions/validate", {
       method: "POST",
+      signal,
       body: JSON.stringify(req),
     });
   }
 
-  async validateGit(req: ValidateGitRequest): Promise<ValidateGitResult> {
+  async validateGit(req: ValidateGitRequest, signal?: AbortSignal): Promise<ValidateGitResult> {
     return this.request("/sessions/validate-git", {
       method: "POST",
+      signal,
       body: JSON.stringify(req),
     });
   }
 
   // Git
-  async getGitStatus(sessionId: string): Promise<{ status: GitStatusEntry[]; branch: string }> {
-    return this.request(`/sessions/${sessionId}/git/status`);
+  async getGitStatus(
+    sessionId: string,
+    signal?: AbortSignal
+  ): Promise<{ status: GitStatusEntry[]; branch: string; head?: string }> {
+    return this.request(`/sessions/${sessionId}/git/status`, { signal });
+  }
+
+  /** The status, with the hash of the file on disk for these paths. */
+  async getGitVersions(
+    sessionId: string,
+    paths: string[]
+  ): Promise<{ status: GitStatusEntry[]; branch: string; head?: string }> {
+    return this.request(`/sessions/${sessionId}/git/versions`, {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    });
   }
 
   async getGitLog(sessionId: string, limit = 50): Promise<{ log: GitLogEntry[] }> {
     return this.request(`/sessions/${sessionId}/git/log?limit=${limit}`);
   }
 
-  async getGitDiff(
+  async getGitFile(
     sessionId: string,
-    params?: {
-      staged?: boolean;
-      commit?: string;
-      commitA?: string;
-      commitB?: string;
-      path?: string;
-    }
-  ): Promise<{ diff: string }> {
-    const searchParams = new URLSearchParams();
-    if (params?.staged) searchParams.append("staged", "true");
-    if (params?.commit) searchParams.append("commit", params.commit);
-    if (params?.commitA) searchParams.append("commitA", params.commitA);
-    if (params?.commitB) searchParams.append("commitB", params.commitB);
-    if (params?.path) searchParams.append("path", params.path);
-    const qs = searchParams.toString();
-    return this.request(`/sessions/${sessionId}/git/diff${qs ? `?${qs}` : ""}`);
-  }
-
-  async getGitFile(sessionId: string, ref: string, filePath: string): Promise<{ content: string }> {
+    ref: string,
+    filePath: string
+  ): Promise<{ content: string; hash: string; link?: boolean }> {
     const params = new URLSearchParams({ ref, path: filePath });
     return this.request(`/sessions/${sessionId}/git/file?${params}`);
   }
 
-  async getGitFileRawBlob(sessionId: string, ref: string, filePath: string): Promise<Blob | null> {
+  async getGitFileRaw(sessionId: string, ref: string, filePath: string): Promise<Blob> {
     const params = new URLSearchParams({ ref, path: filePath });
-    try {
-      const response = await fetch(`${this.baseUrl}/sessions/${sessionId}/git/file-raw?${params}`);
-      if (!response.ok) return null;
-      return await response.blob();
-    } catch {
-      return null;
-    }
+    return this.request(`/sessions/${sessionId}/git/file-raw?${params}`, undefined, (response) =>
+      response.blob()
+    );
+  }
+
+  async getGitDiff(sessionId: string, params: Record<string, string>): Promise<{ diff: string }> {
+    return this.request(`/sessions/${sessionId}/git/diff?${new URLSearchParams(params)}`);
   }
 
   async getGitBranches(sessionId: string): Promise<{ branches: string[]; currentBranch: string }> {
@@ -701,16 +923,21 @@ export class ApiClient {
     sessionId: string,
     ref: string,
     base?: string
-  ): Promise<{ files: GitDiffStatEntry[] }> {
+  ): Promise<{ files: GitDiffStatEntry[]; originalRef?: string | null; modifiedRef?: string }> {
     const params = new URLSearchParams({ ref });
     if (base) params.append("base", base);
     return this.request(`/sessions/${sessionId}/git/diff-stat?${params}`);
   }
 
-  async stageFiles(sessionId: string, paths: string[]): Promise<{ success: boolean }> {
+  /** `expected` has the hash of each file that was read. If one changed, nothing is staged. */
+  async stageFiles(
+    sessionId: string,
+    paths: string[],
+    expected: Record<string, string | null>
+  ): Promise<{ success: boolean }> {
     return this.request(`/sessions/${sessionId}/git/stage`, {
       method: "POST",
-      body: JSON.stringify({ paths }),
+      body: JSON.stringify({ paths, expected }),
     });
   }
 
@@ -729,7 +956,7 @@ export class ApiClient {
   async setTerminalMode(
     sessionId: string,
     mode: "interactive" | "scroll"
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/mode`, {
       method: "POST",
       body: JSON.stringify({ mode }),
@@ -744,7 +971,7 @@ export class ApiClient {
       page?: boolean;
       edge?: "top" | "bottom";
     }
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/scroll`, {
       method: "POST",
       body: JSON.stringify(params),
@@ -754,7 +981,7 @@ export class ApiClient {
   async searchTerminal(
     sessionId: string,
     params: { query?: string; action?: "next" | "previous" | "cancel" }
-  ): Promise<{ success: boolean }> {
+  ): Promise<Partial<TerminalScreen>> {
     return this.request(`/sessions/${sessionId}/terminal/search`, {
       method: "POST",
       body: JSON.stringify(params),

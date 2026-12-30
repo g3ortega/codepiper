@@ -1,97 +1,53 @@
 ---
-title: Multi-Device Setup
-description: Access your CodePiper sessions from any device. Phone, tablet, laptop, or raw terminal.
+title: Other devices
+description: Open a session from another computer and write a message on a phone.
 section: guides
 order: 1
 ---
 
-## How It Works
+## Connect to the host
 
-CodePiper's daemon owns your sessions. Every client (CLI, web browser, mobile PWA) connects to the same daemon and sees the same sessions. There's no syncing or replication; everyone talks to one source of truth.
-
-This means you can:
-
-- Start a session from your desktop CLI
-- Check progress from your phone's browser
-- Follow up from your tablet on the couch
-- Attach via SSH from a completely different machine
-
-## Local Network Access
-
-If your devices are on the same network (home WiFi, office LAN), the simplest approach is to bind the daemon to your local IP:
+From another computer with SSH access, run this and open `http://127.0.0.1:3000` there. Replace `your-server` with the daemon host.
 
 ```bash
-codepiper daemon --web --host 0.0.0.0
+ssh -N -L 3000:127.0.0.1:3000 your-server
 ```
 
-Then open `http://<your-machine-ip>:3000` from any device on the network.
+For a phone, choose a [remote access](/codepiper/docs/guides/remote-access/overview/) method that gives you an HTTPS address. You can [add the dashboard to the home screen](/codepiper/docs/guides/pwa-install/).
 
-> This exposes the dashboard to your local network. Make sure you trust all devices on it.
+## Check the session folder
 
-The WebSocket server (port 9999) must also be reachable for live terminal updates. Both ports need to be accessible.
+Tap the folder icon in the session header. Choose the copy button next to **Working directory** to copy the full path on the CodePiper machine. If your browser blocks copying, select the text and copy it by hand.
 
-## SSH Tunnel (Recommended)
+For a managed worktree, **Worktree folder** is the checkout this session uses. **Original repository** is the project it came from. After a session stops, its recorded folder may be gone.
 
-For accessing a remote server securely:
+## Compose on a phone
+
+This needs the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
+
+1. Open a running session and read the prompt.
+2. Write the message. On a touch keyboard, Return adds a line. With a hardware keyboard, you can turn on **Enter sends**.
+3. To name a file on the host, tap **@** (**Insert path**). Choose a file, or open a folder and tap **Insert folder**. Only its path goes into the draft. Use **Undo insert** to put back what you selected.
+4. To add an image from this device, choose **Attach images** or paste a screenshot. You can add five PNG, JPEG, GIF or WebP images of up to 10 MiB each.
+5. Choose **Send**. CodePiper copies any images to the host and puts their paths in the message. You can write the next one while it sends.
+
+With a keyboard, type `@totals` and press Tab. Choose a match with the arrow keys and Enter, or press Escape to cancel. The search starts in the session’s working directory. In Git it includes subfolders. Elsewhere, open one folder at a time.
+
+If an upload fails, choose **Retry**. If the connection breaks while sending, check whether the message arrived before you choose **Send again**.
+
+Keys that you press in the terminal wait until a message with images has gone out. Ctrl+C and Escape do not wait.
+
+If you use **Start voice input**, choose **Stop voice input** and wait for the words to appear before leaving the terminal. Switching away cancels unfinished dictation. You can edit the text before sending.
+
+Unsent text and the messages you sent stay in this browser tab until you sign out. Press **Up** in the empty field to get one back. Images stay until you reload the page. Then the composer asks you to attach them again.
+
+On a computer, **Compose** above the terminal or Ctrl+Shift+E in it opens the same field. So does an image that you paste into the terminal or drop on it. If you’re searching terminal history, choose **Compose** to return to your draft. You can keep typing there while someone scrolls the same terminal on another device.
+
+## Attach from a shell
+
+With SSH access to the host, you can also use the terminal directly.
 
 ```bash
-ssh -L 3000:localhost:3000 -L 9999:localhost:9999 your-server
+codepiper sessions
+codepiper attach <session-id>
 ```
-
-Then open `http://localhost:3000` on your local machine. The tunnel encrypts everything and requires no additional configuration.
-
-For persistent tunnels, add to your `~/.ssh/config`:
-
-```
-Host codepiper
-  HostName your-server.example.com
-  LocalForward 3000 localhost:3000
-  LocalForward 9999 localhost:9999
-```
-
-Then just `ssh codepiper` to establish the tunnel.
-
-## Mobile PWA
-
-The web dashboard is a Progressive Web App. On your phone or tablet:
-
-1. Open the dashboard URL in your mobile browser
-2. Log in with your password + TOTP code
-3. Tap the browser menu and select **Add to Home Screen** (or **Install App**)
-4. The app launches in standalone mode with the CodePiper icon
-
-From the PWA you can:
-
-- View all sessions and their status
-- Open the terminal view for any running session
-- Send prompts via the input bar
-- Check analytics and token usage
-- Receive push notifications when sessions need attention
-
-## Push Notifications
-
-Configure per-session notifications to stay informed without keeping the dashboard open:
-
-- **Session complete**: Agent finished its task
-- **Session crashed**: Unexpected termination
-- **Permission request**: Agent needs manual approval (for `ask` policy rules)
-
-Notification preferences are set per session in the dashboard under **Settings > Notifications**.
-
-## CLI from Anywhere
-
-If you have SSH access to the machine running the daemon, you can use the CLI directly:
-
-```bash
-ssh your-server codepiper sessions
-ssh your-server codepiper send a1b2c3d4 "check the test results"
-ssh your-server codepiper attach a1b2c3d4 --follow
-```
-
-Or open an interactive SSH session and use the CLI as normal.
-
-## What's next
-
-- **[Remote Access](/codepiper/docs/guides/remote-access/)**: SSH tunnels and reverse proxy configurations
-- **[Web Dashboard](/codepiper/docs/getting-started/dashboard/)**: Full dashboard walkthrough
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access control

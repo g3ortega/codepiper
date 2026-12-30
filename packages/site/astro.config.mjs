@@ -53,13 +53,4 @@ export default defineConfig({
       },
     },
   },
-
-  markdown: {
-    remarkPlugins: [],
-    rehypePlugins: [],
-  },
-
-  image: {
-    service: { entrypoint: "astro/assets/services/sharp" },
-  },
 });

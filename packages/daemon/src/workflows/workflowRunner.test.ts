@@ -1,21 +1,19 @@
-/**
- * Tests for WorkflowRunner
- */
-
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import type { SessionHandle } from "@codepiper/core";
-import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
 import type { CreateSessionOptions, SessionManager } from "../sessions/sessionManager";
+import { ResultExtractor } from "./resultExtractor";
+import { WaitConditionPoller } from "./waitConditionPoller";
 import { WorkflowRunner } from "./workflowRunner";
-import type { WorkflowDefinition } from "./workflowTypes";
+import type { SessionStep, WorkflowDefinition } from "./workflowTypes";
 
-// Mock SessionManager
 class MockSessionManager {
   private sessions = new Map<string, SessionHandle>();
   private callbacks: Array<() => void> = [];
   private db: Database;
+  readonly launches: CreateSessionOptions[] = [];
   readonly sentTexts: Array<{ sessionId: string; text: string }> = [];
 
   constructor(db: Database) {
@@ -23,6 +21,7 @@ class MockSessionManager {
   }
 
   async createSession(options: CreateSessionOptions): Promise<SessionHandle> {
+    this.launches.push(options);
     const sessionId = crypto.randomUUID();
     const handle: SessionHandle = {
       id: sessionId,
@@ -35,7 +34,6 @@ class MockSessionManager {
 
     this.sessions.set(sessionId, handle);
 
-    // Persist to database for tests
     this.db.createSession({
       id: sessionId,
       provider: options.provider,
@@ -74,11 +72,9 @@ class MockSessionManager {
 
 describe("WorkflowRunner", () => {
   let db: Database;
-  let eventBus: EventBus;
   let sessionManager: MockSessionManager;
   let runner: WorkflowRunner;
 
-  // Helper to create workflow in database
   function createWorkflowInDb(workflow: WorkflowDefinition): void {
     const workflowDb = createWorkflowDb(db);
     workflowDb.createWorkflow({
@@ -92,20 +88,69 @@ describe("WorkflowRunner", () => {
   beforeEach(async () => {
     db = new Database(":memory:");
     await db.init();
-    eventBus = new EventBus();
     sessionManager = new MockSessionManager(db);
     runner = new WorkflowRunner({
       sessionManager: sessionManager as unknown as SessionManager,
       database: db,
-      eventBus,
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const execution of Array.from(runner.executions.values(), (run) => run.execution)) {
+      if (execution.status === "running") await runner.cancel(execution.id);
+    }
     db.close();
   });
 
   describe("workflow execution", () => {
+    test("prevents a saved workflow from launching an interactive-only provider", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "interactive-only",
+        steps: [
+          { name: "open", type: "session", provider: "opencode", cwd: "/tmp", prompt: "test" },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 1000);
+
+      expect(runner.getExecution(id)?.status).toBe("failed");
+      expect(runner.getExecution(id)?.error).toContain("interactive");
+      expect(db.listSessions()).toHaveLength(0);
+      expect(sessionManager.sentTexts).toHaveLength(0);
+    });
+
+    test("passes explicit model and effort to each workflow session", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "session-choices",
+        steps: [
+          {
+            name: "audit",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            model: "sonnet",
+            effort: "high",
+          },
+          {
+            name: "verify",
+            type: "session",
+            provider: "codex",
+            cwd: "/tmp",
+            model: "team/private",
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 1500);
+      expect(sessionManager.launches).toMatchObject([
+        { provider: "claude-code", model: "sonnet", effort: "high", requireApiKey: true },
+        { provider: "codex", model: "team/private" },
+      ]);
+      expect(runner.getExecution(id)?.status).toBe("completed");
+    });
+
     test("should execute simple sequential workflow", async () => {
       const workflow: WorkflowDefinition = {
         name: "test-workflow",
@@ -121,22 +166,19 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
       expect(executionId).toBeDefined();
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      // Simulate completion
       const sessions = db.listSessions();
       expect(sessions.length).toBeGreaterThan(0);
+      expect(sessionManager.launches[0]).toMatchObject({ billingMode: "api", requireApiKey: true });
 
       const sessionId = sessions[0].id;
 
-      // Insert stop event (wait longer for session creation)
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -146,7 +188,6 @@ describe("WorkflowRunner", () => {
         });
       }, 200);
 
-      // Wait for execution
       await runner.waitForCompletion(executionId, 5000);
 
       const execution = runner.getExecution(executionId);
@@ -163,7 +204,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -187,12 +227,10 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Check step is running
       const execution = runner.getExecution(executionId);
       const stepResult = execution?.stepResults.get("step1");
       expect(stepResult?.status).toBe("running");
@@ -214,24 +252,21 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
       const sessionId = sessions[0].id;
 
-      // Simulate idle_prompt
       setTimeout(() => {
         db.insertEvent({
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "idle_prompt" },
+          payload: { notification_type: "idle_prompt" },
         });
       }, 100);
 
@@ -255,7 +290,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -268,6 +302,35 @@ describe("WorkflowRunner", () => {
   });
 
   describe("result extraction", () => {
+    test("stops before the next session when a required result is absent", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "missing-field",
+        steps: [
+          {
+            name: "check",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            extract: { summary: { type: "regex", pattern: "RESULT: (.+)", required: true } },
+          },
+          {
+            name: "fix",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            prompt: "Fix this: ${steps.check.summary}",
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 1500);
+      expect(runner.getExecution(id)?.status).toBe("failed");
+      expect(runner.getExecution(id)?.error).toContain("summary");
+      expect(sessionManager.launches).toHaveLength(1);
+      expect(sessionManager.sentTexts).toHaveLength(0);
+    });
+
     test("should extract results using regex", async () => {
       const workflow: WorkflowDefinition = {
         name: "test-workflow",
@@ -288,18 +351,15 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
       const sessionId = sessions[0].id;
 
-      // Insert transcript with extractable content
       db.insertEvent({
         sessionId,
         source: "transcript",
@@ -307,7 +367,6 @@ describe("WorkflowRunner", () => {
         payload: { content: "Created: test.ts" },
       });
 
-      // Insert stop event (wait longer for session creation)
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -342,7 +401,6 @@ describe("WorkflowRunner", () => {
       };
 
       const variables = { filename: "test.ts" };
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow, undefined, variables);
@@ -372,12 +430,10 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
 
-      // Wait for async execution to start
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       const sessions = db.listSessions();
@@ -783,7 +839,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -815,7 +870,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -895,6 +949,66 @@ describe("WorkflowRunner", () => {
       expect(steps[1].status).toBe("completed");
     });
 
+    test("a retry closes the terminal of the failed attempt and leaves the last one open", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "retry-terminals",
+        steps: [
+          {
+            name: "step1",
+            type: "session",
+            provider: "claude-code",
+            cwd: "/tmp",
+            wait: [{ type: "stop", timeout: 20 }],
+            onError: "retry",
+            retry: { maxAttempts: 3, delay: 0 },
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      await runner.waitForCompletion(id, 5000);
+      expect(runner.getExecution(id)?.status).toBe("failed");
+      const attempts = createWorkflowDb(db).getSteps(id);
+      expect(
+        attempts.map((step) => sessionManager.getSession(step.sessionId ?? "")?.status)
+      ).toEqual(["STOPPED", "STOPPED", "RUNNING"]);
+    });
+
+    test("a forgotten variable stops the step before a paid conversation opens", async () => {
+      const step = { name: "a", type: "session", provider: "claude-code", cwd: "/tmp" } as const;
+      for (const [name, change] of [
+        ["prompt", { prompt: "Review ${FEATURE}" }],
+        ["cwd", { cwd: "/work/${FEATURE}" }],
+      ] as const) {
+        const workflow: WorkflowDefinition = { name, steps: [{ ...step, ...change }] };
+        createWorkflowInDb(workflow);
+        const id = await runner.start(workflow);
+        await runner.waitForCompletion(id, 1000);
+        expect(runner.getExecution(id)?.error).toContain(
+          `Unresolved variable in ${name}: \${FEATURE}`
+        );
+      }
+      expect(sessionManager.launches).toHaveLength(0);
+    });
+
+    test("a condition can compare text that itself contains a variable name", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "finding",
+        steps: [
+          {
+            name: "check",
+            type: "if",
+            condition: "none != ${finding}",
+            then: [{ name: "fix", type: "log", message: "fix" }],
+          },
+        ],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow, undefined, { finding: "`${name}` is not escaped" });
+      await runner.waitForCompletion(id, 1000);
+      expect(runner.getExecution(id)?.stepResults.get("fix")?.status).toBe("completed");
+    });
+
     test("should fail after max retry attempts are exhausted", async () => {
       let createAttempts = 0;
       sessionManager.createSession = async (_options: CreateSessionOptions) => {
@@ -939,13 +1053,12 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       await runner.start(workflow);
       await runner.start(workflow);
 
-      const executions = runner.listExecutions();
+      const executions = Array.from(runner.executions.values(), (run) => run.execution);
       expect(executions.length).toBe(2);
     });
 
@@ -955,7 +1068,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -969,32 +1081,276 @@ describe("WorkflowRunner", () => {
       const execution = runner.getExecution("non-existent");
       expect(execution).toBeUndefined();
     });
+  });
 
-    test("should cancel running workflow", async () => {
-      const workflow: WorkflowDefinition = {
-        name: "test-workflow",
-        steps: [
-          {
-            name: "step1",
-            type: "session",
-            provider: "claude-code",
-            cwd: "/tmp",
-            wait: [{ type: "stop", timeout: 10000 }], // Long timeout
-          },
-        ],
-      };
+  describe("cancellation", () => {
+    const session: SessionStep = {
+      name: "work",
+      type: "session",
+      provider: "claude-code",
+      cwd: "/tmp",
+      wait: [{ type: "stop" }],
+    };
 
-      // Create workflow in database first
+    async function start(steps: WorkflowDefinition["steps"]) {
+      const workflow = { name: "cancel", steps };
       createWorkflowInDb(workflow);
+      return runner.start(workflow);
+    }
 
-      const executionId = await runner.start(workflow);
-
-      // Cancel immediately
-      await runner.cancel(executionId);
-
-      const execution = runner.getExecution(executionId);
+    function expectCancelled(id: string) {
+      const execution = runner.getExecution(id);
       expect(execution?.status).toBe("cancelled");
+      expect(execution?.completedAt).toBeInstanceOf(Date);
+      expect(execution?.error).toBeUndefined();
+      expect(createWorkflowDb(db).getExecution(id)).toMatchObject({
+        status: "cancelled",
+        completedAt: execution?.completedAt,
+      });
+      expect(createWorkflowDb(db).getSteps(id, { status: "running" })).toHaveLength(0);
+    }
+
+    test("cancels a wait without a deadline and leaves other executions alone", async () => {
+      const workflow = { name: "independent", steps: [session] };
+      createWorkflowInDb(workflow);
+      const first = await runner.start(workflow);
+      const second = await runner.start(workflow);
+      await Bun.sleep(0);
+      const firstId = runner.getExecution(first)?.stepResults.get("work")?.sessionId;
+      const secondId = runner.getExecution(second)?.stepResults.get("work")?.sessionId;
+      if (!(firstId && secondId)) throw new Error("Missing test sessions");
+      await runner.cancel(first);
+      db.insertEvent({ sessionId: secondId, type: "Stop", source: "hook", payload: {} });
+      await runner.waitForCompletion(second, 1000);
+      expectCancelled(first);
+      expect(runner.getExecution(first)?.stepResults.get("work")?.status).toBe("skipped");
+      expect(sessionManager.getSession(firstId)?.status).toBe("STOPPED");
+      expect(sessionManager.getSession(secondId)?.status).toBe("RUNNING");
+      expect(runner.getExecution(second)?.status).toBe("completed");
+      await expect(runner.cancel(first)).rejects.toThrow(/not running/);
     });
+
+    test("stops a late session without sending a prompt or restarting the final step", async () => {
+      const release = Promise.withResolvers<void>();
+      const stopped = Promise.withResolvers<string>();
+      const create = sessionManager.createSession.bind(sessionManager);
+      sessionManager.createSession = async (options) => {
+        await release.promise;
+        return create(options);
+      };
+      sessionManager.stopSession = mock(async (id: string) => stopped.resolve(id));
+      const id = await start([{ ...session, prompt: "never sent", wait: undefined }]);
+      await runner.cancel(id);
+      expectCancelled(id);
+      release.resolve();
+      expect(await stopped.promise).toBe(db.listSessions()[0]?.id);
+      await Bun.sleep(0);
+      expectCancelled(id);
+      expect(sessionManager.sentTexts).toHaveLength(0);
+      expect(sessionManager.stopSession).toHaveBeenCalledTimes(1);
+      expect(runner.getExecution(id)?.stepResults.get("work")?.status).toBe("skipped");
+    }, 2000);
+
+    test("does not submit or continue a cancelled prompt", async () => {
+      const sending = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      sessionManager.sendText = async () => {
+        sending.resolve();
+        await release.promise;
+      };
+      sessionManager.sendKeys = mock(async () => {});
+      const id = await start([
+        { ...session, prompt: "draft", onError: "continue", wait: undefined },
+        { type: "log", name: "after", message: "unreachable" },
+      ]);
+      await sending.promise;
+      await runner.cancel(id);
+      release.resolve();
+      await Bun.sleep(0);
+      expectCancelled(id);
+      expect(sessionManager.sendKeys).not.toHaveBeenCalled();
+      expect(runner.getExecution(id)?.stepResults.has("after")).toBe(false);
+    });
+
+    test("cancellation wins while the final completed step is returning", async () => {
+      const workflow: WorkflowDefinition = {
+        name: "last",
+        steps: [{ type: "log", name: "last", message: "done" }],
+      };
+      createWorkflowInDb(workflow);
+      const id = await runner.start(workflow);
+      expect(runner.getExecution(id)?.stepResults.get("last")?.status).toBe("completed");
+      await runner.cancel(id);
+      await Bun.sleep(0);
+      expectCancelled(id);
+      expect(createWorkflowDb(db).getSteps(id)[0]?.status).toBe("completed");
+    });
+
+    test("discards extraction results that arrive after cancellation", async () => {
+      const extracting = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string>();
+      const extract = spyOn(ResultExtractor.prototype, "extractAll").mockImplementation(
+        async () => {
+          extracting.resolve();
+          return { value: await release.promise };
+        }
+      );
+      try {
+        const id = await start([
+          { ...session, wait: undefined, extract: { value: { type: "regex", pattern: "." } } },
+        ]);
+        await extracting.promise;
+        await runner.cancel(id);
+        release.resolve("late");
+        await Bun.sleep(0);
+        expectCancelled(id);
+        expect(runner.getExecution(id)?.context).toEqual({});
+        expect(createWorkflowDb(db).getSteps(id)[0]?.result).toBeUndefined();
+      } finally {
+        release.resolve("late");
+        extract.mockRestore();
+      }
+    });
+
+    test("rolls back a failed cancellation and lets the caller try again", async () => {
+      const id = await start([session]);
+      const workflowDb = createWorkflowDb(db);
+      db.db.exec(`
+        CREATE TEMP TRIGGER fail_cancel BEFORE UPDATE ON workflow_steps
+        WHEN NEW.status = 'skipped' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;
+      `);
+      try {
+        await expect(runner.cancel(id)).rejects.toThrow("fixture failure");
+        expect(runner.getExecution(id)?.status).toBe("running");
+        expect(workflowDb.getExecution(id)?.status).toBe("running");
+        expect(workflowDb.getSteps(id)[0]?.status).toBe("running");
+      } finally {
+        db.db.exec("DROP TRIGGER fail_cancel");
+      }
+      await runner.cancel(id);
+      expectCancelled(id);
+    });
+
+    test("interrupts nested waits and retry delays without starting more work", async () => {
+      const wait = spyOn(WaitConditionPoller.prototype, "wait");
+      sessionManager.sendText = async () => {
+        throw new Error("Retry later");
+      };
+      try {
+        const id = await start([
+          {
+            type: "parallel",
+            name: "branches",
+            waitFor: "all",
+            steps: [
+              {
+                type: "if",
+                name: "condition",
+                condition: "true",
+                then: [
+                  {
+                    type: "foreach",
+                    name: "items",
+                    items: "one,two",
+                    step: { ...session, onError: "continue" },
+                  },
+                  { type: "log", name: "later", message: "unreachable" },
+                ],
+              },
+              {
+                ...session,
+                name: "retry",
+                prompt: "try",
+                onError: "retry",
+                retry: { maxAttempts: 3, delay: 60_000 },
+              },
+            ],
+          },
+        ]);
+        await Bun.sleep(0);
+        const signal = wait.mock.calls[0]?.[2];
+        if (!signal) throw new Error("Missing cancellation signal");
+        expect(getEventListeners(signal, "abort")).toHaveLength(2);
+        await runner.cancel(id);
+        await Bun.sleep(0);
+        expectCancelled(id);
+        expect(getEventListeners(signal, "abort")).toHaveLength(0);
+        expect(sessionManager.launches).toHaveLength(2);
+        for (const handle of db.listSessions()) {
+          expect(sessionManager.getSession(handle.id)?.status).toBe("STOPPED");
+        }
+        const execution = runner.getExecution(id);
+        expect(execution?.context.steps).toBeUndefined();
+        expect(execution?.stepResults.has("work[1]")).toBe(false);
+        expect(execution?.stepResults.has("later")).toBe(false);
+        expect(execution?.stepResults.get("retry")?.status).toBe("failed");
+        for (const name of ["branches", "condition", "items", "work[0]"]) {
+          expect(execution?.stepResults.get(name)?.status).toBe("skipped");
+        }
+      } finally {
+        wait.mockRestore();
+      }
+    });
+
+    test.each(["any", "none"] as const)(
+      "stops detached sessions with repeated step names under waitFor=%s",
+      async (waitFor) => {
+        const stop = spyOn(sessionManager, "stopSession");
+        const id = await start([
+          {
+            type: "foreach",
+            name: "files",
+            items: "a,b",
+            step: {
+              type: "parallel",
+              name: "launch",
+              waitFor,
+              steps: [session, { ...session, name: "ready", wait: undefined }],
+            },
+          },
+          { ...session, name: "foreground" },
+        ]);
+        await Bun.sleep(0);
+        expect(sessionManager.launches).toHaveLength(5);
+        await runner.cancel(id);
+        await Bun.sleep(0);
+        expectCancelled(id);
+        expect(stop).toHaveBeenCalledTimes(3);
+        const workflowDb = createWorkflowDb(db);
+        const skipped = workflowDb.getSteps(id, { status: "skipped" });
+        expect(skipped.map((step) => step.stepName)).toEqual(["work", "work", "foreground"]);
+        for (const { sessionId } of skipped) expect(stop).toHaveBeenCalledWith(sessionId);
+        for (const { sessionId } of workflowDb.getSteps(id, { status: "completed" })) {
+          if (sessionId) expect(stop).not.toHaveBeenCalledWith(sessionId);
+        }
+      }
+    );
+
+    test("a stalled or rejected stop does not block sibling cleanup or cancellation", async () => {
+      const release = Promise.withResolvers<void>();
+      const stop = mock(async (id: string) => {
+        if (id === first) await release.promise;
+        else throw new Error("Already gone");
+      });
+      sessionManager.stopSession = stop;
+      const id = await start([
+        {
+          type: "parallel",
+          name: "both",
+          waitFor: "all",
+          steps: [session, { ...session, name: "sibling" }],
+        },
+      ]);
+      const first = runner.getExecution(id)?.stepResults.get("work")?.sessionId;
+      expect(first).toBeDefined();
+      try {
+        await runner.cancel(id);
+        expectCancelled(id);
+        expect(stop).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+      }
+    }, 3000);
   });
 
   describe("waitForCompletion", () => {
@@ -1004,7 +1360,6 @@ describe("WorkflowRunner", () => {
         steps: [],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1028,7 +1383,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1060,7 +1414,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);
@@ -1069,7 +1422,6 @@ describe("WorkflowRunner", () => {
       const execution = runner.getExecution(executionId);
       expect(execution?.stepResults.size).toBe(2);
 
-      // Both steps should have been attempted
       const step1 = execution?.stepResults.get("step1");
       const step2 = execution?.stepResults.get("step2");
       expect(step1).toBeDefined();
@@ -1090,7 +1442,6 @@ describe("WorkflowRunner", () => {
         ],
       };
 
-      // Create workflow in database first
       createWorkflowInDb(workflow);
 
       const executionId = await runner.start(workflow);

@@ -5,8 +5,8 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { EventBus } from "@codepiper/core";
 import type { Server, ServerWebSocket } from "bun";
+import type { EventBus } from "../../../core";
 import { ApiRateLimiter } from "../auth/apiRateLimiter";
 import {
   addSecurityHeaders,
@@ -27,19 +27,26 @@ import { PolicyEngine } from "../sessions/policyEngine";
 import type { SessionManager } from "../sessions/sessionManager";
 import * as analyticsRoutes from "./analyticsRoutes";
 import { enforceRequestBodyLimit } from "./bodyLimit";
+import { dashboardAsset } from "./dashboardAssets";
 import * as envSetRoutes from "./envSetRoutes";
+import { handleExportSession } from "./exportRoutes";
 import * as gitRoutes from "./gitRoutes";
+import { handleGetEvents, handleHistory } from "./historyRoutes";
 import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
+import * as modelRoutes from "./modelRoutes";
 import * as notificationRoutes from "./notificationRoutes";
+import * as parallelRoutes from "./parallelRoutes";
 import * as policyRoutes from "./policyRoutes";
 import * as policySetRoutes from "./policySetRoutes";
 import * as routes from "./routes";
+import { handleGetSessionLaunch } from "./sessionLaunchRoutes";
+import { handleUpdateSessionKeep, handleUpdateSessionTags } from "./sessionLibraryRoutes";
 import * as settingsRoutes from "./settingsRoutes";
 import * as terminalRoutes from "./terminalRoutes";
 import * as validationRoutes from "./validationRoutes";
 import * as workflowRoutes from "./workflowRoutes";
 import * as workspaceRoutes from "./workspaceRoutes";
-import { parseWsMessage, WebSocketManager } from "./ws";
+import { MAX_WS_MESSAGE_BYTES, parseWsMessage, WebSocketManager } from "./ws";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1"]);
 const DEFAULT_API_RATE_LIMIT_MAX = 300;
@@ -201,11 +208,23 @@ export function isRealPathWithinBaseDir(baseDir: string, targetPath: string): bo
 
 export interface DaemonServer {
   stop(): Promise<void>;
+  hasPendingRequests(): boolean;
   wsManager: WebSocketManager;
   wsPort: number;
   httpPort: number;
   eventBus: EventBus<Record<string, any>>;
   db: Database;
+}
+
+// Worktree creation can legitimately take up to two minutes, and Claude some seconds to end a
+// background job. Apply the extended idle window to the original Bun request, before the HTTP rewrite.
+function allowLaunchTime(server: Server<unknown>, request: Request, path: string) {
+  if (
+    request.method === "POST" &&
+    /^\/(?:parallel|sessions(?:\/[^/]+\/(?:resume|stop|kill))?)$/.test(path)
+  ) {
+    server.timeout(request, 135);
+  }
 }
 
 interface Route {
@@ -265,19 +284,6 @@ export async function createServer(
       assertInputPolicyAllowed(policyCheck);
       await sessionManager.sendText(sessionId, data);
     },
-    onPtyPaste: async (sessionId: string, data: string) => {
-      const policyCheck = await enforceInputPolicyPreflight(
-        { sessionManager, db, eventBus, policyEngine, auditLogger },
-        sessionId,
-        {
-          kind: "text",
-          input: data,
-          newline: false,
-        }
-      );
-      assertInputPolicyAllowed(policyCheck);
-      await sessionManager.sendText(sessionId, data);
-    },
     onPtyKey: async (sessionId: string, key: string) => {
       const policyCheck = await enforceInputPolicyPreflight(
         { sessionManager, db, eventBus, policyEngine, auditLogger },
@@ -290,6 +296,7 @@ export async function createServer(
       assertInputPolicyAllowed(policyCheck);
       await sessionManager.sendKeys(sessionId, [key]);
     },
+    watchTerminal: (sessionId) => sessionManager.watchTerminal(sessionId),
   });
   const pushNotifier =
     options?.pushNotifier ?? new PushNotifier(db, eventBus, options?.pushNotifierOptions);
@@ -331,13 +338,17 @@ export async function createServer(
     pushNotifier,
   };
 
-  // Define routes
   const routeHandlers: Route[] = [
-    // Health & version
+    // Health, metrics and version
     {
       method: "GET",
       pattern: /^\/health$/,
       handler: async (req, ctx) => routes.handleHealth(req, ctx),
+    },
+    {
+      method: "GET",
+      pattern: /^\/metrics$/,
+      handler: routes.handleMetrics,
     },
     {
       method: "GET",
@@ -348,6 +359,27 @@ export async function createServer(
       method: "GET",
       pattern: /^\/providers$/,
       handler: async (req, ctx) => routes.handleListProviders(req, ctx),
+    },
+
+    {
+      method: "GET",
+      pattern: /^\/providers\/codex\/models$/,
+      handler: modelRoutes.handleBundledModels,
+    },
+
+    // Parallel Git worktrees
+    { method: "GET", pattern: /^\/parallel$/, handler: parallelRoutes.handleList },
+    { method: "POST", pattern: /^\/parallel$/, handler: parallelRoutes.handleLaunch },
+    { method: "GET", pattern: /^\/parallel\/([a-f0-9-]+)$/, handler: parallelRoutes.handleCompare },
+    {
+      method: "GET",
+      pattern: /^\/parallel\/([a-f0-9-]+)\/diff$/,
+      handler: parallelRoutes.handlePatch,
+    },
+    {
+      method: "GET",
+      pattern: /^\/parallel\/([a-f0-9-]+)\/report\.zip$/,
+      handler: parallelRoutes.handleArchive,
     },
 
     // Sessions
@@ -363,13 +395,35 @@ export async function createServer(
     },
     {
       method: "GET",
+      pattern: /^\/session-launches\/([^/]+)$/,
+      handler: handleGetSessionLaunch,
+    },
+    {
+      method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)$/,
       handler: async (req, ctx, sessionId) => routes.handleGetSession(req, ctx, sessionId),
+    },
+    {
+      method: "DELETE",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)$/,
+      handler: async (req, ctx, sessionId) => routes.handleDeleteSession(req, ctx, sessionId),
     },
     {
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/name$/,
       handler: async (req, ctx, sessionId) => routes.handleUpdateSessionName(req, ctx, sessionId),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/keep$/,
+      handler: async (req, ctx, sessionId) =>
+        handleUpdateSessionKeep(req, ctx, sessionId, wsManager),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/tags$/,
+      handler: async (req, ctx, sessionId) =>
+        handleUpdateSessionTags(req, ctx, sessionId, wsManager),
     },
 
     // Session control
@@ -397,6 +451,11 @@ export async function createServer(
     // Session input
     {
       method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/paths$/,
+      handler: workspaceRoutes.handleSessionPaths,
+    },
+    {
+      method: "POST",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/send$/,
       handler: async (req, ctx, sessionId) => routes.handleSendText(req, ctx, sessionId),
     },
@@ -410,12 +469,12 @@ export async function createServer(
     {
       method: "PUT",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: async (req, ctx, sessionId) => routes.handleSwitchModel(req, ctx, sessionId),
+      handler: modelRoutes.handleSwitchModel,
     },
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetModel(req, ctx, sessionId),
+      handler: modelRoutes.handleGetModel,
     },
 
     // Session-specific policies
@@ -451,24 +510,22 @@ export async function createServer(
       handler: async (req, ctx, sessionId) => routes.handleUploadImage(req, ctx, sessionId),
     },
 
+    {
+      method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/history$/,
+      handler: handleHistory,
+    },
+    {
+      method: "GET",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/export$/,
+      handler: handleExportSession,
+    },
+
     // Session events (all sources, or filtered by ?source=hook|transcript)
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/events$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetTranscriptEvents(req, ctx, sessionId),
-    },
-
-    // Session transcript events (legacy endpoint - filters to transcript source)
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/transcript\/events$/,
-      handler: async (req, ctx, sessionId) => {
-        // Add source=transcript to the request URL
-        const url = new URL(req.url);
-        url.searchParams.set("source", "transcript");
-        const modifiedReq = new Request(url.toString(), req);
-        return routes.handleGetTranscriptEvents(modifiedReq, ctx, sessionId);
-      },
+      handler: handleGetEvents,
     },
 
     // Session notification preferences
@@ -729,6 +786,11 @@ export async function createServer(
 
     // Workspaces
     {
+      method: "POST",
+      pattern: /^\/workspaces\/browse$/,
+      handler: async (req) => workspaceRoutes.handleBrowseFolders(req),
+    },
+    {
       method: "GET",
       pattern: /^\/workspaces$/,
       handler: async (req, ctx) => workspaceRoutes.handleListWorkspaces(req, ctx),
@@ -847,11 +909,21 @@ export async function createServer(
       handler: async (req, ctx) => analyticsRoutes.handlePolicyDecisions(req, ctx),
     },
 
-    // Git operations (per session)
+    // Git operations
+    {
+      method: "POST",
+      pattern: /^\/git\/retained-worktrees$/,
+      handler: async (req, ctx) => gitRoutes.handleRetainedWorktrees(req, ctx),
+    },
     {
       method: "GET",
       pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/status$/,
       handler: async (req, ctx, sessionId) => gitRoutes.handleGitStatus(req, ctx, sessionId),
+    },
+    {
+      method: "POST",
+      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/versions$/,
+      handler: async (req, ctx, sessionId) => gitRoutes.handleGitVersions(req, ctx, sessionId),
     },
     {
       method: "GET",
@@ -955,6 +1027,17 @@ export async function createServer(
         workflowRoutes.handleGetWorkflow(req, ctx, workflowId),
     },
     {
+      method: "POST",
+      pattern: /^\/workflows\/validate$/,
+      handler: async (req, ctx) => workflowRoutes.handleValidateWorkflow(req, ctx),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
+      handler: async (req, ctx, workflowId) =>
+        workflowRoutes.handleUpdateWorkflow(req, ctx, workflowId),
+    },
+    {
       method: "DELETE",
       pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
       handler: async (req, ctx, workflowId) =>
@@ -988,6 +1071,8 @@ export async function createServer(
 
   // Server reference (will be set after Bun.serve)
   let serverRef: Server<unknown>;
+  // Bun stops counting a disconnected client before its async handler finishes.
+  let pendingHandlers = 0;
 
   // Create request handler
   const handleRequest = async (req: Request): Promise<Response> => {
@@ -1017,6 +1102,7 @@ export async function createServer(
 
       const match = pathname.match(route.pattern);
       if (match) {
+        pendingHandlers++;
         try {
           // Extract path parameters (exclude full match)
           const params = match.slice(1);
@@ -1030,6 +1116,8 @@ export async function createServer(
           // Log error and return 500 (no internal details in response)
           console.error("Error handling request:", error);
           return Response.json({ error: "Internal server error" }, { status: 500 });
+        } finally {
+          pendingHandlers--;
         }
       }
     }
@@ -1050,6 +1138,7 @@ export async function createServer(
 
   // WebSocket handlers (shared between Unix and TCP servers)
   const wsHandlers = {
+    maxPayloadLength: MAX_WS_MESSAGE_BYTES,
     open(ws: ServerWebSocket<unknown>) {
       wsManager.handleConnection(ws);
     },
@@ -1084,7 +1173,10 @@ export async function createServer(
   try {
     serverRef = Bun.serve({
       unix: socketPath,
-      fetch: handleRequest,
+      fetch(request, server) {
+        allowLaunchTime(server, request, new URL(request.url).pathname);
+        return handleRequest(request);
+      },
       websocket: wsHandlers,
       maxRequestBodySize: MAX_IMAGE_BODY_SIZE,
     });
@@ -1145,9 +1237,8 @@ export async function createServer(
     cleanupSocketFile(socketPath);
     if (err?.code === "EADDRINUSE") {
       throw new Error(
-        `WebSocket port ${wsPort} is already in use. Another daemon may be running.\n` +
-          `  Kill it with: pkill -f "bun.*daemon" or lsof -ti:${wsPort} | xargs kill\n` +
-          `  Or use a different port: CODEPIPER_WS_PORT=9998 codepiper daemon`
+        `WebSocket port ${wsPort} is already in use. Check codepiper daemon status.\n` +
+          "To choose another port, set CODEPIPER_WS_PORT before starting the daemon."
       );
     }
     throw err;
@@ -1157,9 +1248,8 @@ export async function createServer(
   const isDevelopment = process.env.NODE_ENV === "development";
   const webDir = options?.webDir;
   const shouldStartHttp = isDevelopment || webDir;
-  const httpPort = options?.httpPort
-    ? options.httpPort
-    : Number.parseInt(process.env.CODEPIPER_HTTP_PORT || "3000", 10);
+  const httpPort =
+    options?.httpPort ?? Number.parseInt(process.env.CODEPIPER_HTTP_PORT || "3000", 10);
   let httpServer: Server<unknown> | null = null;
 
   // Create HTTP request handler that serves API + static files (with auth)
@@ -1273,6 +1363,7 @@ export async function createServer(
         );
       }
 
+      if (httpServer) allowLaunchTime(httpServer, req, apiPath);
       const apiUrl = new URL(apiPath + url.search, url.origin);
       const apiReq = new Request(apiUrl.toString(), req);
       const response = await handleRequest(apiReq);
@@ -1294,7 +1385,9 @@ export async function createServer(
         if (!isRealPathWithinBaseDir(webDir, filePath)) {
           return addSecurityHeaders(new Response("Forbidden", { status: 403 }));
         }
-        return addSecurityHeaders(new Response(file));
+        return dashboardAsset(req, relativePath, file, (target) =>
+          isRealPathWithinBaseDir(webDir, target)
+        );
       }
 
       // SPA fallback: serve index.html for client-side routing
@@ -1343,9 +1436,8 @@ export async function createServer(
       cleanupSocketFile(socketPath);
       if (err?.code === "EADDRINUSE") {
         throw new Error(
-          `HTTP port ${httpPort} is already in use.\n` +
-            `  Kill the process: lsof -ti:${httpPort} | xargs kill\n` +
-            `  Or use a different port: codepiper daemon --web --port ${httpPort + 1}`
+          `HTTP port ${httpPort} is already in use. Check codepiper daemon status.\n` +
+            "Choose an available dashboard port with --port, or use --port 0 to disable HTTP."
         );
       }
       throw err;
@@ -1364,6 +1456,11 @@ export async function createServer(
     httpPort: httpServer?.port ?? 0,
     eventBus,
     db,
+    hasPendingRequests() {
+      return (
+        pendingHandlers > 0 || server.pendingRequests > 0 || (httpServer?.pendingRequests ?? 0) > 0
+      );
+    },
     async stop() {
       pushNotifier.stop();
 

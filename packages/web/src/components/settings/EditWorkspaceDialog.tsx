@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { FolderPicker } from "@/components/FolderPicker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -44,7 +45,7 @@ export function EditWorkspaceDialog({
       setSaving(true);
       await api.updateWorkspace(workspace.id, {
         name: name.trim(),
-        path: path.trim(),
+        path,
       });
       toast.success("Workspace updated");
       onUpdated();
@@ -57,7 +58,7 @@ export function EditWorkspaceDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="border-border bg-popover max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-16px)] max-w-md overflow-y-auto border-border bg-popover">
         <DialogHeader>
           <DialogTitle>Edit Workspace</DialogTitle>
           <DialogDescription className="text-muted-foreground/60">
@@ -67,34 +68,44 @@ export function EditWorkspaceDialog({
 
         <div className="space-y-4 py-2">
           <div>
-            <span className="text-xs font-medium text-muted-foreground mb-1.5 block">Name</span>
+            <label
+              htmlFor="edit-workspace-name"
+              className="text-xs font-medium text-muted-foreground mb-1.5 block"
+            >
+              Name
+            </label>
             <Input
+              id="edit-workspace-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="bg-background border-border"
+              maxLength={100}
+              className="min-h-[44px] bg-background border-border text-base sm:text-sm"
             />
           </div>
           <div>
-            <span className="text-xs font-medium text-muted-foreground mb-1.5 block">
-              Directory Path
-            </span>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+              <label htmlFor="edit-workspace-path" className="text-sm font-medium">
+                Directory path
+              </label>
+              <FolderPicker value={path} disabled={saving} onSelect={setPath} />
+            </div>
             <Input
+              id="edit-workspace-path"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={path}
               onChange={(e) => setPath(e.target.value)}
-              className="bg-background border-border font-mono text-sm"
+              className="min-h-[44px] bg-background border-border font-mono text-base sm:text-sm"
             />
           </div>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" className="min-h-[44px]" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            onClick={handleSave}
-            disabled={saving}
-            className="bg-cyan-600 hover:bg-cyan-700 text-white border-0"
-          >
+          <Button onClick={handleSave} disabled={saving} className="min-h-[44px]">
             {saving ? "Saving..." : "Save"}
           </Button>
         </DialogFooter>

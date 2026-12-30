@@ -11,8 +11,7 @@
  * - CODEPIPER_SECRET: Authentication token
  *
  * Exit codes:
- * - 0: Success
- * - 2: Block action (for PermissionRequest deny)
+ * - 0: Success, including a denied permission request
  * - 1: Error
  */
 
@@ -34,16 +33,16 @@ interface PermissionResponse {
   updatedPermissions?: unknown;
 }
 
-interface ClaudePermissionDecision {
-  decision: "allow" | "deny";
-  denialMessage?: string;
-  updatedInput?: unknown;
-  updatedPermissions?: unknown;
+/** Claude reads a permission answer only in this shape, and only with exit code 0. */
+interface ClaudePermissionOutput {
+  hookSpecificOutput: {
+    hookEventName: "PermissionRequest";
+    decision:
+      | { behavior: "allow"; updatedInput?: unknown; updatedPermissions?: unknown }
+      | { behavior: "deny"; message: string | undefined };
+  };
 }
 
-/**
- * Read all data from stdin
- */
 async function readStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -66,9 +65,6 @@ async function readStdin(): Promise<string> {
   });
 }
 
-/**
- * Validate required environment variables
- */
 function validateEnvironment(): {
   socketPath: string;
   sessionId: string;
@@ -148,14 +144,12 @@ export async function forwardHook(
   // Validate/resolve environment from options + process env.
   const { socketPath, sessionId, secret } = resolveEnvironment(options);
 
-  // Read hook event from stdin or use provided input
   const eventInput = input ?? (await readStdin());
 
   if (!eventInput || eventInput.trim() === "") {
     throw new Error("No input received from stdin");
   }
 
-  // Parse JSON
   let hookEvent: HookEvent;
   try {
     hookEvent = JSON.parse(eventInput);
@@ -163,7 +157,6 @@ export async function forwardHook(
     throw new Error(`Invalid JSON input: ${error.message}`);
   }
 
-  // Build request payload in format expected by daemon
   // Daemon expects: { sessionId, event, data }
   // Claude Code sends either 'event' (legacy) or 'hook_event_name' (new format)
   const eventName = hookEvent.event || hookEvent.hook_event_name;
@@ -178,7 +171,6 @@ export async function forwardHook(
     data: hookEvent,
   };
 
-  // Send to daemon
   let response: Response;
   try {
     response = await fetch("http://localhost/hooks/claude", {
@@ -197,72 +189,44 @@ export async function forwardHook(
     throw error;
   }
 
-  // Handle response
   if (!response.ok) {
     const errorData = await readErrorJson(response);
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  // Parse response
-  const responseData = await readJson<PermissionResponse>(response);
+  if (eventName === "PermissionRequest") {
+    const decision = await readJson<PermissionResponse>(response);
 
-  // Handle PermissionRequest response
-  const isPermissionRequest = eventName === "PermissionRequest";
-  if (isPermissionRequest) {
-    const decision = responseData as PermissionResponse;
-
-    // Normalize decision across daemon versions.
+    // Older daemons answer with allow instead of decision.
     const normalizedDecision =
       decision.decision ??
       (decision.allow === false ? "deny" : decision.allow === true ? "allow" : "ask");
 
-    // For "ask", emit no output and let Claude Code show interactive prompt.
+    // Without output Claude Code asks the person.
     if (normalizedDecision === "ask") {
       return { exitCode: 0 };
     }
 
-    const outputPayload: ClaudePermissionDecision = {
-      decision: normalizedDecision,
+    const { updatedInput, updatedPermissions } = decision;
+    const output: ClaudePermissionOutput = {
+      hookSpecificOutput: {
+        hookEventName: "PermissionRequest",
+        decision:
+          normalizedDecision === "allow"
+            ? { behavior: "allow", updatedInput, updatedPermissions }
+            : { behavior: "deny", message: decision.denialMessage ?? decision.message },
+      },
     };
-
-    if (decision.updatedInput !== undefined) {
-      outputPayload.updatedInput = decision.updatedInput;
-    }
-    if (decision.updatedPermissions !== undefined) {
-      outputPayload.updatedPermissions = decision.updatedPermissions;
-    }
-    if (normalizedDecision === "deny") {
-      const denialMessage = decision.denialMessage ?? decision.message;
-      if (typeof denialMessage === "string") {
-        outputPayload.denialMessage = denialMessage;
-      }
-    }
-
-    // Output decision JSON to stdout for Claude Code to read
-    const output = JSON.stringify(outputPayload);
-
-    // Exit with appropriate code
-    const exitCode = normalizedDecision === "deny" ? 2 : 0;
-
-    return { exitCode, output };
+    return { exitCode: 0, output: JSON.stringify(output) };
   }
 
-  // For other events, exit successfully without output
-  // (Per CLAUDE.md: hook stdout can inject context, so we output nothing)
+  // Claude Code can add hook output to the conversation, so print nothing.
   return { exitCode: 0 };
 }
 
-/**
- * Run hook-forward command
- */
 export async function runHookForwardCommand(): Promise<void> {
   const result = await forwardHook();
 
-  // Output to stdout if needed (PermissionRequest)
-  if (result.output) {
-    console.log(result.output);
-  }
-
-  // Exit with appropriate code
+  if (result.output) console.log(result.output);
   process.exit(result.exitCode);
 }

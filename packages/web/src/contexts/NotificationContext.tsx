@@ -1,3 +1,4 @@
+import { isRecord } from "@codepiper/core/src/isRecord";
 import {
   createContext,
   type ReactNode,
@@ -5,9 +6,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { api } from "@/lib/api";
+import { parseNotificationRecord } from "@/lib/notificationPresentation";
 import { BUILTIN_NOTIFICATION_SOUND_DEFAULT } from "@/lib/notificationSounds";
 import { getServiceWorkerUrl, sendSkipWaiting } from "@/lib/serviceWorker";
 import { websocketManager } from "@/lib/websocket";
@@ -52,10 +55,6 @@ interface NotificationState {
 
 const NotificationContext = createContext<NotificationState | null>(null);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function toNonNegativeInteger(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {
     return 0;
@@ -97,19 +96,6 @@ function isApiStatusCode(error: unknown, expectedStatus: number): boolean {
     return false;
   }
   return typeof error.status === "number" && error.status === expectedStatus;
-}
-
-function parseIsoDate(value: unknown): string | null {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return new Date(value).toISOString();
-  }
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  return null;
 }
 
 function isPushSubscriptionSupported(): boolean {
@@ -198,36 +184,6 @@ async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistrat
   }
 }
 
-function parseNotificationRecord(value: unknown): SessionNotificationRecord | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  if (typeof value.id !== "number" || typeof value.sessionId !== "string") {
-    return null;
-  }
-  if (typeof value.title !== "string" || typeof value.eventType !== "string") {
-    return null;
-  }
-  const createdAt = parseIsoDate(value.createdAt);
-  if (!createdAt) {
-    return null;
-  }
-
-  return {
-    id: value.id,
-    sessionId: value.sessionId,
-    provider: typeof value.provider === "string" ? value.provider : "unknown",
-    eventType: value.eventType,
-    sourceEventId: typeof value.sourceEventId === "number" ? value.sourceEventId : null,
-    title: value.title,
-    body: typeof value.body === "string" ? value.body : null,
-    payload: isRecord(value.payload) ? value.payload : {},
-    createdAt,
-    readAt: parseIsoDate(value.readAt),
-    readSource: typeof value.readSource === "string" ? value.readSource : null,
-  };
-}
-
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [counts, setCounts] = useState<SessionNotificationCounts>(EMPTY_NOTIFICATION_COUNTS);
   const [settings, setSettings] = useState<NotificationRuntimeSettings>(
@@ -238,13 +194,16 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const countsVersion = useRef(0);
   const refresh = useCallback(async () => {
+    const version = ++countsVersion.current;
     try {
       const response = await api.getNotificationCounts();
+      if (version !== countsVersion.current) return;
       setCounts(normalizeNotificationCounts(response.counts));
       setError(null);
     } catch (err) {
-      // Backward-compatibility path while older daemons are still in mixed rollout.
+      if (version !== countsVersion.current) return;
       if (isApiStatusCode(err, 404)) {
         setCounts(EMPTY_NOTIFICATION_COUNTS);
         setError(null);
@@ -310,7 +269,9 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       if (!isNotificationCountsPayload(payload)) {
         return;
       }
+      countsVersion.current++;
       setCounts(normalizeNotificationCounts(payload.data));
+      setError(null);
     });
 
     const unsubscribeConnection = websocketManager.onConnectionChange((connected) => {

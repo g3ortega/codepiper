@@ -1,268 +1,78 @@
-# CodePiper Architecture Overview
+# How CodePiper works
 
-This is the high-signal architecture map for publish-ready development.
-
-Use alongside:
-- `AGENTS.md` for invariants and required verification gates.
-- `CLAUDE.md` for subsystem-level deep detail.
-- `docs/api/README.md` for endpoint contracts.
-
-## 1) System Topology
+The daemon starts each provider in tmux and saves history in SQLite. The browser only shows copies that it can fetch again. That is why a terminal survives a closed tab, and a restart of the daemon when you ask for it.
 
 ```text
-                      Local machine (single-user control plane)
---------------------------------------------------------------------------------
-
-  codepiper CLI                         Web Dashboard (optional --web)
-      |                                          |
-      | Unix socket (trusted local)              | HTTPS (via reverse proxy)
-      | No auth token required                   | or http://127.0.0.1:3000
-      |                                          |
-      v                                          v
-  +----------------------------------------------------------------+
-  |                          Daemon                                |
-  |----------------------------------------------------------------|
-  |                                                                |
-  |  ┌─────────────────────────────────────────────────────────┐   |
-  |  │ Request pipeline (HTTP path only)                       │   |
-  |  │                                                         │   |
-  |  │  WS /ws:  Origin gate ──> Auth ──> upgrade              │   |
-  |  │  /api/*:  CSRF/Origin ──> Auth/MFA ──> Rate limit       │   |
-  |  └─────────────────────────────────────────────────────────┘   |
-  |                                                                |
-  |  SessionManager (lifecycle owner)                              |
-  |  Policy engine + workflow runner                               |
-  |  Notification + push dispatcher                                |
-  |                                                                |
-  +------------------+---------------------------------------------+
-                     |
-      +--------------+--------------+
-      |                             |
-      v                             v
-  tmux-backed providers          SQLite
-  - Claude Code                   - sessions/events
-  - Codex CLI                     - policies/audit
-                                  - workflows
-                                  - auth/settings
+CLI ── Unix socket ──┐
+                     ├── daemon ── session manager ── tmux ── provider
+browser ─ HTTP /api ─┘      │                              │
+        └ WebSocket /ws ────┤                              │
+                          SQLite ◀── Claude hooks and transcript
 ```
-
-Primary packages:
-- `packages/daemon` - lifecycle authority and runtime core.
-- `packages/cli` - user and automation entrypoint.
-- `packages/web` - dashboard UI.
-- `packages/core` - shared core primitives.
-- `packages/providers/claude-code` - provider overlay/settings.
-
-## 2) Runtime Surfaces
-
-| Surface | Transport | Auth | Security gates | Primary client |
-|---------|-----------|------|----------------|----------------|
-| Unix socket | `/tmp/codepiper.sock` | None (local-user trusted) | Owner-only permissions (`0600`) | CLI, scripts |
-| HTTP | `127.0.0.1:<port>/api/*` | Cookie session + MFA | CSRF/origin check, rate limit | Web dashboard |
-| WebSocket | `127.0.0.1:<port>/ws` | Cookie or `Authorization` | Origin gate (CSWSH prevention) | Web dashboard (PTY stream, events) |
-| WebSocket (standalone) | `127.0.0.1:9999/ws` | Cookie or `Authorization` | Origin gate | Dedicated WS clients |
-
-```text
-Client request path
--------------------
-  Unix socket              WS /ws                  API /api/*
-  (CLI, scripts)           (browser PTY)            (browser HTTP)
-       |                        |                        |
-       |               ┌────────┴────────┐      ┌───────┴────────┐
-       |               │ Origin gate     │      │ CSRF/Origin    │
-       |               │ (ALLOWED_ORIGINS│      │ (POST/PUT/..   │
-       |               │  + localhost)   │      │  + allowed     │
-       |               └────────┬────────┘      │  hostnames)    │
-       |                        |               └───────┬────────┘
-       |               ┌────────┴────────┐              |
-       |               │ Auth            │      ┌───────┴────────┐
-       |               │ (cookie/header) │      │ Auth/MFA       │
-       |               └────────┬────────┘      │ (session token)│
-       |                        |               └───────┬────────┘
-       |                        |                       |
-       |                   WS upgrade           ┌───────┴────────┐
-       |                                        │ Rate limit     │
-       |                                        │ (per-IP)       │
-       |                                        └───────┬────────┘
-       |                                                |
-       └────────────────────────────────────────────────┘
-                                |
-                                v
-                         Route handler
-```
-
-Key distinction: Unix socket bypasses all HTTP security middleware (origin, auth, CSRF, rate limit) because it relies on OS-level access control (`chmod 0600`). The HTTP path enforces all layers.
-
-## 3) Session Lifecycle Model
-
-Source of truth:
-- `packages/daemon/src/sessions/sessionManager.ts`
-- `packages/daemon/src/main.ts`
 
 ```mermaid
 sequenceDiagram
-  participant C as Client (CLI/Web)
-  participant R as API Route
-  participant S as SessionManager
-  participant T as tmux runtime
-  participant D as SQLite
-  C->>R: POST /sessions
-  R->>S: createSession(...)
-  S->>T: start provider command
-  T-->>S: runtime handle (pid/session metadata)
-  S->>D: persist session + lifecycle events
-  S-->>R: session payload
-  R-->>C: 201 Created
-  Note over S,D: stop/kill/resume/recover also reconcile DB + memory
+    participant U as CLI or dashboard
+    participant D as Daemon
+    participant T as tmux
+    participant S as SQLite
+    U->>D: Create session
+    D->>D: Check provider, options and folder
+    D->>T: Open a placeholder, then run the provider once
+    D->>S: Save the session
+    D-->>U: Session ID
+    loop While someone watches
+        T-->>D: Screen and exit state
+        D-->>U: Screen with a sequence number
+    end
+    opt Claude Code
+        D->>S: Save events, usage and read position together
+        D-->>U: Notify subscribers
+    end
+    U->>D: Reconnect after a daemon restart
+    D->>T: Find terminals that still run
+    D-->>U: State and history
 ```
 
-```mermaid
-stateDiagram-v2
-  [*] --> STARTING
-  STARTING --> RUNNING
-  RUNNING --> NEEDS_PERMISSION
-  NEEDS_PERMISSION --> RUNNING
-  RUNNING --> NEEDS_INPUT
-  NEEDS_INPUT --> RUNNING
-  RUNNING --> STOPPED
-  RUNNING --> CRASHED
-  STOPPED --> RUNNING: resume/recover
-  CRASHED --> RUNNING: recover/adopt (if runtime alive)
-  STOPPED --> [*]
-  CRASHED --> [*]
-```
+## Four identifiers
 
-## 4) Provider Capability Contract
+| Identifier        | Names                                                            |
+| ----------------- | ---------------------------------------------------------------- |
+| Launch reference  | One request to start something. Use it to look up a lost reply   |
+| Session ID        | A record on this daemon                                          |
+| Conversation ID   | A conversation in Claude Code or Codex. Use it to resume or fork |
+| Branch and commit | The files that the provider sees                                 |
 
-Source of truth:
-- `packages/daemon/src/providers/registry.ts`
-- `GET /providers` in `packages/daemon/src/api/routes.ts`
+They live for different lengths of time, so do not use one in place of another.
 
-Contract fields:
-- `nativeHooks`
-- `supportsDangerousMode`
-- `supportsModelSwitch`
-- `supportsTranscriptTailing`
-- `supportsTmuxAdoption`
-- `policyChannel` (`native-hooks|input-preflight|none`)
-- `metricsChannel` (`transcript|pty|none`)
-- `launchHints` (UI-facing command metadata: dangerous flags + resume templates)
+## Where things are
 
-Capability propagation path:
+| Part                            | Code                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| HTTP routes and the route table | [`server.ts`](../../packages/daemon/src/api/server.ts), [`routes.ts`](../../packages/daemon/src/api/routes.ts)     |
+| Sessions, billing and worktrees | [`sessionManager.ts`](../../packages/daemon/src/sessions/sessionManager.ts)                                        |
+| Terminals                       | [`tmuxSession.ts`](../../packages/daemon/src/sessions/tmuxSession.ts)                                              |
+| Startup recovery                | [`sessionRecovery.ts`](../../packages/daemon/src/sessions/sessionRecovery.ts)                                      |
+| Providers                       | [`registry.ts`](../../packages/daemon/src/providers/registry.ts)                                                   |
+| Claude Code hooks               | [`hooks.ts`](../../packages/daemon/src/api/hooks.ts), [forwarder](../../packages/cli/src/commands/hook-forward.md) |
+| Policies                        | [POLICY_ENGINE.md](../../packages/daemon/src/sessions/POLICY_ENGINE.md)                                            |
+| Transcripts                     | [TRANSCRIPT_TAILING.md](../../packages/daemon/src/sessions/TRANSCRIPT_TAILING.md)                                  |
+| Workflows                       | [Workflow engine](../../packages/daemon/src/workflows/README.md)                                                   |
+| Database                        | [Database](../../packages/daemon/src/db/README.md)                                                                 |
+| WebSocket                       | [WEBSOCKET.md](../../packages/daemon/src/api/WEBSOCKET.md), [input order and limits](../features/terminal-flow.md) |
 
-```text
-daemon registry -> /providers response -> web capability helpers
-                -> session/create UI gating -> tests enforce behavior
-```
+## What can fail, and what the code does
 
-Rule:
-- Feature exposure must be capability-driven, never provider-name-driven.
+| What happens                                             | What the code does                                                                        | What it cannot do                                          |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| The tmux server exits while a session starts             | Retries only the empty placeholder. The provider command runs once                        | Save tmux and SQLite in one step, so startup compares both |
+| tmux does not answer at startup                          | Keeps the saved state and shows **Recheck terminals**                                     | Know whether the terminal is alive                         |
+| A browser misses screens                                 | Sends the latest screens again by sequence number                                         | Bring back output that was never on a sent screen          |
+| The transcript ends in the middle of a line              | Keeps the bytes until the line is complete, and saves events, usage and position together | Notice a file that was rewritten and also grew             |
+| A permission question opens while a prompt is being sent | Holds back Enter and says whether the text was typed                                      | Take back text that is already in the terminal             |
+| A fork gets a new conversation                           | Accepts the new ID only from its own `SessionStart` hook                                  | Find the ID of a Codex fork                                |
+| A workflow is canceled                                   | Stops the waits and the sessions of unfinished steps                                      | Undo what a provider already did                           |
 
-## 5) Security Boundaries
+An event listener in the daemon cannot take an event away from another one. SQLite has the copy that survives a restart.
 
-```text
-Security layers (from outermost to innermost)
-──────────────────────────────────────────────
-
-Layer 1: Transport
-  Unix socket ──> chmod 0600 (OS-level, owner-only)
-  HTTP/WS     ──> CODEPIPER_ALLOWED_ORIGINS gate
-                  - WS upgrade: rejectNonLocalOrigin()
-                  - API mutate: rejectCrossSiteApiRequest()
-                  Source: packages/daemon/src/api/server.ts
-
-Layer 2: Authentication
-  Password (Argon2) + TOTP MFA ──> session cookie
-  Onboarding flow enforces MFA before issuing sessions
-  CLI-only reset paths (reset-password, reset-mfa)
-  Source: packages/daemon/src/auth/*
-
-Layer 3: Request integrity
-  CSRF ──> Origin/Referer match on POST/PUT/PATCH/DELETE
-  API rate limit ──> per-IP sliding window
-  Body size limit ──> per-route max (10MB images, 1MB default)
-  Source: packages/daemon/src/api/server.ts, bodyLimit.ts
-
-Layer 4: Authorization
-  Hook secret ──> X-CodePiper-Secret header validation
-  Policy engine ──> allow|deny|ask per tool/path pattern
-  Input preflight ──> no-hook provider policy checks
-  Source: packages/daemon/src/api/hooks.ts,
-          packages/daemon/src/sessions/policyEngine.ts,
-          packages/daemon/src/api/inputPolicy.ts
-
-Layer 5: Data protection
-  Env set encryption ──> AES-256-GCM at rest
-  Billing isolation ──> ANTHROPIC_API_KEY scrub (subscription mode)
-  CLAUDECODE scrub ──> always removed from session env
-  Source: packages/daemon/src/crypto/encryption.ts
-```
-
-Security invariants:
-- Never log secrets.
-- Preserve subscription/API billing isolation semantics.
-- Preserve `allow|deny|ask` compatibility behavior.
-
-## 6) Data and Persistence
-
-Source of truth:
-- `packages/daemon/src/db/schema.sql`
-- `packages/daemon/src/db/db.ts`
-
-| Domain | Tables | Purpose |
-|--------|--------|---------|
-| Core | `sessions`, `events`, `transcript_offsets` | Session lifecycle, hook/transcript events, JSONL byte offsets |
-| Policy | `policies`, `policy_decisions`, `policy_sets`, `policy_set_members`, `session_policy_sets` | Rules, M:N set membership, audit log |
-| Workflows | `workflows`, `workflow_executions`, `workflow_steps` | DSL definitions and execution state |
-| Analytics | `token_usage`, `model_switches`, `transcript_content` | Token tracking, model history, transcript storage |
-| Settings | `workspaces`, `env_sets`, `daemon_settings` | Workspace config, encrypted env vars, global toggles |
-| Auth | `auth_config`, `auth_sessions` | Password/MFA config, session tokens |
-| Notifications | `session_notifications`, `push_subscriptions`, `session_notification_prefs` | Inbox, VAPID subscriptions, per-session prefs |
-
-```text
-Write paths into SQLite
------------------------
-CLI/API request ──> route handler ──> db.createSession() / db.insertEvent() / ...
-                                          |
-Hook event ──> hooks.ts ──> db.insertEvent() + policyEngine.evaluate()
-                                          |
-Transcript tailer ──> db.upsertTranscriptOffset() + db.insertTokenUsage()
-                                          |
-                                          v
-                                     SQLite (WAL mode)
-```
-
-Design principle: **persist first, process later** — all state is written to SQLite before in-memory processing to ensure crash-safe recovery.
-
-## 7) Extensibility Playbooks
-
-### New provider (TUI)
-
-1. Add provider and capabilities in daemon registry.
-2. Expose/verify metadata through `/providers`.
-3. Implement runtime command/lifecycle integration.
-4. Add capability-gated route behavior (e.g. `409` for unsupported actions).
-5. Add web presentation + conservative fallback metadata.
-6. Gate UI surfaces by capabilities.
-7. Add daemon/web/CLI tests.
-
-See:
-- `docs/features/provider-extensibility.md`
-- `docs/features/provider-capability-matrix.md`
-
-### New theme
-
-1. Add preset in `packages/web/src/lib/themes/themePresets.ts`.
-2. Verify CSS variables + xterm palette + Monaco mapping.
-3. Verify contrast on dashboard + notifications + terminal surfaces.
-
-See:
-- `docs/features/theme-system.md`
-
-## 8) Publish Readiness Checks
-
-Before publish:
-- Capability metadata is consistent between daemon and web.
-- Unsupported provider surfaces are hidden/disabled.
-- README/setup docs match runtime and package behavior.
-- Architecture docs link to source-of-truth code paths.
+Before you change recovery, run the [terminal tests](../../scripts/README.md#terminal-recovery).

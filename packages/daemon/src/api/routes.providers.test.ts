@@ -1,12 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
+import { listProviderDefinitions, providerCommand } from "../providers/registry";
 import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import { SessionManager } from "../sessions/sessionManager";
 import { handleListProviders, type RouteContext } from "./routes";
 
 describe("provider capability routes", () => {
+  test("the discovered command matches what each provider actually launches", () => {
+    for (const definition of listProviderDefinitions()) {
+      const [executable] = definition.buildCommand({
+        sessionId: "test",
+        dangerousMode: false,
+        providerArgs: [],
+      });
+      expect(providerCommand(definition.id)).toBe(executable);
+    }
+  });
+
   test("GET /providers lists supported providers with capabilities", async () => {
     const db = new Database(":memory:");
     await db.init();
@@ -28,6 +40,20 @@ describe("provider capability routes", () => {
     const body = await response.json();
 
     expect(Array.isArray(body.providers)).toBe(true);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    for (const row of body.providers) {
+      if (row.id === "opencode") expect(row.launchHints.model).toBeUndefined();
+      else {
+        expect(row.launchHints.model.efforts).toContain("high");
+        expect(Boolean(row.launchHints.model.bundled)).toBe(row.id === "codex");
+      }
+      const command = row.id === "claude-code" ? "claude" : row.id;
+      expect(row.availability).toEqual({
+        command,
+        onPath: !!Bun.which(command),
+        tmuxOnPath: !!Bun.which("tmux"),
+      });
+    }
     expect(body.providers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -60,6 +86,22 @@ describe("provider capability routes", () => {
             }),
           }),
         }),
+        {
+          id: "opencode",
+          label: "OpenCode",
+          availability: expect.any(Object),
+          runtime: "tmux",
+          capabilities: {
+            interactiveOnly: true,
+            nativeHooks: false,
+            supportsDangerousMode: false,
+            supportsTranscriptTailing: false,
+            supportsTmuxAdoption: true,
+            policyChannel: "input-preflight",
+            metricsChannel: "none",
+          },
+          launchHints: { dangerousModeFlags: [] },
+        },
       ])
     );
 

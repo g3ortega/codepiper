@@ -1,354 +1,233 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useTheme } from "@/contexts/ThemeContext";
-import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  type Anchor,
+  type ReviewFile,
+  type ReviewNote,
+  type Side,
+  selectionAnchor,
+} from "./review";
+import { type FileDiff, readPatch } from "./reviewData";
 
-interface DiffViewerProps {
-  original: string;
-  modified: string;
-  filePath: string;
-  inline?: boolean;
-  sessionId?: string;
-  /** Git refs for image loading (e.g. "HEAD", ":0", "abc123^", "abc123") */
-  originalRef?: string;
-  modifiedRef?: string;
+export interface DiffViewerProps {
+  sessionId: string;
+  file: ReviewFile;
+  diff: FileDiff;
+  inline: boolean;
+  toggleLayout: () => void;
+  hasDraft: boolean;
+  notes: ReviewNote[];
+  onNote: (anchor: Anchor) => void;
 }
 
-const IMAGE_EXTENSIONS = new Set([
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "svg",
-  "ico",
-  "bmp",
-  "avif",
-]);
-
-const EXT_TO_LANG: Record<string, string> = {
-  ts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  json: "json",
-  md: "markdown",
-  css: "css",
-  scss: "scss",
-  html: "html",
-  xml: "xml",
-  yaml: "yaml",
-  yml: "yaml",
-  toml: "toml",
-  py: "python",
-  rs: "rust",
-  go: "go",
-  rb: "ruby",
-  sh: "shell",
-  bash: "shell",
-  zsh: "shell",
-  sql: "sql",
-  graphql: "graphql",
-  svg: "xml",
+export type TextReviewProps = DiffViewerProps & {
+  diff: Extract<FileDiff, { kind: "text" }>;
+  openEditor: () => void;
 };
 
-function detectLanguage(filePath: string): string {
-  const ext = filePath.split(".").pop()?.toLowerCase() || "";
-  return EXT_TO_LANG[ext] || "plaintext";
+// React keeps the result of a lazy import, so every retry needs a new one.
+function loadEditor() {
+  return lazy(() => import("./ReviewEditor").catch(() => ({ default: PlainReview })));
 }
 
-function isImageFile(filePath: string): boolean {
-  const ext = filePath.split(".").pop()?.toLowerCase() || "";
-  return IMAGE_EXTENSIONS.has(ext);
-}
+let ReviewEditor = loadEditor();
+let editorOpened = false;
 
-// Lazy-load Monaco only when a diff is actually viewed
-const LazyMonacoDiffViewer = lazy(async () => {
-  // Run setup before importing the React wrapper
-  await import("@/lib/monacoSetup");
-  const { DiffEditor } = await import("@monaco-editor/react");
-
-  return {
-    default: function MonacoDiffViewer({
-      original,
-      modified,
-      filePath,
-      inline,
-      monacoTheme,
-    }: {
-      original: string;
-      modified: string;
-      filePath: string;
-      inline?: boolean;
-      monacoTheme: "vs" | "vs-dark";
-    }) {
-      const editorRef = useRef<any>(null);
-
-      const handleMount = useCallback((editorInstance: unknown) => {
-        editorRef.current = editorInstance;
-        requestAnimationFrame(() => {
-          (editorInstance as { layout: () => void }).layout();
-        });
-      }, []);
-
-      // Detach models before unmount to prevent
-      // "TextModel got disposed before DiffEditorWidget model got reset"
-      useEffect(() => {
-        return () => {
-          if (editorRef.current) {
-            try {
-              editorRef.current.getModifiedEditor().setModel(null);
-              editorRef.current.getOriginalEditor().setModel(null);
-            } catch {
-              // ignore cleanup errors
-            }
-            editorRef.current = null;
-          }
-        };
-      }, []);
-
-      return (
-        <DiffEditor
-          key={filePath}
-          original={original}
-          modified={modified}
-          language={detectLanguage(filePath)}
-          theme={monacoTheme}
-          height="100%"
-          onMount={handleMount}
-          options={{
-            readOnly: true,
-            renderSideBySide: !inline,
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            fontSize: 12,
-            lineNumbers: "on",
-            folding: true,
-            wordWrap: "off",
-            contextmenu: false,
-            scrollbar: {
-              verticalScrollbarSize: 8,
-              horizontalScrollbarSize: 8,
-            },
-          }}
-        />
-      );
-    },
-  };
-});
-
-function DiffLoading() {
+function PlainReview({ diff, onNote, hasDraft, openEditor }: TextReviewProps) {
+  const [side, setSide] = useState<Side>(diff.new ? "new" : "old");
+  const source = useRef<HTMLTextAreaElement>(null);
+  function annotate() {
+    const field = source.current;
+    if (field && !hasDraft)
+      onNote(selectionAnchor(side, field.value, field.selectionStart, field.selectionEnd));
+  }
   return (
-    <div className="flex items-center justify-center h-full">
-      <div className="flex items-center gap-3 text-muted-foreground">
-        <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-        <span className="text-sm">Loading editor...</span>
+    <div className="flex h-full min-w-0 flex-col gap-1 overflow-auto p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="text-xs text-muted-foreground">
+          Diff editor unavailable. Select text to leave a line note.
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={openEditor}>
+          Try the editor again
+        </Button>
       </div>
+      <div className="flex flex-wrap gap-1">
+        {(["old", "new"] as const).map(
+          (value) =>
+            diff[value] && (
+              <Button
+                key={value}
+                type="button"
+                size="sm"
+                variant={value === side ? "secondary" : "ghost"}
+                aria-pressed={value === side}
+                onClick={() => setSide(value)}
+                className="min-h-11 md:min-h-9"
+              >
+                {value === "old" ? "Old file" : "New file"}
+              </Button>
+            )
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 md:min-h-9"
+          onClick={annotate}
+          disabled={hasDraft}
+        >
+          Note selection
+        </Button>
+      </div>
+      <textarea
+        key={side}
+        ref={source}
+        readOnly
+        spellCheck={false}
+        aria-label={side === "old" ? "Old file contents" : "New file contents"}
+        className="min-h-24 w-full flex-1 resize-none rounded border bg-background p-2 font-mono text-base md:text-sm"
+        value={diff[side]}
+        onKeyDown={(event) => {
+          if (
+            (event.ctrlKey || event.metaKey) &&
+            event.key === "Enter" &&
+            !event.nativeEvent.isComposing
+          ) {
+            event.preventDefault();
+            annotate();
+          }
+        }}
+      />
     </div>
   );
 }
 
-export function DiffViewer({
-  original,
-  modified,
-  filePath,
-  inline,
-  sessionId,
-  originalRef,
-  modifiedRef,
-}: DiffViewerProps) {
-  const { theme } = useTheme();
-
-  if (isImageFile(filePath) && sessionId) {
-    return (
-      <ImageDiffViewer
-        filePath={filePath}
-        sessionId={sessionId}
-        originalRef={originalRef}
-        modifiedRef={modifiedRef}
-        hasOriginal={original !== ""}
-        hasModified={modified !== ""}
-      />
-    );
-  }
-
+function ImagePanel({ image, label }: { image: Blob; label: string }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const source = URL.createObjectURL(image);
+    setUrl(source);
+    return () => URL.revokeObjectURL(source);
+  }, [image]);
   return (
-    <Suspense fallback={<DiffLoading />}>
-      <LazyMonacoDiffViewer
-        original={original}
-        modified={modified}
-        filePath={filePath}
-        inline={inline}
-        monacoTheme={theme.monacoTheme}
-      />
-    </Suspense>
+    <figure className="flex min-w-0 flex-1 flex-col items-center gap-3 p-4">
+      <figcaption className="text-xs text-muted-foreground">{label}</figcaption>
+      {error ? (
+        <p role="alert">Cannot display this image.</p>
+      ) : url ? (
+        <img
+          src={url}
+          alt={label}
+          onError={() => setError(true)}
+          className="max-h-[50vh] max-w-full rounded border object-contain"
+        />
+      ) : null}
+    </figure>
   );
 }
 
-function useImageBlobUrl(
-  sessionId: string,
-  ref: string | undefined,
-  filePath: string,
-  enabled: boolean
-) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
+const patchLine = {
+  "+": "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  "-": "bg-rose-500/10 text-rose-800 dark:text-rose-300",
+};
 
+function Patch({ sessionId, file }: Pick<DiffViewerProps, "sessionId" | "file">) {
+  const [patch, setPatch] = useState<{ text: string } | { error: string }>();
   useEffect(() => {
-    if (!(enabled && ref)) {
-      setUrl(null);
-      setLoading(false);
-      setError(false);
-      return;
-    }
-
     let cancelled = false;
-    setLoading(true);
-    setError(false);
-
-    api.getGitFileRawBlob(sessionId, ref, filePath).then(
-      (blob) => {
-        if (cancelled) return;
-        if (blob) {
-          setUrl((prev) => {
-            if (prev) URL.revokeObjectURL(prev);
-            return URL.createObjectURL(blob);
-          });
-        } else {
-          setError(true);
-        }
-        setLoading(false);
-      },
-      () => {
-        if (cancelled) return;
-        setError(true);
-        setLoading(false);
-      }
+    void readPatch(sessionId, file).then(
+      (text) => !cancelled && setPatch({ text }),
+      (error) => !cancelled && setPatch({ error: error.message })
     );
-
     return () => {
       cancelled = true;
-      setUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
     };
-  }, [sessionId, ref, filePath, enabled]);
-
-  return { url, loading, error };
-}
-
-function ImageDiffViewer({
-  filePath,
-  sessionId,
-  originalRef,
-  modifiedRef,
-  hasOriginal,
-  hasModified,
-}: {
-  filePath: string;
-  sessionId: string;
-  originalRef?: string;
-  modifiedRef?: string;
-  hasOriginal: boolean;
-  hasModified: boolean;
-}) {
-  const fileName = filePath.split("/").pop() || filePath;
-
-  // For unstaged changes, modifiedRef is undefined (working tree can't be fetched via git show)
-  const canFetchModified = hasModified && !!modifiedRef;
-  const orig = useImageBlobUrl(sessionId, originalRef, filePath, hasOriginal);
-  const mod = useImageBlobUrl(sessionId, modifiedRef, filePath, canFetchModified);
-
-  const isLoading = (hasOriginal && orig.loading) || (canFetchModified && mod.loading);
-
-  if (isLoading) {
+  }, [sessionId, file]);
+  if (!patch) return <p className="p-4 text-sm text-muted-foreground">Loading patch…</p>;
+  if ("error" in patch)
     return (
-      <div className="flex items-center justify-center h-full">
-        <div className="flex items-center gap-3 text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-          <span className="text-sm">Loading image...</span>
-        </div>
-      </div>
+      <p role="alert" className="p-4 text-sm">
+        {patch.error}
+      </p>
     );
+  const runs: { sign: string; text: string }[] = [];
+  for (const line of patch.text.split("\n")) {
+    const last = runs[runs.length - 1];
+    const sign = line.startsWith("+") || line.startsWith("-") ? line.slice(0, 1) : " ";
+    if (last?.sign === sign) last.text += `\n${line}`;
+    else runs.push({ sign, text: line });
   }
-
-  // Unstaged image: can't fetch working tree version via git show
-  if (hasModified && !modifiedRef && orig.url) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full gap-4 p-6">
-        <ImagePanel url={orig.url} label={`${fileName} (HEAD)`} />
-        <p className="text-xs text-muted-foreground">
-          Working tree changes — stage the file to preview the updated image
-        </p>
-      </div>
-    );
-  }
-
-  // Both failed or neither available
-  if (!(orig.url || mod.url)) {
-    const hasFailed = (hasOriginal && orig.error) || (canFetchModified && mod.error);
-    return (
-      <div className="flex items-center justify-center h-full text-muted-foreground">
-        <div className="text-center">
-          <p className="text-sm mb-1">{hasFailed ? "Cannot preview image diff" : "Binary file"}</p>
-          <p className="text-xs text-muted-foreground/50">
-            {hasFailed ? "Binary file: " : ""}
-            {fileName}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  // New file (no original)
-  if (!orig.url && mod.url) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full gap-4 p-6">
-        <span className="text-xs font-medium text-green-400 bg-green-500/10 px-2 py-0.5 rounded">
-          Added
-        </span>
-        <ImagePanel url={mod.url} label={fileName} />
-      </div>
-    );
-  }
-
-  // Deleted file (no modified)
-  if (orig.url && !mod.url) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full gap-4 p-6">
-        <span className="text-xs font-medium text-red-400 bg-red-500/10 px-2 py-0.5 rounded">
-          Deleted
-        </span>
-        <ImagePanel url={orig.url} label={fileName} className="opacity-50" />
-      </div>
-    );
-  }
-
-  // Side-by-side diff (both urls guaranteed non-null at this point)
   return (
-    <div className="flex h-full">
-      <div className="flex-1 flex flex-col items-center justify-center border-r border-border/40 p-4 gap-3">
-        <span className="text-xs text-muted-foreground font-mono">Original</span>
-        <ImagePanel url={orig.url as string} label={fileName} />
-      </div>
-      <div className="flex-1 flex flex-col items-center justify-center p-4 gap-3">
-        <span className="text-xs text-muted-foreground font-mono">Modified</span>
-        <ImagePanel url={mod.url as string} label={fileName} />
-      </div>
-    </div>
+    <pre className="whitespace-pre-wrap p-2 text-start font-mono text-xs [overflow-wrap:anywhere]">
+      {runs.map(({ sign, text }, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the lines of a patch keep their order.
+        <div key={index} className={patchLine[sign as keyof typeof patchLine]}>
+          {text}
+        </div>
+      ))}
+    </pre>
   );
 }
 
-function ImagePanel({ url, label, className }: { url: string; label: string; className?: string }) {
+export function DiffViewer(props: DiffViewerProps) {
+  const { diff, sessionId, file } = props;
+  // A phone reads the patch first. The editor is a download of about 1 MB.
+  const [Editor, setEditor] = useState(() =>
+    editorOpened || !window.matchMedia("(max-width: 767px)").matches ? ReviewEditor : undefined
+  );
+  const [patch, setPatch] = useState(false);
+  const openEditor = () => {
+    ReviewEditor = loadEditor();
+    editorOpened = true;
+    setEditor(() => ReviewEditor);
+  };
+  if (diff.kind === "image") {
+    return (
+      <div className="flex h-full flex-col overflow-auto md:flex-row">
+        {diff.old && <ImagePanel image={diff.old} label="Old image" />}
+        {diff.new && <ImagePanel image={diff.new} label="New image" />}
+      </div>
+    );
+  }
+  if (diff.kind === "none") {
+    return (
+      <div className="h-full overflow-auto text-center text-sm">
+        <p className="p-6 text-muted-foreground">{diff.message}</p>
+        {patch ? (
+          <Patch sessionId={sessionId} file={file} />
+        ) : (
+          diff.patch && (
+            <Button variant="outline" onClick={() => setPatch(true)}>
+              Show patch
+            </Button>
+          )
+        )}
+      </div>
+    );
+  }
+  if (!(diff.old || diff.new)) {
+    return <p className="p-6 text-center text-sm text-muted-foreground">This file is empty.</p>;
+  }
+  if (!Editor) {
+    return (
+      <div className="h-full overflow-auto">
+        <Button variant="outline" size="sm" className="m-2 min-h-11" onClick={openEditor}>
+          Open the diff editor
+        </Button>
+        {file.originalRef && file.modifiedRef ? (
+          <Patch sessionId={sessionId} file={file} />
+        ) : (
+          <pre className="whitespace-pre-wrap p-2 font-mono text-xs [overflow-wrap:anywhere]">
+            {diff.new || diff.old}
+          </pre>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className={cn("max-w-full max-h-[80%] overflow-auto", className)}>
-      <img
-        src={url}
-        alt={label}
-        className="max-w-full max-h-[60vh] object-contain rounded border border-border/30 bg-[repeating-conic-gradient(#1e2028_0%_25%,#1a1c24_0%_50%)_0_0/16px_16px]"
-      />
-    </div>
+    <Suspense fallback={<p className="p-4 text-sm text-muted-foreground">Loading editor…</p>}>
+      <Editor {...props} diff={diff} openEditor={openEditor} />
+    </Suspense>
   );
 }

@@ -1,6 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
-import { getOption, getPositional, getSocket } from "../lib/args";
+import { getOption, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
+import { recordId } from "../lib/records";
 
 interface Workspace {
   id: string;
@@ -32,8 +33,7 @@ async function listWorkspaces(args: string[]): Promise<void> {
 
 async function getWorkspace(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("workspace ID is required");
+  const id = await recordId("workspace", args);
 
   const data = await daemonJson<{ workspace: Workspace }>(`/workspaces/${id}`, { socket });
   const w = data.workspace;
@@ -65,8 +65,7 @@ async function createWorkspace(args: string[]): Promise<void> {
 
 async function updateWorkspace(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("workspace ID is required");
+  const id = await recordId("workspace", args);
 
   const body: Record<string, unknown> = {};
   const name = getOption(args, "name");
@@ -91,8 +90,7 @@ async function updateWorkspace(args: string[]): Promise<void> {
 
 async function deleteWorkspace(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const id = getPositional(args, 0);
-  if (!id) throw new Error("workspace ID is required");
+  const id = await recordId("workspace", args);
 
   await daemonFetch(`/workspaces/${id}`, { method: "DELETE", socket });
 

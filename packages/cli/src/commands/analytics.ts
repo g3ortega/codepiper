@@ -1,29 +1,22 @@
+import { type CostEstimate, displayCost } from "../../../core/src/costEstimate";
 import { daemonJson } from "../lib/api";
-import { getOption, getSocket } from "../lib/args";
-import { colors, info, table } from "../lib/format";
+import { getOption, getPositional, getSocket } from "../lib/args";
+import { colors, formatDate, info, table } from "../lib/format";
 
-function daysToRange(days: string): string {
-  switch (days) {
-    case "1":
-      return "today";
-    case "30":
-      return "30d";
-    case "0":
-      return "all";
-    default:
-      return "7d";
-  }
-}
+const ranges: Record<string, string> = { 1: "today", 7: "7d", 30: "30d", 0: "all" };
 
 async function showOverview(socket: string, range: string): Promise<void> {
-  const data = await daemonJson<{
-    sessionsCount: number;
-    activeSessions: number;
-    totalTokens: number;
-    totalMessages: number;
-    cacheHitRate: number;
-    costEstimate: number;
-  }>(`/analytics/overview?range=${range}`, { socket });
+  const data = await daemonJson<
+    CostEstimate & {
+      sessionsCount: number;
+      activeSessions: number;
+      totalTokens: number;
+      totalMessages: number;
+      cacheHitRate: number;
+      completeFrom?: string;
+      subagentsFrom?: string;
+    }
+  >(`/analytics/overview?range=${range}`, { socket });
 
   console.log(`${colors.bold}Analytics Overview${colors.reset} (range: ${range})\n`);
   info("Total sessions", String(data.sessionsCount ?? 0));
@@ -31,8 +24,20 @@ async function showOverview(socket: string, range: string): Promise<void> {
   info("Total tokens", (data.totalTokens ?? 0).toLocaleString());
   info("Total messages", String(data.totalMessages ?? 0));
   info("Cache hit rate", `${data.cacheHitRate ?? 0}%`);
+  if (data.completeFrom)
+    info("Complete from", `${formatDate(data.completeFrom)}. Older sessions were deleted`);
+  const since = data.subagentsFrom && `, from ${formatDate(data.subagentsFrom)}`;
+  info("Subagent tokens count", `when it finishes${since ?? ""}`);
   if (data.costEstimate !== undefined) {
-    info("Estimated cost", `$${data.costEstimate.toFixed(2)}`);
+    info("Estimated API cost", displayCost(data.costEstimate));
+    if (data.pricingDate) info("Rates checked on", data.pricingDate);
+    if (data.cacheUnspecifiedTokens)
+      info("Cache writes estimated at five minutes", data.cacheUnspecifiedTokens.toLocaleString());
+    if (data.unpricedRequests) {
+      info("Unpriced requests", String(data.unpricedRequests));
+      if (data.unpricedTokens) info("Unpriced tokens", data.unpricedTokens.toLocaleString());
+      if (data.pricedSubtotal != null) info("Priced subtotal", displayCost(data.pricedSubtotal));
+    }
   }
 }
 
@@ -46,7 +51,7 @@ async function showTokens(socket: string, range: string): Promise<void> {
       cache_read: number;
       cache_creation: number;
       requests: number;
-      costEstimate: number;
+      costEstimate: number | null;
     }>
   >(`/analytics/tokens-by-model?range=${range}`, { socket });
 
@@ -63,7 +68,7 @@ async function showTokens(socket: string, range: string): Promise<void> {
     (m.prompt_tokens ?? 0).toLocaleString(),
     (m.completion_tokens ?? 0).toLocaleString(),
     String(m.requests ?? 0),
-    m.costEstimate !== undefined ? `$${m.costEstimate.toFixed(2)}` : "-",
+    displayCost(m.costEstimate ?? null),
   ]);
 
   console.log(table(["MODEL", "TOTAL", "PROMPT", "COMPLETION", "REQUESTS", "COST"], rows));
@@ -134,9 +139,9 @@ async function showSessions(socket: string, range: string): Promise<void> {
 
 export async function runAnalyticsCommand(args: string[]): Promise<void> {
   const socket = getSocket(args);
-  const days = getOption(args, "days") || "7";
-  const range = daysToRange(days);
-  const subcommand = args.find((a) => !a.startsWith("-")) || "overview";
+  const range = ranges[getOption(args, "days") ?? "7"];
+  if (!range) throw new Error("--days accepts 1, 7, 30 or 0 for all time.");
+  const subcommand = getPositional(args, 0) ?? "overview";
 
   switch (subcommand) {
     case "overview":

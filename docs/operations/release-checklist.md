@@ -1,165 +1,81 @@
-# Release Checklist
+# Release CodePiper
 
-Maintainer checklist for shipping a new `codepiper` npm release safely.
+The [Release workflow](../../.github/workflows/release.yml) builds a new archive on each run. A GitHub release and an npm release are separate.
 
-## Scope
+| Trigger                                               | Result                                                                                         |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Manual run with `publish_to_npm=false` (default)      | The archive as the `npm-package` artifact                                                      |
+| A `v*` tag that matches the version in `package.json` | A GitHub release with the archive and its SHA-256 file                                         |
+| Manual run with `publish_to_npm=true`                 | A release on npm under `npm_dist_tag`, which defaults to `latest`. Use `next` for a prerelease |
 
-Use this checklist for any public npm release from `main`.
+## Prepare
 
-## 1) Pre-Release (Local)
+- [ ] Change the version in [`package.json`](../../package.json) and complete the [changelog](../../CHANGELOG.md). Leave the npm version in the install instructions until the release is on npm.
+- [ ] If the database or history cleanup changed, link the [backup steps](production-deployment.md#back-up-before-an-upgrade) from the release notes. The next release also drops the unused `event_bus_messages`, `event_bus_pending` and `event_bus_consumers` tables, whatever the cleanup settings are.
+- [ ] Check that the `npm-publish` environment has an `NPM_TOKEN` that can publish `codepiper`.
+- [ ] Check that `main` requires a pull request with one approval, an up-to-date branch and the `code`, `dashboard`, `site` and `package` checks, and does not allow force pushes.
 
-1. Confirm clean tree:
+## Test locally
 
-```bash
-git status --short
+Use a clean checkout with Node 24.22.1 and Bun 1.5.0.
+
+```sh
+bun run release:smoke
+bun run security:deps
+./node_modules/.bin/playwright install chromium
+bun run test:integration
+bun run --cwd packages/web test:e2e
 ```
 
-2. Ensure version/changelog are ready:
+Then test the archive itself and keep it.
 
-- Update `package.json` version (`codepiper` package version).
-- Update `CHANGELOG.md` with release notes.
-
-3. Run the full gate:
-
-```bash
-bun run check
-bun run --cwd packages/web build
-bun run security:check
-bun run pack:check
-bun run pack:smoke
+```sh
+(
+  set -eu
+  output=$(mktemp -d)
+  bun run pack:smoke:full --out-dir "$output/npm-package"
+  printf 'Local package in %s/npm-package\n' "$output"
+)
 ```
 
-4. Validate install paths in a clean environment:
+[Check CodePiper](../../scripts/README.md) explains what each command covers.
 
-- npm global install path
-- source checkout path
+## Release
 
-5. Validate target architectures before publishing:
+- [ ] Wait for [CI](../../.github/workflows/ci.yml) on the commit: `code`, `dashboard`, `site`, `package`, `security`, and the compatibility jobs for Linux x64, Linux arm64 and Apple Silicon.
+- [ ] Run **Actions → Release** without publishing. Download `npm-package` and check it.
+- [ ] For a GitHub release, push the tag `v` plus the version.
+- [ ] For npm, run **Release** again with `publish_to_npm=true` and the dist-tag you want.
 
-- Linux `x64` (required)
-- Linux `arm64` (required)
-- macOS `arm64` (required)
+The publish job checks the archive's SHA-256 against the package job of the same run. It publishes with provenance and without running install scripts.
 
-Minimum smoke commands per target:
+## Check npm
 
-```bash
-bun --version
-tmux -V
-codepiper doctor
-codepiper daemon --help
+Download the `npm-package` artifact of the run that published. In its folder, replace `X.Y.Z` and run:
+
+```sh
+(
+  set -eu
+  version='X.Y.Z'
+  archive="codepiper-$version.tgz"
+  shasum -a 256 -c "$archive.sha256"
+  local_integrity=$(node -e '
+    const bytes = require("node:fs").readFileSync(process.argv[1])
+    const digest = require("node:crypto").createHash("sha512").update(bytes).digest("base64")
+    console.log("sha512-" + digest)
+  ' "$archive")
+  registry=https://registry.npmjs.org
+  published=$(npm view "codepiper@$version" dist.integrity --registry "$registry")
+  test "$published" = "$local_integrity"
+  npm view codepiper dist-tags --json --registry "$registry"
+)
 ```
 
-## 2) Git Preparation
+- [ ] Install that version as a new user. Run `codepiper --version` and `codepiper doctor`, and [sign in](production-deployment.md#first-sign-in).
+- [ ] Change the npm version in [`release.ts`](../../packages/site/src/release.ts) and in the install instructions. Remove the "source checkout" notes for features that are now on npm.
 
-1. Merge release-ready changes into `main`.
-2. Tag release:
+## If a step fails
 
-```bash
-git tag vX.Y.Z
-git push origin main
-git push origin vX.Y.Z
-```
-
-Tag push triggers `.github/workflows/release.yml` preflight + package artifact.
-
-## 3) GitHub Release Workflow
-
-Manual publish flow:
-
-1. Open **Actions → Release**.
-2. Run workflow:
-   - `publish_to_npm`: `true`
-   - `npm_dist_tag`: `latest` (or `next` for canary)
-3. Ensure jobs pass:
-   - `preflight`
-   - `package`
-   - `publish-npm`
-
-The workflow uploads the npm tarball artifact + SHA256.
-
-## 4) Post-Publish Validation
-
-1. Verify published version:
-
-```bash
-npm view codepiper version
-```
-
-2. Validate fresh install from npm:
-
-```bash
-npm i -g codepiper@X.Y.Z
-codepiper doctor
-```
-
-3. Start daemon and run smoke:
-
-```bash
-codepiper daemon --web
-```
-
-4. Confirm docs/version links if needed (README, changelog, release notes).
-
-## 5) Rollback / Incident Response
-
-If release is bad:
-
-1. Do **not** unpublish stable versions unless absolutely necessary.
-2. Deprecate bad version:
-
-```bash
-npm deprecate codepiper@X.Y.Z "Critical issue: use >=X.Y.Z+1"
-```
-
-3. Ship a hotfix patch (`X.Y.Z+1`) with explicit notes.
-4. If tag was pushed in error and package not published, remove tag:
-
-```bash
-git tag -d vX.Y.Z
-git push origin :refs/tags/vX.Y.Z
-```
-
-## 6) Release Workflow Requirements
-
-Repository settings needed for npm publish job:
-
-1. `NPM_TOKEN` secret is configured (repo-level or `npm-publish` environment).
-2. Token has publish permission for `codepiper` (automation/granular write access).
-3. Optional protected environment `npm-publish` for manual approval.
-4. Branch protection on `main` with CI required checks.
-
-## 7) Notes
-
-- Bun is required on the host; npm package does not bundle Bun runtime.
-- Keep `packages/web/dist` healthy in release checks (packaging guard enforces this).
-- Runtime tarballs intentionally exclude demo/example sources (`*.example.ts`, `**/example.ts`, `**/demo.ts`).
-- Publish job runs `bun publish` from repo root (same flow as local release), with non-interactive token auth.
-- CI auth preflight uses `npm whoami` against `https://registry.npmjs.org` before publish.
-- `pack:smoke` requires npm registry connectivity to resolve package dependencies.
-- If npm publish fails with `ENEEDAUTH`, rotate `NPM_TOKEN` and verify the secret is available to the `npm-publish` environment.
-- If platform support changes, update:
-  - `README.md` platform matrix
-  - `docs/operations/faq.md`
-  - `docs/operations/production-deployment.md`
-
-## 8) Bun Publish Notes (Manual Fallback)
-
-For local/manual publishes, Bun can publish directly to npm:
-
-```bash
-bun publish --access public --tag latest
-```
-
-Important:
-
-- Bun publish uses npm registry credentials from your environment (`~/.npmrc`, token, OTP flow).
-- Bun publish does **not** replace CI release controls.
-- Preferred release path remains the GitHub Release workflow (artifact + token auth).
-- `bunx npm login --registry=https://registry.npmjs.org` is interactive and suitable for local setup, not CI jobs.
-
-## 9) GitHub Packages vs npm Registry
-
-This project publishes to the npm public registry (`https://registry.npmjs.org`), not GitHub Packages (`https://npm.pkg.github.com`).
-
-- Use npm token auth (`NPM_TOKEN`) for `codepiper` public releases.
-- Only configure GitHub Packages npm settings if you intentionally plan an additional private/org package distribution channel.
+- **npm rejects the sign-in.** Check the environment, and the scope and expiry of the token.
+- **You do not know if it was published.** Compare the integrity as above before you try again. A new run can build different bytes from the same commit.
+- **The published version is broken.** Release a fix under a new version. Say which version is affected and whether its database can go back to an older one.

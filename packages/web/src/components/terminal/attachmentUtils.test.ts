@@ -1,12 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
   describeAttachmentUploadError,
-  extractImageFileFromDataTransfer,
   extractImageFilesFromDataTransfer,
   MAX_IMAGE_ATTACHMENT_BYTES,
-  MAX_IMAGE_ATTACHMENTS_PER_BATCH,
-  MAX_PENDING_IMAGE_ATTACHMENTS,
-  planImageAttachmentQueue,
   validateImageAttachment,
 } from "./attachmentUtils";
 
@@ -14,6 +10,7 @@ function createTransfer(payload: {
   files?: File[];
   items?: Array<{ kind?: string; type: string; file?: File | null }>;
   types?: string[];
+  text?: string;
 }): DataTransfer {
   return {
     files: payload.files ?? [],
@@ -24,6 +21,7 @@ function createTransfer(payload: {
         getAsFile: () => item.file ?? null,
       })) ?? [],
     types: payload.types ?? [],
+    getData: () => payload.text ?? "",
   } as unknown as DataTransfer;
 }
 
@@ -60,29 +58,26 @@ describe("attachmentUtils", () => {
     expect(files.map((file) => file.name)).toEqual(["one.png", "two.jpg"]);
   });
 
-  it("keeps single-file helper behavior", () => {
-    const png = new File(["png"], "one.png", { type: "image/png" });
-    const transfer = createTransfer({ files: [png] });
-
-    expect(extractImageFileFromDataTransfer(transfer)?.name).toBe("one.png");
-    expect(extractImageFileFromDataTransfer(null)).toBeNull();
+  it("keeps screenshots with equal metadata while merging the two clipboard lists", () => {
+    const options = { type: "image/png", lastModified: 1 };
+    const a = new File(["a"], "image.png", options);
+    const b = new File(["b"], "image.png", options);
+    const items = [a, b].map((file) => ({ type: file.type, file }));
+    for (const files of [[], [a], [a, b]]) {
+      const images = extractImageFilesFromDataTransfer(createTransfer({ files, items }));
+      expect(images).toHaveLength(2);
+      expect(images[0]).toBe(a);
+      expect(images[1]).toBe(b);
+    }
   });
 
-  it("plans attachment queue with batch and pending limits", () => {
-    const files = Array.from(
-      { length: MAX_IMAGE_ATTACHMENTS_PER_BATCH + 4 },
-      (_, idx) =>
-        new File([`f-${idx}`], `image-${idx}.png`, { type: "image/png", lastModified: idx })
-    );
-
-    const plan = planImageAttachmentQueue(files, 0);
-    expect(plan.accepted).toHaveLength(MAX_IMAGE_ATTACHMENTS_PER_BATCH);
-    expect(plan.droppedByBatchLimit).toBe(4);
-    expect(plan.droppedByQueueLimit).toBe(0);
-
-    const nearFullPlan = planImageAttachmentQueue(files, MAX_PENDING_IMAGE_ATTACHMENTS - 2);
-    expect(nearFullPlan.accepted).toHaveLength(2);
-    expect(nearFullPlan.droppedByQueueLimit).toBe(files.length - 2);
+  it("prefers the text of copied cells to their picture, but not the names of copied files", () => {
+    const files = ["one.png", "two.png"].map((name) => new File([], name, { type: "image/png" }));
+    const paste = (text: string) =>
+      extractImageFilesFromDataTransfer(createTransfer({ files, text }));
+    expect(paste("Name\tTotal\nRent\t900")).toEqual([]);
+    expect(paste("one.png\rtwo.png")).toEqual(files);
+    expect(paste("/home/me/one.png\n/home/me/two.png\n")).toEqual(files);
   });
 
   it("normalizes upload error diagnostics", () => {

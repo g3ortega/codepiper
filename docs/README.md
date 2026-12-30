@@ -1,67 +1,31 @@
-# CodePiper Documentation
+# Documentation
 
-This directory is the canonical index for publish-facing product, architecture, API, and operations documentation.
+The user guide is the website. Its source is in [`packages/site/src/content/docs`](../packages/site/src/content/docs), and it covers installation, sessions, policies, workflows, remote access, and the CLI, HTTP and WebSocket references. This folder has the details that the guide leaves out.
 
-## Start Here
+## Use CodePiper
 
-1. [Root README](../README.md) - install, run, CLI, dashboard overview.
-2. [CLAUDE.md](../CLAUDE.md) - architecture and subsystem map.
-3. [API Reference](api/README.md) - endpoint contracts and payloads.
+- [Start, recover and resume a session](features/session-launch.md)
+- [What each provider supports](features/provider-capability-matrix.md) and [choosing a model](features/models.md)
+- [Compare parallel sessions](features/parallel-sessions.md) and [review changes](features/review.md)
+- [Tags and kept sessions](features/session-library.md) and [history search](features/history.md)
+- [Write a workflow](../packages/daemon/src/workflows/WORKFLOW_DSL.md)
 
-## Product and Feature Docs
+## Run the daemon
 
-- [Provider Capability Matrix (Codex vs Claude Code)](features/provider-capability-matrix.md)
-- [Daemon Settings](features/daemon-settings.md)
-- [Theme System](features/theme-system.md)
-- [Provider Extensibility](features/provider-extensibility.md)
-
-## Operations Docs
-
+- [Settings and environment variables](features/daemon-settings.md)
+- [Install on a server, back up and restore](operations/production-deployment.md)
+- [History cleanup, metrics and cost estimates](api/metrics-and-maintenance.md)
 - [Troubleshooting](operations/troubleshooting.md)
-- [FAQ](operations/faq.md)
-- [Production Deployment](operations/production-deployment.md)
-- [Release Checklist](operations/release-checklist.md)
 
-## API Docs
+## Build on the API
 
-- [API Overview](api/README.md)
+- [API notes](api/README.md)
+- [Launch references](api/session-launches.md), [history pages](api/history.md), [parallel runs and Git](api/parallel.md) and [worktrees left on disk](api/retained-worktrees.md)
+- [WebSocket protocol](../packages/daemon/src/api/WEBSOCKET.md) and [input order and limits](features/terminal-flow.md)
 
-## Architecture Docs
+## Change CodePiper
 
-- [Architecture Index](architecture/README.md)
-- [System Overview](architecture/overview.md)
-- [Enhancements](architecture/enhancements.md)
-- [Branch Protection Baseline](architecture/branch-protection.md)
-
-## Runtime, Packaging, and Security
-
-- [Root README prerequisites](../README.md#prerequisites)
-- [Daemon runtime dependencies](../packages/daemon/README.md#runtime-dependencies)
-- [Production Deployment](operations/production-deployment.md)
-- [Troubleshooting](operations/troubleshooting.md)
-- [FAQ](operations/faq.md)
-- [Release Checklist](operations/release-checklist.md)
-- [Security Policy](../SECURITY.md)
-- Packaging checks:
-  - `bun run pack:check`
-  - `bun run pack:smoke`
-  - `bun run security:secrets`
-  - `bun run security:deps`
-    - Uses configured Bun scanner when present; otherwise falls back to `bun audit` (registry/network access required for full signal).
-
-## Contributing
-
-- [Contributing Guide](../CONTRIBUTING.md)
-- [Agent Workflow Rules](../AGENTS.md)
-
-## Historical Archive
-
-Legacy implementation writeups and superseded deep dives are intentionally kept out of tracked docs and stored in local-only archives (git excluded).
-
-If you need to preserve temporary implementation notes locally, use a directory under `.local-exclude/`.
-
-When docs conflict, prioritize:
-
-1. `README.md`
-2. `CLAUDE.md`
-3. Current code behavior
+- [How it works](architecture/overview.md) and [open questions](architecture/enhancements.md)
+- [Contributing](../CONTRIBUTING.md) and [test scripts](../scripts/README.md)
+- [Add a provider](../packages/site/src/content/docs/contributing/adding-provider.mdx) or [a theme](features/theme-system.md)
+- [Release checklist](operations/release-checklist.md)

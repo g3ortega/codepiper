@@ -1,8 +1,5 @@
-/**
- * Tests for WaitConditionPoller
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import { Database } from "../db/db.ts";
 import { WaitConditionPoller } from "./waitConditionPoller.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
@@ -18,7 +15,6 @@ describe("WaitConditionPoller", () => {
     poller = new WaitConditionPoller(db, 50); // 50ms poll interval for faster tests
     sessionId = "test-session-123";
 
-    // Create a test session
     db.createSession({
       id: sessionId,
       provider: "claude-code",
@@ -31,7 +27,63 @@ describe("WaitConditionPoller", () => {
     db.close();
   });
 
+  describe("cancellation", () => {
+    test("does not query for an already aborted wait", async () => {
+      const controller = new AbortController();
+      controller.abort();
+      db.getEventsBySessionId = () => {
+        throw new Error("Unexpected event query");
+      };
+
+      await expect(
+        poller.wait(sessionId, [{ type: "stop" }], controller.signal)
+      ).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    });
+
+    test("interrupts an indefinite wait during the poll delay and removes its listener", async () => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const slowPoller = new WaitConditionPoller(db, 60_000);
+      const pending = slowPoller.wait(sessionId, [{ type: "stop" }], signal);
+      expect(getEventListeners(signal, "abort")).toHaveLength(1);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    }, 1000);
+
+    test("does not retain listeners after polling succeeds or times out", async () => {
+      const { signal } = new AbortController();
+      const fastPoller = new WaitConditionPoller(db, 5);
+      const pending = fastPoller.wait(sessionId, [{ type: "stop" }], signal);
+      db.insertEvent({ sessionId, source: "hook", type: "Stop", payload: {} });
+      await pending;
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+
+      await expect(
+        fastPoller.wait(sessionId, [{ type: "timeout", timeout: 15 }], signal)
+      ).rejects.toThrow(/timeout/i);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    });
+  });
+
   describe("idle_prompt condition", () => {
+    test("ends at once when Claude reports an API error or the terminal is gone", async () => {
+      const wait = () => poller.wait(sessionId, [{ type: "stop" }]);
+      db.updateSession(sessionId, { status: "CRASHED" });
+      await expect(wait()).rejects.toThrow("session ended");
+      db.updateSession(sessionId, { status: "RUNNING" });
+      db.insertEvent({
+        sessionId,
+        source: "hook",
+        type: "StopFailure",
+        payload: { error: "rate_limit" },
+      });
+      await expect(wait()).rejects.toThrow("rate_limit");
+    });
+
     test("should resolve when idle_prompt notification exists", async () => {
       const condition: WaitCondition = { type: "idle_prompt" };
 
@@ -41,12 +93,24 @@ describe("WaitConditionPoller", () => {
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "idle_prompt" },
+          payload: { notification_type: "idle_prompt" },
         });
       }, 100);
 
       await poller.wait(sessionId, [condition]);
       // Test passes if it resolves without throwing
+    });
+
+    test("finds an idle prompt after many permission prompts", async () => {
+      for (const notification_type of [...Array(12).fill("permission_prompt"), "idle_prompt"]) {
+        db.insertEvent({
+          sessionId,
+          source: "hook",
+          type: "Notification",
+          payload: { notification_type },
+        });
+      }
+      await poller.wait(sessionId, [{ type: "idle_prompt", timeout: 200 }]);
     });
 
     test("should timeout if idle_prompt never arrives", async () => {
@@ -69,7 +133,7 @@ describe("WaitConditionPoller", () => {
         sessionId,
         source: "hook",
         type: "Notification",
-        payload: { type: "auth_success" },
+        payload: { notification_type: "auth_success" },
       });
 
       await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
@@ -86,7 +150,7 @@ describe("WaitConditionPoller", () => {
           sessionId,
           source: "hook",
           type: "Notification",
-          payload: { type: "permission_prompt" },
+          payload: { notification_type: "permission_prompt" },
         });
       }, 100);
 
@@ -107,7 +171,6 @@ describe("WaitConditionPoller", () => {
     test("should resolve when Stop event exists", async () => {
       const condition: WaitCondition = { type: "stop" };
 
-      // Insert Stop event
       setTimeout(() => {
         db.insertEvent({
           sessionId,
@@ -165,7 +228,6 @@ describe("WaitConditionPoller", () => {
     test("should resolve when any condition is met", async () => {
       const conditions: WaitCondition[] = [{ type: "idle_prompt" }, { type: "stop" }];
 
-      // Insert stop event (first to arrive)
       setTimeout(() => {
         db.insertEvent({
           sessionId,

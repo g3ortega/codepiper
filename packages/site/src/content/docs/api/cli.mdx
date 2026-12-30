@@ -1,224 +1,293 @@
 ---
-title: CLI Commands
-description: Complete reference for all CodePiper CLI commands.
+title: CLI commands
+description: Commands for the daemon, sessions, policies, workflows and reports.
 section: api
 order: 3
 ---
 
-## Overview
+Run `codepiper <command> --help` for every option and more examples. Commands marked **source** need the [source checkout](/codepiper/docs/getting-started/installation/#from-source).
 
-The CodePiper CLI communicates with the daemon over a Unix socket at `/tmp/codepiper.sock`. Most commands require the daemon to be running.
+Commands talk to the daemon over a Unix socket, `/tmp/codepiper.sock` by default. To use another one, pass `-s <path>` or set `CODEPIPER_SOCKET`, for the daemon and for every command.
 
-```bash
-codepiper <command> [options]
-```
+Where a command needs an ID, the source checkout also accepts its first characters, four or more, or the name. That works for sessions, policies, policy sets, workspaces, environment sets and workflows. Release 0.2.1 needs the full session ID, from `codepiper sessions --format json`.
 
 ## Daemon
 
 ### `daemon`
 
-Start the daemon process.
-
 ```bash
-codepiper daemon [--web] [--port <port>] [--host <host>]
+codepiper daemon [--web] [--port <port>] [--detach] [--socket <path>]
+codepiper daemon status
+codepiper daemon stop
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--web` | Enable the web dashboard |
-| `--port` | HTTP port (default: 3000) |
-| `--host` | Bind address (default: 127.0.0.1) |
+| `--web` | Serve the dashboard |
+| `--port` | HTTP port, `3000` by default. `0` disables HTTP |
+| `--detach` | Run in the background |
 
-### `daemon stop`
+`stop` ends the process in `~/.codepiper/daemon.pid`.
 
-Stop the running daemon.
+To delete old sessions automatically, set `CODEPIPER_RETENTION_HOURS`, and `CODEPIPER_CLEANUP_INTERVAL_MINUTES` for checks while the daemon runs. See [cleanup](/codepiper/docs/concepts/sessions/#cleanup).
 
-### `daemon status`
+### `retention`
 
-Check if the daemon is running.
+**Source.** Shows what the next start would delete with the current environment. It opens the database read-only and does not need the daemon.
+
+```bash
+codepiper retention
+CODEPIPER_RETENTION_HOURS=168 codepiper retention --json
+```
+
+### `doctor`
+
+Checks Bun, the platform, tmux, the provider versions, `ANTHROPIC_API_KEY` and the daemon. Exits with an error when there is no provider or the daemon is not running.
+
+### `providers`
+
+```bash
+codepiper providers --format json
+codepiper providers --models codex
+```
+
+`--models codex` (**source**) lists the models that the installed Codex CLI knows.
 
 ## Sessions
 
 ### `start`
 
-Create and start a new session.
-
 ```bash
-codepiper start -p <provider> -d <directory> [options] [-- <provider-args>]
+codepiper start -p <provider> [-d <directory>] [options] [-- <provider-args>]
 ```
 
 | Flag | Description |
 |------|-------------|
-| `-p, --provider` | Required. `claude-code` or `codex` |
-| `-d, --dir` | Working directory (default: cwd) |
-| `--billing` | `subscription` (default) or `api` |
-| `--dangerous` | Bypass all policy checks |
-| `--worktree` | Create git worktree |
-| `--create-branch` | Branch name for worktree |
-| `--env-set` | Environment set ID (repeatable) |
-| `--workspace` | Workspace ID |
-| `--validate` | Dry-run without creating |
-| `-- [args]` | Pass-through args to provider |
+| `-p, --provider` | `claude-code`, `codex` or `opencode` (**source**) |
+| `-d, --dir` | Working directory. Defaults to the current one |
+| `--workspace` | Use the folder of a saved workspace instead of `--dir` |
+| `-b, --billing` | `subscription` (default) or `api`, for Claude Code |
+| `--model`, `--effort` | [Model and effort](/codepiper/docs/concepts/sessions/#choose-a-model) (**source**) |
+| `--fallback-model` | Up to three models for Claude Code to try when the first is overloaded: `sonnet,haiku` (**source**) |
+| `--dangerous` | Start the provider without permission prompts and skip CodePiper's policies |
+| `--env-set` | Environment set ID. Repeat it for more |
+| `--worktree` | Work in a new Git worktree and branch |
+| `--create-branch` | Name of the new branch |
+| `--base` | Commit where the new branch starts (**source**) |
+| `--branch` | Use an existing local branch in the worktree (**source**) |
+| `--keep-worktree` | Keep a clean worktree when the session stops (**source**) |
+| `--validate` | Check the folder and Git state first, and stop if there is a problem |
+| `--launch-id` | UUID v4 to find this launch later (**source**) |
+
+OpenCode takes no `--dangerous`, `--model`, `--effort` or provider arguments.
+
+If a script can lose the reply, choose the ID yourself and look it up before you try again.
+
+```bash
+reference=$(bun -e 'console.log(crypto.randomUUID())')
+codepiper start -p codex -d "$PWD" --launch-id "$reference"
+codepiper sessions --launch-id "$reference" --json
+```
 
 ### `sessions`
 
-List all sessions.
-
 ```bash
-codepiper sessions
+codepiper sessions --provider codex --status RUNNING --format json
+codepiper sessions --search frontend --tag review
+codepiper sessions --project . --waiting
+codepiper sessions --waiting
+codepiper sessions --kept
 ```
 
-### `stop`
+`--waiting` lists sessions with an open permission request, a question or a finished or failed turn. The full list shows them first.
 
-Gracefully stop a session.
+Use `--project .` in the original project folder to include its managed worktrees. You can also give a path, such as `--project ~/work/shop`. CodePiper matches the whole path. Other folders named `shop` stay out of the results. `--project`, `--search`, `--tag`, `--waiting` and `--kept` need the **source** checkout.
+
+### `stop` and `kill`
 
 ```bash
 codepiper stop <session-id>
-```
-
-### `kill`
-
-Force kill a session.
-
-```bash
 codepiper kill <session-id>
 ```
 
-### `resize`
+`stop` lets the provider exit. `kill` ends it at once.
 
-Resize a session's terminal.
+### `resume`
+
+**Source.** `codepiper resume <session-id>` reopens a stopped or crashed session in its folder. A Claude Code or Codex conversation continues where it ended, with the model it used last. Use `--model` and `--effort` to choose others. Add `--restart` to stop a terminal that is still running first.
+
+### `rename` and `tag`
+
+**Source.** Names and [tags](/codepiper/docs/concepts/sessions/#tags-and-search) help you find a session, and commands accept the name.
 
 ```bash
-codepiper resize <session-id> <cols> <rows>
+codepiper rename <session-id> api refactor
+codepiper rename <session-id> --clear
+codepiper tag <session-id> backend urgent
+codepiper tag <session-id> --remove urgent
+```
+
+`tag` without a tag prints the list.
+
+### `keep`
+
+**Source.** `codepiper keep <session-id>` protects a session from automatic cleanup and from `delete`. `--off` removes the protection.
+
+### `delete`
+
+**Source.** Deletes the history of a stopped session. Asks first unless you pass `--yes`.
+
+```bash
+codepiper delete <session-id> [--yes]
+```
+
+It refuses a session that is running, kept or used by an unfinished workflow. [Cleanup](/codepiper/docs/concepts/sessions/#delete-one-session) says what is removed.
+
+### `model`
+
+**Source.** `codepiper model <session-id>` shows the requested model and the last one in the transcript.
+
+### `parallel`
+
+**Source.** Starts two to four sessions on the same commit, each in its own worktree. See [parallel sessions](/codepiper/docs/guides/parallel-sessions/).
+
+```bash
+codepiper parallel start -p claude-code -p codex [-d <repo>] [--base <ref>] [--label <name>]
+codepiper parallel list
+codepiper parallel show <run-id>
+codepiper parallel diff <run-id> --path <file> --right 2 [--left 1]
+codepiper parallel report <run-id> --out <new.zip>
 ```
 
 ## Interaction
 
 ### `attach`
 
-Attach to a session's terminal.
-
 ```bash
 codepiper attach <session-id> [--follow]
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--follow` | Read-only mode (no input forwarding) |
+`--follow` only shows the output. Press `Ctrl+C` to leave.
 
-Press `Ctrl+B D` to detach without stopping the session.
+Without it you can type, and `Ctrl+C` goes to the provider. Claude Code on this computer opens in tmux itself. To leave, press the tmux prefix, `Ctrl+B` by default, and then `d`. Codex, OpenCode and terminals inside another tmux stay connected through the daemon, which checks your input against the policies. Leave those with `Ctrl+]`. The session keeps running (**source**).
 
 ### `send`
 
-Send text to a session.
-
 ```bash
-codepiper send <session-id> [--no-newline] [--image <path>] <text>
+codepiper send <session-id> "Run the tests"
+codepiper send <session-id> "Explain this" --image ./screenshot.png
+codepiper send <session-id> --draft -- "- a line that starts with a dash"
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--no-newline` | Don't append a newline |
-| `--image` | Attach an image file |
+| `--no-newline` | Do not press Enter at the end |
+| `--draft` | Type one line and do not press Enter (**source**) |
+| `-i, --image` | Attach a local image or a URL |
+| `--` | Treat the rest as text |
+
+Release 0.2.1 does not know `--draft` and may press Enter. Check `codepiper send --help` first.
 
 ### `keys`
 
-Send key sequences to a session.
-
 ```bash
-codepiper keys <session-id> <key> [<key> ...]
+codepiper keys <session-id> ctrl+c
+codepiper keys <session-id> up up enter
 ```
 
-Supported keys: `enter`, `escape`, `tab`, `ctrl+c`, `ctrl+d`, `ctrl+r`, `up`, `down`, `left`, `right`, and more.
+Keys: `ctrl+c`, `ctrl+d`, `ctrl+r`, `enter`, `escape`, `tab`, `up`, `down`, `left`, `right`.
 
-### `slash`
-
-Execute a slash command in a session.
+### `resize`
 
 ```bash
-codepiper slash <session-id> <command>
+codepiper resize <session-id> <cols> <rows>
 ```
 
 ### `tail`
 
-Tail raw session output.
+Prints the latest screen of a session on this host.
 
 ```bash
-codepiper tail <session-id> [--follow]
+codepiper tail <session-id> [--lines 100] [--follow]
 ```
 
-## Model
+## History and logs
 
-### `model`
+### `history`
 
-Get or switch the Claude Code model.
+**Source.** Searches the saved messages or events of a session.
 
 ```bash
-codepiper model <session-id>           # Get current model
-codepiper model <session-id> <model>   # Switch model
+codepiper history <session-id> --search "retry budget" --role assistant
+codepiper history <session-id> --around 184
+codepiper history <session-id> --events --source hook --limit 10 --json
 ```
 
-Model aliases: `sonnet`, `opus`, `haiku`, `opusplan`. Also accepts full model IDs like `claude-sonnet-4-5`.
+A search ignores case and accents, and reads back until it finds something. Ctrl+C stops it. Replace `184` with an entry ID from a result. `--before` and `--after` open other pages. Your shell may save the search text in its own history.
 
-## Policies
+### `export`
 
-### `policy`
-
-Manage permission policies.
+**Source.** Saves the conversation of a Claude Code session in a file that only you can read. It never replaces a file.
 
 ```bash
-codepiper policy list
-codepiper policy get <policy-id>
-codepiper policy create --name <name> --rules '<json>' [--priority <n>]
-codepiper policy update <policy-id> [--name <name>] [--rules '<json>'] [--priority <n>]
-codepiper policy delete <policy-id>
-codepiper policy toggle <policy-id>
-codepiper policy default <ask|deny>
+codepiper export <session-id> [--format md|json] [--output <file>]
 ```
 
-### `policy-set`
-
-Manage policy sets.
+### `logs`
 
 ```bash
-codepiper policy-set list
-codepiper policy-set get <set-id>
-codepiper policy-set create --name <name>
-codepiper policy-set update <set-id> --name <name>
-codepiper policy-set delete <set-id>
-codepiper policy-set add-policy <set-id> <policy-id>
-codepiper policy-set remove-policy <set-id> <policy-id>
+codepiper logs <session-id> [--follow] [--tail 50] [--source hook] [--type Stop] [--messages]
 ```
+
+`--source` is `hook`, `transcript`, `statusline` or `pty`. `--messages` shows only what you and the assistant wrote. `--since <event-id>` reads forward from an event.
+
+### `analytics`
+
+```bash
+codepiper analytics [overview|tokens|tools|activity|sessions] [--days <1|7|30|0>]
+```
+
+The default is `overview` for 7 days. `0` means all time.
 
 ### `audit`
-
-View the policy decision audit log.
 
 ```bash
 codepiper audit [--session <session-id>] [--limit <n>]
 ```
 
-## Analytics
+Lists policy decisions, 50 by default.
 
-### `analytics`
+## Policies
 
-View analytics and cost data.
+See [permission policies](/codepiper/docs/concepts/policies/) for the rule fields.
+
+### `policy`
 
 ```bash
-codepiper analytics [overview] [--days <1|7|30|0>]
-codepiper analytics tokens [--days <n>]
-codepiper analytics tools [--days <n>]
-codepiper analytics activity [--days <n>]
-codepiper analytics sessions [--days <n>]
+codepiper policy list [--session <session-id>]
+codepiper policy get <policy-id>
+codepiper policy create --name <name> --rules '<json>' [--priority <n>] [--session <session-id>]
+codepiper policy update <policy-id> [--name <name>] [--rules '<json>'] [--priority <n>] [--enabled <true|false>]
+codepiper policy toggle <policy-id>
+codepiper policy delete <policy-id>
+codepiper policy default <ask|deny>
 ```
 
-`--days 0` means all time.
+### `policy-set`
+
+```bash
+codepiper policy-set list
+codepiper policy-set get <set-id>
+codepiper policy-set create --name <name> [--description <text>] [--default]
+codepiper policy-set update <set-id> [--name <name>] [--description <text>]
+codepiper policy-set add-policy <set-id> <policy-id>
+codepiper policy-set remove-policy <set-id> <policy-id>
+codepiper policy-set delete <set-id>
+```
+
+New sessions get the set marked `--default`. To give a set to an existing session, use the dashboard or the [API](/codepiper/docs/api/rest/#session-policy-sets).
 
 ## Workflows
-
-### `workflow`
-
-Manage and run workflows.
 
 ```bash
 codepiper workflow create <file> [--id <id>]
@@ -226,88 +295,44 @@ codepiper workflow list
 codepiper workflow show <workflow-id>
 codepiper workflow run <workflow-id> [--var KEY=VALUE ...]
 codepiper workflow status <execution-id>
-codepiper workflow cancel <execution-id>
 codepiper workflow logs <execution-id> [--follow]
+codepiper workflow cancel <execution-id>
 ```
-
-## Authentication
-
-### `auth`
-
-Manage authentication.
-
-```bash
-codepiper auth status
-codepiper auth reset-password [--generate]
-codepiper auth reset-mfa
-codepiper auth sessions
-codepiper auth revoke-all
-```
-
-`reset-password` and `reset-mfa` are CLI-only operations (Unix socket access required).
 
 ## Settings
 
-### `workspace`
+### `auth`
 
-Manage workspaces.
+```bash
+codepiper auth status
+codepiper auth sessions
+codepiper auth revoke-all
+codepiper auth reset-password [--generate]
+codepiper auth reset-mfa
+```
+
+Use the two `reset` commands on the daemon host when you cannot sign in to the dashboard.
+
+### `workspace`
 
 ```bash
 codepiper workspace list
 codepiper workspace get <workspace-id>
-codepiper workspace create --name <name>
-codepiper workspace update <workspace-id> --name <name>
+codepiper workspace create --name <name> --path <directory>
+codepiper workspace update <workspace-id> [--name <name>] [--path <directory>]
 codepiper workspace delete <workspace-id>
 ```
 
 ### `env-set`
 
-Manage encrypted environment sets.
+Environment sets hold encrypted variables for sessions.
 
 ```bash
 codepiper env-set list
 codepiper env-set get <env-set-id>
 codepiper env-set create --name <name> --var KEY=VALUE [--var KEY=VALUE ...]
-codepiper env-set update <env-set-id> --name <name>
+codepiper env-set update <env-set-id> [--name <name>] [--var KEY=VALUE ...] [--unset KEY ...] [--replace]
 codepiper env-set delete <env-set-id>
 ```
 
-## Observability
-
-### `logs`
-
-View session event logs.
-
-```bash
-codepiper logs <session-id> [--follow] [--source <hook|transcript|pty>]
-```
-
-### `providers`
-
-List supported providers and their capabilities.
-
-```bash
-codepiper providers
-```
-
-### `doctor`
-
-Run diagnostics.
-
-```bash
-codepiper doctor
-```
-
-Checks: platform, Bun version, tmux version, provider binaries, API key status, daemon connectivity.
-
-## Internal
-
-### `hook-forward`
-
-Forward hook events from Claude Code to the daemon. This command is not meant to be called directly; it's configured in the per-session settings overlay.
-
-```bash
-codepiper hook-forward
-```
-
-Reads hook event data from stdin and forwards it to the daemon via Unix socket.
+`update --var` adds or changes the variables you name and keeps the others. `--unset` removes one, and `--replace` removes all that `--var` does not name. In release 0.2.1, `update --var` always replaces them all.

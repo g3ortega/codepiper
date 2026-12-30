@@ -1,154 +1,42 @@
 ---
-title: Adding a Provider
-description: How to extend CodePiper with a new AI coding tool provider.
+title: Adding a provider
+description: Register a coding CLI so that CodePiper can start it.
 section: contributing
 order: 2
 ---
 
-## Overview
+A provider is an entry in the registry: a command to run in tmux, and the features that work with it.
 
-CodePiper uses a provider abstraction to support different AI coding tools. Each provider implements a standard interface that the daemon's SessionManager calls to spawn, control, and monitor sessions.
+## Steps
 
-Currently shipped providers:
+1. Add the ID to `SUPPORTED_PROVIDERS` in `packages/core/src/types.ts`.
+2. Add a `ProviderDefinition` in `packages/daemon/src/providers/registry.ts`. The types are in `types.ts` beside it. Copy the closest entry:
+   - `claude-code` has hooks, a transcript and a settings file for each session.
+   - `codex` has launch arguments and resume, without hooks.
+   - `opencode` only opens a terminal.
+3. Return the command from `buildCommand` as an array, one argument per element.
+4. If the provider needs files before it starts, write them in `prepareSession` and list them in `cleanupArtifacts`.
+5. Set `capabilities` and `launchHints` to what works. The dashboard, the workflow validator and the API read them.
+6. Add the binary to the checks in `packages/cli/src/commands/doctor.ts`.
 
-- **claude-code**: Full integration with hooks, transcript tailing, and model switching
-- **codex**: Simpler integration with input-preflight policy enforcement
+## Capabilities
 
-## The Provider Interface
+| Field | Set it when |
+| --- | --- |
+| `interactiveOnly` | It takes no launch arguments, resume or workflow steps |
+| `nativeHooks` | It sends hook events to the daemon |
+| `supportsDangerousMode` | It has a flag that skips permission prompts |
+| `supportsTranscriptTailing` | The daemon can read its transcript |
+| `supportsTmuxAdoption` | The daemon can reconnect to its terminal |
+| `policyChannel` | `native-hooks`, `input-preflight` or `none` |
+| `metricsChannel` | `transcript`, `pty` or `none` |
 
-Every provider must implement this interface:
+## Check it
 
-```typescript
-interface Provider {
-  id: ProviderId;
-  startSession(opts: {
-    id: string;
-    cwd: string;
-    env: Record<string, string>;
-    args?: string[];
-    model?: string;
-    billingMode?: "subscription" | "api";
-  }): Promise<SessionHandle>;
-  sendText(sessionId: string, text: string): Promise<void>;
-  sendKeys(sessionId: string, keys: string[]): Promise<void>;
-  stopSession(sessionId: string): Promise<void>;
-  onEvent(cb: (event: ProviderEvent) => void): void;
-  switchModel?(sessionId: string, model: string): Promise<void>;
-  getCurrentModel?(sessionId: string): string | undefined;
-}
+```bash
+bun test packages/daemon/src/providers packages/daemon/src/workflows
+bun run typecheck
+bun run cli providers --format json
 ```
 
-### Required Methods
-
-| Method | Description |
-|--------|-------------|
-| `startSession` | Spawn a new tmux session with the provider CLI |
-| `sendText` | Send text input via `tmux send-keys -l` |
-| `sendKeys` | Send key sequences via `tmux send-keys` |
-| `stopSession` | Clean up the tmux session |
-| `onEvent` | Register a callback for provider events |
-
-### Optional Methods
-
-| Method | Description |
-|--------|-------------|
-| `switchModel` | Change the active model mid-session |
-| `getCurrentModel` | Return the current model identifier |
-
-## Provider Capabilities
-
-Providers declare their capabilities so the daemon and UI can adapt:
-
-```typescript
-interface ProviderCapabilities {
-  nativeHooks: boolean;       // Can emit structured hook events
-  transcriptTailing: boolean; // Produces JSONL transcripts
-  modelSwitching: boolean;    // Supports mid-session model changes
-  dangerousMode: boolean;     // Has a "skip permissions" flag
-  policyChannel: "native-hooks" | "input-preflight";
-  metricsChannel: "transcript" | "pty";
-}
-```
-
-The `policyChannel` determines how the daemon enforces permission policies:
-
-- **native-hooks**: The provider emits PermissionRequest events; the daemon responds via tmux keystrokes
-- **input-preflight**: The daemon intercepts terminal input and checks against policies before forwarding
-
-## Implementation Steps
-
-### 1. Define the provider
-
-Create a new file in `packages/daemon/src/providers/` (or a new package under `packages/providers/`):
-
-```typescript
-import type { Provider, ProviderCapabilities } from "@codepiper/core";
-
-export const myProvider: Provider = {
-  id: "my-tool",
-
-  async startSession(opts) {
-    // 1. Prepare environment variables
-    // 2. Build the CLI command
-    // 3. Spawn a tmux session: tmux new-session -d -s codepiper-<id> <command>
-    // 4. Return a SessionHandle
-  },
-
-  async sendText(sessionId, text) {
-    // tmux send-keys -t codepiper-<sessionId> -l "text"
-  },
-
-  async sendKeys(sessionId, keys) {
-    // tmux send-keys -t codepiper-<sessionId> <key>
-  },
-
-  async stopSession(sessionId) {
-    // tmux kill-session -t codepiper-<sessionId>
-  },
-
-  onEvent(cb) {
-    // Store callback for emitting events
-  },
-};
-```
-
-### 2. Register the provider
-
-Add your provider to the provider registry in the daemon startup:
-
-```typescript
-sessionManager.registerProvider(myProvider);
-```
-
-### 3. Handle policy enforcement
-
-Choose your policy channel:
-
-- If your tool supports hooks (structured event output), implement `native-hooks` and emit PermissionRequest events
-- If not, the daemon will use `input-preflight` to intercept terminal input
-
-### 4. Add CLI support
-
-Update `packages/cli/src/commands/start.ts` to accept your provider ID and any provider-specific flags.
-
-## Testing
-
-Test your provider by:
-
-1. Starting a session: `codepiper start -p my-tool -d ~/test-project`
-2. Sending input: `codepiper send <id> "hello"`
-3. Checking output: `codepiper tail <id> --follow`
-4. Verifying policies: Create a deny rule and confirm it's enforced
-5. Stopping: `codepiper stop <id>`
-
-## Codex as Reference
-
-The Codex provider is the simplest implementation and makes a good reference. It uses `input-preflight` policy enforcement and has no hooks or transcript tailing.
-
-The Claude Code provider is the most complete implementation, with hooks, transcript tailing, settings overlays, and model switching.
-
-## What's next
-
-- **[Development Setup](/codepiper/docs/contributing/development/)**: Local development environment
-- **[Testing Guide](/codepiper/docs/contributing/testing/)**: Writing and running tests
-- **[Architecture](/codepiper/docs/concepts/architecture/)**: How providers fit into the system
+Then start a session in a test project. Check that it accepts input, that it stops, and that options it does not support fail before it starts. Add it to the [provider table](/codepiper/docs/concepts/sessions/#providers).

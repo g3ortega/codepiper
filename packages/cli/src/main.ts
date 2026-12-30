@@ -1,26 +1,34 @@
 #!/usr/bin/env bun
 
+import { version } from "../../../package.json";
+import { SUPPORTED_PROVIDERS } from "../../core";
+import { assertRuntime } from "../../core/src/runtime";
 import { runAnalyticsCommand } from "./commands/analytics";
 import { runAttachCommand } from "./commands/attach";
 import { runAuditCommand } from "./commands/audit";
 import { runAuthCommand } from "./commands/auth";
 import { runDaemonCommand } from "./commands/daemon";
+import { runDeleteCommand } from "./commands/delete";
 import { runDoctorCommand } from "./commands/doctor";
 import { runEnvSetCommand } from "./commands/env-set";
+import { runExportCommand } from "./commands/export";
+import { runHistoryCommand } from "./commands/history";
 import { runHookForwardCommand } from "./commands/hook-forward";
+import { runKeepCommand } from "./commands/keep";
 import { runKeysCommand } from "./commands/keys";
-import { runKillCommand } from "./commands/kill";
 import { runLogsCommand } from "./commands/logs";
 import { runModelCommand } from "./commands/model";
+import { parallelHelp, runParallelCommand } from "./commands/parallel";
 import { runPolicyCommand } from "./commands/policy";
 import { runPolicySetCommand } from "./commands/policy-set";
 import { runProvidersCommand } from "./commands/providers";
 import { runResizeCommand } from "./commands/resize";
+import { runRetentionCommand } from "./commands/retention";
 import { runSendCommand } from "./commands/send";
+import { runRenameCommand, runResumeCommand, runTagCommand } from "./commands/session";
 import { runSessionsCommand } from "./commands/sessions";
-import { runSlashCommand } from "./commands/slash";
 import { runStartCommand } from "./commands/start";
-import { runStopCommand } from "./commands/stop";
+import { runKillCommand, runStopCommand } from "./commands/stop";
 import { runTailCommand } from "./commands/tail";
 import { runWorkflowCommand } from "./commands/workflow";
 import { runWorkspaceCommand } from "./commands/workspace";
@@ -28,15 +36,23 @@ import { runWorkspaceCommand } from "./commands/workspace";
 const COMMANDS = {
   auth: runAuthCommand,
   daemon: runDaemonCommand,
+  retention: runRetentionCommand,
   start: runStartCommand,
+  parallel: runParallelCommand,
   stop: runStopCommand,
   kill: runKillCommand,
+  resume: runResumeCommand,
   resize: runResizeCommand,
   sessions: runSessionsCommand,
+  history: runHistoryCommand,
+  export: runExportCommand,
+  rename: runRenameCommand,
+  tag: runTagCommand,
+  keep: runKeepCommand,
+  delete: runDeleteCommand,
   attach: runAttachCommand,
   send: runSendCommand,
   keys: runKeysCommand,
-  slash: runSlashCommand,
   tail: runTailCommand,
   model: runModelCommand,
   providers: runProvidersCommand,
@@ -54,31 +70,61 @@ const COMMANDS = {
 
 type CommandName = keyof typeof COMMANDS;
 
+const commandGroups = new Set<CommandName>([
+  "analytics",
+  "auth",
+  "daemon",
+  "retention",
+  "env-set",
+  "parallel",
+  "policy",
+  "policy-set",
+  "workflow",
+  "workspace",
+]);
+
+function requestedHelp(command: CommandName, args: string[]) {
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (arg === "-h" || arg === "--help") return true;
+    if (!commandGroups.has(command) && command !== "send" && command !== "keys") break;
+  }
+  return false;
+}
+
 function printUsage(): void {
   console.log(`Usage: codepiper <command> [options]
 
 Commands:
   auth          Manage authentication (status, reset-password, reset-mfa, sessions)
   daemon        Start/stop/status of the codepiper daemon
+  retention     Preview startup history cleanup without starting the daemon
   start         Start a new session
+  parallel      Launch isolated worktrees and compare the results
   stop          Stop a session gracefully
   kill          Force kill a session
+  resume        Reopen a stopped session
   resize        Resize a session terminal
-  sessions      List all sessions
+  sessions      List sessions or look up a launch
+  history       Search saved messages or events
+  export        Save a conversation as Markdown or JSON
+  rename        Name a session
+  tag           Show or change the tags of a session
+  keep          Keep a session through automatic cleanup
+  delete        Delete the saved history of a stopped session
   attach        Attach to a session (interactive or follow mode)
   send          Send text to a session
   keys          Send key sequences to a session
-  slash         Execute a slash command in a session
-  tail          Tail session output log
-  model         Get or switch model for a session (claude-code only)
+  tail          Read the latest local screen
+  model         Show requested and last observed model
   providers     List supported providers and capabilities
   policy        Manage permission policies (list, get, create, update, delete, toggle, default)
   policy-set    Manage policy sets (list, get, create, update, delete, add-policy, remove-policy)
   audit         View policy decision audit log
-  analytics     View analytics (overview, sessions, tools, costs, activity)
+  analytics     View analytics (overview, sessions, tools, tokens, activity)
   workspace     Manage workspaces (list, get, create, update, delete)
   env-set       Manage environment sets (list, get, create, update, delete)
-  logs          View event logs for a session
+  logs          Print and follow the events of a session
   doctor        Run diagnostics and health checks
   workflow      Manage and execute workflows
 
@@ -86,15 +132,20 @@ Internal Commands (called by hooks, not for direct use):
   hook-forward    Forward hook events to daemon
 
 Options:
-  -h, --help  Show help for a command
+  -h, --help     Show help for a command or subcommand
+  -v, --version  Print the installed CodePiper version
 
 Examples:
+  codepiper retention                                    # Preview history cleanup
   codepiper daemon --detach                              # Start daemon in background
   codepiper daemon stop                                  # Stop daemon
   codepiper start --provider claude-code --dir /path     # Start session
   codepiper start --provider codex --dir /path           # Start Codex session
+  codepiper start --provider opencode --dir /path        # Start OpenCode terminal
+  codepiper parallel start -p codex -p opencode          # Two isolated worktrees
+  codepiper parallel list --help                         # How to look up a lost launch
   codepiper stop <session-id>                            # Stop session
-  codepiper sessions                                     # List sessions
+  codepiper sessions --waiting                           # Sessions that need you
   codepiper attach <session-id>                          # Attach to session
   codepiper policy list                                  # List all policies
   codepiper policy-set list                              # List policy sets
@@ -102,12 +153,14 @@ Examples:
   codepiper workspace list                               # List workspaces
   codepiper audit --session <id>                         # View audit log
 
-For more information, visit: https://github.com/codepiper/codepiper
+Commands take a session ID, the first characters of it, or its name.
+For more information, visit https://github.com/g3ortega/codepiper
 `);
 }
 
 function printCommandHelp(command: CommandName): void {
   const help: Record<CommandName, string> = {
+    parallel: parallelHelp,
     auth: `Usage: codepiper auth <subcommand> [options]
 
 Manage authentication and security settings.
@@ -120,7 +173,7 @@ Subcommands:
   revoke-all      Revoke all active sessions
 
 Options:
-  -s, --socket <path>   Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>   Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper auth status
@@ -130,23 +183,42 @@ Examples:
   codepiper auth sessions
   codepiper auth revoke-all`,
 
+    retention: `Usage: codepiper retention [--json]
+
+Preview the next startup using this shell's environment. Reads only the local
+SQLite database. Does not contact the daemon, run migrations or delete history.
+
+CodePiper keeps saved sessions until you delete them. With
+CODEPIPER_RETENTION_HOURS set, startup removes stopped and crashed sessions
+older than that. Kept sessions and unfinished workflows are skipped.
+
+Options:
+  --json       Print counts and effective settings without paths or session data
+
+Examples:
+  codepiper retention
+  CODEPIPER_RETENTION_HOURS=720 codepiper retention --json
+  CODEPIPER_DB_PATH=/path/to/copy.db codepiper retention`,
+
     daemon: `Usage: codepiper daemon [start|stop|status] [options]
 
 Start, stop, or check status of the codepiper daemon.
 
 Subcommands:
   start         Start the daemon (default if no subcommand)
-  stop          Stop the running daemon
+  stop          Stop the daemon named by this home directory’s PID file (no options)
   status        Show daemon status
 
 Options:
   -s, --socket <path>         Unix socket path (default: /tmp/codepiper.sock)
   --detach                    Start daemon in background
   --web                       Enable web dashboard
-  --port <port>               HTTP port for web dashboard (default: 3000)
+  --port <port>               HTTP port for web dashboard (default: 3000, 0 disables HTTP)
   --web-dir <directory>       Custom web assets directory
 
 Examples:
+  codepiper retention                       # Preview history cleanup first
+  CODEPIPER_RETENTION_HOURS=720 codepiper daemon --web  # Expire after 30 days
   codepiper daemon                          # Start daemon (foreground)
   codepiper daemon --detach                 # Start daemon (background)
   codepiper daemon --detach --socket /tmp/codepiper-dev.sock
@@ -157,6 +229,7 @@ Examples:
 Environment Variables:
   CODEPIPER_SOCKET       Unix socket path (default: /tmp/codepiper.sock)
   CODEPIPER_DB_PATH      SQLite database path (default: ~/.codepiper/codepiper.db)
+  CODEPIPER_RETENTION_HOURS  Remove older stopped sessions on start (default: keep all)
   CODEPIPER_WS_PORT      WebSocket port (default: 9999)
   CODEPIPER_HTTP_PORT    HTTP port (default: 3000, overridden by --port)`,
 
@@ -165,22 +238,39 @@ Environment Variables:
 Start a new session with the specified provider.
 
 Options:
-  -p, --provider <provider>   Provider to use (claude-code, codex)
+  -p, --provider <provider>   Provider to use (${SUPPORTED_PROVIDERS.join(", ")})
   -d, --dir <directory>       Working directory (default: current directory)
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -b, --billing <mode>        Billing mode: subscription (default) or api
   --dangerous                 Bypass CodePiper policy checks for this session
+  --model <id>                Model ID or alias for Claude Code or Codex
+  --effort <level>            Reasoning effort for Claude Code or Codex
+  --fallback-model <ids>      Up to three models for Claude Code to try when the
+                              first is overloaded
   --env-set <id>              Environment set to apply (repeatable)
-  --worktree                  Enable git worktree isolation
+  --worktree                  Start a new isolated branch at HEAD
   --create-branch <name>      Create a new branch in worktree
-  --workspace <id>            Workspace to use
+  --branch <name>             Use an existing local branch in a worktree
+  --base <ref>                Start a new worktree branch at a commit
+  --keep-worktree             Keep even a clean checkout on stop or kill
+  --workspace <id>            Use a saved workspace path instead of --dir
   --validate                  Validate configuration before starting
+  --launch-id <uuid-v4>       Supply a fresh lowercase UUID v4 for this launch
   -- [args...]                Additional arguments to pass to the provider
 
+Save the optional launch ID before starting. If a reply is lost, run
+codepiper sessions --launch-id <uuid-v4> on the same daemon. Only updated
+daemons reject duplicate IDs, and only while they retain the record.
+
+OpenCode starts an interactive terminal with its own server (--standalone).
+It does not accept --dangerous or extra provider arguments.
+
 Examples:
-  codepiper start --provider claude-code
+  codepiper start --provider claude-code --model sonnet --effort high
   codepiper start -p claude-code -d /path/to/repo
   codepiper start -p codex -d /path/to/repo
+  codepiper start -p codex --launch-id <uuid-v4>
+  codepiper start -p opencode -d /path/to/repo
   codepiper start --provider claude-code --worktree --create-branch feature-x
   codepiper start --provider codex --dangerous
   codepiper start --provider claude-code --env-set prod-keys
@@ -191,124 +281,203 @@ Examples:
 Stop a session gracefully.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper stop abc123def`,
+  codepiper stop abc123de`,
 
     kill: `Usage: codepiper kill <session-id> [options]
 
 Force kill a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper kill abc123def`,
+  codepiper kill abc123de`,
 
     resize: `Usage: codepiper resize <session-id> <cols> <rows> [options]
 
 Resize a session terminal.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
-  codepiper resize abc123def 120 40`,
+  codepiper resize abc123de 120 40`,
+
+    resume: `Usage: codepiper resume <session> [options]
+
+Reopen a stopped or crashed session in its folder. A Claude Code or Codex
+conversation continues where it ended.
+
+Options:
+  --model <id>                Continue with another model
+  --effort <level>            Continue with another reasoning effort
+  --restart                   Stop the terminal first if it still runs
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
+
+Examples:
+  codepiper resume abc123de
+  codepiper resume api --model opus --restart`,
+
+    rename: `Usage: codepiper rename <session> <name> | --clear
+
+Name a session. The other commands and the dashboard accept the new name.
+
+Examples:
+  codepiper rename abc123de api refactor
+  codepiper rename abc123de --clear`,
+
+    tag: `Usage: codepiper tag <session> [tag...] [--remove <tag>]
+
+Show the tags of a session, or add and remove some.
+
+Examples:
+  codepiper tag abc123de backend urgent
+  codepiper tag abc123de --remove urgent`,
+
+    keep: `Usage: codepiper keep <session-id> [--off] [-s, --socket <path>]
+
+Keep a session and its history through automatic cleanup. Applies to every
+client of this daemon. Worktree cleanup is separate. With --off an old session
+may expire on the next cleanup if CODEPIPER_RETENTION_HOURS is set. List protected sessions with sessions --kept.`,
+
+    delete: `Usage: codepiper delete <session-id> [-y, --yes] [-s, --socket <path>]
+
+Delete the messages, events, usage and tags of one stopped session, and what
+finished workflow runs read from it. Asks first unless you pass --yes. Refuses a running or kept session and one that an
+unfinished workflow uses. Git worktrees and the provider's own files stay.`,
+
+    history: `Usage: codepiper history <session-id> [options]
+
+Read a page of saved messages, newest first. A search reads on until it finds
+something. Follow the printed cursor with the same filters for the next page.
+
+  --events                    Read raw event summaries instead of messages
+  --search <text>             Literal text. Ignores case and accents
+  --role <role>               user, assistant, tool or system (messages only)
+  --source <source>           hook, transcript, statusline or pty (events only)
+  --before <id>               Read an older page
+  --after <id>                Read a newer page, or use 0 to start at the beginning
+  --around <id>               Open nearby entries without filters
+  --limit <n>                 Number of matches per page, 1–50 (default 25)
+  --json                      Print entries and cursors as JSON
+  -s, --socket <path>         Daemon socket path
+
+  codepiper history 7b90a45c --role assistant --search "retry"
+  codepiper history 7b90a45c --events --around 482`,
+
+    export: `Usage: codepiper export <session-id> [options]
+
+Save the whole conversation of a Claude Code session. Markdown leaves thinking
+out. JSON has every transcript row. The file can contain secrets, so only you
+can read it. An existing file is never replaced.
+
+  --format <format>           md or json (default: md)
+  -o, --output <file>         Default: codepiper-<id>.md in this folder
+  -s, --socket <path>         Daemon socket path
+
+  codepiper export 7b90a45c
+  codepiper export 7b90a45c --format json --output conversation.json`,
 
     sessions: `Usage: codepiper sessions [options]
 
-List all sessions managed by the daemon.
+List sessions, those that need you first. With --launch-id, check one
+launch without starting a terminal. Other commands accept the printed ID or name.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
   -p, --provider <provider>   Filter by provider
   --status <status>           Filter by status
+  --waiting                   Only sessions that need you: an open question, or a
+                              finished or failed turn
+  --kept                      Only sessions protected from automatic cleanup
+  --project <path>            Match a project and its managed worktrees (use . here)
+  --search <text>             Match a name, ID, folder, branch, model or tag
+  --tag <name>                Match an exact tag
+  --launch-id <uuid-v4>       Look up a lowercase UUID v4 from start
+  --json                      Shorthand for --format json
+
+Lookup accepts socket and output options only. A registered session may have
+stopped. A missing record does not rule out a launch. Check existing terminals
+before starting again.
 
 Examples:
   codepiper sessions
-  codepiper sessions --format json
+  codepiper sessions --launch-id <uuid-v4> --json
+  codepiper sessions --waiting
   codepiper sessions --provider claude-code --status RUNNING`,
 
     attach: `Usage: codepiper attach <session-id> [options]
 
 Attach to a running session for interactive use or to follow output.
+Ctrl+C goes to the program. The first line says how to detach.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --follow                Follow mode (read-only, no input)
 
 Examples:
-  codepiper attach abc123def
-  codepiper attach abc123def --follow`,
+  codepiper attach abc123de
+  codepiper attach abc123de --follow`,
 
-    send: `Usage: codepiper send <session-id> [text] [options]
+    send: `Usage: codepiper send <session-id> [options] [--] [text]
 
 Send text and/or an image to a session.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -n, --newline               Append newline (default: true)
-  --no-newline                Don't append newline
+  --draft                     Type one plain-text line without pressing Enter
+  --no-newline                Omit the final Enter. Embedded line breaks still reach the terminal.
+  --                          Treat all remaining arguments as text, even flags
   -i, --image <path-or-url>   Attach an image (local file or URL)
 
 Examples:
-  codepiper send abc123def "What is the capital of France?"
-  codepiper send abc123def "Analyze this" --image ./screenshot.png
-  codepiper send abc123def --image ./chart.png
-  codepiper send abc123def -i https://example.com/diagram.png "Explain this"
-  codepiper send abc123def "partial text" --no-newline`,
+  codepiper send abc123de "What is the capital of France?"
+  codepiper send abc123de "Analyze this" --image ./screenshot.png
+  codepiper send abc123de --image ./chart.png
+  codepiper send abc123de -i https://example.com/diagram.png "Explain this"
+  codepiper send abc123de "partial text" --no-newline
+  codepiper send abc123de --draft -- "- revisar café --help"
+  codepiper send abc123de /compact
+
+Drafts reach the running terminal immediately. Inspect the line before pressing Enter.
+Draft mode rejects line breaks, control characters and images. Put options before --.`,
 
     keys: `Usage: codepiper keys <session-id> <key...> [options]
 
-Send key sequences to a session.
+Send key sequences to a session. Use -- before literal keys that start with a dash.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Supported keys:
   ctrl+c, ctrl+d, ctrl+r, enter, escape, tab, up, down, left, right
 
 Examples:
-  codepiper keys abc123def ctrl+c
-  codepiper keys abc123def enter
-  codepiper keys abc123def up up enter`,
+  codepiper keys abc123de ctrl+c
+  codepiper keys abc123de enter
+  codepiper keys abc123de up up enter`,
 
-    slash: `Usage: codepiper slash <session-id> <command> [args...] [options]
+    model: `Usage: codepiper model <session-id> [-s|--socket <path>]
 
-Execute a slash command in a session.
-
-Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
-
-Examples:
-  codepiper slash abc123def status
-  codepiper slash abc123def help
-  codepiper slash abc123def clear`,
-
-    model: `Usage: codepiper model <session-id> [model] [options]
-
-Get or switch model for a session (claude-code only).
-
-Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
-
-Available models:
-  sonnet, opus, haiku, opusplan
-  claude-sonnet-4-5, claude-opus-4-6, claude-haiku-4-5
-
-Examples:
-  codepiper model abc123def                   # Get current model
-  codepiper model abc123def sonnet            # Switch to sonnet
-  codepiper model abc123def claude-opus-4-6   # Switch to opus`,
+Show the launch settings and last model reported by the transcript.
+The transcript may lag behind the terminal. To change models, open
+/model in Claude Code or Codex, or /models in OpenCode.`,
 
     providers: `Usage: codepiper providers [options]
 
 List provider capabilities reported by the daemon.
+Use --models codex to read the installed CLI's bundled list. Your account
+may have access to different models.
+
+  codepiper providers --models codex --format json
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --format <format>       Output format (table, json) (default: table)
 
 Examples:
@@ -326,6 +495,7 @@ Subcommands:
   update <id>   Update a policy
   delete <id>   Delete a policy
   toggle <id>   Toggle policy enabled/disabled
+  default       Show or set what happens when no rule matches (ask or deny)
 
 Options:
   --session <id>    Filter by or assign to session
@@ -336,10 +506,11 @@ Options:
 
 Examples:
   codepiper policy list
-  codepiper policy list --session abc123def
-  codepiper policy get 1
-  codepiper policy create --name "Allow reads" --rules '[{"pattern":"Read","action":"allow"}]'
-  codepiper policy toggle 1`,
+  codepiper policy list --session abc123de
+  codepiper policy get "Allow reads"
+  codepiper policy create --name "Allow reads" --rules '[{"tool":"Read","action":"allow"}]'
+  codepiper policy toggle "Allow reads"
+  codepiper policy default deny`,
 
     "policy-set": `Usage: codepiper policy-set <subcommand> [options]
 
@@ -362,7 +533,7 @@ Options:
 Examples:
   codepiper policy-set list
   codepiper policy-set create --name "Production" --default
-  codepiper policy-set add-policy 1 5`,
+  codepiper policy-set add-policy Production "Allow reads"`,
 
     audit: `Usage: codepiper audit [options]
 
@@ -375,7 +546,7 @@ Options:
 
 Examples:
   codepiper audit
-  codepiper audit --session abc123def
+  codepiper audit --session abc123de
   codepiper audit --limit 100`,
 
     analytics: `Usage: codepiper analytics [subcommand] [options]
@@ -386,16 +557,16 @@ Subcommands:
   overview      Summary statistics (default)
   sessions      Session metrics
   tools         Tool usage breakdown
-  costs         Token costs and billing
+  tokens        Tokens and estimated cost by model
   activity      Activity timeline
 
 Options:
-  --days <n>        Time range in days (default: 7)
+  --days <n>        1, 7 (default), 30, or 0 for all time
   -s, --socket <path>  Daemon socket path
 
 Examples:
   codepiper analytics
-  codepiper analytics costs --days 30
+  codepiper analytics tokens --days 30
   codepiper analytics tools`,
 
     workspace: `Usage: codepiper workspace <subcommand> [options]
@@ -412,12 +583,11 @@ Subcommands:
 Options:
   --name <name>         Workspace name
   --path <path>         Workspace directory path
-  --description <desc>  Workspace description
 
 Examples:
   codepiper workspace list
   codepiper workspace create --name "Backend" --path /opt/repos/backend
-  codepiper workspace get 1`,
+  codepiper workspace get Backend`,
 
     "env-set": `Usage: codepiper env-set <subcommand> [options]
 
@@ -433,54 +603,63 @@ Subcommands:
 Options:
   --name <name>         Set name
   --description <desc>  Set description
-  --var KEY=VALUE       Add a variable (repeatable)
+  --var KEY=VALUE       Set a variable (repeatable)
+  --unset KEY           Remove a variable (update only, repeatable)
+  --replace             Remove every variable that --var does not name (update only)
 
 Examples:
   codepiper env-set list
   codepiper env-set create --name "Production" --var API_KEY=xxx --var DB_HOST=prod-db
-  codepiper env-set get 1`,
+  codepiper env-set update Production --var API_KEY=yyy --unset DB_HOST
+  codepiper env-set get Production`,
 
     tail: `Usage: codepiper tail <session-id> [options]
 
-Tail the session output log file.
+Read the latest saved screen from this host. For an event stream, use logs.
 
 Options:
-  -f, --follow                Follow mode (stream new output)
+  -f, --follow                Follow screen replacements, including shorter frames
   -n, --lines <count>         Number of lines to show (default: 50)
 
 Examples:
-  codepiper tail abc123def
-  codepiper tail abc123def --lines 100
-  codepiper tail abc123def --follow`,
+  codepiper tail abc123de
+  codepiper tail abc123de --lines 100
+  codepiper tail abc123de --follow`,
 
     logs: `Usage: codepiper logs <session-id> [options]
 
-View event logs for a session.
+Print the stored events of a session, oldest first, and follow new ones. To
+search or go back through messages, use codepiper history.
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
   -f, --follow                Follow mode (stream new events)
-  -n, --tail <count>          Number of events to show (default: 100)
-  --since <event-id>          Show events after this ID
-  --format <format>           Output format (pretty, json) (default: pretty)
+  -n, --tail <count>          Newest events to show (default: 100)
+  --since <event-id>          Read forward from this ID, up to --tail events.
+                              With --follow, without a limit
+  --source <source>           Only hook or transcript events
+  --type <type>               Only events of this type
+  -m, --messages              Only the words of the person and the assistant
+  --format <format>           pretty, text (same as --messages) or json
 
 Examples:
-  codepiper logs abc123def
-  codepiper logs abc123def --tail 50
-  codepiper logs abc123def --follow
-  codepiper logs abc123def --format json`,
+  codepiper logs abc123de
+  codepiper logs abc123de --tail 50
+  codepiper logs abc123de --follow
+  codepiper logs abc123de --format json`,
 
     doctor: `Usage: codepiper doctor [options]
 
 Run diagnostics to check the health of the codepiper installation.
 
 Checks:
-  - Claude Code installation and version
-  - Environment variables (ANTHROPIC_API_KEY warning)
+  - tmux, Claude Code, Codex CLI and OpenCode CLI installations and versions
+  - OpenCode support for --standalone
+  - Whether ANTHROPIC_API_KEY is set
   - Daemon status
 
 Options:
-  -s, --socket <path>         Daemon socket path (default: /tmp/codepiper.sock)
+  -s, --socket <path>         Daemon socket path (overrides CODEPIPER_SOCKET)
 
 Examples:
   codepiper doctor`,
@@ -501,26 +680,16 @@ Subcommands:
 Examples:
   codepiper workflow create workflow.yaml
   codepiper workflow list
-  codepiper workflow run <workflow-id>
+  codepiper workflow run "Nightly review" --var project=/path
   codepiper workflow status <execution-id>`,
 
     "hook-forward": `Usage: codepiper hook-forward
 
-INTERNAL COMMAND - Not for direct use
+Claude calls this command with one hook event on stdin. The daemon sets
+CODEPIPER_UNIX_SOCK, CODEPIPER_SESSION and CODEPIPER_SECRET.
 
-This command is called by Claude Code hooks to forward events to the daemon.
-It reads JSON from stdin, POSTs to the daemon's hooks endpoint, and handles
-PermissionRequest responses.
-
-Environment variables (set by daemon when spawning session):
-  CODEPIPER_UNIX_SOCK    Path to daemon socket
-  CODEPIPER_SESSION      Session ID for metadata
-  CODEPIPER_SECRET       Authentication token
-
-Exit codes:
-  0   Success
-  2   Block action (for PermissionRequest deny)
-  1   Error`,
+PermissionRequest returns a hook decision on stdout for allow or deny.
+Both exit successfully. Ask leaves stdout empty so Claude can prompt you.`,
   };
 
   console.log(help[command]);
@@ -534,9 +703,15 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (args[0] === "--version" || args[0] === "-v") {
+    console.log(version);
+    return;
+  }
+
   const command = args[0] as CommandName;
 
-  if (args[1] === "-h" || args[1] === "--help") {
+  const commandArgs = args.slice(1);
+  if (requestedHelp(command, commandArgs)) {
     if (command in COMMANDS) {
       printCommandHelp(command);
     } else {
@@ -551,9 +726,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const commandArgs = args.slice(1);
-
   try {
+    assertRuntime();
     await COMMANDS[command](commandArgs);
   } catch (error: any) {
     console.error(`Error: ${error.message}`);

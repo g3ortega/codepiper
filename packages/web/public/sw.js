@@ -57,42 +57,21 @@ function toAbsoluteUrl(urlOrPath) {
 
 async function focusOrOpenClient(urlOrPath) {
   const targetUrl = toAbsoluteUrl(urlOrPath);
-  const targetOrigin = new URL(targetUrl).origin;
   const windowClients = await self.clients.matchAll({
     type: "window",
     includeUncontrolled: true,
   });
 
+  // Navigating an unrelated tab would discard its in-memory drafts.
   for (const client of windowClients) {
-    if (!(client && typeof client.url === "string")) {
-      continue;
-    }
-
-    let clientOrigin;
+    if (client.url !== targetUrl || typeof client.focus !== "function") continue;
     try {
-      clientOrigin = new URL(client.url).origin;
-    } catch {
-      continue;
-    }
-
-    if (clientOrigin !== targetOrigin) {
-      continue;
-    }
-
-    if ("navigate" in client && typeof client.navigate === "function" && client.url !== targetUrl) {
-      try {
-        await client.navigate(targetUrl);
-      } catch {
-        // If navigation fails, still attempt to focus the existing client.
-      }
-    }
-
-    if (typeof client.focus === "function") {
       await client.focus();
       return;
+    } catch {
+      // A matching tab may have closed since matchAll().
     }
   }
-
   await self.clients.openWindow(targetUrl);
 }
 

@@ -1,29 +1,52 @@
-/**
- * API route handlers
- */
-
-import type { EventBus } from "@codepiper/core";
-import { SessionNotFoundError } from "@codepiper/core";
-import type { Database, EventSource } from "../db/db";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { version } from "../../../../package.json";
+import type { EventBus, SessionHandle } from "../../../core";
+import { isRecord, SessionNotFoundError } from "../../../core";
+import { launchModelFields } from "../../../core/src/launchModel";
+import { filterSessions, withSessionCustomName } from "../../../core/src/sessionLibrary";
+import type { Database } from "../db/db";
+import { validateGitRef } from "../git/gitUtils";
+import { CheckoutRestoreError, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { PushNotifier } from "../notifications/pushNotifier";
+import { bundledEffortError } from "../providers/codexCatalog";
 import {
   getProviderDefinition,
+  getProviderLaunchError,
   isProviderId,
   listProviderDefinitions,
   listSupportedProviders,
+  providerCommand,
 } from "../providers/registry";
 import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import type { SessionManager } from "../sessions/sessionManager";
+import { policyRulesError } from "../sessions/policyTypes";
+import {
+  PromptBlockedError,
+  SessionInUseError,
+  type SessionManager,
+} from "../sessions/sessionManager";
+import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "../sessions/sessionRecovery";
+import {
+  listTmuxSessionNames,
+  TmuxSessionMissingError,
+  TmuxUnavailableError,
+} from "../sessions/tmuxSessionProbe";
 import { handleHookEvent } from "./hooks";
 import { enforceInputPolicyPreflight } from "./inputPolicy";
+import { renderMetrics } from "./metrics";
+import {
+  createSessionForLaunch,
+  readSessionLaunchId,
+  sessionLaunchConflict,
+} from "./sessionLaunchRoutes";
+import { parseSessionListQuery } from "./sessionLibraryRoutes";
 import {
   validateArgs,
   validateCwd,
   validateEnv,
   validateImageUpload,
   validateKeys,
-  validateModel,
   validateText,
 } from "./validation";
 
@@ -45,10 +68,6 @@ export interface RouteContext {
 
 const SESSION_CUSTOM_NAME_MAX_LENGTH = 80;
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const codePoint = value.charCodeAt(index);
@@ -59,31 +78,16 @@ function hasControlCharacters(value: string): boolean {
   return false;
 }
 
-function upsertSessionCustomName(
-  metadata: Record<string, unknown> | undefined,
-  customName: string | null
-): Record<string, unknown> {
-  const current = isObjectRecord(metadata) ? metadata : {};
-  const next = { ...current };
-  const currentUi = isObjectRecord(current.ui) ? current.ui : {};
-  const nextUi = { ...currentUi };
-
-  if (customName) {
-    nextUi.customName = customName;
-  } else {
-    delete nextUi.customName;
-  }
-
-  if (Object.keys(nextUi).length > 0) {
-    next.ui = nextUi;
-  } else {
-    delete next.ui;
-  }
-
-  return Object.keys(next).length > 0 ? next : {};
-}
-
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
+  if (
+    error instanceof CheckoutRestoreError ||
+    error instanceof WorktreeIdentityError ||
+    error instanceof SessionInUseError
+  )
+    return Response.json({ error: error.message }, { status: 409 });
+  if (error instanceof TmuxUnavailableError) {
+    return Response.json({ error: error.message }, { status: 503 });
+  }
   if (error instanceof SessionNotFoundError) {
     return Response.json({ error: error.message }, { status: 404 });
   }
@@ -93,116 +97,115 @@ function errorResponse(error: unknown, fallbackStatus = 500): Response {
   );
 }
 
-function listActiveDbSessions(ctx: RouteContext) {
-  return [
-    ...ctx.db.listSessions({ status: "RUNNING" }),
-    ...ctx.db.listSessions({ status: "STARTING" }),
-  ];
-}
-
-function listCodepiperTmuxSessionNames(): Set<string> | null {
-  try {
-    const tmuxResult = Bun.spawnSync(["tmux", "list-sessions", "-F", "#{session_name}"], {
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    if (tmuxResult.exitCode !== 0) {
-      return null;
-    }
-
-    const names = (tmuxResult.stdout?.toString() ?? "")
-      .split("\n")
-      .map((name) => name.trim())
-      .filter((name) => name.startsWith("codepiper-"));
-    return new Set(names);
-  } catch {
-    return null;
-  }
-}
-
 export async function handleHealth(_req: Request, ctx: RouteContext): Promise<Response> {
-  const activeDbSessions = listActiveDbSessions(ctx);
-  const activeInMemorySessionIds = new Set(
-    ctx.sessionManager.listSessions().map((session) => session.id)
+  const unmanaged = listActiveDbSessions(ctx.db).filter(
+    (session) => !ctx.sessionManager.getSession(session.id)
   );
-  const tmuxSessionNames = listCodepiperTmuxSessionNames();
-
-  let zombieSessionCount = 0;
-  for (const session of activeDbSessions) {
-    if (activeInMemorySessionIds.has(session.id)) {
-      continue;
-    }
-    if (tmuxSessionNames?.has(`codepiper-${session.id}`)) {
-      continue;
-    }
-    zombieSessionCount++;
-  }
+  const names = unmanaged.length ? await listTmuxSessionNames() : new Set<string>();
+  const zombieSessionCount = names
+    ? unmanaged.filter((session) => !names.has(`codepiper-${session.id}`)).length
+    : 0;
 
   return Response.json({
     status: "ok",
     zombieSessionCount,
+    tmuxUnavailable: names === null || ctx.sessionManager.tmuxUnavailable || undefined,
   });
+}
+
+export async function handleMetrics(
+  _req: Request,
+  ctx: Pick<RouteContext, "db">
+): Promise<Response> {
+  try {
+    return new Response(renderMetrics(ctx.db), {
+      headers: {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return Response.json({ error: "Metrics unavailable" }, { status: 500 });
+  }
 }
 
 export async function handleVersion(_req: Request, _ctx: RouteContext): Promise<Response> {
   return Response.json({
-    version: "0.1.0",
+    version,
     bun: Bun.version,
   });
 }
 
 export async function handleListProviders(_req: Request, _ctx: RouteContext): Promise<Response> {
-  return Response.json({
-    providers: listProviderDefinitions().map((provider) => ({
+  const tmuxOnPath = Boolean(Bun.which("tmux"));
+  const providers = listProviderDefinitions().map((provider) => {
+    const command = providerCommand(provider.id);
+    return {
       id: provider.id,
       label: provider.label,
       runtime: provider.runtime,
       capabilities: provider.capabilities,
       launchHints: provider.launchHints,
-    })),
+      availability: { command, onPath: Boolean(Bun.which(command)), tmuxOnPath },
+    };
   });
+  return Response.json({ providers }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function handleListSessions(_req: Request, ctx: RouteContext): Promise<Response> {
+export async function handleListSessions(req: Request, ctx: RouteContext): Promise<Response> {
+  const query = parseSessionListQuery(req);
+  if (query instanceof Response) return query;
+
   // Merge in-memory (active) sessions with DB (stopped/crashed) sessions
   const activeSessions = ctx.sessionManager.listSessions();
   const activeIds = new Set(activeSessions.map((s) => s.id));
   const dbSessions = ctx.db.listSessions().filter((s) => !activeIds.has(s.id));
 
-  // Health check DB-only sessions that claim to be active
-  const adoptedSessions: any[] = [];
+  const needsInventory = dbSessions.some((session) =>
+    ACTIVE_SESSION_STATUSES.includes(session.status)
+  );
+  const names = needsInventory ? await listTmuxSessionNames() : new Set<string>();
+  let tmuxUnavailable = names === null;
+  const adoptedSessions: typeof dbSessions = [];
   const remainingDbSessions: typeof dbSessions = [];
 
   for (const session of dbSessions) {
-    if (session.status === "RUNNING" || session.status === "STARTING") {
-      const tmuxCheck = Bun.spawnSync(["tmux", "has-session", "-t", `codepiper-${session.id}`], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      if (tmuxCheck.exitCode !== 0) {
-        ctx.db.updateSession(session.id, { status: "STOPPED" });
-        session.status = "STOPPED";
-        remainingDbSessions.push(session);
-      } else {
-        // Tmux alive but not in memory — auto-adopt
-        try {
-          const adopted = await ctx.sessionManager.adoptSession(session.id);
-          adoptedSessions.push(adopted);
-        } catch {
-          remainingDbSessions.push(session);
-        }
-      }
-    } else {
+    if (!(names && ACTIVE_SESSION_STATUSES.includes(session.status))) {
       remainingDbSessions.push(session);
+    } else if (!names.has(`codepiper-${session.id}`)) {
+      remainingDbSessions.push(ctx.sessionManager.markMissingSessionStopped(session));
+    } else if (tmuxUnavailable) {
+      // If even a listed terminal failed verification, avoid another timeout per row.
+      remainingDbSessions.push(session);
+    } else {
+      try {
+        adoptedSessions.push(await ctx.sessionManager.adoptSession(session.id));
+      } catch (error) {
+        tmuxUnavailable = error instanceof TmuxUnavailableError;
+        remainingDbSessions.push(ctx.db.getSession(session.id) ?? session);
+      }
     }
   }
 
+  const tags = ctx.db.listSessionTags();
+  const kept = ctx.db.listKeptSessionIds();
+  const sessions = [...activeSessions, ...adoptedSessions, ...remainingDbSessions].map(
+    (session) => ({
+      ...session,
+      tags: tags.get(session.id) ?? [],
+      ...(kept.has(session.id) && { kept: true }),
+    })
+  );
   return Response.json({
-    sessions: [...activeSessions, ...adoptedSessions, ...remainingDbSessions],
+    sessions: filterSessions(sessions, query),
+    tmuxUnavailable: tmuxUnavailable || ctx.sessionManager.tmuxUnavailable || undefined,
   });
 }
 
 export async function handleCreateSession(req: Request, ctx: RouteContext): Promise<Response> {
+  const launchId = readSessionLaunchId(req);
+  if (launchId instanceof Response) return launchId;
+
   let body: any;
   try {
     body = await req.json();
@@ -210,8 +213,7 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  // Validate required fields
-  if (!body.provider) {
+  if (!body?.provider) {
     return Response.json({ error: "Missing required field: provider" }, { status: 400 });
   }
 
@@ -235,6 +237,12 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   const cwdValidation = validateCwd(body.cwd);
   if (!cwdValidation.valid) {
     return Response.json({ error: cwdValidation.error }, { status: 400 });
+  }
+
+  // A retry must still find the attempt if its environment or launch options changed.
+  if (launchId) {
+    const conflict = sessionLaunchConflict(ctx, launchId);
+    if (conflict) return conflict;
   }
 
   // Validate optional env (if provided)
@@ -269,14 +277,9 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   if (body.dangerousMode !== undefined && typeof body.dangerousMode !== "boolean") {
     return Response.json({ error: "dangerousMode must be a boolean" }, { status: 400 });
   }
-  if (
-    body.dangerousMode === true &&
-    providerDefinition.capabilities.supportsDangerousMode !== true
-  ) {
-    return Response.json(
-      { error: `dangerousMode is not supported for provider ${providerDefinition.id}` },
-      { status: 400 }
-    );
+  const launchError = getProviderLaunchError(providerDefinition, body);
+  if (launchError) {
+    return Response.json({ error: launchError }, { status: 400 });
   }
 
   // Validate optional envSetIds (if provided)
@@ -306,8 +309,21 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     if (typeof body.worktree.createBranch !== "boolean") {
       return Response.json({ error: "worktree.createBranch must be a boolean" }, { status: 400 });
     }
-    if (body.worktree.startPoint !== undefined && typeof body.worktree.startPoint !== "string") {
-      return Response.json({ error: "worktree.startPoint must be a string" }, { status: 400 });
+    if (body.worktree.keep !== undefined && typeof body.worktree.keep !== "boolean") {
+      return Response.json({ error: "worktree.keep must be a boolean" }, { status: 400 });
+    }
+    if (body.worktree.startPoint !== undefined) {
+      if (typeof body.worktree.startPoint !== "string" || !body.worktree.createBranch) {
+        return Response.json(
+          { error: "worktree.startPoint requires a new branch and a string ref" },
+          { status: 400 }
+        );
+      }
+      try {
+        validateGitRef(body.worktree.startPoint);
+      } catch {
+        return Response.json({ error: "Invalid worktree.startPoint" }, { status: 400 });
+      }
     }
   }
 
@@ -339,29 +355,46 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     }
   }
 
-  try {
-    const session = await ctx.sessionManager.createSession({
-      provider: body.provider,
-      cwd: body.cwd,
-      env: body.env,
-      args: body.args,
-      billingMode: body.billingMode,
-      dangerousMode: body.dangerousMode,
-      envSetIds: body.envSetIds,
-      providerResume:
-        body.providerResume !== undefined
-          ? {
-              providerSessionId: body.providerResume.providerSessionId.trim(),
-              mode: body.providerResume.mode,
-            }
-          : undefined,
-      worktree: body.worktree,
-    });
+  const issue = await bundledEffortError(body.provider, body);
+  if (issue)
+    return (
+      (launchId && sessionLaunchConflict(ctx, launchId)) ||
+      Response.json({ error: issue }, { status: 400 })
+    );
 
+  const options = {
+    provider: body.provider,
+    cwd: body.cwd,
+    env: body.env,
+    args: body.args ?? undefined,
+    ...launchModelFields(body),
+    billingMode: body.billingMode,
+    dangerousMode: body.dangerousMode,
+    envSetIds: body.envSetIds,
+    providerResume:
+      body.providerResume !== undefined
+        ? {
+            providerSessionId: body.providerResume.providerSessionId.trim(),
+            mode: body.providerResume.mode,
+          }
+        : undefined,
+    worktree: body.worktree,
+  };
+
+  if (launchId) return createSessionForLaunch(ctx, launchId, options);
+  try {
+    const session = await ctx.sessionManager.createSession(options);
     return Response.json({ session }, { status: 201 });
   } catch (error) {
     return errorResponse(error);
   }
+}
+
+function sessionSnapshot(ctx: RouteContext, session: SessionHandle, unavailable = false) {
+  return Response.json({
+    session: ctx.db.isSessionKept(session.id) ? { ...session, kept: true } : session,
+    ...(unavailable && { tmuxUnavailable: true }),
+  });
 }
 
 export async function handleGetSession(
@@ -369,83 +402,91 @@ export async function handleGetSession(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Try in-memory first (active sessions), then fall back to DB (stopped/crashed)
-  const inMemory = ctx.sessionManager.getSession(sessionId);
-  if (inMemory) {
-    return Response.json({ session: inMemory });
-  }
-
+  const live = ctx.sessionManager.getSession(sessionId);
+  if (live) return sessionSnapshot(ctx, live, ctx.sessionManager.tmuxUnavailable);
   const session = ctx.db.getSession(sessionId);
-  if (!session) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
+  if (!session) return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
+  if (!ACTIVE_SESSION_STATUSES.includes(session.status)) return sessionSnapshot(ctx, session);
 
-  // Health check: if DB says RUNNING/STARTING but not in memory
-  if (session.status === "RUNNING" || session.status === "STARTING") {
-    const tmuxCheck = Bun.spawnSync(["tmux", "has-session", "-t", `codepiper-${sessionId}`], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    if (tmuxCheck.exitCode !== 0) {
-      // Tmux is gone — mark STOPPED
-      ctx.db.updateSession(sessionId, { status: "STOPPED" });
-      session.status = "STOPPED";
-    } else {
-      // Tmux is alive but not in memory — auto-adopt
-      try {
-        const adopted = await ctx.sessionManager.adoptSession(sessionId);
-        return Response.json({ session: adopted });
-      } catch {
-        // Fall through to return DB data
-      }
-    }
+  try {
+    return sessionSnapshot(ctx, await ctx.sessionManager.adoptSession(sessionId));
+  } catch (error) {
+    return sessionSnapshot(
+      ctx,
+      ctx.db.getSession(sessionId) ?? session,
+      error instanceof TmuxUnavailableError
+    );
   }
-
-  return Response.json({ session });
 }
 
-export async function handleStopSession(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
+async function endSession(ctx: RouteContext, id: string, method: "stopSession" | "killSession") {
+  const { sessionManager, db } = ctx;
   try {
-    await ctx.sessionManager.stopSession(sessionId);
+    // While its terminal opens again, a session still counts as stopped.
+    await sessionManager.launched(id);
+    if (!sessionManager.getSession(id)) {
+      const saved = db.getSession(id);
+      if (!saved) return errorResponse(new SessionNotFoundError(id));
+      if (!ACTIVE_SESSION_STATUSES.includes(saved.status)) return Response.json({ success: true });
+      // The daemon might have started during a tmux outage. The same exact
+      // identity and presence checks apply as on a normal recovery.
+      await sessionManager.adoptSession(id);
+    }
+    await sessionManager[method](id);
     return Response.json({ success: true });
   } catch (error) {
-    // If session not in memory, try to transition orphaned DB session to STOPPED
-    if (error instanceof SessionNotFoundError) {
-      return transitionOrphanedSession(ctx, sessionId);
+    if (error instanceof TmuxSessionMissingError || error instanceof SessionNotFoundError) {
+      const latest = db.getSession(id);
+      if (latest && !ACTIVE_SESSION_STATUSES.includes(latest.status))
+        return Response.json({ success: true });
     }
     return errorResponse(error);
   }
 }
 
-export async function handleKillSession(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
+export async function handleStopSession(_req: Request, ctx: RouteContext, sessionId: string) {
+  return endSession(ctx, sessionId, "stopSession");
+}
+
+export async function handleKillSession(_req: Request, ctx: RouteContext, sessionId: string) {
+  return endSession(ctx, sessionId, "killSession");
+}
+
+export async function handleDeleteSession(_req: Request, ctx: RouteContext, sessionId: string) {
   try {
-    await ctx.sessionManager.killSession(sessionId);
-    return Response.json({ success: true });
+    await ctx.sessionManager.deleteSession(sessionId);
+    return Response.json({ deleted: true });
   } catch (error) {
-    // If session not in memory, try to transition orphaned DB session to STOPPED
-    if (error instanceof SessionNotFoundError) {
-      return transitionOrphanedSession(ctx, sessionId);
-    }
     return errorResponse(error);
   }
 }
 
 export async function handleResumeSession(
-  _req: Request,
+  req: Request,
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
+  let body: unknown;
   try {
-    const session = await ctx.sessionManager.resumeSession(sessionId);
-    return Response.json({ session });
+    const text = await req.text();
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
+  }
+  if (!isRecord(body) || (body.restart !== undefined && typeof body.restart !== "boolean"))
+    return Response.json(
+      { error: "Send model, effort and restart: true or false" },
+      { status: 400 }
+    );
+  const { restart } = body;
+  const choice = launchModelFields(body);
+  try {
+    const provider = (ctx.sessionManager.getSession(sessionId) ?? ctx.db.getSession(sessionId))
+      ?.provider;
+    const issue = provider && (await bundledEffortError(provider, choice));
+    if (issue) return Response.json({ error: issue }, { status: 400 });
+    const session = await ctx.sessionManager.resumeSession(sessionId, { ...choice, restart });
+    return sessionSnapshot(ctx, session);
   } catch (error) {
     return errorResponse(error, 400);
   }
@@ -456,17 +497,16 @@ export async function handleRecoverSession(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Already in memory — already active
   const inMemory = ctx.sessionManager.getSession(sessionId);
   if (inMemory) {
-    return Response.json({ session: inMemory });
+    return sessionSnapshot(ctx, inMemory);
   }
 
-  // Try to adopt the orphaned session
   try {
-    const session = await ctx.sessionManager.recoverSession(sessionId);
-    return Response.json({ session });
+    const session = await ctx.sessionManager.adoptSession(sessionId);
+    return sessionSnapshot(ctx, session);
   } catch (error) {
+    if (error instanceof TmuxUnavailableError) return errorResponse(error);
     const msg = error instanceof Error ? error.message : "Failed to recover session";
     return Response.json({ error: msg }, { status: 400 });
   }
@@ -484,7 +524,7 @@ export async function handleUpdateSessionName(
     return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
   }
 
-  if (!(isObjectRecord(body) && "name" in body)) {
+  if (!(isRecord(body) && "name" in body)) {
     return Response.json({ error: "Missing required field: name" }, { status: 400 });
   }
 
@@ -515,7 +555,7 @@ export async function handleUpdateSessionName(
   const activeSession = ctx.sessionManager.getSession(sessionId);
   if (activeSession) {
     const session = ctx.sessionManager.setSessionCustomName(sessionId, normalizedName);
-    return Response.json({ session });
+    return sessionSnapshot(ctx, session);
   }
 
   const dbSession = ctx.db.getSession(sessionId);
@@ -523,42 +563,11 @@ export async function handleUpdateSessionName(
     return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
 
-  const nextMetadata = upsertSessionCustomName(dbSession.metadata, normalizedName);
+  const nextMetadata = withSessionCustomName(dbSession.metadata, normalizedName);
   ctx.db.updateSession(sessionId, { metadata: nextMetadata });
 
   const updatedSession = ctx.db.getSession(sessionId);
-  return Response.json({ session: updatedSession ?? { ...dbSession, metadata: nextMetadata } });
-}
-
-/**
- * Transition an orphaned session (exists in DB but not in memory) to STOPPED.
- * Also attempts to clean up any lingering tmux session.
- */
-function transitionOrphanedSession(ctx: RouteContext, sessionId: string): Response {
-  const dbSession = ctx.db.getSession(sessionId);
-  if (!dbSession) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
-
-  // Already in terminal state — nothing to do
-  if (dbSession.status === "STOPPED" || dbSession.status === "CRASHED") {
-    return Response.json({ success: true });
-  }
-
-  // Update DB to STOPPED
-  ctx.db.updateSession(sessionId, { status: "STOPPED" });
-
-  // Best-effort: kill any orphaned tmux session that might still exist
-  try {
-    Bun.spawnSync(["tmux", "kill-session", "-t", `codepiper-${sessionId}`], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-  } catch {
-    // tmux session may not exist — that's fine
-  }
-
-  return Response.json({ success: true });
+  return sessionSnapshot(ctx, updatedSession ?? { ...dbSession, metadata: nextMetadata });
 }
 
 export async function handleSendText(
@@ -566,18 +575,22 @@ export async function handleSendText(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  // Validate text field
-  if (typeof body.text !== "string") {
+  const body: unknown = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("text" in body) || typeof body.text !== "string") {
     return Response.json({ error: "Missing required field: text" }, { status: 400 });
   }
-
+  if ("newline" in body && typeof body.newline !== "boolean") {
+    return Response.json({ error: "newline must be a boolean" }, { status: 400 });
+  }
+  const submit = "newline" in body && body.newline === true;
+  // A person at the live terminal can press any key, even while a question is open.
+  const raw = "raw" in body && body.raw === true;
+  if ("raw" in body && (typeof body.raw !== "boolean" || (raw && submit))) {
+    return Response.json(
+      { error: "raw must be a boolean and cannot be combined with newline" },
+      { status: 400 }
+    );
+  }
   const textValidation = validateText(body.text);
   if (!textValidation.valid) {
     return Response.json({ error: textValidation.error }, { status: 400 });
@@ -587,7 +600,7 @@ export async function handleSendText(
     const policyCheck = await enforceInputPolicyPreflight(ctx, sessionId, {
       kind: "text",
       input: body.text,
-      newline: body.newline === true,
+      newline: submit,
     });
     if (!policyCheck.allowed) {
       return Response.json(
@@ -600,21 +613,19 @@ export async function handleSendText(
       );
     }
 
-    // Send the text
-    await ctx.sessionManager.sendText(sessionId, body.text);
-
-    // If newline requested, flush writes and send Enter key
-    if (body.newline) {
-      // Flush any batched writes before sending Enter
-      ctx.sessionManager.flushWrites(sessionId);
-      // Small delay to ensure flush completed
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      // Send Enter key
-      await ctx.sessionManager.sendKeys(sessionId, ["enter"]);
-    }
-
+    await ctx.sessionManager.sendText(sessionId, body.text, raw ? undefined : { submit });
     return Response.json({ success: true });
   } catch (error) {
+    if (error instanceof PromptBlockedError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: "waiting_for_permission",
+          textDelivered: error.textDelivered,
+        },
+        { status: 409 }
+      );
+    }
     return errorResponse(error);
   }
 }
@@ -670,119 +681,6 @@ export async function handleClaudeHook(req: Request, ctx: RouteContext): Promise
     auditLogger: ctx.auditLogger,
     hookSecret: ctx.hookSecret,
   });
-}
-
-export async function handleGetTranscriptEvents(
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  const url = new URL(req.url);
-  const since = url.searchParams.get("since");
-  const before = url.searchParams.get("before");
-  const limit = url.searchParams.get("limit");
-  const source = url.searchParams.get("source");
-  const type = url.searchParams.get("type");
-  const order = url.searchParams.get("order");
-
-  try {
-    const parsedLimit = limit ? parseInt(limit, 10) : undefined;
-    const parsedSource: EventSource | undefined =
-      source === "pty" || source === "hook" || source === "transcript" || source === "statusline"
-        ? source
-        : undefined;
-
-    const events = ctx.db.getEventsBySessionId(sessionId, {
-      source: parsedSource,
-      type: type || undefined,
-      since: since ? parseInt(since, 10) : undefined,
-      before: before ? parseInt(before, 10) : undefined,
-      limit: parsedLimit ? parsedLimit + 1 : undefined,
-      order: order === "asc" || order === "desc" ? order : undefined,
-    });
-
-    // Determine hasMore by checking if we got more than the requested limit
-    let hasMore = false;
-    if (parsedLimit && events.length > parsedLimit) {
-      hasMore = true;
-      events.pop();
-    }
-
-    return Response.json({ events, hasMore });
-  } catch (error) {
-    return errorResponse(error);
-  }
-}
-
-export async function handleSwitchModel(
-  req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  const session = ctx.sessionManager.getSession(sessionId);
-  if (!session) {
-    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-  }
-
-  const capabilities = getProviderDefinition(session.provider).capabilities;
-  if (!capabilities.supportsModelSwitch) {
-    return Response.json(
-      {
-        error: `Model switching is not supported for provider ${session.provider}`,
-        provider: session.provider,
-        supportsModelSwitch: false,
-      },
-      { status: 409 }
-    );
-  }
-
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
-
-  // Validate model field
-  if (typeof body.model !== "string") {
-    return Response.json({ error: "Missing required field: model" }, { status: 400 });
-  }
-
-  const modelValidation = validateModel(body.model);
-  if (!modelValidation.valid) {
-    return Response.json({ error: modelValidation.error }, { status: 400 });
-  }
-
-  try {
-    await ctx.sessionManager.switchModel(sessionId, body.model);
-
-    return Response.json({ success: true });
-  } catch (error) {
-    return errorResponse(error);
-  }
-}
-
-export async function handleGetModel(
-  _req: Request,
-  ctx: RouteContext,
-  sessionId: string
-): Promise<Response> {
-  try {
-    const session = ctx.sessionManager.getSession(sessionId);
-    if (!session) {
-      return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-    }
-    const capabilities = getProviderDefinition(session.provider).capabilities;
-    const model = ctx.sessionManager.getCurrentModel(sessionId);
-
-    return Response.json({
-      model,
-      provider: session.provider,
-      supportsModelSwitch: capabilities.supportsModelSwitch,
-    });
-  } catch (error) {
-    return errorResponse(error);
-  }
 }
 
 export async function handleGetSessionPolicy(
@@ -893,6 +791,9 @@ export async function handleSetSessionPolicy(
       );
     }
 
+    const problem = policyRulesError(body.policy.rules);
+    if (problem) return Response.json({ error: problem }, { status: 400 });
+
     // Generate policy ID (session-id-policy format)
     const policyId = `${sessionId}-policy`;
 
@@ -946,13 +847,8 @@ export async function handleUploadImage(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  // Verify session exists (in-memory or DB)
-  const session = ctx.sessionManager.getSession(sessionId);
-  if (!session) {
-    const dbSession = ctx.db.getSession(sessionId);
-    if (!dbSession) {
-      return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
-    }
+  if (!(ctx.sessionManager.getSession(sessionId) || ctx.db.getSession(sessionId))) {
+    return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
   }
 
   let formData: Awaited<ReturnType<Request["formData"]>>;
@@ -966,33 +862,19 @@ export async function handleUploadImage(
   }
 
   const validation = validateImageUpload(formData);
-  if (!(validation.valid && validation.file)) {
+  if (!validation.valid) {
     return Response.json({ error: validation.error }, { status: 400 });
   }
 
   const imageDir = ctx.sessionManager.getImageDir(sessionId);
-  const filename = `upload-${Date.now()}-${validation.sanitizedName}`;
-  const filePath = `${imageDir}/${filename}`;
-
+  const filePath = join(imageDir, `upload-${Bun.randomUUIDv7()}-${validation.sanitizedName}`);
   try {
-    // Ensure directory exists (may have been cleaned up if session was stopped)
-    const fs = await import("node:fs");
-    if (!fs.existsSync(imageDir)) {
-      fs.mkdirSync(imageDir, { recursive: true, mode: 0o700 });
-    }
-    try {
-      fs.chmodSync(imageDir, 0o700);
-    } catch {
-      // best-effort on non-POSIX filesystems
-    }
-
-    // Write the file using Bun.write for optimal performance
-    await Bun.write(filePath, validation.file);
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      // best-effort on non-POSIX filesystems
-    }
+    await mkdir(imageDir, { recursive: true, mode: 0o700 });
+    await chmod(imageDir, 0o700);
+    await writeFile(filePath, new Uint8Array(await validation.file.arrayBuffer()), {
+      flag: "wx",
+      mode: 0o600,
+    });
 
     return Response.json({
       path: filePath,

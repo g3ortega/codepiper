@@ -1,90 +1,39 @@
 ---
-title: Policy Configuration
-description: Practical guide to creating, managing, and assigning permission policies for your sessions.
+title: Policy examples
+description: Policy rules to copy for common cases.
 section: guides
 order: 2
 ---
 
-## Quick Setup
+These rules answer Claude Code permission requests. In auto mode, Claude runs many tools without asking, and those calls never reach a policy. Read [what a policy can see](/codepiper/docs/concepts/policies/#what-a-policy-can-see) first.
 
-Create a policy that auto-approves safe operations and blocks destructive ones:
+To use an example, paste it in the dashboard's policy editor or pass it to the CLI.
 
 ```bash
-codepiper policy create \
-  --name "Standard safety" \
-  --priority 100 \
-  --rules '[
-    {"action":"deny","tool":"Bash","args":{"command":"rm -rf*"},"reason":"Block recursive delete"},
-    {"action":"deny","tool":"Bash","args":{"command":"git push --force*"},"reason":"Block force push"},
-    {"action":"allow","tool":"Read","reason":"Reading is always safe"},
-    {"action":"allow","tool":"Glob","reason":"File search is safe"},
-    {"action":"allow","tool":"Grep","reason":"Content search is safe"},
-    {"action":"ask","tool":"*","reason":"Review everything else"}
-  ]'
+codepiper policy create --name "My policy" --priority 100 --rules '<json>'
 ```
 
-Rules are evaluated in order. The first match wins.
-
-## Rule Anatomy
-
-Each rule has these fields:
-
-```json
-{
-  "action": "allow",
-  "tool": "Bash",
-  "args": { "command": "npm test*" },
-  "cwd": "/home/user/projects/*",
-  "session": "a1b2c3d4*",
-  "reason": "Allow running tests in project directories"
-}
-```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `action` | Yes | `allow`, `deny`, or `ask` |
-| `tool` | No | Glob pattern matching the tool name |
-| `args` | No | Object of glob patterns matching tool arguments |
-| `cwd` | No | Glob pattern matching the working directory |
-| `session` | No | Glob pattern matching the session ID |
-| `reason` | No | Explanation logged in the audit trail |
-
-If a field is omitted, it matches everything.
-
-## Pattern Syntax
-
-| Pattern | Matches |
-|---------|---------|
-| `"Bash"` | Exactly "Bash" |
-| `"*"` | Any value |
-| `"!Bash"` | Anything except "Bash" |
-| `["Read", "Glob", "Grep"]` | Any of these three |
-| `"npm *"` | Strings starting with "npm " |
-| `"*/secret/*"` | Paths containing "/secret/" |
-
-## Common Policy Patterns
-
-### Read-only session
+## Allow reads, ask for the rest
 
 ```json
 [
-  { "action": "allow", "tool": ["Read", "Glob", "Grep", "LS"] },
-  { "action": "deny", "tool": "*", "reason": "Read-only session" }
+  { "action": "allow", "tool": ["Read", "Glob", "Grep"] },
+  { "action": "ask", "tool": "*" }
 ]
 ```
 
-### Allow everything except destructive commands
+## Allow reads, deny the rest
+
+Requests for any other tool are denied. This does not make the session read-only, because Claude does not ask about every tool.
 
 ```json
 [
-  { "action": "deny", "tool": "Bash", "args": { "command": "rm -rf*" } },
-  { "action": "deny", "tool": "Bash", "args": { "command": "git push --force*" } },
-  { "action": "deny", "tool": "Bash", "args": { "command": "git reset --hard*" } },
-  { "action": "allow", "tool": "*" }
+  { "action": "allow", "tool": ["Read", "Glob", "Grep"] },
+  { "action": "deny", "tool": "*", "reason": "Reads only" }
 ]
 ```
 
-### Review shell commands, allow everything else
+## Review shell commands, allow the rest
 
 ```json
 [
@@ -93,108 +42,41 @@ If a field is omitted, it matches everything.
 ]
 ```
 
-### Allow npm/bun commands, deny other shell access
+## Allow package commands, deny other shell commands
 
 ```json
 [
-  { "action": "allow", "tool": "Bash", "args": { "command": "npm *" } },
-  { "action": "allow", "tool": "Bash", "args": { "command": "bun *" } },
-  { "action": "deny", "tool": "Bash", "reason": "Only package manager commands allowed" },
+  { "action": "allow", "tool": "Bash", "args": { "command": ["npm *", "bun *"] } },
+  { "action": "deny", "tool": "Bash", "reason": "Package commands only" },
   { "action": "allow", "tool": "*" }
 ]
 ```
 
-## Policy Sets
+A chained command such as `npm test && git push` is denied, because an `allow` pattern [does not cover it](/codepiper/docs/concepts/policies/#patterns). `npm` and `bun` can still run any script in the project.
 
-Group related policies into sets for easy assignment:
+## Deny some commands
 
-```bash
-# Create a policy set
-codepiper policy-set create --name "Production rules"
-
-# Add policies to it
-codepiper policy-set add-policy <set-id> <policy-id-1>
-codepiper policy-set add-policy <set-id> <policy-id-2>
-
-# Assign to a session
-codepiper start -p claude-code -d ~/project --policy-set <set-id>
+```json
+[
+  { "action": "deny", "tool": "Bash", "args": { "command": ["*rm -rf*", "*git push --force*", "*git reset --hard*"] } },
+  { "action": "ask", "tool": "Bash" }
+]
 ```
 
-A session can have one active policy set. The set's policies are evaluated alongside any global policies.
+There are other ways to write these commands, such as `rm -r -f`. Keep the `ask` rule after them.
 
-## Priority and Evaluation
+## One project only
 
-When multiple policies apply to a session:
-
-1. All enabled policies are collected (session-specific + global)
-2. Policies are sorted by **priority** (highest number first)
-3. Rules within each policy are evaluated in order
-4. The **first matching rule** determines the action
-5. If no rule matches, the **default policy action** applies
-
-Set the default action:
-
-```bash
-# Default to prompting the user (safer)
-codepiper policy default ask
-
-# Default to blocking (strictest)
-codepiper policy default deny
+```json
+[
+  { "action": "allow", "tool": "Edit", "cwd": "/home/user/projects/app" }
+]
 ```
 
-## Managing Policies
-
-### CLI
+## Check the result
 
 ```bash
-# List all policies
-codepiper policy list
-
-# View a specific policy
-codepiper policy get <policy-id>
-
-# Update a policy
-codepiper policy update <policy-id> --name "Updated name" --priority 200
-
-# Toggle enable/disable
-codepiper policy toggle <policy-id>
-
-# Delete a policy
-codepiper policy delete <policy-id>
-```
-
-### Web Dashboard
-
-Navigate to **Policies** in the sidebar. The visual editor lets you create rules, drag to reorder, and toggle policies on/off.
-
-### API
-
-```bash
-curl --unix-socket /tmp/codepiper.sock \
-  -X POST http://localhost/policies \
-  -H "Content-Type: application/json" \
-  -d '{"name":"My policy","enabled":true,"priority":100,"rules":[...]}'
-```
-
-## Reviewing Decisions
-
-Every policy decision is logged in the audit trail:
-
-```bash
-# Recent decisions
-codepiper audit
-
-# Filter by session
 codepiper audit --session <session-id>
-
-# Limit results
-codepiper audit --limit 20
 ```
 
-Each entry shows the timestamp, session, tool, matched rule, decision, and reason. Use this to tune your policies over time.
-
-## What's next
-
-- **[Permission Policies](/codepiper/docs/concepts/policies/)**: How the policy engine works internally
-- **[Security Model](/codepiper/docs/concepts/security/)**: Authentication and access control
-- **[Workflow Authoring](/codepiper/docs/guides/workflow-authoring/)**: Use policies with automated workflows
+If a policy does not do what you expect, look for another one with a higher priority. The API lists [every policy that applies](/codepiper/docs/api/rest/#session-policy-sets) in order.

@@ -1,9 +1,5 @@
-/**
- * PolicyMatcher Tests - Pattern matching utilities
- */
-
 import { describe, expect, test } from "bun:test";
-import { matchPattern, normalizePath, valueToString } from "./policyMatcher";
+import { matchPattern, valueToString } from "./policyMatcher";
 
 describe("matchPattern", () => {
   describe("Exact Matching", () => {
@@ -171,27 +167,6 @@ describe("matchPattern", () => {
       expect(matchPattern("/workspace/sub/file.txt", "/workspace/*")).toBe(true);
       expect(matchPattern("/workspace/sub/file.txt", "/workspace/**")).toBe(true);
     });
-  });
-});
-
-describe("normalizePath", () => {
-  test("should remove trailing slashes", () => {
-    expect(normalizePath("/path/to/dir/")).toBe("/path/to/dir");
-    expect(normalizePath("/path/to/dir///")).toBe("/path/to/dir");
-  });
-
-  test("should preserve root path", () => {
-    expect(normalizePath("/")).toBe("/");
-    expect(normalizePath("///")).toBe("/");
-  });
-
-  test("should not modify paths without trailing slash", () => {
-    expect(normalizePath("/path/to/file")).toBe("/path/to/file");
-    expect(normalizePath("/path")).toBe("/path");
-  });
-
-  test("should handle empty string", () => {
-    expect(normalizePath("")).toBe("/");
   });
 });
 

@@ -1,13 +1,31 @@
+import { resolve } from "node:path";
 import {
   type BillingMode,
   type ProviderId,
   type SessionHandle,
   SUPPORTED_PROVIDERS,
-} from "@codepiper/core";
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+} from "../../../core";
+import {
+  type LaunchModel,
+  launchModelError,
+  launchModelFields,
+  modelLabel,
+} from "../../../core/src/launchModel";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
+import {
+  daemonFetch,
+  daemonJson,
+  daemonPost,
+  getSocketPath,
+  readErrorJson,
+  readJson,
+} from "../lib/api";
+import { commandValue } from "../lib/args";
+import { colors, formatStatus } from "../lib/format";
+import { findRecord } from "../lib/records";
+import { checkLaunchModels } from "./model";
 
-export interface StartOptions {
+export interface StartOptions extends LaunchModel {
   provider: ProviderId;
   dir: string;
   socket: string;
@@ -15,32 +33,31 @@ export interface StartOptions {
   billingMode?: BillingMode;
   dangerous?: boolean;
   envSetIds?: string[];
-  worktree?: { enabled: boolean; branch?: string; createBranch?: boolean };
+  worktree?: { branch: string; createBranch: boolean; keep?: boolean; startPoint?: string };
   workspaceId?: string;
+  launchId?: string;
   validate?: boolean;
 }
 
 export type ParsedStartOptions = StartOptions;
 
-const PROVIDER_ALIASES: Record<string, ProviderId> = {
-  claude: "claude-code",
-  "claude-code": "claude-code",
-  codex: "codex",
-};
-
-const VALID_PROVIDERS: ProviderId[] = [...SUPPORTED_PROVIDERS];
-
 export function parseStartOptions(args: string[]): ParsedStartOptions {
   let provider: string | undefined;
   let dir: string = process.cwd();
-  let socket: string = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let billingMode: BillingMode | undefined;
   let dangerous = false;
   const envSetIds: string[] = [];
-  let worktree: StartOptions["worktree"];
+  let useWorktree = false;
+  let keep = false;
+  let startPoint: string | undefined;
+  let branch: string | undefined;
+  let createBranch = true;
   let workspaceId: string | undefined;
+  let launchId: string | undefined;
   let validate = false;
   const additionalArgs: string[] = [];
+  const choice: LaunchModel = {};
 
   let inAdditionalArgs = false;
 
@@ -61,37 +78,68 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     }
 
     if (arg === "--provider" || arg === "-p") {
-      provider = getRequiredValue(args, i, arg);
+      provider = commandValue(args, i, arg);
       i++;
+    } else if (
+      arg === "--model" ||
+      arg === "--effort" ||
+      arg.startsWith("--model=") ||
+      arg.startsWith("--effort=")
+    ) {
+      const name = arg.startsWith("--model") ? "model" : "effort";
+      if (choice[name] !== undefined) throw new Error(`Supply --${name} only once.`);
+      choice[name] = arg.includes("=")
+        ? arg.slice(arg.indexOf("=") + 1)
+        : commandValue(args, i++, arg);
+    } else if (arg === "--fallback-model") {
+      choice.fallbackModels = commandValue(args, i++, arg).split(",");
     } else if (arg === "--dir" || arg === "-d") {
-      dir = getRequiredValue(args, i, arg);
+      dir = resolve(commandValue(args, i, arg));
       i++;
     } else if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--billing" || arg === "-b") {
-      const mode = getRequiredValue(args, i, arg);
+      const mode = commandValue(args, i, arg);
       i++;
       if (mode !== "subscription" && mode !== "api") {
         throw new Error(`Invalid billing mode: ${mode}. Must be "subscription" or "api"`);
       }
       billingMode = mode as BillingMode;
     } else if (arg === "--env-set") {
-      envSetIds.push(getRequiredValue(args, i, arg));
+      envSetIds.push(commandValue(args, i, arg));
       i++;
     } else if (arg === "--worktree") {
-      worktree = { enabled: true, ...worktree };
-    } else if (arg === "--create-branch") {
-      const branch = getRequiredValue(args, i, arg);
+      useWorktree = true;
+    } else if (arg === "--create-branch" || arg === "--branch") {
+      if (branch !== undefined) throw new Error("Choose one worktree branch");
+      useWorktree = true;
+      branch = commandValue(args, i, arg);
+      createBranch = arg === "--create-branch";
       i++;
-      worktree = { enabled: true, branch, createBranch: true };
+    } else if (arg === "--keep-worktree") {
+      keep = true;
+      useWorktree = true;
+    } else if (arg === "--base") {
+      startPoint = commandValue(args, i, arg);
+      useWorktree = true;
+      i++;
     } else if (arg === "--workspace") {
-      workspaceId = getRequiredValue(args, i, arg);
+      workspaceId = commandValue(args, i, arg);
       i++;
+    } else if (arg === "--launch-id" || arg.startsWith("--launch-id=")) {
+      if (launchId !== undefined) throw new Error("Supply --launch-id only once.");
+      const value = arg === "--launch-id" ? args[++i] : arg.slice("--launch-id=".length);
+      if (!isLaunchId(value)) throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+      launchId = value;
     } else if (arg === "--validate") {
       validate = true;
     } else if (arg === "--dangerous") {
       dangerous = true;
+    } else {
+      throw new Error(
+        "Unknown start argument. Check start --help or put provider arguments after --."
+      );
     }
   }
 
@@ -99,12 +147,25 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
     throw new Error("--provider is required");
   }
 
-  const resolvedProvider = PROVIDER_ALIASES[provider];
-  if (!(resolvedProvider && VALID_PROVIDERS.includes(resolvedProvider))) {
-    throw new Error(`Invalid provider: ${provider}. Valid options: ${VALID_PROVIDERS.join(", ")}`);
+  const resolvedProvider = provider === "claude" ? "claude-code" : provider;
+  if (!SUPPORTED_PROVIDERS.some((id) => id === resolvedProvider)) {
+    throw new Error(
+      `Invalid provider: ${provider}. Valid options: ${SUPPORTED_PROVIDERS.join(", ")}`
+    );
+  }
+  if (resolvedProvider === "opencode") {
+    if (dangerous) {
+      throw new Error("OpenCode does not support --dangerous in CodePiper.");
+    }
+    if (additionalArgs.length > 0) {
+      throw new Error("OpenCode starts interactively. Remove the extra arguments after --.");
+    }
   }
 
+  const issue = launchModelError(resolvedProvider, choice, additionalArgs);
+  if (issue) throw new Error(issue);
   const parsed: ParsedStartOptions = {
+    ...choice,
     provider: resolvedProvider,
     dir,
     socket,
@@ -121,12 +182,19 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
   if (envSetIds.length > 0) {
     parsed.envSetIds = envSetIds;
   }
-  if (worktree !== undefined) {
-    parsed.worktree = worktree;
+  if (useWorktree) {
+    if (startPoint && !createBranch) throw new Error("--base requires a new branch");
+    parsed.worktree = {
+      branch: branch ?? `codepiper/${crypto.randomUUID().slice(0, 12)}`,
+      createBranch,
+      ...(keep && { keep }),
+      ...(startPoint && { startPoint }),
+    };
   }
   if (workspaceId !== undefined) {
     parsed.workspaceId = workspaceId;
   }
+  if (launchId) parsed.launchId = launchId;
   if (validate) {
     parsed.validate = true;
   }
@@ -135,109 +203,119 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
 }
 
 export async function startSession(options: StartOptions): Promise<SessionHandle> {
+  const { launchId } = options;
+  if (launchId !== undefined && !isLaunchId(launchId))
+    throw new Error("Supply a lowercase UUID v4 for --launch-id.");
+  const issue = launchModelError(options.provider, options, options.additionalArgs);
+  if (issue) throw new Error(issue);
+  const connection = { socket: options.socket };
+  if (Object.keys(launchModelFields(options)).length)
+    await checkLaunchModels(options.socket, [options.provider], [options]);
+  const cwd = options.workspaceId
+    ? (
+        await daemonJson<{ workspace: { path: string } }>(
+          `/workspaces/${encodeURIComponent(await findRecord("workspace", options.workspaceId, options.socket))}`,
+          connection
+        )
+      ).workspace.path
+    : options.dir;
+  let worktree = options.worktree;
+  if (options.validate) {
+    const check = await daemonPost<{
+      valid: boolean;
+      errors: string[];
+      warnings: string[];
+      baseCommit?: string | null;
+    }>(
+      options.worktree ? "/sessions/validate-git" : "/sessions/validate",
+      { cwd, ...options.worktree },
+      connection
+    );
+    if (!check.valid) throw new Error(check.errors.join(". ") || "Validation failed");
+    if (worktree?.createBranch && check.baseCommit)
+      worktree = { ...worktree, startPoint: check.baseCommit };
+    for (const warning of check.warnings) console.warn(warning);
+  }
   const payload: Record<string, unknown> = {
     provider: options.provider,
-    cwd: options.dir,
+    cwd,
     args: options.additionalArgs,
+    ...launchModelFields(options),
   };
   if (options.billingMode) payload.billingMode = options.billingMode;
   if (options.dangerous) payload.dangerousMode = true;
-  if (options.envSetIds) payload.envSetIds = options.envSetIds;
-  if (options.worktree) payload.worktree = options.worktree;
-  if (options.workspaceId) payload.workspaceId = options.workspaceId;
-  if (options.validate) payload.validate = options.validate;
+  if (options.envSetIds)
+    payload.envSetIds = await Promise.all(
+      options.envSetIds.map((ref) => findRecord("env set", ref, options.socket))
+    );
+  if (worktree) payload.worktree = worktree;
 
+  const lookup = `Check the same daemon with codepiper sessions --launch-id ${launchId}`;
+  let response: Response;
   try {
-    const response = await fetch("http://localhost/sessions", {
-      unix: options.socket,
+    response = await daemonFetch("/sessions", {
+      ...connection,
       method: "POST",
+      ...(launchId && { acceptedStatus: 409, redirect: "error" as const }),
       headers: {
         "Content-Type": "application/json",
+        ...(launchId && { [LAUNCH_HEADER]: launchId }),
       },
       body: JSON.stringify(payload),
     });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
+    if (response.ok) {
+      const { session } = await readJson<{ session: SessionHandle }>(response);
+      if (!session?.id) throw new Error("The daemon returned no session ID.");
+      return {
+        id: session.id,
+        provider: session.provider,
+        cwd: session.cwd,
+        status: session.status,
+        createdAt: new Date(session.createdAt),
+        updatedAt: new Date(session.updatedAt),
+        ...(session.pid !== undefined && { pid: session.pid }),
+        ...(session.transcriptPath !== undefined && { transcriptPath: session.transcriptPath }),
+        ...(session.metadata !== undefined && { metadata: session.metadata }),
+      };
     }
-
-    const data = await readJson<{ session: any }>(response);
-    const session = data.session; // API returns { session: {...} }
-
-    return {
-      id: session.id,
-      provider: session.provider,
-      cwd: session.cwd,
-      status: session.status,
-      createdAt: new Date(session.createdAt),
-      updatedAt: new Date(session.updatedAt),
-      pid: session.pid,
-      transcriptPath: session.transcriptPath,
-      metadata: session.metadata,
-    };
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
+  } catch (error) {
+    if (!launchId) throw error;
+    throw new Error(`Could not confirm session startup. ${lookup}`);
   }
-}
 
-// ANSI color codes
-const colors = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  cyan: "\x1b[36m",
-  gray: "\x1b[90m",
-};
+  const data = await readErrorJson(response);
+  const recorded = data?.launch;
+  if (
+    recorded &&
+    typeof recorded === "object" &&
+    "launchId" in recorded &&
+    recorded.launchId === launchId
+  ) {
+    throw new Error(`This session launch was already recorded. ${lookup}`);
+  }
+  if (!recorded) throw new Error("Launch declined. Check session capacity and existing terminals.");
+  throw new Error(`Could not confirm session startup. ${lookup}`);
+}
 
 export async function runStartCommand(args: string[]): Promise<void> {
   const options = parseStartOptions(args);
-
-  console.log(
-    `${colors.dim}Starting ${colors.cyan}${options.provider}${colors.dim} session in ${colors.reset}${options.dir}${colors.dim}...${colors.reset}`
-  );
-  if (options.dangerous) {
+  if (options.dangerous) console.warn("Dangerous mode bypasses CodePiper policy checks.");
+  const session = await startSession(options);
+  console.log(`  ID: ${colors.cyan}${session.id}${colors.reset}`);
+  console.log(`  Provider: ${session.provider}  ${formatStatus(session.status)}`);
+  const choice = modelLabel(options);
+  if (choice) console.log(`  Requested: ${choice}`);
+  console.log(`  Directory: ${session.cwd}`);
+  if (options.worktree) {
     console.log(
-      `${colors.yellow}Warning:${colors.reset} dangerous mode enabled — CodePiper policy checks are bypassed for this session.`
+      `  Branch: ${options.worktree.branch}${options.worktree.keep ? " (checkout retained)" : ""}`
     );
   }
-
-  const session = await startSession(options);
-
-  console.log(
-    `\n${colors.green}✓${colors.reset} ${colors.bold}Session created successfully!${colors.reset}`
-  );
-  console.log(
-    `  ${colors.dim}ID:${colors.reset}        ${colors.cyan}${session.id}${colors.reset}`
-  );
-  console.log(`  ${colors.dim}Provider:${colors.reset}  ${session.provider}`);
-  console.log(`  ${colors.dim}Directory:${colors.reset} ${session.cwd}`);
-  console.log(
-    `  ${colors.dim}Status:${colors.reset}    ${colors.yellow}${session.status}${colors.reset}`
-  );
-
-  if (session.pid) {
-    console.log(`  ${colors.dim}PID:${colors.reset}       ${session.pid}`);
+  if (session.pid) console.log(`  PID: ${session.pid}`);
+  console.log(`\ncodepiper attach ${session.id}`);
+  if (session.provider === "opencode") {
+    console.log(
+      "In OpenCode, use /models to choose a model or /sessions to reopen a conversation."
+    );
   }
-
-  // Show output log location
-  console.log(
-    `  ${colors.dim}Output:${colors.reset}    ${colors.gray}~/.codepiper/sessions/${session.id.slice(0, 8)}.../output.log${colors.reset}`
-  );
-
-  console.log(`\n${colors.bold}Next steps:${colors.reset}`);
-  console.log(
-    `  ${colors.cyan}codepiper attach ${session.id}${colors.reset}     ${colors.dim}# Attach to session${colors.reset}`
-  );
-  console.log(
-    `  ${colors.cyan}codepiper send ${session.id.slice(0, 8)}... "prompt"${colors.reset}  ${colors.dim}# Send input${colors.reset}`
-  );
-  console.log(
-    `  ${colors.cyan}codepiper logs ${session.id.slice(0, 8)}...${colors.reset}            ${colors.dim}# View events${colors.reset}`
-  );
 }

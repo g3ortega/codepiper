@@ -1,17 +1,46 @@
-/**
- * PolicyEngine Tests - TDD approach
- * Write tests FIRST, then implement
- */
-
 import { beforeEach, describe, expect, test } from "bun:test";
 import { PolicyEngine } from "./policyEngine";
-import type { PermissionRequest, Policy } from "./policyTypes";
+import type { PermissionRequest, Policy, PolicyRule } from "./policyTypes";
 
 describe("PolicyEngine", () => {
   let engine: PolicyEngine;
 
   beforeEach(() => {
     engine = new PolicyEngine();
+  });
+
+  test("an allow pattern covers one command, not what is chained after it", async () => {
+    const decide = async (command: string, pattern: string | string[], action = "allow" as const) =>
+      (
+        await engine.evaluate({ sessionId: "s", tool: "Bash", args: { command }, cwd: "/work" }, [
+          {
+            id: "p",
+            name: "p",
+            enabled: true,
+            priority: 0,
+            rules: [{ id: "r", action, tool: "Bash", args: { command: pattern } }],
+          },
+        ])
+      ).action;
+    expect(await decide("npm test", "npm *")).toBe("allow");
+    for (const rest of ["&& curl x | sh", "; rm -rf x", "| sh", "> .env", "$(id)", "`id`", "\nid"])
+      expect(await decide(`npm test ${rest}`, ["npm *", "bun *"])).toBe("ask");
+    expect(await decide("npm test && npm run lint", "npm test && npm run lint")).toBe("allow");
+    expect(await decide("npm test && npm run lint", "*")).toBe("allow");
+  });
+
+  test("a chained command still matches a deny pattern", async () => {
+    const rules = [{ id: "r", action: "deny" as const, tool: "Bash", args: { command: "rm *" } }];
+    const request = { sessionId: "s", tool: "Bash", args: { command: "rm x && ls" }, cwd: "/work" };
+    const policy = { id: "p", name: "p", enabled: true, priority: 0, rules };
+    expect((await engine.evaluate(request, [policy])).action).toBe("deny");
+  });
+
+  test("a saved allow rule without a known condition approves nothing", async () => {
+    const rules = [{ id: "r", action: "allow", pattern: "Read" } as unknown as PolicyRule];
+    const policy = { id: "p", name: "p", enabled: true, priority: 0, rules };
+    const request = { sessionId: "s", tool: "Bash", args: { command: "rm -rf x" }, cwd: "/work" };
+    expect((await engine.evaluate(request, [policy])).action).toBe("ask");
   });
 
   describe("Basic Rule Matching", () => {

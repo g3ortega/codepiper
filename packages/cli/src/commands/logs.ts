@@ -1,5 +1,14 @@
-import { readErrorJson, readJson, responseErrorMessage } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  type HistorySource,
+  messageText,
+  readMessage,
+  terminalJson,
+} from "../../../core/src/history";
+import { daemonJson, getSocketPath } from "../lib/api";
+import { commandValue } from "../lib/args";
+import { resolveSessionId } from "../lib/sessionId";
+import { formatEntry } from "./history";
 
 export interface LogsOptions {
   sessionId: string;
@@ -8,25 +17,25 @@ export interface LogsOptions {
   tail: number;
   since?: string;
   format: "pretty" | "json" | "text";
-  source?: string; // Filter by source: hook, transcript, pty, statusline
-  type?: string; // Filter by event type
-  showMessages?: boolean; // Extract and show only assistant/user messages
+  source?: string;
+  type?: string;
+  showMessages?: boolean;
 }
 
-interface Event {
+interface LogEvent {
   id: number;
   sessionId: string;
-  timestamp: string; // ISO 8601 timestamp from database
-  source: string;
+  timestamp: string;
+  source: HistorySource;
   type: string;
-  payload: any;
+  payload: unknown;
 }
 
 const VALID_FORMATS = ["pretty", "json", "text"];
 
 export function parseLogsOptions(args: string[]): LogsOptions {
   let sessionId: string | undefined;
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
   let follow = false;
   let tail = 100;
   let since: string | undefined;
@@ -42,19 +51,22 @@ export function parseLogsOptions(args: string[]): LogsOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
     } else if (arg === "--follow" || arg === "-f") {
       follow = true;
     } else if (arg === "--tail" || arg === "-n") {
-      const tailValue = getRequiredValue(args, i, arg);
-      tail = parseInt(tailValue, 10);
+      const tailValue = commandValue(args, i, arg, true);
+      tail = Number(tailValue);
+      if (!(/^\d+$/.test(tailValue) && Number.isSafeInteger(tail))) {
+        throw new Error("--tail requires a non-negative event count.");
+      }
       i++;
     } else if (arg === "--since") {
-      since = getRequiredValue(args, i, arg);
+      since = commandValue(args, i, arg, true);
       i++;
     } else if (arg === "--format") {
-      const formatValue = getRequiredValue(args, i, arg);
+      const formatValue = commandValue(args, i, arg);
       i++;
       if (!VALID_FORMATS.includes(formatValue)) {
         throw new Error(
@@ -63,14 +75,19 @@ export function parseLogsOptions(args: string[]): LogsOptions {
       }
       format = formatValue as "pretty" | "json" | "text";
     } else if (arg === "--source") {
-      source = getRequiredValue(args, i, arg);
+      source = commandValue(args, i, arg);
       i++;
     } else if (arg === "--type") {
-      type = getRequiredValue(args, i, arg);
+      type = commandValue(args, i, arg);
       i++;
     } else if (arg === "--messages" || arg === "-m") {
       showMessages = true;
-    } else if (!(arg.startsWith("-") || sessionId)) {
+    } else if (arg === "--") {
+      sessionId ??= args[i + 1];
+      break;
+    } else if (arg.startsWith("-")) {
+      throw new Error("Unknown option. Check logs --help.");
+    } else if (!sessionId) {
       sessionId = arg;
     }
   }
@@ -100,320 +117,138 @@ export function parseLogsOptions(args: string[]): LogsOptions {
   return options;
 }
 
-export async function fetchLogs(options: LogsOptions): Promise<Event[]> {
+async function readPage(
+  options: LogsOptions,
+  query: { order: "asc" | "desc"; limit: number; since?: string; before?: string },
+  signal?: AbortSignal
+) {
   const params = new URLSearchParams();
-  if (options.since) {
-    params.append("since", options.since);
-  }
-  if (options.tail) {
-    params.append("limit", options.tail.toString());
-  }
-  if (options.source) {
-    params.append("source", options.source);
-  }
-  if (options.type) {
-    params.append("type", options.type);
-  }
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) params.set(key, String(value));
+  if (options.source) params.set("source", options.source);
+  if (options.type) params.set("type", options.type);
+  return daemonJson<{ events: LogEvent[]; hasMore?: boolean }>(
+    `/sessions/${options.sessionId}/events?${params}`,
+    { method: "GET", socket: options.socket, ...(signal && { signal }) }
+  );
+}
 
-  const queryString = params.toString();
-  const url = `http://localhost/sessions/${options.sessionId}/events${queryString ? `?${queryString}` : ""}`;
+/** Reads up to `tail` events: the first ones after `since`, or else the newest. */
+export async function fetchLogs(options: LogsOptions, signal?: AbortSignal) {
+  const events: LogEvent[] = [];
+  const forward = options.since !== undefined;
+  let cursor = options.since;
+  let more = true;
+  while (more && events.length < options.tail) {
+    const page = await readPage(
+      options,
+      {
+        order: forward ? "asc" : "desc",
+        limit: options.tail - events.length,
+        ...(cursor !== undefined && { [forward ? "since" : "before"]: cursor }),
+      },
+      signal
+    );
+    events.push(...page.events);
+    more = !!page.hasMore && page.events.length > 0;
+    cursor = String(events.at(-1)?.id);
+  }
+  return { events: forward ? events : events.reverse(), more };
+}
 
+function conversation(options: LogsOptions) {
+  return options.format === "text" || options.showMessages;
+}
+
+const PREVIEW_LENGTH = 200;
+
+function formatEvent(event: LogEvent, options: LogsOptions): string | undefined {
+  if (options.format === "json") return terminalJson(event);
+  const { payload, ...row } = event;
+  const message = row.source === "transcript" ? readMessage(row.type, payload) : undefined;
+  const words = conversation(options);
+  if (words && message?.role !== "user" && message?.role !== "assistant") return;
+  const text = message
+    ? messageText(words ? { ...message, tools: [], results: [] } : message)
+    : JSON.stringify(payload);
+  if (words && !text) return;
+  const length = words ? text.length : PREVIEW_LENGTH;
+  const entry = {
+    ...row,
+    ...(message && { role: message.role }),
+    ...(message?.model && { model: message.model }),
+    text: text.slice(0, length),
+    clippedStart: false,
+    clippedEnd: text.length > length,
+  };
+  return `${formatEntry(entry)}\n`;
+}
+
+export async function followLogs(options: LogsOptions, signal: AbortSignal): Promise<void> {
+  const write = (event: LogEvent) => {
+    const line = formatEvent(event, options);
+    if (line !== undefined) console.log(line);
+  };
   try {
-    const response = await fetch(url, {
-      unix: options.socket,
-      method: "GET",
-    });
-
-    if (!response.ok) {
-      const errorData = await readErrorJson(response);
-      throw new Error(responseErrorMessage(response, errorData));
-    }
-
-    const data = await readJson<{ events?: Event[] }>(response);
-    return data.events || [];
-  } catch (error: any) {
-    if (error.code === "ENOENT" || error.message?.includes("ENOENT")) {
-      throw new Error(`Failed to connect to daemon at ${options.socket}. Is the daemon running?`);
-    }
-    throw error;
-  }
-}
-
-/**
- * Extract assistant/user messages from transcript events
- */
-function extractMessages(
-  events: Event[]
-): Array<{ role: string; content: string; timestamp: string }> {
-  const messages: Array<{ role: string; content: string; timestamp: string }> = [];
-
-  for (const event of events) {
-    if (event.source !== "transcript") continue;
-
-    // User messages
-    if (event.type === "user" && event.payload?.message?.content) {
-      messages.push({
-        role: "user",
-        content: event.payload.message.content,
-        timestamp: event.timestamp,
-      });
-    }
-
-    // Assistant messages
-    if (event.type === "assistant" && event.payload?.message?.content) {
-      const content = event.payload.message.content;
-      let text = "";
-
-      if (Array.isArray(content)) {
-        // Extract text from content array (skip thinking blocks)
-        for (const block of content) {
-          if (block.type === "text") {
-            text += block.text;
-          }
-        }
-      } else if (typeof content === "string") {
-        text = content;
-      }
-
-      if (text.trim()) {
-        messages.push({
-          role: "assistant",
-          content: text,
-          timestamp: event.timestamp,
-        });
+    let since = options.since;
+    if (since === undefined) {
+      // A zero-length tail still needs the last matching ID to start at the live edge.
+      const tail = Math.max(1, options.tail);
+      const { events } = await fetchLogs({ ...options, tail }, signal);
+      since = String(events.at(-1)?.id ?? 0);
+      for (const event of options.tail ? events : []) {
+        if (signal.aborted) return;
+        write(event);
       }
     }
-  }
-
-  return messages;
-}
-
-/**
- * Format events as conversation text (user/assistant exchanges only)
- */
-function formatText(events: Event[]): void {
-  const messages = extractMessages(events);
-
-  if (messages.length === 0) {
-    console.log("No messages found.");
-    return;
-  }
-
-  for (const msg of messages) {
-    const timestamp = new Date(msg.timestamp).toLocaleString();
-    const role = msg.role === "user" ? "User" : "Assistant";
-    console.log(`\n[${timestamp}] ${role}:`);
-    console.log(msg.content);
-    console.log("─".repeat(80));
-  }
-
-  console.log(`\nTotal: ${messages.length} message(s)`);
-}
-
-/**
- * Format events as pretty console output
- */
-function formatPretty(events: Event[], showMessages = false): void {
-  if (events.length === 0) {
-    console.log("No events found.");
-    return;
-  }
-
-  // If --messages flag is set, show conversation flow
-  if (showMessages) {
-    formatText(events);
-    return;
-  }
-
-  for (const event of events) {
-    const timestamp = new Date(event.timestamp).toLocaleString();
-    const source = event.source.padEnd(10);
-    const type = event.type.padEnd(20);
-
-    console.log(`${timestamp} [${source}] ${type}`);
-
-    // For assistant messages, extract and show just the text
-    if (event.type === "assistant" && event.payload?.message?.content) {
-      const content = event.payload.message.content;
-      let text = "";
-
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block.type === "text") {
-            text += block.text;
-          }
-        }
-      } else if (typeof content === "string") {
-        text = content;
+    while (!signal.aborted) {
+      const query = { order: "asc" as const, limit: 200, since };
+      const { events, hasMore } = await readPage(options, query, signal);
+      const previous: string = since;
+      for (const event of events) {
+        if (signal.aborted) return;
+        if (event.id <= Number(since)) continue;
+        since = String(event.id);
+        write(event);
       }
-
-      if (text.trim()) {
-        // Truncate if too long
-        const preview = text.length > 200 ? `${text.substring(0, 200)}...` : text;
-        console.log(`  📝 ${preview}`);
-      }
+      if (!hasMore || since === previous) await delay(1000, undefined, { signal });
     }
-    // For user messages, show the content
-    else if (event.type === "user" && event.payload?.message?.content) {
-      console.log(`  👤 ${event.payload.message.content}`);
-    }
-    // For hook events, show key fields
-    else if (event.source === "hook") {
-      const hookEvent = event.payload.hook_event_name || event.payload.event;
-      if (hookEvent) {
-        console.log(`  🪝 Event: ${hookEvent}`);
-      }
-    }
-    // For other events, show compact payload
-    else {
-      const payloadStr = JSON.stringify(event.payload);
-      if (payloadStr.length < 100 && payloadStr !== "{}") {
-        console.log(`  ${payloadStr}`);
-      } else if (payloadStr !== "{}") {
-        console.log(`  ${JSON.stringify(event.payload, null, 2)}`);
-      }
-    }
-
-    console.log(); // blank line between events
+  } catch (error) {
+    if (!signal.aborted) throw error;
   }
-
-  console.log(`Total: ${events.length} event(s)`);
 }
 
 export async function runLogsCommand(args: string[]): Promise<void> {
   const options = parseLogsOptions(args);
-
+  options.sessionId = await resolveSessionId(options.sessionId, options.socket);
   if (options.follow) {
-    console.log(`Following logs for session ${options.sessionId}...`);
-    console.log("Press Ctrl+C to stop.\n");
-
-    await followLogs(options);
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once("SIGINT", stop);
+    try {
+      if (options.format !== "json")
+        console.log(`Following logs for session ${options.sessionId}. Press Ctrl+C to stop.\n`);
+      await followLogs(options, controller.signal);
+    } finally {
+      process.off("SIGINT", stop);
+    }
     return;
   }
 
-  const events = await fetchLogs(options);
-
+  const { events, more } = await fetchLogs(options);
+  if (options.since !== undefined && more && events.length)
+    console.error(`More events follow. Continue with --since ${events.at(-1)?.id}.`);
   if (options.format === "json") {
-    console.log(JSON.stringify(events, null, 2));
-  } else if (options.format === "text") {
-    formatText(events);
-  } else {
-    formatPretty(events, options.showMessages);
-  }
-}
-
-/**
- * Follow logs in near real-time by polling the daemon over Unix socket.
- * This avoids hardcoded WS ports and works regardless of daemon auth mode.
- */
-async function followLogs(options: LogsOptions): Promise<void> {
-  let stopping = false;
-  let since = options.since;
-  const pollLimit = Math.max(options.tail, 200);
-
-  const sigintHandler = () => {
-    if (!stopping) {
-      stopping = true;
-      console.log("\nStopping...");
-    }
-  };
-
-  process.on("SIGINT", sigintHandler);
-
-  try {
-    while (!stopping) {
-      const pollOptions: LogsOptions = {
-        ...options,
-        tail: pollLimit,
-      };
-      if (since !== undefined) {
-        pollOptions.since = since;
-      }
-      const events = await fetchLogs(pollOptions);
-
-      for (const event of events) {
-        formatSingleEvent(event, options);
-        if (typeof event.id === "number") {
-          since = String(event.id);
-        }
-      }
-
-      if (stopping) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  } finally {
-    process.off("SIGINT", sigintHandler);
-  }
-}
-
-/**
- * Format and print a single event (for follow mode)
- */
-function formatSingleEvent(event: Event, options: LogsOptions): void {
-  if (options.format === "json") {
-    console.log(JSON.stringify(event, null, 2));
+    console.log(terminalJson(events, 2));
     return;
   }
-
-  if (options.format === "text") {
-    const messages = extractMessages([event]);
-    if (messages.length > 0) {
-      const msg = messages[0];
-      if (!msg) {
-        return;
-      }
-      const timestamp = new Date(msg.timestamp).toLocaleString();
-      const role = msg.role === "user" ? "User" : "Assistant";
-      console.log(`\n[${timestamp}] ${role}:`);
-      console.log(msg.content);
-      console.log("─".repeat(80));
-    }
-    return;
+  let count = 0;
+  for (const event of events) {
+    const line = formatEvent(event, options);
+    if (line === undefined) continue;
+    console.log(line);
+    count++;
   }
-
-  // Pretty format (default)
-  const timestamp = new Date(event.timestamp).toLocaleString();
-  const source = event.source.padEnd(10);
-  const type = event.type.padEnd(20);
-
-  console.log(`${timestamp} [${source}] ${type}`);
-
-  // Show event details (same as formatPretty logic)
-  if (event.type === "assistant" && event.payload?.message?.content) {
-    const content = event.payload.message.content;
-    let text = "";
-
-    if (Array.isArray(content)) {
-      for (const block of content) {
-        if (block.type === "text") {
-          text += block.text;
-        }
-      }
-    } else if (typeof content === "string") {
-      text = content;
-    }
-
-    if (text.trim()) {
-      const preview = text.length > 200 ? `${text.substring(0, 200)}...` : text;
-      console.log(`  📝 ${preview}`);
-    }
-  } else if (event.type === "user" && event.payload?.message?.content) {
-    console.log(`  👤 ${event.payload.message.content}`);
-  } else if (event.source === "hook") {
-    const hookEvent = event.payload.hook_event_name || event.payload.event;
-    if (hookEvent) {
-      console.log(`  🪝 Event: ${hookEvent}`);
-    }
-  } else {
-    const payloadStr = JSON.stringify(event.payload);
-    if (payloadStr.length < 100 && payloadStr !== "{}") {
-      console.log(`  ${payloadStr}`);
-    } else if (payloadStr !== "{}") {
-      console.log(`  ${JSON.stringify(event.payload, null, 2)}`);
-    }
-  }
-
-  console.log(); // blank line
+  const name = conversation(options) ? "message" : "event";
+  console.log(count ? `Total: ${count} ${name}(s)` : `No ${name}s found.`);
 }

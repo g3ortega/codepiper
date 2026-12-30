@@ -11,23 +11,18 @@ describe("Policy Routes Integration", () => {
   let server: DaemonServer;
   let sessionManager: SessionManager;
   let socketPath: string;
-  let dbPath: string;
 
   beforeEach(async () => {
     // Use unique paths for each test to avoid conflicts
     const testId = Math.random().toString(36).substring(7);
     socketPath = `/tmp/codepiper-policy-${testId}.sock`;
-    dbPath = `/tmp/codepiper-policy-${testId}.db`;
 
     // Clean up any existing files
     if (existsSync(socketPath)) {
       await rm(socketPath);
     }
-    if (existsSync(dbPath)) {
-      await rm(dbPath);
-    }
 
-    const db = new Database(dbPath);
+    const db = new Database(":memory:");
     await db.init();
     const eventBus = new EventBus();
     sessionManager = new SessionManager(db, eventBus);
@@ -45,9 +40,6 @@ describe("Policy Routes Integration", () => {
     // Clean up files
     if (existsSync(socketPath)) {
       await rm(socketPath);
-    }
-    if (existsSync(dbPath)) {
-      await rm(dbPath);
     }
   });
 
@@ -93,7 +85,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle GET /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "get-test",
@@ -114,7 +105,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle PUT /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "update-test",
@@ -139,7 +129,6 @@ describe("Policy Routes Integration", () => {
   });
 
   it("should handle DELETE /policies/:id", async () => {
-    // Create a policy first
     const policyDb = createPolicyDb(server.db);
     policyDb.createPolicy({
       id: "delete-test",

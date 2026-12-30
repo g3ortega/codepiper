@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as crypto from "node:crypto";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import * as OTPAuth from "otpauth";
 import { AuthService, hashToken } from "../auth/authService";
 import { Database } from "../db/db";
@@ -17,14 +15,10 @@ describe("authRoutes onboarding MFA hardening", () => {
   let db: Database;
   let authService: AuthService;
   let ctx: RouteContext;
-  const testDbPath = "/tmp/codepiper-auth-routes-test.db";
   const encryptionKey = crypto.randomBytes(32);
 
   beforeEach(async () => {
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
-    db = new Database(testDbPath);
+    db = new Database(":memory:");
     await db.init();
     authService = new AuthService(db, encryptionKey);
     ctx = { db, authService } as RouteContext;
@@ -32,9 +26,6 @@ describe("authRoutes onboarding MFA hardening", () => {
 
   afterEach(async () => {
     db.close();
-    if (existsSync(testDbPath)) {
-      await rm(testDbPath);
-    }
   });
 
   it("auth setup returns onboarding requirement and onboarding cookie", async () => {

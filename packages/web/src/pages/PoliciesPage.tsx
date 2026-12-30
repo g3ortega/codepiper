@@ -78,7 +78,6 @@ export function PoliciesPage() {
           </TabsTrigger>
         </TabsList>
 
-        {/* Policies Tab */}
         <TabsContent value="policies">
           <div className="flex justify-between items-center mb-4">
             <p className="text-sm text-muted-foreground">
@@ -104,7 +103,6 @@ export function PoliciesPage() {
           )}
         </TabsContent>
 
-        {/* Policy Sets Tab */}
         <TabsContent value="sets">
           <div className="flex justify-between items-center mb-4">
             <p className="text-sm text-muted-foreground">
@@ -135,7 +133,6 @@ export function PoliciesPage() {
           )}
         </TabsContent>
 
-        {/* Audit Log Tab */}
         <TabsContent value="audit">
           <AuditLogTable />
         </TabsContent>

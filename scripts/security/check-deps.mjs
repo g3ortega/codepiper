@@ -11,6 +11,11 @@ const __dirname = dirname(__filename);
 const ROOT_DIR = resolve(__dirname, "../..");
 const BUNFIG_PATH = resolve(ROOT_DIR, "bunfig.toml");
 const AUDIT_LEVEL = process.env.SECURITY_AUDIT_LEVEL ?? "high";
+// Advisories that do not reach CodePiper. Remove one when its package has a fixed version.
+const IGNORED = [
+  // DOMPurify before 3.5.0, only with SAFE_FOR_TEMPLATES. Monaco ships its own copy and never sets it.
+  "GHSA-hrxw-jjj6-2g2j",
+];
 
 const NETWORK_ERROR_PATTERNS = [
   /connectionrefused/iu,
@@ -79,7 +84,7 @@ function runScanner() {
 
 function runAuditFallback() {
   const command = "bun";
-  const args = ["audit", `--audit-level=${AUDIT_LEVEL}`];
+  const args = ["audit", `--audit-level=${AUDIT_LEVEL}`, ...IGNORED.map((id) => `--ignore=${id}`)];
   const result = run(command, args);
 
   if (result.error) {

@@ -7,21 +7,12 @@ interface TerminalLine {
 }
 
 const SEQUENCE: TerminalLine[] = [
-  { type: "command", text: "codepiper start -p claude-code -d ~/projects/my-api", delay: 500 },
-  { type: "blank", text: "", delay: 200 },
-  { type: "output", text: "\u2713 Session a1b2c3d4 started", delay: 400 },
-  { type: "output", text: "\u2713 Claude Code hooks configured", delay: 200 },
-  { type: "output", text: "\u2713 Transcript tailing active", delay: 200 },
-  { type: "blank", text: "", delay: 600 },
-  { type: "command", text: "codepiper sessions", delay: 800 },
-  { type: "blank", text: "", delay: 200 },
-  { type: "output", text: "ID        PROVIDER     STATUS   AGE", delay: 300 },
-  { type: "output", text: "a1b2c3d4  claude-code  RUNNING  12s", delay: 100 },
-  { type: "blank", text: "", delay: 600 },
-  { type: "command", text: "codepiper daemon --web", delay: 800 },
-  { type: "blank", text: "", delay: 200 },
-  { type: "output", text: "\u2713 Web dashboard at http://localhost:3000", delay: 400 },
-  { type: "output", text: "\u2713 WebSocket streaming on port 9999", delay: 200 },
+  { type: "command", text: 'codepiper start -p claude-code -d "$PWD"', delay: 300 },
+  { type: "output", text: "  ID: a1b2c3d4", delay: 250 },
+  { type: "output", text: "  Provider: claude-code  RUNNING" },
+  { type: "output", text: "  Directory: /home/dev/projects/catalog" },
+  { type: "blank", text: "", delay: 300 },
+  { type: "command", text: "codepiper attach a1b2c3d4", delay: 500 },
 ];
 
 const TYPING_SPEED = 60;
@@ -36,7 +27,6 @@ export default function HeroTerminal() {
   const [done, setDone] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll to bottom when lines change
   useEffect(() => {
     const el = contentRef.current;
     if (el) {
@@ -45,6 +35,12 @@ export default function HeroTerminal() {
   }, [lines]);
 
   useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setLines(SEQUENCE.map(({ type, text }) => ({ type, text, typed: text })));
+      setDone(true);
+      setCursorVisible(false);
+      return;
+    }
     const cursorInterval = setInterval(() => {
       setCursorVisible((v) => !v);
     }, 530);
@@ -79,7 +75,8 @@ export default function HeroTerminal() {
         }
       }
 
-      // Animation complete — stop, don't loop
+      clearInterval(cursorInterval);
+      setCursorVisible(false);
       setDone(true);
     }
 
@@ -115,7 +112,7 @@ export default function HeroTerminal() {
           className="ml-2 text-xs"
           style={{ color: "rgba(156, 163, 175, 0.6)", fontFamily: '"DM Mono", monospace' }}
         >
-          Terminal · codepiper
+          Example terminal · daemon running
         </span>
       </div>
 
@@ -127,7 +124,7 @@ export default function HeroTerminal() {
           fontFamily: '"DM Mono", monospace',
           fontSize: "13px",
           lineHeight: "1.7",
-          height: 340,
+          height: 200,
           overflowY: "auto",
         }}
       >

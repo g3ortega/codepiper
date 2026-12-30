@@ -1,5 +1,6 @@
-import { readJson } from "../lib/api";
-import { getRequiredValue } from "../lib/args";
+import { requiredBun } from "../../../core/src/runtime";
+import { getSocketPath, readJson } from "../lib/api";
+import { commandValue } from "../lib/args";
 
 export interface DoctorOptions {
   socket: string;
@@ -9,6 +10,7 @@ export interface ClaudeCheckResult {
   installed: boolean;
   path?: string;
   version?: string;
+  versionOk?: boolean;
   error?: string;
 }
 
@@ -43,7 +45,7 @@ const SUPPORTED_PLATFORMS = new Set(["linux", "darwin"]);
 const SUPPORTED_ARCHITECTURES = new Set(["x64", "arm64"]);
 
 export function parseDoctorOptions(args: string[]): DoctorOptions {
-  let socket = "/tmp/codepiper.sock";
+  let socket = getSocketPath();
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -52,8 +54,10 @@ export function parseDoctorOptions(args: string[]): DoctorOptions {
     }
 
     if (arg === "--socket" || arg === "-s") {
-      socket = getRequiredValue(args, i, arg);
+      socket = commandValue(args, i, arg);
       i++;
+    } else {
+      throw new Error("Unknown argument. Check doctor --help.");
     }
   }
 
@@ -78,35 +82,64 @@ async function checkCommand(
   try {
     const whichProc = Bun.spawn(["which", name], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
+      timeout: 3000,
+      maxBuffer: 4096,
     });
-    await whichProc.exited;
-
-    if ((await whichProc.exitCode) !== 0) {
+    const [found, cmdPath] = await Promise.all([whichProc.exited, readStream(whichProc.stdout)]);
+    if (found !== 0 || !cmdPath)
       return { installed: false, error: `${name} command not found in PATH` };
-    }
 
-    const cmdPath = await readStream(whichProc.stdout);
-
-    const versionProc = Bun.spawn(versionArgs, {
+    const versionProc = Bun.spawn([cmdPath, ...versionArgs.slice(1)], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
+      timeout: 5000,
+      maxBuffer: 65536,
     });
-    await versionProc.exited;
-    const version = await readStream(versionProc.stdout);
-
+    const [exit, version] = await Promise.all([versionProc.exited, readStream(versionProc.stdout)]);
+    if (exit !== 0) return { installed: false, error: `${name} version check failed` };
     return { installed: true, path: cmdPath, version };
   } catch (error: any) {
     return { installed: false, error: error.message };
   }
 }
 
+/** Older releases ignore the whole settings file when they do not know one of its hooks. */
+const MINIMUM_CLAUDE = "2.1.101";
+
 export async function checkClaudeInstallation(): Promise<ClaudeCheckResult> {
-  return checkCommand("claude", ["claude", "-v"]);
+  const result = await checkCommand("claude", ["claude", "-v"]);
+  if (!result.installed) return result;
+  const version = result.version.match(/\d+\.\d+\.\d+/)?.[0];
+  return {
+    ...result,
+    versionOk: version !== undefined && Bun.semver.order(version, MINIMUM_CLAUDE) >= 0,
+  };
 }
 
 export async function checkCodexInstallation(): Promise<CodexCheckResult> {
   return checkCommand("codex", ["codex", "--version"]);
+}
+
+export async function checkOpenCodeInstallation() {
+  const result = await checkCommand("opencode", ["opencode", "--version"]);
+  if (!result.installed) return result;
+
+  try {
+    const help = Bun.spawn([result.path, "--help"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 5000,
+      maxBuffer: 1024 * 1024,
+    });
+    const output = await readStream(help.stdout);
+    if ((await help.exited) === 0 && /(?:^|\s)--standalone(?:\s|$)/.test(output)) {
+      return result;
+    }
+  } catch {
+    return { installed: false, error: "Could not read opencode --help" } as const;
+  }
+  return { installed: false, error: "OpenCode CLI must support --standalone" } as const;
 }
 
 export async function checkTmux(): Promise<TmuxCheckResult> {
@@ -125,6 +158,7 @@ export async function checkDaemon(socket: string): Promise<DaemonCheckResult> {
   try {
     const response = await fetch("http://localhost/health", {
       unix: socket,
+      signal: AbortSignal.timeout(5000),
       method: "GET",
     });
 
@@ -172,13 +206,13 @@ function checkEnvironment(): {
   if (apiKeySet) {
     return {
       apiKeySet: true,
-      info: 'ANTHROPIC_API_KEY detected. Sessions with billingMode "api" will use API billing. Default sessions will scrub this key and use subscription billing.',
+      info: 'ANTHROPIC_API_KEY detected. Claude Code sessions with billingMode "api" use API billing. Default sessions omit this key.',
     };
   }
 
   return {
     apiKeySet: false,
-    info: "ANTHROPIC_API_KEY not set. All sessions use subscription billing. Set it if you need API billing for automated use.",
+    info: "ANTHROPIC_API_KEY not set. Claude Code defaults to subscription billing.",
   };
 }
 
@@ -211,6 +245,8 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   console.log("Running codepiper diagnostics...\n");
 
+  printCheckResult("Bun runtime", "ok", `${Bun.version} (requires ${requiredBun})`);
+
   // Check platform
   console.log("Checking platform...");
   const platformCheck = checkPlatform();
@@ -225,14 +261,30 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check provider installations
   console.log("Checking provider binaries...");
-  const claudeCheck = await checkClaudeInstallation();
-  const codexCheck = await checkCodexInstallation();
-  const hasAnyProvider = claudeCheck.installed || codexCheck.installed;
+  const { claudeCheck, codexCheck, openCodeCheck, tmuxCheck, daemonCheck } = await Promise.allKeyed(
+    {
+      claudeCheck: checkClaudeInstallation(),
+      codexCheck: checkCodexInstallation(),
+      openCodeCheck: checkOpenCodeInstallation(),
+      tmuxCheck: checkTmux(),
+      daemonCheck: checkDaemon(options.socket),
+    }
+  );
+  const hasAnyProvider = claudeCheck.installed || codexCheck.installed || openCodeCheck.installed;
 
   if (claudeCheck.installed) {
     printCheckResult("Claude Code installed", "ok", `Found at ${claudeCheck.path}`);
     if (claudeCheck.version) {
-      printCheckResult("Claude Code version", "ok", claudeCheck.version);
+      printCheckResult(
+        "Claude Code version",
+        claudeCheck.versionOk ? "ok" : "warning",
+        claudeCheck.version
+      );
+    }
+    if (!claudeCheck.versionOk) {
+      console.log(
+        `  CodePiper needs Claude Code ${MINIMUM_CLAUDE} or later. Older versions ignore its hooks, so policies, alerts and waiting states do not work. Run: claude update`
+      );
     }
   } else {
     printCheckResult("Claude Code check", hasAnyProvider ? "warning" : "error", claudeCheck.error);
@@ -249,6 +301,20 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
     console.log("  Install Codex CLI: https://developers.openai.com/codex");
   }
 
+  if (openCodeCheck.installed) {
+    printCheckResult("OpenCode CLI installed", "ok", `Found at ${openCodeCheck.path}`);
+    if (openCodeCheck.version) {
+      printCheckResult("OpenCode CLI version", "ok", openCodeCheck.version);
+    }
+  } else {
+    printCheckResult(
+      "OpenCode CLI check",
+      hasAnyProvider ? "warning" : "error",
+      openCodeCheck.error
+    );
+    console.log("  Install OpenCode CLI from https://opencode.ai/docs/");
+  }
+
   if (!hasAnyProvider) {
     console.log("\n  At least one provider binary is required to start sessions.\n");
   } else {
@@ -257,7 +323,6 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check tmux
   console.log("\nChecking tmux...");
-  const tmuxCheck = await checkTmux();
 
   if (tmuxCheck.installed) {
     printCheckResult("tmux installed", "ok", `Found at ${tmuxCheck.path}`);
@@ -281,7 +346,6 @@ export async function runDoctorCommand(args: string[]): Promise<void> {
 
   // Check daemon
   console.log("\nChecking daemon...");
-  const daemonCheck = await checkDaemon(options.socket);
 
   if (daemonCheck.running) {
     printCheckResult("Daemon status", "ok", "Daemon is running");

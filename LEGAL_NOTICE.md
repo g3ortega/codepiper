@@ -12,7 +12,7 @@ This software integrates with third-party AI services (including but not limited
 
 2. **Billing and usage**: You are responsible for understanding and managing your billing relationship with third-party providers. This software supports multiple billing modes — choosing the correct mode for your use case is your responsibility.
 
-3. **Automated access**: If you use this software for automated, programmatic, or non-human-driven workflows, you MUST use API key billing (not consumer subscription plans) as required by Anthropic's Terms of Service. The relevant clause states: *"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, [you may not] access the Services through automated or non-human means, whether through a bot, script, or otherwise."*
+3. **Automated access**: If you use this software for automated, programmatic, or non-human-driven workflows, you MUST use API key billing (not consumer subscription plans) as required by Anthropic's Terms of Service. The relevant clause states: _"Except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it, [you may not] access the Services through automated or non-human means, whether through a bot, script, or otherwise."_
 
 4. **Rate limits and fair use**: You are responsible for staying within the usage limits of your chosen plan. Excessive automated usage on consumer plans may result in account suspension by the service provider.
 
@@ -29,6 +29,13 @@ This is a self-hosted tool. You run it on your own infrastructure, with your own
 ## No Legal Advice
 
 Nothing in this software or its documentation constitutes legal advice. If you are unsure whether your intended use complies with applicable terms, consult the relevant service provider's terms directly or seek legal counsel.
+
+## Provider logos
+
+- [Claude](https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/claude-color.svg) and [Codex](https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/codex-color.svg) come from LobeHub. Each SVG includes its MIT notice. The files use a 24 px intrinsic size.
+- [OpenCode](https://opencode.ai/brand) combines the two paths and colors from the [light](https://opencode.ai/brand/files/opencode-logo-light.svg) and [dark](https://opencode.ai/brand/files/opencode-logo-dark.svg) files in a square view box. The embedding page selects the color scheme.
+
+These marks identify the tools you can run. They belong to their respective owners. CodePiper is independent of them.
 
 ## References
 

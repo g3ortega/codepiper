@@ -1,6 +1,5 @@
 export type TerminalKeyboardDispatch =
-  | { kind: "key"; key: string }
-  | { kind: "text"; text: string };
+  { kind: "key"; key: string } | { kind: "text"; text: string };
 
 const SPECIAL_KEY_MAP: Record<string, string> = {
   Enter: "enter",
@@ -120,6 +119,9 @@ export function isTextEditingTarget(target: EventTarget | null): boolean {
     target.tagName === "INPUT" ||
     target.tagName === "TEXTAREA" ||
     target.isContentEditable ||
-    target.closest("[contenteditable='true']") !== null
+    // Window capture runs before dialog and navigation handlers can consume keys or paste.
+    target.closest(
+      "[contenteditable='true'], [data-message-composer], dialog[open], [role='dialog'], [role='alertdialog'], [role='menu'], nav, header"
+    ) !== null
   );
 }
