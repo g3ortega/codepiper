@@ -11,6 +11,7 @@ function fakeTerminal(parts: Partial<TmuxSession>) {
     mode: "interactive",
     write: () => {},
     flush: async () => {},
+    exitScrollMode: async () => {},
     sendKey: async () => {},
     readPaneState: async () => undefined,
     ...parts,

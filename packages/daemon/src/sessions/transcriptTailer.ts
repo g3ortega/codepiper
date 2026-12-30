@@ -23,7 +23,6 @@ function readPrefix(fd: number, end: number): Hash {
 }
 
 export interface TranscriptTailerOptions {
-  sessionId: string;
   transcriptPath: string;
   initialOffset: number;
   initialHash?: string | null;

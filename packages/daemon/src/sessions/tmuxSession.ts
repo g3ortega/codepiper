@@ -20,7 +20,8 @@ import {
 
 export type { TerminalCursor, TerminalInfo, TerminalMode, TerminalScreen };
 
-const SAFE_FALLBACK_ENV_KEYS = [
+/** The variables that a terminal can take from the daemon itself. None of them holds a secret. */
+export const SAFE_FALLBACK_ENV_KEYS = [
   "PATH",
   "HOME",
   "USER",
@@ -36,6 +37,7 @@ const SAFE_FALLBACK_ENV_KEYS = [
 const TMUX_TIMEOUT_MS = 10_000;
 /** `codepiper tail` follows the saved screen. */
 const SAVE_SCREEN_MS = 1000;
+const HISTORY_LIMIT = 50_000;
 const SAFE_ENV_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 const INFO_FORMAT =
@@ -48,11 +50,19 @@ export interface TmuxSessionOptions {
   env: Record<string, string>;
   cols?: number;
   rows?: number;
-  historyLimit?: number;
   onData?: (data: string, cursor?: TerminalCursor) => void;
   onExit?: (exitCode: number, signal: string | null) => void;
   onModeChange?: (mode: TerminalMode) => void;
   outputLogPath?: string; // Latest visible screen, replaced atomically.
+}
+
+export function ensurePrivateDirectory(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    // best-effort on non-POSIX filesystems
+  }
 }
 
 class TmuxCommandError extends Error {
@@ -81,7 +91,6 @@ export class TmuxSession {
   private cols: number;
   private rows: number;
   private deferredResize?: { cols: number; rows: number };
-  private historyLimit: number;
   private onDataCallback?: (data: string, cursor?: TerminalCursor) => void;
   private onExitCallback?: (exitCode: number, signal: string | null) => void;
   private _live = true;
@@ -106,7 +115,6 @@ export class TmuxSession {
   private pendingWrite?: Promise<void>;
   private pasteFlags?: string;
   private _closed = false;
-  private _exitCallbackFired = false;
   private _pid?: number;
   /** A person can split the window in tmux itself. Only this pane belongs to the provider. */
   private _paneId?: string;
@@ -124,21 +132,13 @@ export class TmuxSession {
     this.env = options.env;
     this.cols = options.cols ?? 120;
     this.rows = options.rows ?? 30;
-    this.historyLimit = options.historyLimit ?? 50000;
     this.onDataCallback = options.onData;
     this.onExitCallback = options.onExit;
     this.onModeChangeCallback = options.onModeChange;
     this.outputLogPath = options.outputLogPath;
 
-    // Ensure output log directory exists with restrictive permissions
     if (this.outputLogPath) {
-      const dir = path.dirname(this.outputLogPath);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      try {
-        fs.chmodSync(dir, 0o700);
-      } catch {
-        // best-effort on non-POSIX filesystems
-      }
+      ensurePrivateDirectory(path.dirname(this.outputLogPath));
 
       // Pre-create log file with owner-only permissions.
       const fd = fs.openSync(this.outputLogPath, "a", 0o600);
@@ -203,9 +203,6 @@ export class TmuxSession {
     void this.pollOutput();
   }
 
-  /**
-   * Create and start the tmux session
-   */
   async create(): Promise<void> {
     // Execute command under a clean environment to avoid inheriting
     // potentially sensitive variables from the tmux server process.
@@ -237,13 +234,13 @@ export class TmuxSession {
       // Before 3.7, tmux applies history-limit only to panes created after it. So replace the
       // first window. remain-on-exit captures even an immediate exit of the real command.
       const created = await this.runTmux([
-        ...["set-option", "-t", target, "history-limit", String(this.historyLimit), ";"],
+        ...["set-option", "-t", target, "history-limit", String(HISTORY_LIMIT), ";"],
         ...["new-window", "-k", "-t", `${target}${window}`, ...placeholder, ";"],
         ...["set-option", "-p", "-t", target, "remain-on-exit", "on", ";"],
         ...["display-message", "-p", "-t", target, "#{pane_id} #{history_limit}"],
       ]);
       const [paneId = "", limit = ""] = created.trim().split(" ");
-      if (Number(limit) < this.historyLimit)
+      if (Number(limit) < HISTORY_LIMIT)
         console.warn(`tmux keeps only ${limit} lines of history for ${this.sessionName}.`);
       // The real command must never be retried.
       await this.runTmux([
@@ -403,14 +400,12 @@ export class TmuxSession {
       // Track both content and cursor changes.
       // Some TUIs move the cursor without mutating visible text.
       const contentChanged = content !== this.lastContent;
-      const cursorChanged = !this.isSameCursor(cursor, this.lastCursor);
+      const cursorChanged = !Bun.deepEquals(cursor, this.lastCursor);
 
       if (contentChanged || cursorChanged || this.frameWanted) {
         this.frameWanted = false;
         this.consecutiveUnchanged = 0;
-        if (contentChanged) {
-          this.lastContent = content;
-        }
+        this.lastContent = content;
         this.lastCursor = cursor;
 
         if (!this._closed) this.onDataCallback?.(content, cursor ?? undefined);
@@ -472,12 +467,6 @@ export class TmuxSession {
       y: Math.max(0, y),
       visible: visibleRaw !== "0",
     };
-  }
-
-  private isSameCursor(a: TerminalCursor | null, b: TerminalCursor | null): boolean {
-    if (a === b) return true;
-    if (!(a && b)) return false;
-    return a.x === b.x && a.y === b.y && a.visible === b.visible;
   }
 
   private stopOutputStreaming(): void {
@@ -549,27 +538,11 @@ export class TmuxSession {
 
     this._closed = true;
 
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer);
-      this.writeTimer = undefined;
-    }
-
+    clearTimeout(this.writeTimer);
     this.stopOutputStreaming();
     this.saveScreen();
 
-    this.fireExitCallback(exitCode, signal);
-  }
-
-  /**
-   * Fire the exit callback exactly once (guard against double-fire in kill + monitor race)
-   */
-  private fireExitCallback(exitCode: number, signal: string | null): void {
-    if (this._exitCallbackFired) return;
-    this._exitCallbackFired = true;
-
-    if (this.onExitCallback) {
-      this.onExitCallback(exitCode, signal);
-    }
+    this.onExitCallback?.(exitCode, signal);
   }
 
   /** Batch direct writes for at most 10ms even when a sender never stops typing. */
@@ -789,24 +762,8 @@ export class TmuxSession {
    * Used by the REST API for initial terminal state fetch.
    */
   async captureVisiblePane(): Promise<string> {
-    return this.capturePaneVisible();
-  }
-
-  /**
-   * Capture visible pane content with ANSI escape sequences for web streaming.
-   * Strips trailing blank lines to avoid massive empty space in web view.
-   *
-   * In copy-mode (scroll/search), tmux capture-pane without -S/-E returns
-   * the LIVE viewport, ignoring scroll position. We must explicitly calculate
-   * the capture range from the scroll position to get the scrolled content.
-   */
-  private async capturePaneVisible(): Promise<string> {
-    if (this._closed) {
-      throw new Error("Cannot capture from closed tmux session");
-    }
-
-    const raw = await this.runTmux(await this.buildCapturePaneArgs());
-    return this.normalizeCapturedContent(raw);
+    if (this._closed) throw new Error("Cannot capture from closed tmux session");
+    return this.normalizeCapturedContent(await this.runTmux(await this.buildCapturePaneArgs()));
   }
 
   /**
@@ -831,34 +788,24 @@ export class TmuxSession {
       `${marker}:#{cursor_x}:#{cursor_y}:#{cursor_flag}:#{pane_dead}:#{pane_dead_status}:${INFO_FORMAT}`,
     ]);
 
-    let cursor: TerminalCursor | null = null;
-    let exitCode: number | null = null;
-    let info = "";
     const lines = raw.split("\n");
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = (lines[i] ?? "").replace(/\r$/, "");
-      if (!line.startsWith(`${marker}:`)) {
-        continue;
-      }
-      const fields = line.slice(marker.length + 1).split(":");
-      const [xRaw, yRaw, visibleRaw, dead, status] = fields;
-      const parsedCursor = this.parseCursorParts(xRaw, yRaw, visibleRaw);
-      if (!parsedCursor) {
-        continue;
-      }
-      cursor = parsedCursor;
-      if (dead === "0" || dead === "1") this.lastCaptureStatus = performance.now();
-      exitCode = this.readPaneStatus(dead, status);
-      info = fields.slice(5).join(":");
-      lines.splice(i, 1); // Remove only validated marker metadata line
-      break;
+    const at = lines.findLastIndex((line) => line.startsWith(`${marker}:`));
+    const fields = (lines[at] ?? "")
+      .replace(/\r$/, "")
+      .slice(marker.length + 1)
+      .split(":");
+    const [x, y, visible, dead, status, ...info] = fields;
+    const cursor = this.parseCursorParts(x, y, visible);
+    if (!cursor) {
+      return { content: this.normalizeCapturedContent(raw), cursor, exitCode: null, info: "" };
     }
-
+    if (dead === "0" || dead === "1") this.lastCaptureStatus = performance.now();
+    lines.splice(at, 1);
     return {
       content: this.normalizeCapturedContent(lines.join("\n")),
       cursor,
-      exitCode,
-      info,
+      exitCode: this.readPaneStatus(dead, status),
+      info: info.join(":"),
     };
   }
 
@@ -866,13 +813,7 @@ export class TmuxSession {
     // Strip trailing blank lines. tmux capture-pane outputs all rows
     // including empty ones, which creates a large gap in the web view.
     const lines = raw.split("\n");
-    while (lines.length > 0) {
-      const lastLine = lines[lines.length - 1];
-      if (lastLine === undefined || lastLine.trim() !== "") {
-        break;
-      }
-      lines.pop();
-    }
+    while (lines.length && !lines.at(-1)?.trim()) lines.pop();
     return `${lines.join("\n")}\n`;
   }
 
@@ -931,29 +872,6 @@ export class TmuxSession {
   }
 
   /**
-   * Get current pane content (for debugging/testing)
-   * Includes scrollback history for complete output
-   */
-  async capturePane(): Promise<string> {
-    if (this._closed) {
-      throw new Error("Cannot capture from closed tmux session");
-    }
-
-    return await this.runTmux([
-      "capture-pane",
-      "-t",
-      this.target,
-      "-p", // Print to stdout
-      "-S",
-      "-", // Start from beginning of scrollback
-      "-e", // Include escape sequences (preserves colors)
-      "-J", // Join wrapped lines for width-independent replay/debug output
-    ]);
-  }
-
-  // --- Terminal mode methods (scroll / search via tmux copy-mode) ---
-
-  /**
    * Enter scroll mode (tmux copy-mode).
    * In copy-mode, capture-pane automatically reflects the scrolled position.
    */
@@ -973,9 +891,6 @@ export class TmuxSession {
     this.onModeChangeCallback?.("scroll");
   }
 
-  /**
-   * Exit scroll/search mode and return to interactive.
-   */
   async exitScrollMode(): Promise<void> {
     if (this._closed) throw new Error("Cannot exit scroll mode on closed session");
     if (this._mode === "interactive") return;
@@ -993,18 +908,12 @@ export class TmuxSession {
     return pending;
   }
 
-  /**
-   * Scroll up or down by a number of lines.
-   * Auto-enters scroll mode if currently interactive.
-   */
-  async scroll(direction: "up" | "down", lines = 1): Promise<TerminalScreen> {
+  /** Enters scroll mode first if the terminal is interactive. */
+  async scroll(direction: "up" | "down", lines: number): Promise<TerminalScreen> {
     return this.scrollBy("-N", String(lines), direction === "up" ? "scroll-up" : "scroll-down");
   }
 
-  /**
-   * Scroll up or down by one page.
-   * Auto-enters scroll mode if currently interactive.
-   */
+  /** Enters scroll mode first if the terminal is interactive. */
   async scrollPage(direction: "up" | "down"): Promise<TerminalScreen> {
     return this.scrollBy(direction === "up" ? "page-up" : "page-down");
   }
@@ -1050,9 +959,6 @@ export class TmuxSession {
     return { ...screen, info: { ...screen.info, mode: "search" } };
   }
 
-  /**
-   * Jump to next search match (forward in time / down).
-   */
   async searchNext(): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot search closed session");
     if (this._mode !== "search") throw new Error("Not in search mode");
@@ -1060,9 +966,6 @@ export class TmuxSession {
     return this.copyMode("search-again");
   }
 
-  /**
-   * Jump to previous search match (backward in time / up).
-   */
   async searchPrevious(): Promise<TerminalScreen> {
     if (this._closed) throw new Error("Cannot search closed session");
     if (this._mode !== "search") throw new Error("Not in search mode");
@@ -1106,10 +1009,6 @@ export class TmuxSession {
     };
   }
 
-  /**
-   * Run a tmux command, check exit code, return stdout.
-   * Centralizes error handling for all tmux subprocess calls.
-   */
   private async runTmux(args: string[], input?: Buffer): Promise<string> {
     const result = await runTmuxClient(args, TMUX_TIMEOUT_MS, input);
     if (!result) throw new TmuxUnavailableError();
@@ -1140,9 +1039,7 @@ const SCROLLED = /^─{3} ↑ \d+ more /;
 function messageField(provider: string, lines: string[], cursorRow: number, cursorColumn: number) {
   // Codex shows the cursor only in a text field.
   if (provider === "codex") {
-    const start = lines
-      .map((line, row) => row <= cursorRow && /^[›!]/.test(line))
-      .lastIndexOf(true);
+    const start = lines.findLastIndex((line, row) => row <= cursorRow && /^[›!]/.test(line));
     if (start < 0) return;
     // Older versions draw no rules. A note for a question is in rules too, but below its choices.
     const end = isRule(lines[start - 1])
@@ -1151,7 +1048,7 @@ function messageField(provider: string, lines: string[], cursorRow: number, curs
     return { start, end: end > cursorRow ? end : start };
   }
   if (provider === "opencode") {
-    const edge = lines.map((line) => OPENCODE_EDGE.test(line)).lastIndexOf(true);
+    const edge = lines.findLastIndex((line) => OPENCODE_EDGE.test(line));
     const width = lines[edge]?.match(OPENCODE_EDGE)?.[0].length ?? 0;
     // A dialog and the shell beside the conversation have the cursor, but leave the field in view.
     const rows = cursorRow < 0 ? [] : lines.slice(cursorRow, edge < 0 ? undefined : edge);
@@ -1162,12 +1059,10 @@ function messageField(provider: string, lines: string[], cursorRow: number, curs
     return { start: cursorRow, end: lines.length - 1 };
   }
   // The person's own status line comes below and can have rules too.
-  const start = lines
-    .map((line, row) => {
-      const top = lines[row - 1];
-      return isTop(top) && (/^[❯!]/.test(line) || SCROLLED.test(top ?? ""));
-    })
-    .lastIndexOf(true);
+  const start = lines.findLastIndex((line, row) => {
+    const top = lines[row - 1];
+    return isTop(top) && (/^[❯!]/.test(line) || SCROLLED.test(top ?? ""));
+  });
   if (start < 0) return;
   const end = lines.findIndex((line, row) => row > start && isRule(line));
   if (end >= 0) return { start, end };

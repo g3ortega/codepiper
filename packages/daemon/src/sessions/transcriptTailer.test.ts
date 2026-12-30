@@ -18,7 +18,6 @@ beforeEach(() => {
   errors = [];
   accepted = 0;
   reader = new TranscriptTailer({
-    sessionId: "test",
     transcriptPath: path,
     initialOffset: 0,
     onBatch: (batch, offset) => {

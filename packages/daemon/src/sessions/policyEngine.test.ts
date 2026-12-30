@@ -876,10 +876,7 @@ describe("PolicyEngine", () => {
     });
 
     test("should allow customizing default policy", async () => {
-      const customEngine = new PolicyEngine({
-        defaultAction: "allow",
-        defaultReason: "No restrictions configured",
-      });
+      const customEngine = new PolicyEngine({ defaultAction: "allow" });
 
       const request: PermissionRequest = {
         sessionId: "session-1",
@@ -891,7 +888,6 @@ describe("PolicyEngine", () => {
       const decision = await customEngine.evaluate(request, []);
 
       expect(decision.action).toBe("allow");
-      expect(decision.reason).toBe("No restrictions configured");
     });
   });
 

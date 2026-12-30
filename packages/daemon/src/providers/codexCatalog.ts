@@ -11,7 +11,7 @@ import {
 
 const maxBuffer = 4 * 1024 * 1024;
 
-export function bundledModels(data: unknown): BundledModel[] {
+function bundledModels(data: unknown): BundledModel[] {
   if (!data || typeof data !== "object" || !("models" in data) || !Array.isArray(data.models))
     return [];
   // The raw catalog contains system prompts and hidden models. Only expose picker fields.

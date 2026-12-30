@@ -22,23 +22,8 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       model: { efforts: CLAUDE_EFFORTS, fallbacks: true },
       ...PROVIDER_INFO["claude-code"].launchHints,
     },
-    async prepareSession(args) {
-      const settingsPath = await generateOverlaySettings({
-        sessionId: args.sessionId,
-        socketPath: args.socketPath,
-        secret: args.secret,
-        outputDir: args.runtimeDir,
-      });
-
-      return {
-        settingsPath,
-        cleanupArtifacts: [
-          `${args.sessionId}.json`,
-          `${args.sessionId}.hook-forward.sh`,
-          `${args.sessionId}.statusline-forward.sh`,
-        ],
-      };
-    },
+    prepareSession: ({ runtimeDir, ...options }) =>
+      generateOverlaySettings({ ...options, outputDir: runtimeDir }),
     buildCommand(args) {
       const command = ["claude"];
       const resume = args.providerResume;
@@ -69,9 +54,7 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
       model: { efforts: CODEX_EFFORTS, bundled: true },
       ...PROVIDER_INFO.codex.launchHints,
     },
-    buildCommand(args) {
-      return buildCodexCommand(args);
-    },
+    buildCommand: buildCodexCommand,
   },
   opencode: {
     ...PROVIDER_INFO.opencode,
@@ -108,12 +91,8 @@ export function providerCommand(id: ProviderId): string {
   return id === "claude-code" ? "claude" : id;
 }
 
-export function listSupportedProviders(): KnownProviderId[] {
-  return [...SUPPORTED_PROVIDERS];
-}
-
 export function isProviderId(value: string): value is KnownProviderId {
-  return listSupportedProviders().includes(value as KnownProviderId);
+  return SUPPORTED_PROVIDERS.includes(value as KnownProviderId);
 }
 
 export function getProviderDefinition(providerId: ProviderId): ProviderDefinition {
@@ -125,5 +104,5 @@ export function getProviderDefinition(providerId: ProviderId): ProviderDefinitio
 }
 
 export function listProviderDefinitions(): ProviderDefinition[] {
-  return listSupportedProviders().map((providerId) => getProviderDefinition(providerId));
+  return Object.values(PROVIDERS);
 }

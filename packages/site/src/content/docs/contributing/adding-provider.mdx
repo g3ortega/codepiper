@@ -15,7 +15,7 @@ A provider is an entry in the registry: a command to run in tmux, and the featur
    - `codex` has launch arguments and resume, without hooks.
    - `opencode` only opens a terminal.
 3. Return the command from `buildCommand` as an array, one argument per element.
-4. If the provider needs files before it starts, write them in `prepareSession` and list them in `cleanupArtifacts`.
+4. If the provider needs files before it starts, write them in `prepareSession` and return the path of its settings file. Add their names to `cleanupRuntimeFiles` in `packages/daemon/src/sessions/sessionManager.ts`, which deletes them when the session ends.
 5. Set `capabilities` and `launchHints` to what works. The dashboard, the workflow validator and the API read them. Only `launchHints.model` goes in the registry.
 6. Add the binary to the checks in `packages/cli/src/commands/doctor.ts`.
 

@@ -1,13 +1,12 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export interface OverlaySettingsOptions {
   sessionId: string;
   socketPath: string;
   secret: string;
-  outputDir?: string;
+  outputDir: string;
 }
 
 // Claude Code before 2.1.101 ignores every hook in the file when it does not know one of them.
@@ -48,12 +47,7 @@ function writePrivateFile(path: string, content: string, mode: number) {
 }
 
 export async function generateOverlaySettings(options: OverlaySettingsOptions): Promise<string> {
-  const {
-    sessionId,
-    socketPath,
-    secret,
-    outputDir = join(tmpdir(), "codepiper", "settings"),
-  } = options;
+  const { sessionId, socketPath, secret, outputDir } = options;
   if (!/^[A-Za-z0-9_-]+$/.test(sessionId))
     throw new Error("Supply a session ID with letters, digits, hyphens or underscores.");
   await mkdir(outputDir, { recursive: true, mode: 0o700 });

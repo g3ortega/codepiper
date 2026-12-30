@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { dirname, sep } from "node:path";
-import type { SessionHandle } from "../../../core";
+import { parseJson, type SessionHandle } from "../../../core";
 import type { Database } from "../db/db";
 import { transcriptUsage } from "./transcriptUsage";
 
@@ -19,13 +19,7 @@ export async function countSubagentUsage(
   const replies = new Map<string, NonNullable<ReturnType<typeof transcriptUsage>>>();
   for (const line of (await Bun.file(file).text()).split("\n")) {
     if (!line.includes('"usage"')) continue;
-    let payload: unknown;
-    try {
-      payload = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const usage = transcriptUsage(payload);
+    const usage = transcriptUsage(parseJson(line));
     if (!usage?.messageId) continue;
     if (usage.totalTokens > (replies.get(usage.messageId)?.totalTokens ?? 0))
       replies.set(usage.messageId, usage);

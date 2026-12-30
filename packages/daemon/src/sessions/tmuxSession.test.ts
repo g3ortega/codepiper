@@ -103,6 +103,14 @@ describe("what Enter would do in a pane", () => {
   });
 });
 
+/** The whole scrollback of a terminal. */
+async function history({ target }: TmuxSession) {
+  const args = ["capture-pane", "-t", target, "-p", "-S", "-", "-e", "-J"];
+  const read = await runTmuxClient(args, 10_000);
+  if (read?.code !== 0) throw new Error("tmux did not show the pane");
+  return read.stdout;
+}
+
 async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,
   options?: { timeoutMs?: number; intervalMs?: number }
@@ -397,7 +405,7 @@ sed -i.bak 1d "${edits}"
       await session.sendKey("Enter");
       const foundInStream = await waitForCondition(() => output.includes(testValue));
       if (!foundInStream) {
-        output = await session.capturePane();
+        output = await history(session);
       }
       expect(output).toContain(testValue);
     });
@@ -430,7 +438,7 @@ sed -i.bak 1d "${edits}"
         await session.sendKey("Enter");
         const foundMissing = await waitForCondition(() => output.includes("__MISSING__"));
         if (!foundMissing) {
-          output = await session.capturePane();
+          output = await history(session);
         }
         expect(output).toContain("__MISSING__");
         expect(output).not.toContain(varValue);
@@ -464,7 +472,7 @@ sed -i.bak 1d "${edits}"
       });
       await expect(duplicate.create()).rejects.toThrow("duplicate session");
       expect(first.closed).toBe(false);
-      expect(await first.capturePane()).toBeString();
+      expect(await history(first)).toBeString();
       expect((await calls()).filter((action) => action === "new-session")).toHaveLength(2);
       expect((await calls()).filter((action) => action === "respawn-pane")).toHaveLength(1);
     });
@@ -1005,7 +1013,7 @@ sed -i.bak 1d "${edits}"
   });
 
   describe("Output Capture", () => {
-    test("capturePane returns current content", async () => {
+    test("the pane has the current content", async () => {
       const sessionName = `test-capture-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({
         sessionName,
@@ -1023,12 +1031,12 @@ sed -i.bak 1d "${edits}"
       await session.sendKey("Enter");
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      const content = await session.capturePane();
+      const content = await history(session);
 
       expect(content).toContain("unique-test-string-12345");
     });
 
-    test("capturePane includes scrollback", async () => {
+    test("the history of the pane has the scrollback", async () => {
       const sessionName = `test-scrollback-${randomUUID().slice(0, 8)}`;
       const session = new TmuxSession({
         sessionName,
@@ -1045,7 +1053,7 @@ sed -i.bak 1d "${edits}"
       await session.sendKey("Enter");
       let content = "";
       await waitForCondition(async () => {
-        content = await session.capturePane();
+        content = await history(session);
         return content.includes("line-49");
       });
 
@@ -1064,9 +1072,9 @@ sed -i.bak 1d "${edits}"
       sessions.push(session);
       await session.create();
       expect(
-        await waitForCondition(async () => (await session.capturePane()).includes("line 5000"))
+        await waitForCondition(async () => (await history(session)).includes("line 5000"))
       ).toBe(true);
-      expect(await session.capturePane()).toStartWith("line 1\n");
+      expect(await history(session)).toStartWith("line 1\n");
     });
 
     test("a scroll or search answers with the screen it leads to", async () => {
@@ -1081,7 +1089,7 @@ sed -i.bak 1d "${edits}"
       sessions.push(session);
       await session.create();
       expect(
-        await waitForCondition(async () => (await session.capturePane()).includes("line 200"))
+        await waitForCondition(async () => (await history(session)).includes("line 200"))
       ).toBe(true);
 
       const top = await session.scrollToEdge("top");
@@ -1160,10 +1168,10 @@ sed -i.bak 1d "${edits}"
       session.write("typed");
       await session.flush();
       await session.sendKey("Enter");
-      expect(
-        await waitForCondition(async () => (await session.capturePane()).includes("typed"))
-      ).toBe(true);
-      expect(await session.capturePane()).toContain("two\nlines");
+      expect(await waitForCondition(async () => (await history(session)).includes("typed"))).toBe(
+        true
+      );
+      expect(await history(session)).toContain("two\nlines");
       expect(await tmux("capture-pane", "-p", "-t", other)).not.toMatch(/two|lines|typed/);
 
       await tmux("send-keys", "-t", other, "exit", "Enter");
@@ -1191,7 +1199,7 @@ sed -i.bak 1d "${edits}"
       expect(other.target).toBe(lost.target.replace("lost", "other"));
 
       await expect(lost.pastePrompt("typed")).rejects.toThrow();
-      expect((await other.capturePane()).trim()).toBe("");
+      expect((await history(other)).trim()).toBe("");
       lost.checkIdle((await listTmuxPanes())?.get(lost.target));
       expect(await waitForCondition(() => lost.closed)).toBe(true);
       expect(other.closed).toBe(false);
@@ -1211,7 +1219,7 @@ sed -i.bak 1d "${edits}"
       await session.kill("SIGKILL");
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      await expect(session.capturePane()).rejects.toThrow();
+      await expect(session.captureVisiblePane()).rejects.toThrow();
     });
   });
 
