@@ -279,6 +279,9 @@ function entriesOf<T extends boolean | string>(value: unknown, type: "boolean" |
   };
 }
 
+/** Any value that counts as true is stored as 1: a session policy can arrive with `enabled: "yes"`. */
+const flag = (value?: boolean) => (value === undefined ? undefined : value ? 1 : 0);
+
 export class Database {
   public readonly db: BunDatabase;
   readonly parallelHistory: ParallelHistory;
@@ -927,7 +930,7 @@ export class Database {
     updateRow(this.db, "policies", id, {
       name: params.name,
       description: params.description,
-      enabled: params.enabled === undefined ? undefined : Number(params.enabled),
+      enabled: flag(params.enabled),
       priority: params.priority,
       rules_json: JSON.stringify(params.rules),
       updated_at: Date.now(),
@@ -1092,7 +1095,7 @@ export class Database {
     updateRow(this.db, "policy_sets", id, {
       name: params.name,
       description: params.description,
-      is_default: params.isDefault === undefined ? undefined : Number(params.isDefault),
+      is_default: flag(params.isDefault),
       updated_at: Date.now(),
     });
   }
@@ -1567,7 +1570,6 @@ export class Database {
   }
 
   updateDaemonSettings(params: DaemonSettingsUpdate): void {
-    const flag = (value?: boolean) => (value === undefined ? undefined : Number(value));
     const percent = (value: number | undefined, fallback: number) =>
       value === undefined ? undefined : this.normalizeCanaryPercent(value, fallback);
     const features = params.terminalFeatures;
