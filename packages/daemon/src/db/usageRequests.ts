@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { parseJson } from "../../../core";
 import { transcriptUsage } from "../sessions/transcriptUsage";
 import { ensureColumns } from "./migrations";
 
@@ -75,13 +76,7 @@ function indexSavedUsage(db: Database) {
     "UPDATE token_usage SET message_id=?, reported_at=?, cache_write_hour_tokens=? WHERE id=?"
   );
   for (const row of rows.iterate()) {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(row.payload);
-    } catch {
-      continue;
-    }
-    const usage = transcriptUsage(payload);
+    const usage = transcriptUsage(parseJson(row.payload));
     if (!usage) continue;
     const hour =
       usage.cacheCreationInputTokens === row.writes ? usage.cacheWriteHourTokens : undefined;

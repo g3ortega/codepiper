@@ -558,14 +558,14 @@ describe("Database", () => {
         sourceEventId?: number;
       } = {}
     ) =>
-      db.insertSessionNotification({
+      db.insertSessionNotificationWithStatus({
         sessionId: targetSessionId,
         provider: "claude-code",
         eventType: overrides.eventType ?? "session.turn_completed",
         sourceEventId: overrides.sourceEventId,
         title: overrides.title ?? "Claude finished",
         payload: overrides.payload ?? { sessionId: targetSessionId },
-      });
+      }).id;
 
     beforeEach(() => {
       db.createSession({

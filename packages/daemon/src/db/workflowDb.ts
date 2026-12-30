@@ -1,6 +1,8 @@
+import type { SQLQueryBindings } from "bun:sqlite";
 import type { WorkflowSource } from "../../../core";
 import type { StepStatus, WorkflowStatus } from "../workflows/workflowTypes";
 import type { Database } from "./db";
+import { updateRow } from "./updateRow";
 
 export interface Workflow {
   id: string;
@@ -62,7 +64,6 @@ export interface UpdateExecutionParams {
   status?: WorkflowStatus;
   completedAt?: Date;
   errorMessage?: string;
-  context?: any;
 }
 
 export interface ListExecutionsOptions {
@@ -90,26 +91,10 @@ export interface GetStepsOptions {
   status?: StepStatus;
 }
 
-export interface WorkflowDb {
-  createWorkflow(params: CreateWorkflowParams): void;
-  getWorkflow(id: string): Workflow | undefined;
-  /** Replaces the workflow if it still has this revision. Returns whether it did. */
-  updateWorkflow(params: CreateWorkflowParams, revision: number): boolean;
-  deleteWorkflow(id: string): void;
-  listWorkflows(): Workflow[];
+export type WorkflowDb = ReturnType<typeof createWorkflowDb>;
 
-  createExecution(params: CreateExecutionParams): void;
-  getExecution(id: string): WorkflowExecution | undefined;
-  updateExecution(id: string, params: UpdateExecutionParams): void;
-  listExecutions(workflowId: string, options?: ListExecutionsOptions): WorkflowExecution[];
-
-  createStep(params: CreateStepParams): number;
-  updateStep(id: number, params: UpdateStepParams): void;
-  getSteps(executionId: string, options?: GetStepsOptions): WorkflowStep[];
-}
-
-export function createWorkflowDb(db: Database): WorkflowDb {
-  const bunDb = (db as any).db;
+export function createWorkflowDb(db: Database) {
+  const bunDb = db.db;
 
   return {
     createWorkflow(params: CreateWorkflowParams): void {
@@ -143,6 +128,7 @@ export function createWorkflowDb(db: Database): WorkflowDb {
       return mapRowToWorkflow(row);
     },
 
+    /** Replaces the workflow if it still has this revision. Returns whether it did. */
     updateWorkflow(params: CreateWorkflowParams, revision: number): boolean {
       const stmt = bunDb.prepare(`
         UPDATE workflows SET name = ?, description = ?, definition_json = ?, source_text = ?,
@@ -202,41 +188,17 @@ export function createWorkflowDb(db: Database): WorkflowDb {
     },
 
     updateExecution(id: string, params: UpdateExecutionParams): void {
-      const updates: string[] = [];
-      const values: unknown[] = [];
-
-      if (params.status !== undefined) {
-        updates.push("status = ?");
-        values.push(params.status);
-      }
-      if (params.completedAt !== undefined) {
-        updates.push("completed_at = ?");
-        values.push(params.completedAt.getTime());
-      }
-      if (params.errorMessage !== undefined) {
-        updates.push("error_message = ?");
-        values.push(params.errorMessage);
-      }
-      if (params.context !== undefined) {
-        updates.push("context_json = ?");
-        values.push(JSON.stringify(params.context));
-      }
-
-      if (updates.length === 0) {
-        return;
-      }
-
-      values.push(id);
-
-      const sql = `UPDATE workflow_executions SET ${updates.join(", ")} WHERE id = ?`;
-      const stmt = bunDb.prepare(sql);
-      stmt.run(...values);
+      updateRow(bunDb, "workflow_executions", id, {
+        status: params.status,
+        completed_at: params.completedAt?.getTime(),
+        error_message: params.errorMessage,
+      });
     },
 
     listExecutions(workflowId: string, options: ListExecutionsOptions = {}): WorkflowExecution[] {
       let sql = `SELECT id, workflow_id, status, started_at, completed_at, error_message, context_json
         FROM workflow_executions WHERE workflow_id = ?`;
-      const values: unknown[] = [workflowId];
+      const values: SQLQueryBindings[] = [workflowId];
 
       if (options.status) {
         sql += " AND status = ?";
@@ -263,55 +225,29 @@ export function createWorkflowDb(db: Database): WorkflowDb {
         ) VALUES (?, ?, ?, ?)
       `);
 
-      stmt.run(params.executionId, params.stepName, params.sessionId ?? null, params.status);
-
-      const result = bunDb.query("SELECT last_insert_rowid() as id").get() as { id: number };
-      return result.id;
+      const result = stmt.run(
+        params.executionId,
+        params.stepName,
+        params.sessionId ?? null,
+        params.status
+      );
+      return Number(result.lastInsertRowid);
     },
 
     updateStep(id: number, params: UpdateStepParams): void {
-      const updates: string[] = [];
-      const values: unknown[] = [];
-
-      if (params.sessionId !== undefined) {
-        updates.push("session_id = ?");
-        values.push(params.sessionId);
-      }
-      if (params.status !== undefined) {
-        updates.push("status = ?");
-        values.push(params.status);
-      }
-      if (params.startedAt !== undefined) {
-        updates.push("started_at = ?");
-        values.push(params.startedAt.getTime());
-      }
-      if (params.completedAt !== undefined) {
-        updates.push("completed_at = ?");
-        values.push(params.completedAt.getTime());
-      }
-      if (params.result !== undefined) {
-        updates.push("result_json = ?");
-        values.push(JSON.stringify(params.result));
-      }
-      if (params.errorMessage !== undefined) {
-        updates.push("error_message = ?");
-        values.push(params.errorMessage);
-      }
-
-      if (updates.length === 0) {
-        return;
-      }
-
-      values.push(id);
-
-      const sql = `UPDATE workflow_steps SET ${updates.join(", ")} WHERE id = ?`;
-      const stmt = bunDb.prepare(sql);
-      stmt.run(...values);
+      updateRow(bunDb, "workflow_steps", id, {
+        session_id: params.sessionId,
+        status: params.status,
+        started_at: params.startedAt?.getTime(),
+        completed_at: params.completedAt?.getTime(),
+        result_json: JSON.stringify(params.result),
+        error_message: params.errorMessage,
+      });
     },
 
     getSteps(executionId: string, options: GetStepsOptions = {}): WorkflowStep[] {
       let sql = "SELECT * FROM workflow_steps WHERE execution_id = ?";
-      const values: unknown[] = [executionId];
+      const values: SQLQueryBindings[] = [executionId];
 
       if (options.status) {
         sql += " AND status = ?";

@@ -1,6 +1,6 @@
 import { Database as BunDatabase, type SQLQueryBindings } from "bun:sqlite";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   type DaemonSettingsRecord,
   type DaemonSettingsUpdate,
@@ -12,6 +12,7 @@ import {
   type PolicyRule,
   type PolicySetSummary,
   type ProviderId,
+  parseJson,
   type SessionHandle,
   type SessionNotificationCounts,
   type SessionNotificationPrefsRecord,
@@ -20,10 +21,17 @@ import {
   type WorkspaceRecord,
 } from "../../../core";
 import { normalizeSessionTags } from "../../../core/src/sessionLibrary";
+import {
+  decryptVars,
+  encryptVars,
+  getOrCreateEncryptionKey,
+  maskValue,
+} from "../crypto/encryption";
 import { ensureColumns } from "./migrations";
 import { ParallelHistory } from "./parallelHistory";
 import { expiredSessionIds } from "./retention";
 import { SessionLaunches } from "./sessionLaunches";
+import { updateRow } from "./updateRow";
 import { prepareUsageRequests } from "./usageRequests";
 
 export type EventSource = "pty" | "hook" | "transcript" | "statusline";
@@ -182,14 +190,7 @@ export interface GetPolicyDecisionsOptions {
   decision?: PolicyAction;
 }
 
-export interface PolicySetRecord {
-  id: string;
-  name: string;
-  description?: string;
-  isDefault: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-}
+export type PolicySetRecord = Omit<PolicySetSummary, "policyCount" | "sessionCount">;
 
 export interface CreatePolicySetParams {
   id: string;
@@ -270,20 +271,23 @@ interface SessionCleanupOptions {
   limit?: number;
 }
 
-/**
- * SQLite-backed database implementation
- */
+/** The entries of one type. Everything else is left out. */
+function entriesOf<T extends boolean | string>(value: unknown, type: "boolean" | "string") {
+  const entries = Object.entries(isRecord(value) ? value : {});
+  return Object.fromEntries(entries.filter(([, entry]) => typeof entry === type)) as {
+    [key: string]: T;
+  };
+}
+
 export class Database {
   public readonly db: BunDatabase;
   readonly parallelHistory: ParallelHistory;
   readonly sessionLaunches: SessionLaunches;
-  private schemaPath: string;
 
   constructor(dbPath: string = ":memory:") {
     this.db = new BunDatabase(dbPath);
     this.parallelHistory = new ParallelHistory(this.db);
     this.sessionLaunches = new SessionLaunches(this.db);
-    this.schemaPath = join(dirname(__filename), "schema.sql");
 
     // Enable foreign keys
     this.db.run("PRAGMA foreign_keys = ON");
@@ -304,14 +308,17 @@ export class Database {
   }
 
   async init(): Promise<void> {
-    const schema = readFileSync(this.schemaPath, "utf-8");
+    const schema = readFileSync(join(__dirname, "schema.sql"), "utf-8");
     this.db
       .transaction(() => {
         this.db.exec(schema);
-        ensureColumns(this.db, "daemon_settings");
-        ensureColumns(this.db, "auth_config");
-        ensureColumns(this.db, "workflows");
-        ensureColumns(this.db, "workflow_executions");
+        for (const table of [
+          "daemon_settings",
+          "auth_config",
+          "workflows",
+          "workflow_executions",
+        ] as const)
+          ensureColumns(this.db, table);
         prepareUsageRequests(this.db);
 
         // The old delivery queue retained an extra copy of each event beyond history expiry.
@@ -365,40 +372,15 @@ export class Database {
   }
 
   updateSession(id: string, params: UpdateSessionParams): void {
-    const updates: string[] = [];
-    const values: SQLQueryBindings[] = [];
-
-    if (params.status !== undefined) {
-      updates.push("status = ?");
-      values.push(params.status);
-    }
-    if (params.pid !== undefined) {
-      updates.push("pid = ?");
-      values.push(params.pid);
-    }
-    if (params.ptyRows !== undefined) {
-      updates.push("pty_rows = ?");
-      values.push(params.ptyRows);
-    }
-    if (params.ptyCols !== undefined) {
-      updates.push("pty_cols = ?");
-      values.push(params.ptyCols);
-    }
-    if (params.transcriptPath !== undefined) {
-      updates.push("transcript_path = ?");
-      values.push(params.transcriptPath);
-    }
-    if (params.metadata !== undefined) {
-      updates.push("metadata_json = ?");
-      values.push(JSON.stringify(params.metadata));
-    }
-
-    updates.push("updated_at = ?");
-    values.push(Date.now());
-
-    values.push(id);
-
-    this.db.query(`UPDATE sessions SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+    updateRow(this.db, "sessions", id, {
+      status: params.status,
+      pid: params.pid,
+      pty_rows: params.ptyRows,
+      pty_cols: params.ptyCols,
+      transcript_path: params.transcriptPath,
+      metadata_json: JSON.stringify(params.metadata),
+      updated_at: Date.now(),
+    });
   }
 
   deleteSession(id: string): void {
@@ -569,28 +551,25 @@ export class Database {
   }
 
   /**
-   * Insert a user-facing session notification
-   */
-  insertSessionNotification(params: InsertSessionNotificationParams): number {
-    return this.insertSessionNotificationWithStatus(params).id;
-  }
-
-  /**
    * Insert a user-facing session notification and report whether it was inserted.
    * When sourceEventId is present, treat (sourceEventId, eventType) as idempotent.
    */
   insertSessionNotificationWithStatus(
     params: InsertSessionNotificationParams
   ): InsertSessionNotificationResult {
-    const sourceEventId = this.normalizeSourceEventId(params.sourceEventId);
-    if (sourceEventId !== null) {
-      const existingId = this.findSessionNotificationIdBySourceEvent(
-        sourceEventId,
-        params.eventType
-      );
-      if (existingId !== null) {
-        return { id: existingId, inserted: false };
-      }
+    if (params.sourceEventId !== undefined) {
+      const saved = this.db
+        .prepare(
+          `
+          SELECT id
+          FROM session_notifications
+          WHERE source_event_id = ? AND event_type = ?
+          ORDER BY id ASC
+          LIMIT 1
+        `
+        )
+        .get(params.sourceEventId, params.eventType) as { id: number } | null;
+      if (saved) return { id: saved.id, inserted: false };
     }
 
     const createdAt = params.createdAt ?? new Date();
@@ -610,11 +589,11 @@ export class Database {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    stmt.run(
+    const { lastInsertRowid } = stmt.run(
       params.sessionId,
       params.provider,
       params.eventType,
-      sourceEventId,
+      params.sourceEventId ?? null,
       params.title,
       params.body ?? null,
       JSON.stringify(params.payload),
@@ -623,8 +602,7 @@ export class Database {
       params.readSource ?? null
     );
 
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return { id: result.id, inserted: true };
+    return { id: Number(lastInsertRowid), inserted: true };
   }
 
   listSessionNotifications(
@@ -655,10 +633,8 @@ export class Database {
     sql += " ORDER BY id DESC";
 
     if (options.limit !== undefined) {
-      const rawLimit = Number.isFinite(options.limit) ? options.limit : 0;
-      const normalizedLimit = Math.max(0, Math.min(Math.floor(rawLimit), 200));
       sql += " LIMIT ?";
-      values.push(normalizedLimit);
+      values.push(options.limit);
     }
 
     const rows = this.db.prepare(sql).all(...values) as any[];
@@ -669,17 +645,7 @@ export class Database {
    * Get unread notification counts globally and by session
    */
   getSessionNotificationCounts(): SessionNotificationCounts {
-    const totalRow = this.db
-      .prepare(
-        `
-          SELECT COUNT(*) as count
-          FROM session_notifications
-          WHERE read_at IS NULL
-        `
-      )
-      .get() as any;
-
-    const bySessionRows = this.db
+    const rows = this.db
       .prepare(
         `
           SELECT session_id, COUNT(*) as count
@@ -688,17 +654,14 @@ export class Database {
           GROUP BY session_id
         `
       )
-      .all() as any[];
+      .all() as { session_id: string; count: number }[];
 
-    const bySession: Record<string, number> = {};
-    for (const row of bySessionRows) {
-      bySession[row.session_id] = Number(row.count ?? 0);
+    const counts: SessionNotificationCounts = { totalUnread: 0, bySession: {} };
+    for (const { session_id, count } of rows) {
+      counts.totalUnread += count;
+      counts.bySession[session_id] = count;
     }
-
-    return {
-      totalUnread: Number(totalRow?.count ?? 0),
-      bySession,
-    };
+    return counts;
   }
 
   markSessionNotificationRead(
@@ -742,36 +705,6 @@ export class Database {
     return result.changes;
   }
 
-  private normalizeSourceEventId(sourceEventId: unknown): number | null {
-    if (!Number.isInteger(sourceEventId) || (sourceEventId as number) <= 0) {
-      return null;
-    }
-    return sourceEventId as number;
-  }
-
-  private findSessionNotificationIdBySourceEvent(
-    sourceEventId: number,
-    eventType: string
-  ): number | null {
-    const row = this.db
-      .prepare(
-        `
-          SELECT id
-          FROM session_notifications
-          WHERE source_event_id = ? AND event_type = ?
-          ORDER BY id ASC
-          LIMIT 1
-        `
-      )
-      .get(sourceEventId, eventType) as { id?: unknown } | null;
-
-    if (!(row && Number.isInteger(row.id))) {
-      return null;
-    }
-
-    return row.id as number;
-  }
-
   getSessionNotificationPrefs(sessionId: string): SessionNotificationPrefsRecord {
     const row = this.db
       .prepare(
@@ -798,9 +731,6 @@ export class Database {
     };
   }
 
-  /**
-   * Upsert per-session notification preference override
-   */
   setSessionNotificationPrefs(
     sessionId: string,
     enabled: boolean | null
@@ -827,13 +757,7 @@ export class Database {
 
   listPushSubscriptions(): PushSubscriptionRecord[] {
     const rows = this.db
-      .prepare(
-        `
-          SELECT endpoint, p256dh, auth, expiration_time, created_at, updated_at
-          FROM push_subscriptions
-          ORDER BY updated_at DESC
-        `
-      )
+      .prepare("SELECT * FROM push_subscriptions ORDER BY updated_at DESC")
       .all() as any[];
 
     return rows.map((row) => this.mapRowToPushSubscriptionRecord(row));
@@ -841,7 +765,7 @@ export class Database {
 
   upsertPushSubscription(params: UpsertPushSubscriptionParams): PushSubscriptionRecord {
     const now = Date.now();
-    this.db
+    const [row] = this.db
       .prepare(
         `
           INSERT INTO push_subscriptions (
@@ -857,26 +781,17 @@ export class Database {
             auth = excluded.auth,
             expiration_time = excluded.expiration_time,
             updated_at = excluded.updated_at
+          RETURNING *
         `
       )
-      .run(
+      .all(
         params.endpoint,
         params.keys.p256dh,
         params.keys.auth,
         params.expirationTime ?? null,
         now,
         now
-      );
-
-    const row = this.db
-      .prepare(
-        `
-          SELECT endpoint, p256dh, auth, expiration_time, created_at, updated_at
-          FROM push_subscriptions
-          WHERE endpoint = ?
-        `
-      )
-      .get(params.endpoint) as any;
+      ) as any[];
 
     return this.mapRowToPushSubscriptionRecord(row);
   }
@@ -936,20 +851,15 @@ export class Database {
   }
 
   private mapRowToEventRecord(row: any): EventRecord {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(row.payload_json);
-    } catch {
-      // Keep the event ID usable as a cursor when an older payload is unreadable.
-      payload = {};
-    }
+    const payload = parseJson(row.payload_json);
     return {
       id: row.id,
       sessionId: row.session_id,
       timestamp: new Date(row.ts),
       source: row.source as EventSource,
       type: row.type,
-      payload,
+      // Keep the event ID usable as a cursor when an older payload is unreadable.
+      payload: payload === undefined ? {} : payload,
     };
   }
 
@@ -1014,38 +924,14 @@ export class Database {
   }
 
   updatePolicy(id: string, params: UpdatePolicyParams): void {
-    const updates: string[] = [];
-    const values: SQLQueryBindings[] = [];
-
-    if (params.name !== undefined) {
-      updates.push("name = ?");
-      values.push(params.name);
-    }
-    if (params.description !== undefined) {
-      updates.push("description = ?");
-      values.push(params.description);
-    }
-    if (params.enabled !== undefined) {
-      updates.push("enabled = ?");
-      values.push(params.enabled ? 1 : 0);
-    }
-    if (params.priority !== undefined) {
-      updates.push("priority = ?");
-      values.push(params.priority);
-    }
-    if (params.rules !== undefined) {
-      updates.push("rules_json = ?");
-      values.push(JSON.stringify(params.rules));
-    }
-
-    updates.push("updated_at = ?");
-    values.push(Date.now());
-
-    values.push(id);
-
-    const sql = `UPDATE policies SET ${updates.join(", ")} WHERE id = ?`;
-    const stmt = this.db.prepare(sql);
-    stmt.run(...values);
+    updateRow(this.db, "policies", id, {
+      name: params.name,
+      description: params.description,
+      enabled: params.enabled === undefined ? undefined : Number(params.enabled),
+      priority: params.priority,
+      rules_json: JSON.stringify(params.rules),
+      updated_at: Date.now(),
+    });
   }
 
   deletePolicy(id: string): void {
@@ -1079,9 +965,6 @@ export class Database {
     return rows.map((row) => this.mapRowToPolicyRecord(row));
   }
 
-  /**
-   * Insert a policy decision (audit log)
-   */
   insertPolicyDecision(params: InsertPolicyDecisionParams): number {
     const timestamp = params.timestamp ?? new Date();
     const stmt = this.db.prepare(`
@@ -1090,7 +973,7 @@ export class Database {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    stmt.run(
+    const result = stmt.run(
       params.sessionId,
       params.eventId ?? null,
       params.policyId ?? null,
@@ -1100,9 +983,7 @@ export class Database {
       params.reason ?? null,
       timestamp.getTime()
     );
-
-    const result = this.db.query("SELECT last_insert_rowid() as id").get() as { id: number };
-    return result.id;
+    return Number(result.lastInsertRowid);
   }
 
   getPolicyDecisionsBySessionId(
@@ -1131,6 +1012,21 @@ export class Database {
     const stmt = this.db.prepare(sql);
     const rows = stmt.all(...values) as any[];
 
+    return rows.map((row) => this.mapRowToPolicyDecisionRecord(row));
+  }
+
+  /** The newest decisions of all sessions. */
+  listPolicyDecisions({
+    decision,
+    limit,
+  }: {
+    decision?: PolicyAction;
+    limit: number;
+  }): PolicyDecisionRecord[] {
+    const where = decision ? "WHERE decision = ?" : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM policy_decisions ${where} ORDER BY id DESC LIMIT ?`)
+      .all(...(decision ? [decision] : []), limit);
     return rows.map((row) => this.mapRowToPolicyDecisionRecord(row));
   }
 
@@ -1179,16 +1075,7 @@ export class Database {
       )
       .run(params.id, params.name, params.description ?? null, params.isDefault ? 1 : 0, now, now);
 
-    // Add initial member policies
-    if (params.policyIds?.length) {
-      const addStmt = this.db.prepare(
-        `INSERT OR IGNORE INTO policy_set_members (policy_set_id, policy_id, added_at)
-         VALUES (?, ?, ?)`
-      );
-      for (const policyId of params.policyIds) {
-        addStmt.run(params.id, policyId, now);
-      }
-    }
+    for (const policyId of params.policyIds ?? []) this.addPolicyToSet(params.id, policyId);
   }
 
   getPolicySet(id: string): PolicySetRecord | undefined {
@@ -1198,35 +1085,33 @@ export class Database {
   }
 
   updatePolicySet(id: string, params: UpdatePolicySetParams): void {
-    const updates: string[] = [];
-    const values: SQLQueryBindings[] = [];
-
-    if (params.name !== undefined) {
-      updates.push("name = ?");
-      values.push(params.name);
+    // Clear existing default if setting this one
+    if (params.isDefault) {
+      this.db.prepare("UPDATE policy_sets SET is_default = 0 WHERE is_default = 1").run();
     }
-    if (params.description !== undefined) {
-      updates.push("description = ?");
-      values.push(params.description);
-    }
-    if (params.isDefault !== undefined) {
-      // Clear existing default if setting this one
-      if (params.isDefault) {
-        this.db.prepare("UPDATE policy_sets SET is_default = 0 WHERE is_default = 1").run();
-      }
-      updates.push("is_default = ?");
-      values.push(params.isDefault ? 1 : 0);
-    }
-
-    updates.push("updated_at = ?");
-    values.push(Date.now());
-    values.push(id);
-
-    this.db.prepare(`UPDATE policy_sets SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+    updateRow(this.db, "policy_sets", id, {
+      name: params.name,
+      description: params.description,
+      is_default: params.isDefault === undefined ? undefined : Number(params.isDefault),
+      updated_at: Date.now(),
+    });
   }
 
   deletePolicySet(id: string): void {
     this.db.prepare("DELETE FROM policy_sets WHERE id = ?").run(id);
+  }
+
+  private mapRowToPolicySetSummary(row: any): PolicySetSummary {
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description ?? undefined,
+      isDefault: row.is_default === 1,
+      policyCount: row.policy_count,
+      sessionCount: row.session_count,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    };
   }
 
   listPolicySets(): PolicySetSummary[] {
@@ -1243,16 +1128,7 @@ export class Database {
       )
       .all() as any[];
 
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      description: row.description ?? undefined,
-      isDefault: row.is_default === 1,
-      policyCount: row.policy_count,
-      sessionCount: row.session_count,
-      createdAt: new Date(row.created_at),
-      updatedAt: new Date(row.updated_at),
-    }));
+    return rows.map((row) => this.mapRowToPolicySetSummary(row));
   }
 
   addPolicyToSet(setId: string, policyId: string): void {
@@ -1313,16 +1189,7 @@ export class Database {
       )
       .all(sessionId) as any[];
 
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      description: row.description ?? undefined,
-      isDefault: row.is_default === 1,
-      policyCount: row.policy_count,
-      sessionCount: row.session_count,
-      createdAt: new Date(row.created_at),
-      updatedAt: new Date(row.updated_at),
-    }));
+    return rows.map((row) => this.mapRowToPolicySetSummary(row));
   }
 
   getEffectivePolicies(sessionId: string): PolicyRecord[] {
@@ -1420,23 +1287,11 @@ export class Database {
   }
 
   updateWorkspace(id: string, params: UpdateWorkspaceParams): void {
-    const updates: string[] = [];
-    const values: SQLQueryBindings[] = [];
-
-    if (params.name !== undefined) {
-      updates.push("name = ?");
-      values.push(params.name);
-    }
-    if (params.path !== undefined) {
-      updates.push("path = ?");
-      values.push(params.path);
-    }
-
-    updates.push("updated_at = ?");
-    values.push(Date.now());
-    values.push(id);
-
-    this.db.prepare(`UPDATE workspaces SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+    updateRow(this.db, "workspaces", id, {
+      name: params.name,
+      path: params.path,
+      updated_at: Date.now(),
+    });
   }
 
   deleteWorkspace(id: string): void {
@@ -1460,22 +1315,17 @@ export class Database {
 
   // ─── Env Set Operations ────────────────────────────────────────────
 
-  private encryptionKey: Buffer | null = null;
+  private encryptionKey?: Buffer;
 
+  /** The key file is made at the first use. */
   private getEncryptionKey(): Buffer {
-    if (this.encryptionKey) return this.encryptionKey;
-    // Lazy-load encryption module
-    const { getOrCreateEncryptionKey } = require("../crypto/encryption");
-    this.encryptionKey = getOrCreateEncryptionKey();
-    // biome-ignore lint/style/noNonNullAssertion: assigned on the line above
-    return this.encryptionKey!;
+    this.encryptionKey ??= getOrCreateEncryptionKey();
+    return this.encryptionKey;
   }
 
   createEnvSet(params: CreateEnvSetParams): void {
     const now = Date.now();
-    const { encryptVars } = require("../crypto/encryption");
-    const key = this.getEncryptionKey();
-    const encryptedJson = encryptVars(params.vars, key);
+    const encryptedJson = encryptVars(params.vars, this.getEncryptionKey());
 
     this.db
       .prepare(
@@ -1492,29 +1342,13 @@ export class Database {
   }
 
   updateEnvSet(id: string, params: UpdateEnvSetParams): void {
-    const updates: string[] = [];
-    const values: SQLQueryBindings[] = [];
-
-    if (params.name !== undefined) {
-      updates.push("name = ?");
-      values.push(params.name);
-    }
-    if (params.description !== undefined) {
-      updates.push("description = ?");
-      values.push(params.description);
-    }
-    if (params.vars !== undefined) {
-      const { encryptVars } = require("../crypto/encryption");
-      const key = this.getEncryptionKey();
-      updates.push("encrypted_vars_json = ?");
-      values.push(encryptVars(params.vars, key));
-    }
-
-    updates.push("updated_at = ?");
-    values.push(Date.now());
-    values.push(id);
-
-    this.db.prepare(`UPDATE env_sets SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+    updateRow(this.db, "env_sets", id, {
+      name: params.name,
+      description: params.description,
+      encrypted_vars_json:
+        params.vars === undefined ? undefined : encryptVars(params.vars, this.getEncryptionKey()),
+      updated_at: Date.now(),
+    });
   }
 
   deleteEnvSet(id: string): void {
@@ -1532,9 +1366,7 @@ export class Database {
       .get(id) as any;
     if (!row) throw new Error(`Env set not found: ${id}`);
 
-    const { decryptVars } = require("../crypto/encryption");
-    const key = this.getEncryptionKey();
-    return decryptVars(row.encrypted_vars_json, key);
+    return decryptVars(row.encrypted_vars_json, this.getEncryptionKey());
   }
 
   // ─── Auth Operations ───────────────────────────────────────────────
@@ -1572,9 +1404,6 @@ export class Database {
     } = {}
   ): void {
     const now = Date.now();
-    const mfaSetupPending = options.mfaSetupPending ?? false;
-    const onboardingTokenHash = options.onboardingTokenHash ?? null;
-    const onboardingTokenExpiresAt = options.onboardingTokenExpiresAt ?? null;
     this.db
       .prepare(
         `INSERT INTO auth_config (
@@ -1589,9 +1418,9 @@ export class Database {
       )
       .run(
         passwordHash,
-        mfaSetupPending ? 1 : 0,
-        onboardingTokenHash,
-        onboardingTokenExpiresAt,
+        options.mfaSetupPending ? 1 : 0,
+        options.onboardingTokenHash ?? null,
+        options.onboardingTokenExpiresAt ?? null,
         now,
         now
       );
@@ -1656,15 +1485,7 @@ export class Database {
     const row = this.db
       .query("SELECT * FROM auth_sessions WHERE token_hash = ?")
       .get(tokenHash) as any;
-    if (!row) return null;
-    return {
-      tokenHash: row.token_hash,
-      createdAt: row.created_at,
-      expiresAt: row.expires_at,
-      lastUsedAt: row.last_used_at,
-      ipAddress: row.ip_address ?? null,
-      userAgent: row.user_agent ?? null,
-    };
+    return row ? this.mapRowToAuthSession(row) : null;
   }
 
   touchAuthSession(tokenHash: string, newExpiresAt: number): void {
@@ -1685,14 +1506,18 @@ export class Database {
     const rows = this.db
       .prepare("SELECT * FROM auth_sessions ORDER BY last_used_at DESC")
       .all() as any[];
-    return rows.map((row) => ({
+    return rows.map((row) => this.mapRowToAuthSession(row));
+  }
+
+  private mapRowToAuthSession(row: any): AuthSessionRecord {
+    return {
       tokenHash: row.token_hash,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       lastUsedAt: row.last_used_at,
       ipAddress: row.ip_address ?? null,
       userAgent: row.user_agent ?? null,
-    }));
+    };
   }
 
   cleanupExpiredAuthSessions(): number {
@@ -1705,38 +1530,17 @@ export class Database {
   // ─── Daemon Settings Operations ──────────────────────────────────
 
   getDaemonSettings(): DaemonSettingsRecord {
-    const row = this.db.query("SELECT * FROM daemon_settings WHERE id = 1").get() as any;
-    if (!row) {
-      return {
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: false,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      };
-    }
+    // Without a row, each field below gives its default.
+    const row = (this.db.query("SELECT * FROM daemon_settings WHERE id = 1").get() ?? {}) as any;
     return {
       preserveSessions: row.preserve_sessions === 1,
       defaultPolicyAction: row.default_policy_action === "deny" ? "deny" : "ask",
       forwardSshAuthSock: row.forward_ssh_auth_sock !== 0,
-      codexHostAccessProfileEnabled: row.codex_host_access_profile_enabled !== 0,
+      codexHostAccessProfileEnabled: row.codex_host_access_profile_enabled === 1,
       terminalFeatures: {
         wsPtyPasteEnabled: row.terminal_ws_pty_paste_enabled !== 0,
         latencyProbesEnabled: row.terminal_latency_probes_enabled !== 0,
-        diagnosticsPanelEnabled: row.terminal_diagnostics_panel_enabled !== 0,
+        diagnosticsPanelEnabled: row.terminal_diagnostics_panel_enabled === 1,
         wsPtyPasteCanaryPercent: this.normalizeCanaryPercent(
           row.terminal_ws_pty_paste_canary_percent,
           100
@@ -1750,12 +1554,15 @@ export class Database {
           0
         ),
       },
-      notificationsEnabled: row.notifications_enabled !== 0,
-      systemNotificationsEnabled: row.system_notifications_enabled !== 0,
+      notificationsEnabled: row.notifications_enabled === 1,
+      systemNotificationsEnabled: row.system_notifications_enabled === 1,
       notificationSoundsEnabled: row.notification_sounds_enabled !== 0,
-      notificationEventDefaults: this.parseBooleanRecord(row.notification_event_defaults_json),
-      notificationSoundMap: this.parseStringRecord(row.notification_sound_map_json),
-      updatedAt: new Date(row.updated_at),
+      notificationEventDefaults: entriesOf(
+        parseJson(row.notification_event_defaults_json),
+        "boolean"
+      ),
+      notificationSoundMap: entriesOf(parseJson(row.notification_sound_map_json), "string"),
+      updatedAt: new Date(row.updated_at ?? Date.now()),
     };
   }
 
@@ -1785,11 +1592,11 @@ export class Database {
       notification_event_defaults_json:
         params.notificationEventDefaults === undefined
           ? undefined
-          : this.toJsonRecord(params.notificationEventDefaults, "boolean"),
+          : JSON.stringify(entriesOf(params.notificationEventDefaults, "boolean")),
       notification_sound_map_json:
         params.notificationSoundMap === undefined
           ? undefined
-          : this.toJsonRecord(params.notificationSoundMap, "string"),
+          : JSON.stringify(entriesOf(params.notificationSoundMap, "string")),
       updated_at: Date.now(),
     };
     const fields = Object.entries(patch).filter(
@@ -1807,80 +1614,10 @@ export class Database {
     if (typeof value !== "number" || !Number.isFinite(value)) {
       return fallback;
     }
-    const rounded = Math.round(value);
-    if (rounded < 0) {
-      return 0;
-    }
-    if (rounded > 100) {
-      return 100;
-    }
-    return rounded;
-  }
-
-  private parseBooleanRecord(value: unknown): Record<string, boolean> {
-    if (typeof value !== "string" || value.trim() === "") {
-      return {};
-    }
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      if (!isRecord(parsed)) {
-        return {};
-      }
-      const result: Record<string, boolean> = {};
-      for (const [key, entry] of Object.entries(parsed)) {
-        if (typeof entry === "boolean") {
-          result[key] = entry;
-        }
-      }
-      return result;
-    } catch {
-      return {};
-    }
-  }
-
-  private parseStringRecord(value: unknown): Record<string, string> {
-    if (typeof value !== "string" || value.trim() === "") {
-      return {};
-    }
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      if (!isRecord(parsed)) {
-        return {};
-      }
-      const result: Record<string, string> = {};
-      for (const [key, entry] of Object.entries(parsed)) {
-        if (typeof entry === "string") {
-          result[key] = entry;
-        }
-      }
-      return result;
-    } catch {
-      return {};
-    }
-  }
-
-  private toJsonRecord(
-    value: Record<string, unknown> | undefined,
-    itemType: "boolean" | "string"
-  ): string {
-    if (!isRecord(value)) {
-      return "{}";
-    }
-
-    const normalized: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (itemType === "boolean" && typeof entry === "boolean") {
-        normalized[key] = entry;
-      } else if (itemType === "string" && typeof entry === "string") {
-        normalized[key] = entry;
-      }
-    }
-
-    return JSON.stringify(normalized);
+    return Math.min(100, Math.max(0, Math.round(value)));
   }
 
   private mapRowToEnvSetRecord(row: any): EnvSetRecord {
-    const { decryptVars, maskValue } = require("../crypto/encryption");
     const key = this.getEncryptionKey();
 
     let maskedVars: Record<string, string> = {};

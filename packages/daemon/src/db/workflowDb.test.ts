@@ -244,22 +244,6 @@ describe("WorkflowDb", () => {
       expect(retrieved?.errorMessage).toBe("Something went wrong");
     });
 
-    test("updateExecution - updates context", () => {
-      workflowDb.createExecution({
-        id: "exec-5",
-        workflowId: "wf-test",
-        status: "running",
-        context: { step1: "done" },
-      });
-
-      workflowDb.updateExecution("exec-5", {
-        context: { step1: "done", step2: "done" },
-      });
-
-      const retrieved = workflowDb.getExecution("exec-5");
-      expect(retrieved?.context).toEqual({ step1: "done", step2: "done" });
-    });
-
     test("listExecutions - returns all executions for workflow", () => {
       workflowDb.createExecution({
         id: "exec-1",

@@ -1,5 +1,3 @@
--- sessions table
--- Stores session metadata and state
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   provider TEXT NOT NULL,
@@ -14,10 +12,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   metadata_json TEXT
 );
 
--- Index for filtering sessions by status
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 
--- Index for filtering sessions by provider
 CREATE INDEX IF NOT EXISTS idx_sessions_provider ON sessions(provider);
 
 -- The daemon reserves a session ID before a terminal or session row exists.
@@ -91,8 +87,6 @@ BEGIN
     AND NOT EXISTS (SELECT 1 FROM parallel_slots WHERE run_id = OLD.run_id);
 END;
 
--- events table
--- Stores all events from various sources (PTY, hooks, transcript, statusline)
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,
@@ -109,7 +103,6 @@ CREATE INDEX IF NOT EXISTS idx_events_session_id_id ON events(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_session_assistant_events ON events(session_id, ts DESC, id DESC)
   WHERE source = 'transcript' AND type = 'assistant';
 
--- Index for filtering events by type
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
 
 CREATE INDEX IF NOT EXISTS idx_events_source_type_ts ON events(source, type, ts);
@@ -117,7 +110,6 @@ CREATE INDEX IF NOT EXISTS idx_events_session_source_id ON events(session_id, so
 DROP INDEX IF EXISTS idx_events_source;
 DROP INDEX IF EXISTS idx_events_session_id;
 
--- session_notifications table
 -- Durable user-facing notifications derived from provider events
 CREATE TABLE IF NOT EXISTS session_notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,11 +131,9 @@ CREATE TABLE IF NOT EXISTS session_notifications (
 CREATE INDEX IF NOT EXISTS idx_session_notifications_session_read
   ON session_notifications(session_id, read_at);
 
--- Index for newest-first inbox queries
 CREATE INDEX IF NOT EXISTS idx_session_notifications_created_desc
   ON session_notifications(created_at DESC);
 
--- Index for event-type filters
 CREATE INDEX IF NOT EXISTS idx_session_notifications_event_created
   ON session_notifications(event_type, created_at DESC);
 
@@ -151,7 +141,6 @@ CREATE INDEX IF NOT EXISTS idx_session_notifications_event_created
 CREATE INDEX IF NOT EXISTS idx_session_notifications_source_event_type
   ON session_notifications(source_event_id, event_type);
 
--- session_notification_prefs table
 -- Per-session notification preference overrides
 CREATE TABLE IF NOT EXISTS session_notification_prefs (
   session_id TEXT PRIMARY KEY,
@@ -160,7 +149,6 @@ CREATE TABLE IF NOT EXISTS session_notification_prefs (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- push_subscriptions table
 -- Web Push subscriptions for background notifications
 CREATE TABLE IF NOT EXISTS push_subscriptions (
   endpoint TEXT PRIMARY KEY,
@@ -174,7 +162,6 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_updated_at
   ON push_subscriptions(updated_at DESC);
 
--- transcript_offsets table
 -- Stores byte offsets for crash-safe transcript tailing
 CREATE TABLE IF NOT EXISTS transcript_offsets (
   session_id TEXT NOT NULL,
@@ -185,8 +172,6 @@ CREATE TABLE IF NOT EXISTS transcript_offsets (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- policies table
--- Stores permission policies for programmatic control
 CREATE TABLE IF NOT EXISTS policies (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -200,14 +185,10 @@ CREATE TABLE IF NOT EXISTS policies (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- Index for filtering policies by session
 CREATE INDEX IF NOT EXISTS idx_policies_session ON policies(session_id);
 
--- Index for ordering policies by priority
 CREATE INDEX IF NOT EXISTS idx_policies_priority ON policies(priority DESC);
 
--- policy_decisions table
--- Audit log for all policy decisions
 CREATE TABLE IF NOT EXISTS policy_decisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,
@@ -223,15 +204,11 @@ CREATE TABLE IF NOT EXISTS policy_decisions (
   FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE SET NULL
 );
 
--- Index for querying decisions by session
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_event ON policy_decisions(event_id);
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_session ON policy_decisions(session_id);
 
--- Index for querying decisions by timestamp
 CREATE INDEX IF NOT EXISTS idx_policy_decisions_timestamp ON policy_decisions(timestamp);
 
--- workflows table
--- Stores workflow definitions
 CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -244,8 +221,6 @@ CREATE TABLE IF NOT EXISTS workflows (
   revision INTEGER NOT NULL DEFAULT 1
 );
 
--- workflow_executions table
--- Stores workflow execution state and history
 CREATE TABLE IF NOT EXISTS workflow_executions (
   id TEXT PRIMARY KEY,
   workflow_id TEXT NOT NULL,
@@ -258,14 +233,10 @@ CREATE TABLE IF NOT EXISTS workflow_executions (
   FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
 );
 
--- Index for querying executions by workflow
 CREATE INDEX IF NOT EXISTS idx_workflow_executions_workflow ON workflow_executions(workflow_id);
 
--- Index for filtering executions by status
 CREATE INDEX IF NOT EXISTS idx_workflow_executions_status ON workflow_executions(status);
 
--- workflow_steps table
--- Stores individual workflow step execution state
 CREATE TABLE IF NOT EXISTS workflow_steps (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   execution_id TEXT NOT NULL,
@@ -280,10 +251,8 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
 );
 
--- Index for querying steps by execution
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_execution ON workflow_steps(execution_id);
 
--- Index for querying steps by session
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_session ON workflow_steps(session_id);
 
 -- A finished run stays in the list without the text that it took from a deleted session. The
@@ -299,8 +268,6 @@ BEGIN
     );
 END;
 
--- token_usage table
--- Stores token usage data with cache metrics for cost tracking
 CREATE TABLE IF NOT EXISTS token_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,
@@ -324,13 +291,11 @@ CREATE TABLE IF NOT EXISTS token_usage (
 
 CREATE INDEX IF NOT EXISTS idx_token_usage_event ON token_usage(event_id);
 
--- Index for aggregate queries (session + timestamp)
 CREATE INDEX IF NOT EXISTS idx_token_usage_session_timestamp ON token_usage(session_id, timestamp);
 DROP INDEX IF EXISTS idx_token_usage_session;
 DROP INDEX IF EXISTS idx_token_usage_timestamp;
 DROP INDEX IF EXISTS idx_token_usage_model;
 
--- policy_sets table
 -- Named groups of policies that can be applied as a unit to sessions
 CREATE TABLE IF NOT EXISTS policy_sets (
   id TEXT PRIMARY KEY,
@@ -345,8 +310,6 @@ CREATE TABLE IF NOT EXISTS policy_sets (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_sets_default
   ON policy_sets(is_default) WHERE is_default = 1;
 
--- policy_set_members table (M:N: policy_sets <-> policies)
--- Links policies into sets
 CREATE TABLE IF NOT EXISTS policy_set_members (
   policy_set_id TEXT NOT NULL,
   policy_id TEXT NOT NULL,
@@ -359,8 +322,6 @@ CREATE TABLE IF NOT EXISTS policy_set_members (
 -- Index for reverse lookup: which sets contain a given policy
 CREATE INDEX IF NOT EXISTS idx_psm_policy ON policy_set_members(policy_id);
 
--- session_policy_sets table (M:N: sessions <-> policy_sets)
--- Binds policy sets to sessions
 CREATE TABLE IF NOT EXISTS session_policy_sets (
   session_id TEXT NOT NULL,
   policy_set_id TEXT NOT NULL,
@@ -373,7 +334,6 @@ CREATE TABLE IF NOT EXISTS session_policy_sets (
 -- Index for reverse lookup: which sessions use a given set
 CREATE INDEX IF NOT EXISTS idx_sps_set ON session_policy_sets(policy_set_id);
 
--- workspaces table
 -- Saved directories for quick session creation
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
@@ -386,10 +346,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
 -- Ensure workspace names are unique
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_name ON workspaces(name);
 
--- Index for path lookups
 CREATE INDEX IF NOT EXISTS idx_workspaces_path ON workspaces(path);
 
--- env_sets table
 -- Named collections of encrypted environment variables
 CREATE TABLE IF NOT EXISTS env_sets (
   id TEXT PRIMARY KEY,
@@ -403,7 +361,6 @@ CREATE TABLE IF NOT EXISTS env_sets (
 -- Ensure env set names are unique
 CREATE UNIQUE INDEX IF NOT EXISTS idx_env_sets_name ON env_sets(name);
 
--- auth_config table
 -- Single-user authentication configuration (at most one row)
 CREATE TABLE IF NOT EXISTS auth_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -418,7 +375,6 @@ CREATE TABLE IF NOT EXISTS auth_config (
   updated_at INTEGER NOT NULL
 );
 
--- auth_sessions table
 -- Active login sessions (bearer tokens, hashed)
 CREATE TABLE IF NOT EXISTS auth_sessions (
   token_hash TEXT PRIMARY KEY,
@@ -432,7 +388,6 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 -- Index for expiry cleanup
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
 
--- daemon_settings table
 -- Single-row table for daemon-level configuration (like auth_config)
 CREATE TABLE IF NOT EXISTS daemon_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
