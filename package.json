@@ -138,5 +138,8 @@
     "qrcode": "^1.5.4",
     "web-push": "^4.0.0"
   },
-  "packageManager": "bun@1.5.0"
+  "packageManager": "bun@1.5.0",
+  "overrides": {
+    "css-select": "^7.0.0"
+  }
 }
