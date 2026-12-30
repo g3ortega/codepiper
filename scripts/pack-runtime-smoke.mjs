@@ -122,8 +122,8 @@ function verifyInstall(
   if (run(cli, ["--version"], installed).stdout.trim() !== version) {
     fail("Installed CLI version does not match the package");
   }
-  // A command loads only when it is used, so load all of them here: a file that the package
-  // leaves out must fail this check.
+  // A command loads only when it is used. Load every file that main.ts names, so that one
+  // that is missing from the package fails this check.
   run(
     "bun",
     [
@@ -131,8 +131,10 @@ function verifyInstall(
       "--no-env-file",
       "-e",
       `await import("./packages/daemon/src/api/server.ts");
-      for (const file of new Bun.Glob("packages/cli/src/commands/*.ts").scanSync())
-        await import("./" + file);`,
+      const main = await Bun.file("packages/cli/src/main.ts").text();
+      const files = Array.from(main.matchAll(/import\\("(.+?)"\\)/g), ([, file]) => file);
+      if (!files.length) throw new Error("main.ts names no commands");
+      for (const file of files) await import("./packages/cli/src/" + file);`,
     ],
     { ...installed, cwd: installedPackageRoot }
   );
