@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getProviderDefinition, isProviderId } from "./registry";
+import { getProviderDefinition, isProviderId, listProviderDefinitions } from "./registry";
 
 describe("provider registry command builders", () => {
   test("keeps model choices on a provider fork alongside policy flags and ordinary arguments", () => {
@@ -140,6 +140,14 @@ describe("provider registry command builders", () => {
     expect(isProviderId("codex")).toBe(true);
     expect(isProviderId("opencode")).toBe(true);
     expect(isProviderId("future-provider")).toBe(false);
+  });
+
+  test("lists the providers in the order that people see", () => {
+    expect(listProviderDefinitions().map(({ id }) => id)).toEqual([
+      "claude-code",
+      "codex",
+      "opencode",
+    ]);
   });
 
   test("throws a clear error for unsupported providers", () => {

@@ -829,7 +829,8 @@ export class TmuxSession {
       "-J",
     ];
 
-    // In scroll/search mode, capture the scrolled region instead of live viewport
+    // In copy-mode, capture-pane still returns the live screen. The range has to come from the
+    // scroll position.
     if (command || this._mode !== "interactive") {
       try {
         const info = await this.runTmux([
@@ -871,10 +872,7 @@ export class TmuxSession {
     return this.readTerminal(["send-keys", "-t", this.target, "-X", ...command]);
   }
 
-  /**
-   * Enter scroll mode (tmux copy-mode).
-   * In copy-mode, capture-pane automatically reflects the scrolled position.
-   */
+  /** Enter scroll mode (tmux copy-mode). */
   async enterScrollMode(): Promise<void> {
     if (this._closed) throw new Error("Cannot enter scroll mode on closed session");
     if (this._mode !== "interactive") return; // Already in a non-interactive mode
