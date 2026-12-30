@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import type { SessionHandle } from "../../../core";
+import { isRecord, type SessionHandle } from "../../../core";
 import { GitUtils } from "./gitUtils";
 
 type Registry = Awaited<ReturnType<typeof readWorktreeRegistry>>;
@@ -93,9 +93,7 @@ export async function verifySessionWorktree(
   if (metadata?.worktree === undefined && metadata?.parallel === undefined) return;
   const saved = metadata?.worktree;
   if (
-    !saved ||
-    typeof saved !== "object" ||
-    !("repoRoot" in saved) ||
+    !isRecord(saved) ||
     typeof saved.repoRoot !== "string" ||
     !isManagedWorktreePath(saved.repoRoot, cwd, id)
   ) {
@@ -126,19 +124,13 @@ export async function prepareResumeCheckout(session: SessionHandle) {
     return;
   }
   if (
-    !info ||
-    typeof info !== "object" ||
-    !("repoRoot" in info) ||
+    !isRecord(info) ||
     typeof info.repoRoot !== "string" ||
-    !("worktreePath" in info) ||
     info.worktreePath !== cwd ||
     !isManagedWorktreePath(info.repoRoot, cwd, session.id) ||
-    typeof receipt !== "object" ||
-    !("branch" in receipt) ||
+    !isRecord(receipt) ||
     typeof receipt.branch !== "string" ||
-    !("branch" in info) ||
     info.branch !== receipt.branch ||
-    !("head" in receipt) ||
     typeof receipt.head !== "string" ||
     !("common" in receipt)
   )

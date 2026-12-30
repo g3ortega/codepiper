@@ -1,11 +1,7 @@
 const VARIABLE = /\\?\$\{([^}]+)\}/g;
 
 export class ContextManager {
-  private context: Record<string, any>;
-
-  constructor() {
-    this.context = {};
-  }
+  constructor(private readonly context: Record<string, any> = {}) {}
 
   set(key: string, value: any): void {
     this.context[key] = value;
@@ -56,9 +52,5 @@ export class ContextManager {
 
       return String(value);
     });
-  }
-
-  getAllContext(): Record<string, any> {
-    return { ...this.context };
   }
 }

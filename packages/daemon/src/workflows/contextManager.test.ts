@@ -150,35 +150,6 @@ describe("ContextManager", () => {
     });
   });
 
-  describe("getAllContext", () => {
-    test("should return all stored context", () => {
-      const manager = new ContextManager();
-      manager.set("key1", "value1");
-      manager.set("key2", 42);
-
-      const context = manager.getAllContext();
-      expect(context).toEqual({
-        key1: "value1",
-        key2: 42,
-      });
-    });
-
-    test("should return empty object for empty context", () => {
-      const manager = new ContextManager();
-      expect(manager.getAllContext()).toEqual({});
-    });
-
-    test("should return copy of context (not reference)", () => {
-      const manager = new ContextManager();
-      manager.set("key", "value");
-
-      const context = manager.getAllContext();
-      context.key = "modified";
-
-      expect(manager.get("key")).toBe("value");
-    });
-  });
-
   describe("edge cases", () => {
     test("should handle null values", () => {
       const manager = new ContextManager();

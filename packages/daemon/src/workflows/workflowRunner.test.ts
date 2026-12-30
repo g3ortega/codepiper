@@ -458,7 +458,7 @@ describe("WorkflowRunner", () => {
       await runner.waitForCompletion(executionId, 5000);
 
       const execution = runner.getExecution(executionId);
-      expect(execution?.context["steps.step1.result"]).toBe("success");
+      expect(execution?.context.steps?.step1?.result).toBe("success");
     });
 
     test("should substitute extracted values into later step prompts", async () => {

@@ -49,26 +49,24 @@ export interface PushNotifierOptions {
   logger?: ConsoleLike;
 }
 
-function toTrimmedEnv(value: string | null | undefined): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+const trimmed = (value: string | null | undefined) => value?.trim() ?? "";
 
-function isNotificationCreatedEvent(value: unknown): value is NotificationCreatedEvent {
-  if (!isRecord(value)) {
-    return false;
-  }
+const FALLBACK_TEXT: Record<string, string> = {
+  "session.turn_completed": "is ready for your next prompt.",
+  "session.permission_required": "is waiting for your permission approval.",
+  "session.turn_failed": "stopped on an API error.",
+  "session.input_required": "is waiting for your input.",
+  "session.crashed": "crashed.",
+};
 
-  const payload = value.payload;
-  const payloadValid = payload === undefined || isRecord(payload);
-  return (
-    typeof value.id === "number" &&
-    typeof value.sessionId === "string" &&
-    typeof value.eventType === "string" &&
-    typeof value.title === "string" &&
-    (typeof value.body === "string" || value.body === null) &&
-    payloadValid
-  );
-}
+const skipped = (reason: NonNullable<PushDeliveryResult["reason"]>): PushDeliveryResult => ({
+  attempted: 0,
+  delivered: 0,
+  expired: 0,
+  failed: 0,
+  skipped: true,
+  reason,
+});
 
 function isExpiredSubscriptionError(error: unknown): boolean {
   if (!isRecord(error)) {
@@ -76,21 +74,6 @@ function isExpiredSubscriptionError(error: unknown): boolean {
   }
   const statusCode = error.statusCode;
   return statusCode === 404 || statusCode === 410;
-}
-
-function toWebPushSubscription(subscription: PushSubscriptionRecord): {
-  endpoint: string;
-  expirationTime: number | null;
-  keys: { p256dh: string; auth: string };
-} {
-  return {
-    endpoint: subscription.endpoint,
-    expirationTime: subscription.expirationTime ?? null,
-    keys: {
-      p256dh: subscription.keys.p256dh,
-      auth: subscription.keys.auth,
-    },
-  };
 }
 
 function resolveSessionLabel(event: NotificationCreatedEvent): string {
@@ -104,46 +87,15 @@ function resolveSessionLabel(event: NotificationCreatedEvent): string {
   return `session ${event.sessionId.slice(0, 8)}`;
 }
 
-function bodyIncludesSessionLabel(body: string, sessionLabel: string): boolean {
-  return body.toLocaleLowerCase().includes(sessionLabel.toLocaleLowerCase());
-}
-
-function ensureBodyIncludesSessionLabel(body: string | null, sessionLabel: string): string | null {
-  if (!(typeof body === "string" && body.trim().length > 0)) {
-    return null;
-  }
-
-  const normalized = body.trim();
-  if (bodyIncludesSessionLabel(normalized, sessionLabel)) {
-    return normalized;
-  }
-
-  return `${sessionLabel}: ${normalized}`;
-}
-
-function ensureTitleIncludesSessionLabel(title: string, sessionLabel: string): string {
-  if (bodyIncludesSessionLabel(title, sessionLabel)) {
-    return title;
-  }
-  return `${sessionLabel} · ${title}`;
-}
-
 function toNotificationPayload(event: NotificationCreatedEvent): string {
   const sessionLabel = resolveSessionLabel(event);
-  const fallbackBody =
-    event.eventType === "session.turn_completed"
-      ? `${sessionLabel} is ready for your next prompt.`
-      : event.eventType === "session.permission_required"
-        ? `${sessionLabel} is waiting for your permission approval.`
-        : event.eventType === "session.turn_failed"
-          ? `${sessionLabel} stopped on an API error.`
-          : event.eventType === "session.input_required"
-            ? `${sessionLabel} is waiting for your input.`
-            : event.eventType === "session.crashed"
-              ? `${sessionLabel} crashed.`
-              : `${sessionLabel} has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
-  const body = ensureBodyIncludesSessionLabel(event.body, sessionLabel) ?? fallbackBody;
-  const title = ensureTitleIncludesSessionLabel(event.title, sessionLabel);
+  const includesLabel = (text: string) =>
+    text.toLocaleLowerCase().includes(sessionLabel.toLocaleLowerCase());
+  const fallback =
+    FALLBACK_TEXT[event.eventType] ?? `has an update: ${event.eventType.replaceAll(/[._]+/g, " ")}`;
+  const text = event.body?.trim() || `${sessionLabel} ${fallback}`;
+  const body = includesLabel(text) ? text : `${sessionLabel}: ${text}`;
+  const title = includesLabel(event.title) ? event.title : `${sessionLabel} · ${event.title}`;
   const payload = {
     title,
     body,
@@ -158,7 +110,7 @@ function toNotificationPayload(event: NotificationCreatedEvent): string {
 
 export class PushNotifier {
   private readonly db: PushNotifierDatabase;
-  private readonly eventBus: EventBus<Record<string, unknown>>;
+  private readonly eventBus: EventBus;
   private readonly logger: ConsoleLike;
   private readonly webPushClient: WebPushClient;
   private readonly enabled: boolean;
@@ -169,11 +121,7 @@ export class PushNotifier {
   private pendingEvents: NotificationCreatedEvent[] = [];
   private queueProcessing = false;
 
-  constructor(
-    db: PushNotifierDatabase,
-    eventBus: EventBus<Record<string, unknown>>,
-    options: PushNotifierOptions = {}
-  ) {
+  constructor(db: PushNotifierDatabase, eventBus: EventBus, options: PushNotifierOptions = {}) {
     this.db = db;
     this.eventBus = eventBus;
     this.logger = options.logger ?? console;
@@ -188,13 +136,9 @@ export class PushNotifier {
       return;
     }
 
-    const vapidPublicKey = toTrimmedEnv(
-      options.vapidPublicKey ?? process.env[PUSH_PUBLIC_KEY_ENV] ?? null
-    );
-    const vapidPrivateKey = toTrimmedEnv(
-      options.vapidPrivateKey ?? process.env[PUSH_PRIVATE_KEY_ENV] ?? null
-    );
-    const vapidSubject = toTrimmedEnv(
+    const vapidPublicKey = trimmed(options.vapidPublicKey ?? process.env[PUSH_PUBLIC_KEY_ENV]);
+    const vapidPrivateKey = trimmed(options.vapidPrivateKey ?? process.env[PUSH_PRIVATE_KEY_ENV]);
+    const vapidSubject = trimmed(
       options.vapidSubject ?? process.env[PUSH_SUBJECT_ENV] ?? DEFAULT_PUSH_SUBJECT
     );
     this.publicKey = vapidPublicKey || null;
@@ -227,23 +171,23 @@ export class PushNotifier {
     return {
       enabled: this.enabled,
       configured: this.configured,
-      reasons: Array.from(new Set(this.baseReasons)),
+      reasons: [...this.baseReasons],
       publicKey: this.publicKey,
     };
   }
 
   start(): void {
-    if (!(this.enabled && this.configured) || this.unsubscribeNotificationCreated) {
+    if (!this.configured || this.unsubscribeNotificationCreated) {
       return;
     }
 
-    this.unsubscribeNotificationCreated = this.eventBus.on("notification:created", (event) => {
-      if (!isNotificationCreatedEvent(event)) {
-        return;
+    this.unsubscribeNotificationCreated = this.eventBus.on(
+      "notification:created",
+      (event: NotificationCreatedEvent) => {
+        this.pendingEvents.push(event);
+        void this.drainQueue();
       }
-      this.pendingEvents.push(event);
-      void this.drainQueue();
-    });
+    );
   }
 
   stop(): void {
@@ -259,28 +203,10 @@ export class PushNotifier {
     body?: string;
     sessionId?: string;
   }): Promise<PushDeliveryResult> {
-    if (!(this.enabled && this.configured)) {
-      return {
-        attempted: 0,
-        delivered: 0,
-        expired: 0,
-        failed: 0,
-        skipped: true,
-        reason: "not_available",
-      };
-    }
+    if (!this.configured) return skipped("not_available");
 
     const subscriptions = this.db.listPushSubscriptions();
-    if (subscriptions.length === 0) {
-      return {
-        attempted: 0,
-        delivered: 0,
-        expired: 0,
-        failed: 0,
-        skipped: true,
-        reason: "no_subscriptions",
-      };
-    }
+    if (subscriptions.length === 0) return skipped("no_subscriptions");
 
     const event: NotificationCreatedEvent = {
       id: Date.now(),
@@ -301,12 +227,10 @@ export class PushNotifier {
 
     this.queueProcessing = true;
     try {
-      while (this.pendingEvents.length > 0) {
-        const event = this.pendingEvents.shift();
-        if (!event) {
-          continue;
-        }
+      let event = this.pendingEvents.shift();
+      while (event) {
         await this.deliverEvent(event);
+        event = this.pendingEvents.shift();
       }
     } finally {
       this.queueProcessing = false;
@@ -338,7 +262,7 @@ export class PushNotifier {
     await Promise.all(
       subscriptions.map(async (subscription) => {
         try {
-          await this.webPushClient.sendNotification(toWebPushSubscription(subscription), payload);
+          await this.webPushClient.sendNotification(subscription, payload);
           result.delivered += 1;
         } catch (error) {
           if (isExpiredSubscriptionError(error)) {

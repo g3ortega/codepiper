@@ -187,7 +187,7 @@ export async function handleGitLog(
     return Response.json({ error: "Limit must be between 1 and 500" }, { status: 400 });
   }
   try {
-    const log = await GitUtils.getLog(result.cwd, { limit });
+    const log = await GitUtils.getLog(result.cwd, limit);
     return Response.json({ log });
   } catch (error) {
     return jsonError(500, getErrorMessage(error));

@@ -1,24 +1,13 @@
 import { JSONPath } from "jsonpath-plus";
+import { isRecord } from "../../../core";
 import type { Database } from "../db/db";
 import type { ExtractConfig } from "./workflowTypes";
 
 function replyText(payload: unknown): string {
-  if (
-    !payload ||
-    typeof payload !== "object" ||
-    ("isSidechain" in payload && payload.isSidechain) ||
-    ("isMeta" in payload && payload.isMeta)
-  )
-    return "";
+  if (!isRecord(payload) || payload.isSidechain || payload.isMeta) return "";
   const message = "message" in payload ? payload.message : payload;
-  if (
-    !message ||
-    typeof message !== "object" ||
-    !("content" in message) ||
-    ("role" in message && message.role !== "assistant")
-  )
-    return "";
-  const content = message.content;
+  if (!isRecord(message) || ("role" in message && message.role !== "assistant")) return "";
+  const { content } = message;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content

@@ -9,6 +9,7 @@ import { ContextManager } from "./contextManager";
 import type {
   ConditionalStep,
   ExtractConfig,
+  LogStep,
   LoopStep,
   ParallelStep,
   SessionStep,
@@ -91,102 +92,72 @@ function stepShapeErrors(step: unknown, path: string): WorkflowValidationError[]
   return errors;
 }
 
-function validateStep(step: WorkflowStep, path: string): WorkflowValidationError[] {
+/** The errors of one step, in the order in which they are added. */
+function issues(stepName: string) {
   const errors: WorkflowValidationError[] = [];
+  const add = (message: string, path: string) => errors.push({ message, path, stepName });
+  return { errors, add };
+}
 
+function validateStep(step: WorkflowStep, path: string): WorkflowValidationError[] {
   switch (step.type) {
     case "session":
-      errors.push(...validateSessionStep(step, path));
-      break;
+      return validateSessionStep(step, path);
     case "if":
-      errors.push(...validateConditionalStep(step, path));
-      break;
+      return validateConditionalStep(step, path);
     case "parallel":
-      errors.push(...validateParallelStep(step, path));
-      break;
+      return validateParallelStep(step, path);
     case "foreach":
-      errors.push(...validateLoopStep(step, path));
-      break;
+      return validateLoopStep(step, path);
     case "log":
-      errors.push(...validateLogStep(step, path));
-      break;
+      return validateLogStep(step, path);
     default: {
       // Compile-time exhaustiveness guard for WorkflowStep unions.
       const unknownStep = step as { type?: unknown };
       const _exhaustive: never = step;
       void _exhaustive;
-      errors.push({
-        message: `Unknown step type: ${String(unknownStep.type)}`,
-        path,
-      });
+      return [{ message: `Unknown step type: ${String(unknownStep.type)}`, path }];
     }
   }
-
-  return errors;
 }
 
 function validateSessionStep(step: SessionStep, path: string): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(step.name);
   const providerCapabilities =
     step.provider && isProviderId(step.provider)
       ? getProviderDefinition(step.provider).capabilities
       : undefined;
 
   if (!step.provider) {
-    errors.push({
-      message: "Session step requires 'provider' field",
-      path: `${path}.provider`,
-      stepName: step.name,
-    });
+    add("Session step requires 'provider' field", `${path}.provider`);
   } else if (!providerCapabilities) {
-    errors.push({
-      message: `Invalid provider: ${step.provider}. Must be one of: ${VALID_PROVIDERS.join(", ")}`,
-      path: `${path}.provider`,
-      stepName: step.name,
-    });
+    add(
+      `Invalid provider: ${step.provider}. Must be one of: ${VALID_PROVIDERS.join(", ")}`,
+      `${path}.provider`
+    );
   } else if (providerCapabilities.interactiveOnly) {
-    errors.push({
-      message: `Provider ${step.provider} only supports interactive terminals.`,
-      path: `${path}.provider`,
-      stepName: step.name,
-    });
+    add(`Provider ${step.provider} only supports interactive terminals.`, `${path}.provider`);
   }
 
   if (
     step.args !== undefined &&
     (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string"))
   ) {
-    errors.push({
-      message: "Use an array of strings for session arguments.",
-      path: `${path}.args`,
-      stepName: step.name,
-    });
+    add("Use an array of strings for session arguments.", `${path}.args`);
   } else if (providerCapabilities && !providerCapabilities.interactiveOnly) {
     const problem = launchModelError(step.provider, step, step.args);
-    if (problem) errors.push({ message: problem, path, stepName: step.name });
+    if (problem) add(problem, path);
   }
   if (step.prompt !== undefined && typeof step.prompt !== "string") {
-    errors.push({
-      message: "Use text for the session prompt.",
-      path: `${path}.prompt`,
-      stepName: step.name,
-    });
+    add("Use text for the session prompt.", `${path}.prompt`);
   }
 
   if (typeof step.cwd !== "string" || !step.cwd.trim()) {
-    errors.push({
-      message: "Session step requires 'cwd' field",
-      path: `${path}.cwd`,
-      stepName: step.name,
-    });
+    add("Session step requires 'cwd' field", `${path}.cwd`);
   }
 
   if (step.wait !== undefined && !(Array.isArray(step.wait) && step.wait.every(isRecord))) {
-    errors.push({
-      message: "Use a list of wait conditions.",
-      path: `${path}.wait`,
-      stepName: step.name,
-    });
+    add("Use a list of wait conditions.", `${path}.wait`);
   } else if (step.wait) {
     for (const [i, waitCondition] of step.wait.entries()) {
       errors.push(...validateWaitCondition(waitCondition, `${path}.wait[${i}]`, step.name));
@@ -195,11 +166,10 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
         !providerCapabilities.nativeHooks &&
         WAIT_TYPES_REQUIRING_HOOKS.has(waitCondition.type)
       ) {
-        errors.push({
-          message: `Provider ${step.provider} does not support wait condition type '${waitCondition.type}' (requires native hooks)`,
-          path: `${path}.wait[${i}].type`,
-          stepName: step.name,
-        });
+        add(
+          `Provider ${step.provider} does not support wait condition type '${waitCondition.type}' (requires native hooks)`,
+          `${path}.wait[${i}].type`
+        );
       }
     }
   }
@@ -208,38 +178,28 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
     for (const [key, config] of Object.entries(step.extract)) {
       errors.push(...validateExtractConfig(config, `${path}.extract.${key}`, step.name));
       if (providerCapabilities && !providerCapabilities.supportsTranscriptTailing) {
-        errors.push({
-          message: `Provider ${step.provider} does not support extract config '${key}' (requires transcript tailing)`,
-          path: `${path}.extract.${key}`,
-          stepName: step.name,
-        });
+        add(
+          `Provider ${step.provider} does not support extract config '${key}' (requires transcript tailing)`,
+          `${path}.extract.${key}`
+        );
       }
     }
   }
 
   if (step.onError && !VALID_ERROR_STRATEGIES.includes(step.onError)) {
-    errors.push({
-      message: `Invalid error strategy: ${step.onError}. Must be one of: ${VALID_ERROR_STRATEGIES.join(", ")}`,
-      path: `${path}.onError`,
-      stepName: step.name,
-    });
+    add(
+      `Invalid error strategy: ${step.onError}. Must be one of: ${VALID_ERROR_STRATEGIES.join(", ")}`,
+      `${path}.onError`
+    );
   }
 
   if (step.onError === "retry" && !step.retry) {
-    errors.push({
-      message: "Retry configuration required when onError is 'retry'",
-      path: `${path}.retry`,
-      stepName: step.name,
-    });
+    add("Retry configuration required when onError is 'retry'", `${path}.retry`);
   }
 
   if (step.retry) {
     if (!Number.isSafeInteger(step.retry.maxAttempts) || step.retry.maxAttempts < 1) {
-      errors.push({
-        message: "Retry maxAttempts must be at least 1",
-        path: `${path}.retry.maxAttempts`,
-        stepName: step.name,
-      });
+      add("Retry maxAttempts must be at least 1", `${path}.retry.maxAttempts`);
     }
 
     if (
@@ -247,11 +207,7 @@ function validateSessionStep(step: SessionStep, path: string): WorkflowValidatio
       step.retry.delay < 0 ||
       step.retry.delay > 2147483647
     ) {
-      errors.push({
-        message: "Retry delay must be >= 0 and at most 2147483647 milliseconds",
-        path: `${path}.retry.delay`,
-        stepName: step.name,
-      });
+      add("Retry delay must be >= 0 and at most 2147483647 milliseconds", `${path}.retry.delay`);
     }
   }
 
@@ -263,40 +219,27 @@ function validateWaitCondition(
   path: string,
   stepName: string
 ): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(stepName);
 
   if (!VALID_WAIT_TYPES.includes(condition.type)) {
-    errors.push({
-      message: `Invalid wait condition type: ${condition.type}. Must be one of: ${VALID_WAIT_TYPES.join(", ")}`,
-      path: `${path}.type`,
-      stepName,
-    });
+    add(
+      `Invalid wait condition type: ${condition.type}. Must be one of: ${VALID_WAIT_TYPES.join(", ")}`,
+      `${path}.type`
+    );
   }
 
   if (condition.type === "event" && !condition.eventType) {
-    errors.push({
-      message: "Wait condition type 'event' requires 'eventType' field",
-      path: `${path}.eventType`,
-      stepName,
-    });
+    add("Wait condition type 'event' requires 'eventType' field", `${path}.eventType`);
   }
 
   if (condition.type === "timeout" && condition.timeout === undefined) {
-    errors.push({
-      message: "Set a duration in milliseconds for a timeout.",
-      path: `${path}.timeout`,
-      stepName,
-    });
+    add("Set a duration in milliseconds for a timeout.", `${path}.timeout`);
   }
   if (
     condition.timeout !== undefined &&
     (!Number.isSafeInteger(condition.timeout) || condition.timeout < 0)
   ) {
-    errors.push({
-      message: "Wait condition timeout must be >= 0",
-      path: `${path}.timeout`,
-      stepName,
-    });
+    add("Wait condition timeout must be >= 0", `${path}.timeout`);
   }
 
   return errors;
@@ -307,129 +250,85 @@ function validateExtractConfig(
   path: string,
   stepName: string
 ): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(stepName);
 
   if (!config || typeof config !== "object")
     return [{ message: "Expected an extraction rule.", path, stepName }];
   if (config.required !== undefined && typeof config.required !== "boolean") {
-    errors.push({
-      message: "Choose true or false for required.",
-      path: `${path}.required`,
-      stepName,
-    });
+    add("Choose true or false for required.", `${path}.required`);
   }
   if (!VALID_EXTRACT_TYPES.includes(config.type)) {
-    errors.push({
-      message: `Invalid extract type: ${config.type}. Must be one of: ${VALID_EXTRACT_TYPES.join(", ")}`,
-      path: `${path}.type`,
-      stepName,
-    });
+    add(
+      `Invalid extract type: ${config.type}. Must be one of: ${VALID_EXTRACT_TYPES.join(", ")}`,
+      `${path}.type`
+    );
   }
 
   if (config.type === "regex" && (typeof config.pattern !== "string" || !config.pattern)) {
-    errors.push({
-      message: "Extract type 'regex' requires 'pattern' field",
-      path: `${path}.pattern`,
-      stepName,
-    });
+    add("Extract type 'regex' requires 'pattern' field", `${path}.pattern`);
   } else if (config.type === "regex" && config.pattern) {
     try {
       new RegExp(config.pattern);
     } catch {
-      errors.push({ message: "Invalid regular expression.", path: `${path}.pattern`, stepName });
+      add("Invalid regular expression.", `${path}.pattern`);
     }
   }
   if (config.type === "jsonpath" && (typeof config.path !== "string" || !config.path.trim())) {
-    errors.push({
-      message: `Extract type '${config.type}' requires 'path' field`,
-      path: `${path}.path`,
-      stepName,
-    });
+    add(`Extract type '${config.type}' requires 'path' field`, `${path}.path`);
   }
 
   return errors;
 }
 
 function validateConditionalStep(step: ConditionalStep, path: string): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(step.name);
 
   if (typeof step.condition !== "string" || !step.condition.trim()) {
-    errors.push({
-      message: "Conditional step requires non-empty 'condition' field",
-      path: `${path}.condition`,
-      stepName: step.name,
-    });
+    add("Conditional step requires non-empty 'condition' field", `${path}.condition`);
   }
 
   if (!step.then || step.then.length === 0) {
-    errors.push({
-      message: "Conditional step requires at least one step in 'then' branch",
-      path: `${path}.then`,
-      stepName: step.name,
-    });
+    add("Conditional step requires at least one step in 'then' branch", `${path}.then`);
   }
 
   return [...errors, ...validateChildren(step, path)];
 }
 
 function validateParallelStep(step: ParallelStep, path: string): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(step.name);
 
   if (!step.steps || step.steps.length === 0) {
-    errors.push({
-      message: "Parallel step requires at least one step",
-      path: `${path}.steps`,
-      stepName: step.name,
-    });
+    add("Parallel step requires at least one step", `${path}.steps`);
   }
 
   errors.push(...validateChildren(step, path));
 
   if (step.waitFor && !["all", "any", "none"].includes(step.waitFor)) {
-    errors.push({
-      message: "Parallel step waitFor must be 'all', 'any', or 'none'",
-      path: `${path}.waitFor`,
-      stepName: step.name,
-    });
+    add("Parallel step waitFor must be 'all', 'any', or 'none'", `${path}.waitFor`);
   }
 
   return errors;
 }
 
 function validateLoopStep(step: LoopStep, path: string): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+  const { errors, add } = issues(step.name);
 
   if (typeof step.items !== "string" || !step.items.trim()) {
-    errors.push({
-      message: "Foreach step requires non-empty 'items' field",
-      path: `${path}.items`,
-      stepName: step.name,
-    });
+    add("Foreach step requires non-empty 'items' field", `${path}.items`);
   }
 
   if (!step.step) {
-    errors.push({
-      message: "Foreach step requires 'step' field",
-      path: `${path}.step`,
-      stepName: step.name,
-    });
+    add("Foreach step requires 'step' field", `${path}.step`);
   }
 
   return [...errors, ...validateChildren(step, path)];
 }
 
-function validateLogStep(
-  step: { name: string; type: "log"; message: string },
-  path: string
-): WorkflowValidationError[] {
-  const errors: WorkflowValidationError[] = [];
+function validateLogStep(step: LogStep, path: string): WorkflowValidationError[] {
+  const { errors, add } = issues(step.name);
 
   if (typeof step.message !== "string" || !step.message.trim()) {
-    errors.push({
-      message: "Log step requires non-empty 'message' field",
-      path: `${path}.message`,
-      stepName: step.name,
-    });
+    add("Log step requires non-empty 'message' field", `${path}.message`);
   }
 
   return errors;

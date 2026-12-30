@@ -4,13 +4,10 @@ import { claudePrompt } from "../sessions/claudeWaiting.ts";
 import type { WaitCondition } from "./workflowTypes.ts";
 
 export class WaitConditionPoller {
-  private db: Database;
-  private pollInterval: number;
-
-  constructor(db: Database, pollInterval: number = 100) {
-    this.db = db;
-    this.pollInterval = pollInterval;
-  }
+  constructor(
+    private readonly db: Database,
+    private readonly pollInterval = 100
+  ) {}
 
   /**
    * Ends when any condition is met. Throws after the shortest timeout, or when the signal aborts.
@@ -25,7 +22,7 @@ export class WaitConditionPoller {
 
     while (true) {
       signal?.throwIfAborted();
-      if (minTimeout !== Infinity && Date.now() - startTime > minTimeout) {
+      if (Date.now() - startTime > minTimeout) {
         throw new Error(`Wait condition timeout after ${minTimeout}ms for session ${sessionId}`);
       }
 
@@ -62,19 +59,17 @@ export class WaitConditionPoller {
   private checkCondition(sessionId: string, condition: WaitCondition): boolean {
     switch (condition.type) {
       case "idle_prompt":
-        return this.checkNotification(sessionId, "idle_prompt");
-
       case "permission_prompt":
-        return this.checkNotification(sessionId, "permission_prompt");
+        return this.checkNotification(sessionId, condition.type);
 
       case "stop":
-        return this.checkStopEvent(sessionId);
+        return this.hasEvent(sessionId, "Stop");
 
       case "event":
         if (!condition.eventType) {
           throw new Error("eventType is required for event wait condition");
         }
-        return this.checkCustomEvent(sessionId, condition.eventType);
+        return this.hasEvent(sessionId, condition.eventType);
 
       case "timeout":
         return false;
@@ -94,21 +89,7 @@ export class WaitConditionPoller {
     return events.some((event) => claudePrompt(event.payload) === notificationType);
   }
 
-  private checkStopEvent(sessionId: string): boolean {
-    const events = this.db.getEventsBySessionId(sessionId, {
-      type: "Stop",
-      limit: 1,
-    });
-
-    return events.length > 0;
-  }
-
-  private checkCustomEvent(sessionId: string, eventType: string): boolean {
-    const events = this.db.getEventsBySessionId(sessionId, {
-      type: eventType,
-      limit: 1,
-    });
-
-    return events.length > 0;
+  private hasEvent(sessionId: string, type: string): boolean {
+    return this.db.getEventsBySessionId(sessionId, { type, limit: 1 }).length > 0;
   }
 }

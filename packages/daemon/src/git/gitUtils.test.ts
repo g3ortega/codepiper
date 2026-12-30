@@ -199,9 +199,9 @@ describe("GitUtils", () => {
       expect(fs.existsSync(worktreePath)).toBe(false);
     });
 
-    test("force removes a worktree with modifications", async () => {
-      const worktreePath = path.join(tempDir, "wt-force-remove");
-      const branchName = "branch-for-force-remove";
+    test("refuses to remove a worktree with changes", async () => {
+      const worktreePath = path.join(tempDir, "wt-changed");
+      const branchName = "branch-for-changed-worktree";
 
       await GitUtils.createWorktree({
         repoPath: repoDir,
@@ -214,10 +214,8 @@ describe("GitUtils", () => {
       fs.writeFileSync(path.join(worktreePath, "dirty.txt"), "dirty\n");
       Bun.spawnSync(["git", "add", "dirty.txt"], { cwd: worktreePath });
 
-      await expect(GitUtils.removeWorktree(repoDir, worktreePath, false)).rejects.toThrow();
-
-      await GitUtils.removeWorktree(repoDir, worktreePath, true);
-      expect(fs.existsSync(worktreePath)).toBe(false);
+      await expect(GitUtils.removeWorktree(repoDir, worktreePath)).rejects.toThrow();
+      expect(fs.existsSync(path.join(worktreePath, "dirty.txt"))).toBe(true);
     });
   });
 

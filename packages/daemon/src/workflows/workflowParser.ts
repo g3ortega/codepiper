@@ -1,3 +1,4 @@
+import { isRecord } from "../../../core";
 import { readSource } from "./workflowSource";
 import type { WorkflowDefinition } from "./workflowTypes";
 
@@ -16,42 +17,25 @@ export function parseWorkflowFromYaml(text: string): WorkflowDefinition | null {
 }
 
 function validateAndNormalizeWorkflow(data: unknown): WorkflowDefinition | null {
-  if (!data || typeof data !== "object") {
-    return null;
-  }
-
-  const obj = data as Record<string, unknown>;
-
-  if (typeof obj.name !== "string" || !obj.name) {
-    return null;
-  }
-
-  if (!Array.isArray(obj.steps)) {
-    return null;
-  }
+  if (!isRecord(data) || typeof data.name !== "string" || !data.name) return null;
+  if (!Array.isArray(data.steps)) return null;
 
   const workflow: WorkflowDefinition = {
-    name: obj.name,
-    steps: normalizeWorkflowSteps(obj.steps),
+    name: data.name,
+    steps: data.steps.map(normalizeWorkflowStep),
   };
 
-  if (typeof obj.description === "string") {
-    workflow.description = obj.description;
+  if (typeof data.description === "string") {
+    workflow.description = data.description;
   }
 
   return workflow;
 }
 
-function normalizeWorkflowSteps(steps: unknown[]): any[] {
-  return steps.map((step) => normalizeWorkflowStep(step));
-}
-
 function normalizeWorkflowStep(step: unknown): any {
-  if (!step || typeof step !== "object" || Array.isArray(step)) {
-    return step;
-  }
+  if (!isRecord(step)) return step;
 
-  const normalized: Record<string, any> = { ...(step as Record<string, unknown>) };
+  const normalized: Record<string, any> = { ...step };
 
   // Accept snake_case alias used by built-in YAML examples.
   if (normalized.waitFor === undefined && normalized.wait_for !== undefined) {
@@ -59,17 +43,17 @@ function normalizeWorkflowStep(step: unknown): any {
   }
 
   if (normalized.type === "parallel" && Array.isArray(normalized.steps)) {
-    normalized.steps = normalizeWorkflowSteps(normalized.steps);
+    normalized.steps = normalized.steps.map(normalizeWorkflowStep);
   }
 
   if (normalized.type === "if") {
     if (Array.isArray(normalized.then)) {
       // biome-ignore lint/suspicious/noThenProperty: Workflow DSL uses "then" for conditional branches.
-      normalized.then = normalizeWorkflowSteps(normalized.then);
+      normalized.then = normalized.then.map(normalizeWorkflowStep);
     }
 
     if (Array.isArray(normalized.else)) {
-      normalized.else = normalizeWorkflowSteps(normalized.else);
+      normalized.else = normalized.else.map(normalizeWorkflowStep);
     }
   }
 

@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
 import type { Database } from "../db/db";
-import { createWorkflowDb } from "../db/workflowDb";
+import { createWorkflowDb, type WorkflowDb } from "../db/workflowDb";
 import { bundledEffortError } from "../providers/codexCatalog";
 import { getProviderDefinition } from "../providers/registry";
 import type { SessionManager } from "../sessions/sessionManager";
@@ -40,6 +40,7 @@ const STOP_GRACE_MS = 1000;
 export class WorkflowRunner {
   private sessionManager: SessionManager;
   private database: Database;
+  private readonly workflowDb: WorkflowDb;
   private readonly checkInput: WorkflowRunnerOptions["checkInput"];
   readonly executions = new Map<string, WorkflowRun>();
   private poller: WaitConditionPoller;
@@ -48,6 +49,7 @@ export class WorkflowRunner {
   constructor(options: WorkflowRunnerOptions) {
     this.sessionManager = options.sessionManager;
     this.database = options.database;
+    this.workflowDb = createWorkflowDb(this.database);
     this.checkInput = options.checkInput;
     this.poller = new WaitConditionPoller(this.database);
     this.extractor = new ResultExtractor(this.database);
@@ -71,8 +73,7 @@ export class WorkflowRunner {
     };
 
     if (isNewExecution) {
-      const workflowDb = createWorkflowDb(this.database);
-      workflowDb.createExecution({
+      this.workflowDb.createExecution({
         id: execId,
         workflowId: workflow.name,
         status: "running",
@@ -94,7 +95,7 @@ export class WorkflowRunner {
       execution.status = "failed";
       execution.error = error instanceof Error ? error.message : String(error);
       execution.completedAt = new Date();
-      createWorkflowDb(this.database).updateExecution(execId, {
+      this.workflowDb.updateExecution(execId, {
         status: "failed",
         errorMessage: execution.error,
         completedAt: execution.completedAt,
@@ -120,11 +121,10 @@ export class WorkflowRunner {
     }
 
     const completedAt = new Date();
-    const workflowDb = createWorkflowDb(this.database);
     this.database.db.transaction(() => {
-      workflowDb.updateExecution(executionId, { status: "cancelled", completedAt });
+      this.workflowDb.updateExecution(executionId, { status: "cancelled", completedAt });
       for (const [stepId, step] of activeSteps) {
-        workflowDb.updateStep(stepId, {
+        this.workflowDb.updateStep(stepId, {
           status: "skipped",
           startedAt: step.startedAt,
           completedAt,
@@ -189,13 +189,9 @@ export class WorkflowRunner {
 
   private async executeWorkflow(run: WorkflowRun, workflow: WorkflowDefinition): Promise<void> {
     const { execution, controller } = run;
-    const workflowDb = createWorkflowDb(this.database);
-    const contextManager = new ContextManager();
-    for (const [key, value] of Object.entries(execution.context)) {
-      contextManager.set(key, value);
-    }
+    const contextManager = new ContextManager(execution.context);
 
-    workflowDb.updateExecution(execution.id, { status: "running" });
+    this.workflowDb.updateExecution(execution.id, { status: "running" });
     for (const step of workflow.steps) {
       await this.executeStepWithErrorHandling(run, step, contextManager);
     }
@@ -204,7 +200,7 @@ export class WorkflowRunner {
     run.unfinishedSessions.clear();
     execution.status = "completed";
     execution.completedAt = new Date();
-    workflowDb.updateExecution(execution.id, {
+    this.workflowDb.updateExecution(execution.id, {
       status: "completed",
       completedAt: execution.completedAt,
     });
@@ -258,9 +254,8 @@ export class WorkflowRunner {
     contextManager: ContextManager
   ): Promise<StepResult> {
     const { execution, controller, activeSteps } = run;
-    const workflowDb = createWorkflowDb(this.database);
     const stepResult: StepResult = { status: "running", startedAt: new Date() };
-    const stepId = workflowDb.createStep({
+    const stepId = this.workflowDb.createStep({
       executionId: execution.id,
       stepName: step.name,
       status: "running",
@@ -294,7 +289,7 @@ export class WorkflowRunner {
       stepResult.status = "completed";
       stepResult.completedAt = new Date();
       if (data) stepResult.extractedData = data;
-      workflowDb.updateStep(stepId, {
+      this.workflowDb.updateStep(stepId, {
         status: "completed",
         completedAt: stepResult.completedAt,
         result: data,
@@ -305,7 +300,7 @@ export class WorkflowRunner {
       stepResult.status = "failed";
       stepResult.error = error instanceof Error ? error.message : String(error);
       stepResult.completedAt = new Date();
-      workflowDb.updateStep(stepId, {
+      this.workflowDb.updateStep(stepId, {
         status: "failed",
         errorMessage: stepResult.error,
         completedAt: stepResult.completedAt,
@@ -352,7 +347,7 @@ export class WorkflowRunner {
     }
     stepResult.sessionId = session.id;
     if (run.execution.status === "running") run.unfinishedSessions.add(session.id);
-    createWorkflowDb(this.database).updateStep(stepId, {
+    this.workflowDb.updateStep(stepId, {
       sessionId: session.id,
       startedAt: stepResult.startedAt,
     });
@@ -378,7 +373,7 @@ export class WorkflowRunner {
     const extractedData = this.extractor.extractAll(session.id, step.extract);
     signal.throwIfAborted();
     for (const [key, value] of Object.entries(extractedData)) {
-      this.setStepContextValue(contextManager, run.execution, step.name, key, value);
+      this.setStepContextValue(contextManager, step.name, key, value);
     }
     return extractedData;
   }
@@ -462,7 +457,8 @@ export class WorkflowRunner {
   }
 
   private async executeLoopStep(run: WorkflowRun, step: LoopStep, contextManager: ContextManager) {
-    const previousContext = contextManager.getAllContext();
+    const previousItem = contextManager.get("item");
+    const previousIndex = contextManager.get("index");
     try {
       const items = this.resolveLoopItems(step.items, contextManager);
       const stepNames: string[] = [];
@@ -479,11 +475,11 @@ export class WorkflowRunner {
       }
 
       run.controller.signal.throwIfAborted();
-      this.setStepContextValue(contextManager, run.execution, step.name, "results", items);
+      this.setStepContextValue(contextManager, step.name, "results", items);
       return { iterations: items.length, stepNames };
     } finally {
-      contextManager.set("item", previousContext.item);
-      contextManager.set("index", previousContext.index);
+      contextManager.set("item", previousItem);
+      contextManager.set("index", previousIndex);
     }
   }
 
@@ -508,12 +504,7 @@ export class WorkflowRunner {
       return this.toBoolean(this.parseConditionValue(substituted));
     }
 
-    const leftRaw = match[1];
-    const operator = match[2];
-    const rightRaw = match[3];
-    if (leftRaw === undefined || operator === undefined || rightRaw === undefined) {
-      return false;
-    }
+    const [, leftRaw = "", operator, rightRaw = ""] = match;
     const left = this.parseConditionValue(leftRaw);
     const right = this.parseConditionValue(rightRaw);
 
@@ -576,22 +567,17 @@ export class WorkflowRunner {
       return true;
     }
 
-    if (typeof left === "number" && typeof right === "string") {
-      const parsed = Number(right);
-      return !Number.isNaN(parsed) && left === parsed;
-    }
-
-    if (typeof left === "string" && typeof right === "number") {
-      const parsed = Number(left);
-      return !Number.isNaN(parsed) && parsed === right;
+    if (
+      (typeof left === "number" && typeof right === "string") ||
+      (typeof left === "string" && typeof right === "number")
+    ) {
+      return Number(left) === Number(right);
     }
 
     return String(left) === String(right);
   }
 
   private toBoolean(value: unknown): boolean {
-    if (typeof value === "boolean") return value;
-    if (typeof value === "number") return value !== 0;
     if (typeof value === "string") {
       const normalized = value.trim().toLowerCase();
       return normalized !== "" && normalized !== "false" && normalized !== "0";
@@ -629,14 +615,10 @@ export class WorkflowRunner {
         // Fall through to comma-delimited values.
       }
 
-      if (trimmed.includes(",")) {
-        return trimmed
-          .split(",")
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0);
-      }
-
-      return [trimmed];
+      return trimmed
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
     }
 
     throw new Error(`Foreach step expected array-like items, got ${typeof resolved}`);
@@ -644,7 +626,6 @@ export class WorkflowRunner {
 
   private setStepContextValue(
     contextManager: ContextManager,
-    execution: WorkflowExecution,
     stepName: string,
     key: string,
     value: unknown
@@ -657,16 +638,5 @@ export class WorkflowRunner {
     stepObj[key] = value;
     stepsObj[stepName] = stepObj;
     contextManager.set("steps", stepsObj);
-
-    const executionSteps = isRecord(execution.context.steps) ? execution.context.steps : {};
-    const savedExecution = executionSteps[stepName];
-    const executionStepObj = isRecord(savedExecution) ? savedExecution : {};
-
-    executionStepObj[key] = value;
-    executionSteps[stepName] = executionStepObj;
-    execution.context.steps = executionSteps;
-
-    // Keep dotted-path compatibility for older callers.
-    execution.context[`steps.${stepName}.${key}`] = value;
   }
 }
