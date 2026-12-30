@@ -122,13 +122,19 @@ function verifyInstall(
   if (run(cli, ["--version"], installed).stdout.trim() !== version) {
     fail("Installed CLI version does not match the package");
   }
+  // A command loads only when it is used, so load all of them here: a file that the package
+  // leaves out must fail this check.
   run(
     "bun",
-    ["--no-install", "--no-env-file", "-e", 'await import("./packages/daemon/src/api/server.ts")'],
-    {
-      ...installed,
-      cwd: installedPackageRoot,
-    }
+    [
+      "--no-install",
+      "--no-env-file",
+      "-e",
+      `await import("./packages/daemon/src/api/server.ts");
+      for (const file of new Bun.Glob("packages/cli/src/commands/*.ts").scanSync())
+        await import("./" + file);`,
+    ],
+    { ...installed, cwd: installedPackageRoot }
   );
   for (const command of [[], ["daemon"], ["providers"], ["parallel"], ["retention"]]) {
     run(cli, [...command, "--help"], installed);
