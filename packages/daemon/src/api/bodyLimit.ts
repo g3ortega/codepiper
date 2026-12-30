@@ -1,13 +1,7 @@
-import {
-  isBodyTooLarge,
-  isImageBodyTooLarge,
-  MAX_BODY_SIZE,
-  MAX_IMAGE_BODY_SIZE,
-} from "../auth/authMiddleware";
+import { isBodyTooLarge, MAX_BODY_SIZE, MAX_IMAGE_BODY_SIZE } from "../auth/authMiddleware";
 
 const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
-const IMAGE_UPLOAD_PATH = /^\/(?:api\/)?sessions\/[a-zA-Z0-9-]+\/upload-image$/;
-const AUDIO_TRANSCRIBE_PATH = /^\/(?:api\/)?sessions\/[a-zA-Z0-9-]+\/terminal\/transcribe$/;
+const UPLOAD_PATH = /^\/(?:api\/)?sessions\/[a-zA-Z0-9-]+\/(?:upload-image|terminal\/transcribe)$/;
 
 class BodyTooLargeError extends Error {
   constructor(message: string) {
@@ -16,19 +10,7 @@ class BodyTooLargeError extends Error {
   }
 }
 
-function isImageUploadPath(pathname: string): boolean {
-  return IMAGE_UPLOAD_PATH.test(pathname);
-}
-
-function isAudioTranscribePath(pathname: string): boolean {
-  return AUDIO_TRANSCRIBE_PATH.test(pathname);
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-}
-
-async function readBodyWithLimit(req: Request, maxBytes: number): Promise<Uint8Array | null> {
+async function readBodyWithLimit(req: Request, maxBytes: number): Promise<ArrayBuffer | null> {
   if (!req.body) {
     return null;
   }
@@ -69,7 +51,7 @@ async function readBodyWithLimit(req: Request, maxBytes: number): Promise<Uint8A
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return body;
+  return body.buffer;
 }
 
 /**
@@ -87,29 +69,11 @@ export async function enforceRequestBodyLimit(
     return req;
   }
 
-  if (isImageUploadPath(pathname) || isAudioTranscribePath(pathname)) {
-    if (isImageBodyTooLarge(req)) {
-      return Response.json({ error: "Upload too large (max 10MB)" }, { status: 413 });
-    }
-    if (!req.headers.has("content-length")) {
-      try {
-        const body = await readBodyWithLimit(req, MAX_IMAGE_BODY_SIZE);
-        if (!body) {
-          return req;
-        }
-        return new Request(req, { body: toArrayBuffer(body) });
-      } catch (error) {
-        if (error instanceof BodyTooLargeError) {
-          return Response.json({ error: "Upload too large (max 10MB)" }, { status: 413 });
-        }
-        throw error;
-      }
-    }
-    return req;
-  }
-
-  if (isBodyTooLarge(req)) {
-    return Response.json({ error: "Request too large" }, { status: 413 });
+  const [limit, message] = UPLOAD_PATH.test(pathname)
+    ? [MAX_IMAGE_BODY_SIZE, "Upload too large (max 10MB)"]
+    : [MAX_BODY_SIZE, "Request too large"];
+  if (isBodyTooLarge(req, limit)) {
+    return Response.json({ error: message }, { status: 413 });
   }
 
   // If Content-Length is present and already validated, no additional read is needed.
@@ -119,14 +83,11 @@ export async function enforceRequestBodyLimit(
 
   // No Content-Length (e.g. chunked): stream and enforce the same limit.
   try {
-    const body = await readBodyWithLimit(req, MAX_BODY_SIZE);
-    if (!body) {
-      return req;
-    }
-    return new Request(req, { body: toArrayBuffer(body) });
+    const body = await readBodyWithLimit(req, limit);
+    return body ? new Request(req, { body }) : req;
   } catch (error) {
     if (error instanceof BodyTooLargeError) {
-      return Response.json({ error: "Request too large" }, { status: 413 });
+      return Response.json({ error: message }, { status: 413 });
     }
     throw error;
   }

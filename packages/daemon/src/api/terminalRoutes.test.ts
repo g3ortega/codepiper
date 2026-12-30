@@ -25,7 +25,6 @@ function createContext(overrides?: Partial<Record<string, unknown>>): RouteConte
     db: {} as any,
     eventBus: {} as any,
     policyEngine: {} as any,
-    auditLogger: {} as any,
     sessionManager: sessionManager as any,
   };
 }

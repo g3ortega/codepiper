@@ -39,11 +39,8 @@ export async function handleListPolicies(req: Request, ctx: RouteContext): Promi
  * POST /policies - Create a new policy
  */
 export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promise<Response> {
-  const parsed = await parseJsonBody<Record<string, unknown>>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   body.id ||= crypto.randomUUID();
   body.enabled ??= true;
@@ -60,11 +57,7 @@ export async function handleCreatePolicy(req: Request, ctx: RouteContext): Promi
   if (typeof body.enabled !== "boolean") {
     return jsonError(400, "Field 'enabled' must be a boolean");
   }
-  if (
-    typeof body.priority !== "number" ||
-    !Number.isInteger(body.priority) ||
-    !Number.isFinite(body.priority)
-  ) {
+  if (!Number.isInteger(body.priority)) {
     return jsonError(400, "Field 'priority' must be an integer");
   }
   if (body.sessionId !== null && typeof body.sessionId !== "string") {
@@ -122,11 +115,8 @@ export async function handleUpdatePolicy(
   ctx: RouteContext,
   policyId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody<Record<string, unknown>>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   // Validate rules if provided
   const problem = body.rules === undefined ? undefined : policyRulesError(body.rules);
@@ -144,12 +134,7 @@ export async function handleUpdatePolicy(
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
     return jsonError(400, "Field 'enabled' must be a boolean");
   }
-  if (
-    body.priority !== undefined &&
-    (typeof body.priority !== "number" ||
-      !Number.isInteger(body.priority) ||
-      !Number.isFinite(body.priority))
-  ) {
+  if (body.priority !== undefined && !Number.isInteger(body.priority)) {
     return jsonError(400, "Field 'priority' must be an integer");
   }
 
@@ -160,25 +145,8 @@ export async function handleUpdatePolicy(
   }
 
   try {
-    const updates: any = {};
-
-    if (body.name !== undefined) {
-      updates.name = body.name;
-    }
-    if (body.description !== undefined) {
-      updates.description = body.description;
-    }
-    if (body.enabled !== undefined) {
-      updates.enabled = body.enabled;
-    }
-    if (body.priority !== undefined) {
-      updates.priority = body.priority;
-    }
-    if (body.rules !== undefined) {
-      updates.rules = body.rules;
-    }
-
-    ctx.db.updatePolicy(policyId, updates);
+    const { name, description, enabled, priority, rules } = body;
+    ctx.db.updatePolicy(policyId, { name, description, enabled, priority, rules });
 
     return Response.json({ policy: reply(ctx.db.getPolicy(policyId)) });
   } catch (error) {

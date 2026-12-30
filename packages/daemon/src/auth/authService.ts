@@ -8,13 +8,14 @@
 import * as crypto from "node:crypto";
 import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
+import { positiveIntEnv } from "../config/env";
 import { decrypt, type EncryptedBlob, encrypt } from "../crypto/encryption";
 import type { AuthSessionRecord, Database } from "../db/db";
 
 const SESSION_TOKEN_BYTES = 32;
-const SESSION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const SESSION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const ONBOARDING_TOKEN_BYTES = 32;
-const ONBOARDING_TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const ONBOARDING_TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours
 const TOTP_WINDOW = 1; // ±1 step (90 seconds total)
 const RECOVERY_CODE_COUNT = 8;
 const MIN_PASSWORD_LENGTH = 8;
@@ -67,28 +68,16 @@ export class AuthService {
   }
 
   isMfaSetupPending(): boolean {
-    const config = this.db.getAuthConfig();
-    if (!config) {
-      return false;
-    }
-    return config.mfaSetupPending;
+    return this.db.getAuthConfig()?.mfaSetupPending ?? false;
   }
 
-  async setupPassword(
-    password: string,
-    _ip: string | null,
-    _userAgent: string | null
-  ): Promise<MfaSetupRequiredResult> {
+  async setupPassword(password: string): Promise<MfaSetupRequiredResult> {
     if (!this.isSetupRequired()) {
       throw new Error("Password is already configured");
     }
     this.validatePassword(password);
 
-    const hash = await Bun.password.hash(password, {
-      algorithm: "argon2id",
-      memoryCost: 65536,
-      timeCost: 3,
-    });
+    const hash = await hashPassword(password);
 
     const onboarding = this.generateOnboardingToken();
     this.db.createAuthConfig(hash, {
@@ -109,11 +98,7 @@ export class AuthService {
     }
 
     const password = this.generateSecurePassword();
-    const hash = await Bun.password.hash(password, {
-      algorithm: "argon2id",
-      memoryCost: 65536,
-      timeCost: 3,
-    });
+    const hash = await hashPassword(password);
 
     this.db.createAuthConfig(hash, {
       mfaSetupPending: true,
@@ -173,13 +158,9 @@ export class AuthService {
 
   validateOnboardingToken(tokenHash: string): boolean {
     const config = this.db.getAuthConfig();
-    if (!config) {
-      return false;
-    }
-    if (!config.mfaSetupPending) {
-      return false;
-    }
-    if (!(config.onboardingTokenHash && config.onboardingTokenExpiresAt)) {
+    if (
+      !(config?.mfaSetupPending && config.onboardingTokenHash && config.onboardingTokenExpiresAt)
+    ) {
       return false;
     }
     if (Date.now() > config.onboardingTokenExpiresAt) {
@@ -241,10 +222,6 @@ export class AuthService {
     return this.db.listAuthSessions();
   }
 
-  cleanupExpiredSessions(): number {
-    return this.db.cleanupExpiredAuthSessions();
-  }
-
   // ─── Password ─────────────────────────────────────────────────────
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
@@ -257,11 +234,7 @@ export class AuthService {
     }
 
     this.validatePassword(newPassword);
-    const hash = await Bun.password.hash(newPassword, {
-      algorithm: "argon2id",
-      memoryCost: 65536,
-      timeCost: 3,
-    });
+    const hash = await hashPassword(newPassword);
 
     this.db.updateAuthPassword(hash);
     // Revoke all sessions to force re-login
@@ -270,11 +243,7 @@ export class AuthService {
 
   async resetPassword(newPassword: string): Promise<void> {
     this.validatePassword(newPassword);
-    const hash = await Bun.password.hash(newPassword, {
-      algorithm: "argon2id",
-      memoryCost: 65536,
-      timeCost: 3,
-    });
+    const hash = await hashPassword(newPassword);
 
     if (this.isSetupRequired()) {
       this.db.createAuthConfig(hash);
@@ -289,19 +258,15 @@ export class AuthService {
 
   async generateTotpSetup(): Promise<TotpSetupResult> {
     const secret = new OTPAuth.Secret();
-    const totp = new OTPAuth.TOTP({
-      issuer: "CodePiper",
-      label: "admin",
-      algorithm: "SHA1",
-      digits: 6,
-      period: 30,
-      secret,
-    });
+    const totp = createTotp(secret);
 
     const otpauthUri = totp.toString();
     let qrDataUrl: string | null = null;
     try {
-      qrDataUrl = await this.withTimeout(QRCode.toDataURL(otpauthUri), this.getQrTimeoutMs());
+      qrDataUrl = await this.withTimeout(
+        QRCode.toDataURL(otpauthUri),
+        positiveIntEnv("CODEPIPER_MFA_QR_TIMEOUT_MS", DEFAULT_MFA_QR_TIMEOUT_MS)
+      );
     } catch (error) {
       console.warn(
         "[auth] QR generation failed or timed out; falling back to manual setup key only:",
@@ -327,14 +292,7 @@ export class AuthService {
       );
     }
 
-    const totp = new OTPAuth.TOTP({
-      issuer: "CodePiper",
-      label: "admin",
-      algorithm: "SHA1",
-      digits: 6,
-      period: 30,
-      secret: OTPAuth.Secret.fromBase32(this.pendingTotpSecret),
-    });
+    const totp = createTotp(OTPAuth.Secret.fromBase32(this.pendingTotpSecret));
 
     const delta = totp.validate({ token: totpCode, window: TOTP_WINDOW });
     if (delta === null) {
@@ -347,9 +305,7 @@ export class AuthService {
 
     // Generate recovery codes
     const recoveryCodes = this.generateRecoveryCodes();
-    const hashedCodes = recoveryCodes.map((code) =>
-      this.hashRecoveryCode(code.replace(/-/g, "").toLowerCase())
-    );
+    const hashedCodes = recoveryCodes.map((code) => hashRecoveryCode(code));
     const recoveryBlob = encrypt(JSON.stringify(hashedCodes), this.encryptionKey);
     const encryptedRecovery = JSON.stringify(recoveryBlob);
 
@@ -423,14 +379,7 @@ export class AuthService {
       );
     }
 
-    const totp = new OTPAuth.TOTP({
-      issuer: "CodePiper",
-      label: "admin",
-      algorithm: "SHA1",
-      digits: 6,
-      period: 30,
-      secret: OTPAuth.Secret.fromBase32(secret),
-    });
+    const totp = createTotp(OTPAuth.Secret.fromBase32(secret));
 
     const delta = totp.validate({ token: code, window: TOTP_WINDOW });
     return delta !== null;
@@ -455,7 +404,7 @@ export class AuthService {
       );
     }
 
-    const inputHash = this.hashRecoveryCode(code.replace(/-/g, "").toLowerCase());
+    const inputHash = hashRecoveryCode(code);
 
     // Constant-time comparison over fixed iteration count to prevent timing leaks
     let matchIndex = -1;
@@ -495,8 +444,7 @@ export class AuthService {
     return codes;
   }
 
-  generateSecurePassword(length = GENERATED_PASSWORD_LENGTH): string {
-    const safeLength = Math.max(length, MIN_PASSWORD_LENGTH);
+  generateSecurePassword(): string {
     const charSets = {
       upper: "ABCDEFGHJKLMNPQRSTUVWXYZ",
       lower: "abcdefghijkmnopqrstuvwxyz",
@@ -515,7 +463,7 @@ export class AuthService {
       pickFrom(charSets.symbols),
     ];
 
-    for (let i = chars.length; i < safeLength; i++) {
+    for (let i = chars.length; i < GENERATED_PASSWORD_LENGTH; i++) {
       chars.push(pickFrom(allChars));
     }
 
@@ -528,18 +476,6 @@ export class AuthService {
     }
 
     return chars.join("");
-  }
-
-  private getQrTimeoutMs(): number {
-    const raw = process.env.CODEPIPER_MFA_QR_TIMEOUT_MS;
-    if (!raw) {
-      return DEFAULT_MFA_QR_TIMEOUT_MS;
-    }
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return DEFAULT_MFA_QR_TIMEOUT_MS;
-    }
-    return parsed;
   }
 
   private async withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -559,10 +495,6 @@ export class AuthService {
     }
   }
 
-  private hashRecoveryCode(code: string): string {
-    return crypto.createHash("sha256").update(code).digest("hex");
-  }
-
   private generateOnboardingToken(): {
     rawToken: string;
     tokenHash: string;
@@ -575,6 +507,30 @@ export class AuthService {
       expiresAt: Date.now() + ONBOARDING_TOKEN_EXPIRY_MS,
     };
   }
+}
+
+function hashPassword(password: string): Promise<string> {
+  return Bun.password.hash(password, {
+    algorithm: "argon2id",
+    memoryCost: 65536,
+    timeCost: 3,
+  });
+}
+
+function createTotp(secret: OTPAuth.Secret): OTPAuth.TOTP {
+  return new OTPAuth.TOTP({
+    issuer: "CodePiper",
+    label: "admin",
+    algorithm: "SHA1",
+    digits: 6,
+    period: 30,
+    secret,
+  });
+}
+
+/** People may type a recovery code with or without its dash, in either case. */
+function hashRecoveryCode(code: string): string {
+  return hashToken(code.replace(/-/g, "").toLowerCase());
 }
 
 /**

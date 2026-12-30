@@ -15,7 +15,7 @@ import { compareGroup, compareText, reviewArchive } from "../git/parallelReview"
 import { bundledEffortError } from "../providers/codexCatalog";
 import { isProviderId, providerCommand } from "../providers/registry";
 import type { RouteContext } from "./routes";
-import { validateCwd } from "./validation";
+import { cwdError } from "./validation";
 
 type Context = Pick<RouteContext, "db" | "sessionManager">;
 const headers = { "Cache-Control": "no-store" };
@@ -99,8 +99,8 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
     );
   }
   if (typeof body.cwd !== "string") return error("Specify a repository directory.");
-  const location = validateCwd(body.cwd);
-  if (!location.valid) return error(location.error ?? "Invalid directory.");
+  const problem = cwdError(body.cwd);
+  if (problem) return error(problem);
   const { providers, models, label, base } = body;
   if (
     !Array.isArray(providers) ||

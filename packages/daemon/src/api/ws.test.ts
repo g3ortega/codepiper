@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ProviderEvent } from "@codepiper/core";
 import { EventBus } from "@codepiper/core";
+import { InputPolicyBlockedError } from "./inputPolicy";
 import {
   MAX_WS_MESSAGE_BYTES,
   parseWsMessage,
@@ -54,24 +55,6 @@ class MockWebSocket {
   close(): void {
     this.readyState = 3; // CLOSED
   }
-}
-
-function createPolicyBlockedError(
-  message: string,
-  policyAction: "allow" | "deny" | "ask",
-  status: number
-): Error {
-  const error = new Error(message) as Error & {
-    code: string;
-    status: number;
-    policyAction: "allow" | "deny" | "ask";
-    provider: string;
-  };
-  error.code = "policy_blocked";
-  error.status = status;
-  error.policyAction = policyAction;
-  error.provider = "codex";
-  return error;
 }
 
 describe("WebSocketManager", () => {
@@ -822,7 +805,12 @@ describe("WebSocketManager", () => {
       const inputBus = new EventBus<WsBusEvents>();
       const inputManager = new WebSocketManager(inputBus, {
         onPtyInput: async () => {
-          throw createPolicyBlockedError("Destructive command blocked", "deny", 403);
+          throw new InputPolicyBlockedError({
+            status: 403,
+            error: "Destructive command blocked",
+            policyAction: "deny",
+            provider: "codex",
+          });
         },
       });
 
@@ -856,11 +844,12 @@ describe("WebSocketManager", () => {
       const keyBus = new EventBus<WsBusEvents>();
       const keyManager = new WebSocketManager(keyBus, {
         onPtyKey: async () => {
-          throw createPolicyBlockedError(
-            "Policy returned ask, but interactive approval is unavailable",
-            "ask",
-            409
-          );
+          throw new InputPolicyBlockedError({
+            status: 409,
+            error: "Policy returned ask, but interactive approval is unavailable",
+            policyAction: "ask",
+            provider: "codex",
+          });
         },
       });
 
@@ -894,7 +883,12 @@ describe("WebSocketManager", () => {
       const pasteBus = new EventBus<WsBusEvents>();
       const pasteManager = new WebSocketManager(pasteBus, {
         onPtyInput: async () => {
-          throw createPolicyBlockedError("Paste blocked by policy", "deny", 403);
+          throw new InputPolicyBlockedError({
+            status: 403,
+            error: "Paste blocked by policy",
+            policyAction: "deny",
+            provider: "codex",
+          });
         },
       });
 

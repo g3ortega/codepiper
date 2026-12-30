@@ -11,20 +11,19 @@ import { getSessionDisplayName } from "../../../core/src/sessionLibrary";
 import type { Database, UpdateSessionParams } from "../db/db";
 import { notifySession } from "../notifications/sessionNotification";
 import { getProviderDefinition, isProviderId } from "../providers/registry";
-import type { AuditLogger } from "../sessions/auditLogger";
 import { claudePrompt, fromCopy, idleDisposition } from "../sessions/claudeWaiting";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import type { PolicyDecision } from "../sessions/policyTypes";
+import type { PolicyAction, PolicyDecision } from "../sessions/policyTypes";
 import type { SessionManager } from "../sessions/sessionManager";
 import { isDangerousModeMetadata } from "../sessions/sessionManager";
 import { countSubagentUsage } from "../sessions/subagentUsage";
+import { parseJsonBody } from "./routeUtils";
 
 export interface HookContext {
   db: Database;
   eventBus: EventBus;
   sessionManager?: SessionManager;
   policyEngine?: PolicyEngine;
-  auditLogger?: AuditLogger;
   /** Shared daemon secret for authenticating hook requests */
   hookSecret?: string;
 }
@@ -38,7 +37,7 @@ interface HookEventPayload {
 }
 
 interface PermissionDecision {
-  decision: "allow" | "deny" | "ask";
+  decision: PolicyAction;
   allow: boolean;
   message?: string;
   denialMessage?: string;
@@ -84,12 +83,8 @@ export async function handleHookEvent(req: Request, ctx: HookContext): Promise<R
     }
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const rawBody = await parseJsonBody<unknown>(req);
+  if (rawBody instanceof Response) return rawBody;
 
   if (!isRecord(rawBody)) {
     return Response.json({ error: "Request body must be a JSON object" }, { status: 400 });
@@ -292,76 +287,60 @@ async function handlePermissionRequest(
     { ...data, decision, policyAction: policyDecision.action },
     current
   );
-  ctx.auditLogger?.logDecision({
+  ctx.db.insertPolicyDecision({
     sessionId,
     eventId,
+    policyId: policyDecision.policyId,
     toolName: tool,
     args,
-    decision: policyDecision,
+    decision: policyDecision.action,
+    reason: policyDecision.reason,
   });
 
   return Response.json(decision);
 }
 
-function handleStop(payload: HookEventPayload, ctx: HookContext): Response {
-  const { sessionId, data } = payload;
+function handleStop({ sessionId, data }: HookEventPayload, ctx: HookContext): Response {
   const sourceEventId = recordAndEmit(ctx, sessionId, "Stop", data);
-  maybeCreateStopNotification(ctx, sessionId, sourceEventId, data);
+  const reason = typeof data.reason === "string" ? data.reason : null;
+  alertSession(ctx, sessionId, sourceEventId, { hookEvent: "Stop", reason }, (label) => ({
+    eventType: STOP_NOTIFICATION_EVENT_TYPE,
+    title: STOP_NOTIFICATION_TITLE,
+    body: `${label} is ready for your next prompt.`,
+  }));
   return Response.json({ success: true });
 }
 
 /** Claude ends a turn with StopFailure instead of Stop when the API refused or failed. */
 function handleStopFailure({ sessionId, data }: HookEventPayload, ctx: HookContext): Response {
   const sourceEventId = recordAndEmit(ctx, sessionId, "StopFailure", data);
-  const session = ctx.db.getSession(sessionId);
-  if (session) {
-    const sessionLabel = getSessionDisplayName(session);
-    const error = typeof data.error === "string" ? data.error : "unknown";
-    notifySession(ctx, session, {
-      sourceEventId,
-      eventType: FAILURE_NOTIFICATION_EVENT_TYPE,
-      title: "Turn failed",
-      body: `${sessionLabel} stopped with an API error: ${error.replaceAll("_", " ")}.`,
-      payload: {
-        sessionId,
-        sessionLabel,
-        provider: session.provider,
-        hookEvent: "StopFailure",
-        error,
-      },
-    });
-  }
+  const error = typeof data.error === "string" ? data.error : "unknown";
+  alertSession(ctx, sessionId, sourceEventId, { hookEvent: "StopFailure", error }, (label) => ({
+    eventType: FAILURE_NOTIFICATION_EVENT_TYPE,
+    title: "Turn failed",
+    body: `${label} stopped with an API error: ${error.replaceAll("_", " ")}.`,
+  }));
   return Response.json({ success: true });
 }
 
-function maybeCreateStopNotification(
+function alertSession(
   ctx: HookContext,
   sessionId: string,
   sourceEventId: number,
-  data: Record<string, any>
+  details: Record<string, unknown>,
+  text: (
+    label: string,
+    session: SessionHandle
+  ) => { eventType: string; title: string; body: string }
 ): void {
   const session = ctx.db.getSession(sessionId);
-  if (!session) {
-    return;
-  }
+  if (!session) return;
 
   const sessionLabel = getSessionDisplayName(session);
-  const body = `${sessionLabel} is ready for your next prompt.`;
-
-  const notificationPayload = {
-    sessionId,
-    sessionLabel,
-    provider: session.provider,
-    hookEvent: "Stop",
-    reason: typeof data.reason === "string" ? data.reason : null,
-  };
-
   notifySession(ctx, session, {
     sourceEventId,
-    eventType: STOP_NOTIFICATION_EVENT_TYPE,
-    title: STOP_NOTIFICATION_TITLE,
-    body,
-    payload: notificationPayload,
+    ...text(sessionLabel, session),
+    payload: { sessionId, sessionLabel, provider: session.provider, ...details },
   });
 }
 
@@ -374,48 +353,30 @@ function maybeCreatePromptNotification(
   const prompt = claudePrompt(data);
   if (!prompt) return;
 
-  const session = ctx.db.getSession(sessionId);
-  if (!session) {
-    return;
-  }
-
-  const sessionLabel = getSessionDisplayName(session);
-  const providerLabel = isProviderId(session.provider)
-    ? getProviderDefinition(session.provider).label
-    : "this session";
-  const notificationPayload = {
-    sessionId,
-    sessionLabel,
-    provider: session.provider,
+  const details = {
     hookEvent: "Notification",
     notificationType: prompt,
     message: typeof data.message === "string" ? data.message : null,
   };
-
-  if (prompt === "permission_prompt") {
-    notifySession(ctx, session, {
-      sourceEventId,
-      eventType: PERMISSION_NOTIFICATION_EVENT_TYPE,
-      title: PERMISSION_NOTIFICATION_TITLE,
-      body: `${sessionLabel} is waiting for permission approval in ${providerLabel}.`,
-      payload: notificationPayload,
-    });
-    return;
-  }
-
-  notifySession(ctx, session, {
-    sourceEventId,
-    eventType: INPUT_REQUIRED_NOTIFICATION_EVENT_TYPE,
-    title: INPUT_REQUIRED_NOTIFICATION_TITLE,
-    body: `${sessionLabel} is waiting for your input in ${providerLabel}.`,
-    payload: notificationPayload,
+  alertSession(ctx, sessionId, sourceEventId, details, (label, { provider }) => {
+    const providerLabel = isProviderId(provider)
+      ? getProviderDefinition(provider).label
+      : "this session";
+    return prompt === "permission_prompt"
+      ? {
+          eventType: PERMISSION_NOTIFICATION_EVENT_TYPE,
+          title: PERMISSION_NOTIFICATION_TITLE,
+          body: `${label} is waiting for permission approval in ${providerLabel}.`,
+        }
+      : {
+          eventType: INPUT_REQUIRED_NOTIFICATION_EVENT_TYPE,
+          title: INPUT_REQUIRED_NOTIFICATION_TITLE,
+          body: `${label} is waiting for your input in ${providerLabel}.`,
+        };
   });
 }
 
-function toPermissionDecision(
-  action: "allow" | "deny" | "ask",
-  message?: string
-): PermissionDecision {
+function toPermissionDecision(action: PolicyAction, message?: string): PermissionDecision {
   const decision: PermissionDecision = {
     decision: action,
     allow: action === "allow", // Backward compatibility for older consumers

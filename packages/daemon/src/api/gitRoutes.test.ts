@@ -71,7 +71,6 @@ describe("Git API Routes", () => {
       sessionManager: { getSession: mock(() => undefined) } as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 

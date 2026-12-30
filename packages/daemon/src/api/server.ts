@@ -12,27 +12,27 @@ import {
   addSecurityHeaders,
   extractAndHashOnboardingToken,
   extractAndHashToken,
-  extractToken,
   getClientIp,
   isPublicRoute,
   MAX_IMAGE_BODY_SIZE,
 } from "../auth/authMiddleware";
 import type { AuthService } from "../auth/authService";
-import { hashToken } from "../auth/authService";
 import type { RateLimiter } from "../auth/rateLimiter";
+import { positiveIntEnv } from "../config/env";
 import type { Database } from "../db/db";
 import { PushNotifier, type PushNotifierOptions } from "../notifications/pushNotifier";
-import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import type { SessionManager } from "../sessions/sessionManager";
 import * as analyticsRoutes from "./analyticsRoutes";
+import * as authRoutes from "./authRoutes";
 import { enforceRequestBodyLimit } from "./bodyLimit";
 import { dashboardAsset } from "./dashboardAssets";
 import * as envSetRoutes from "./envSetRoutes";
 import { handleExportSession } from "./exportRoutes";
 import * as gitRoutes from "./gitRoutes";
 import { handleGetEvents, handleHistory } from "./historyRoutes";
-import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
+import { handleHookEvent } from "./hooks";
+import { enforceInputPolicyPreflight } from "./inputPolicy";
 import * as modelRoutes from "./modelRoutes";
 import * as notificationRoutes from "./notificationRoutes";
 import * as parallelRoutes from "./parallelRoutes";
@@ -152,18 +152,6 @@ function rejectCrossSiteApiRequest(req: Request): Response | null {
   return Response.json({ error: "Cross-site request blocked" }, { status: 403 });
 }
 
-function parsePositiveIntEnv(varName: string, fallback: number): number {
-  const raw = process.env[varName];
-  if (!raw) return fallback;
-
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return fallback;
-  }
-
-  return parsed;
-}
-
 function cleanupSocketFile(socketPath: string): void {
   try {
     if (fs.existsSync(socketPath)) {
@@ -227,11 +215,15 @@ function allowLaunchTime(server: Server<unknown>, request: Request, path: string
   }
 }
 
-interface Route {
-  method: string;
-  pattern: RegExp;
-  handler: (req: Request, ctx: routes.RouteContext, ...params: string[]) => Promise<Response>;
-}
+type Route = [
+  method: string,
+  pattern: RegExp,
+  handler: (
+    req: Request,
+    ctx: routes.RouteContext,
+    ...params: string[]
+  ) => Promise<Response> | Response,
+];
 
 /**
  * Create and start the daemon API server
@@ -263,7 +255,6 @@ export async function createServer(
   const policyEngine = new PolicyEngine({
     defaultAction: daemonSettings.defaultPolicyAction,
   });
-  const auditLogger = new AuditLogger(db);
 
   // Create WebSocket manager
   const wsManager = new WebSocketManager(eventBus, {
@@ -272,28 +263,15 @@ export async function createServer(
         ? false
         : daemonSettings.terminalFeatures.wsPtyPasteEnabled,
     onPtyInput: async (sessionId: string, data: string) => {
-      const policyCheck = await enforceInputPolicyPreflight(
-        { sessionManager, db, eventBus, policyEngine, auditLogger },
-        sessionId,
-        {
-          kind: "text",
-          input: data,
-          newline: false,
-        }
-      );
-      assertInputPolicyAllowed(policyCheck);
+      await enforceInputPolicyPreflight(ctx, sessionId, {
+        kind: "text",
+        input: data,
+        newline: false,
+      });
       await sessionManager.sendText(sessionId, data);
     },
     onPtyKey: async (sessionId: string, key: string) => {
-      const policyCheck = await enforceInputPolicyPreflight(
-        { sessionManager, db, eventBus, policyEngine, auditLogger },
-        sessionId,
-        {
-          kind: "keys",
-          keys: [key],
-        }
-      );
-      assertInputPolicyAllowed(policyCheck);
+      await enforceInputPolicyPreflight(ctx, sessionId, { kind: "keys", keys: [key] });
       await sessionManager.sendKeys(sessionId, [key]);
     },
     watchTerminal: (sessionId) => sessionManager.watchTerminal(sessionId),
@@ -302,8 +280,8 @@ export async function createServer(
     options?.pushNotifier ?? new PushNotifier(db, eventBus, options?.pushNotifierOptions);
   pushNotifier.start();
   const apiRateLimiter = new ApiRateLimiter({
-    maxRequests: parsePositiveIntEnv("CODEPIPER_API_RATE_LIMIT_MAX", DEFAULT_API_RATE_LIMIT_MAX),
-    windowMs: parsePositiveIntEnv(
+    maxRequests: positiveIntEnv("CODEPIPER_API_RATE_LIMIT_MAX", DEFAULT_API_RATE_LIMIT_MAX),
+    windowMs: positiveIntEnv(
       "CODEPIPER_API_RATE_LIMIT_WINDOW_MS",
       DEFAULT_API_RATE_LIMIT_WINDOW_MS
     ),
@@ -330,7 +308,6 @@ export async function createServer(
     db,
     eventBus,
     policyEngine,
-    auditLogger,
     authService,
     rateLimiter,
     hookSecret,
@@ -340,733 +317,257 @@ export async function createServer(
 
   const routeHandlers: Route[] = [
     // Health, metrics and version
-    {
-      method: "GET",
-      pattern: /^\/health$/,
-      handler: async (req, ctx) => routes.handleHealth(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/metrics$/,
-      handler: routes.handleMetrics,
-    },
-    {
-      method: "GET",
-      pattern: /^\/version$/,
-      handler: async (req, ctx) => routes.handleVersion(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/providers$/,
-      handler: async (req, ctx) => routes.handleListProviders(req, ctx),
-    },
+    ["GET", /^\/health$/, routes.handleHealth],
+    ["GET", /^\/metrics$/, routes.handleMetrics],
+    ["GET", /^\/version$/, routes.handleVersion],
+    ["GET", /^\/providers$/, routes.handleListProviders],
 
-    {
-      method: "GET",
-      pattern: /^\/providers\/codex\/models$/,
-      handler: modelRoutes.handleBundledModels,
-    },
+    ["GET", /^\/providers\/codex\/models$/, modelRoutes.handleBundledModels],
 
     // Parallel Git worktrees
-    { method: "GET", pattern: /^\/parallel$/, handler: parallelRoutes.handleList },
-    { method: "POST", pattern: /^\/parallel$/, handler: parallelRoutes.handleLaunch },
-    { method: "GET", pattern: /^\/parallel\/([a-f0-9-]+)$/, handler: parallelRoutes.handleCompare },
-    {
-      method: "GET",
-      pattern: /^\/parallel\/([a-f0-9-]+)\/diff$/,
-      handler: parallelRoutes.handlePatch,
-    },
-    {
-      method: "GET",
-      pattern: /^\/parallel\/([a-f0-9-]+)\/report\.zip$/,
-      handler: parallelRoutes.handleArchive,
-    },
+    ["GET", /^\/parallel$/, parallelRoutes.handleList],
+    ["POST", /^\/parallel$/, parallelRoutes.handleLaunch],
+    ["GET", /^\/parallel\/([a-f0-9-]+)$/, parallelRoutes.handleCompare],
+    ["GET", /^\/parallel\/([a-f0-9-]+)\/diff$/, parallelRoutes.handlePatch],
+    ["GET", /^\/parallel\/([a-f0-9-]+)\/report\.zip$/, parallelRoutes.handleArchive],
 
     // Sessions
-    {
-      method: "GET",
-      pattern: /^\/sessions$/,
-      handler: async (req, ctx) => routes.handleListSessions(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions$/,
-      handler: async (req, ctx) => routes.handleCreateSession(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/session-launches\/([^/]+)$/,
-      handler: handleGetSessionLaunch,
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetSession(req, ctx, sessionId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, sessionId) => routes.handleDeleteSession(req, ctx, sessionId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/name$/,
-      handler: async (req, ctx, sessionId) => routes.handleUpdateSessionName(req, ctx, sessionId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/keep$/,
-      handler: async (req, ctx, sessionId) =>
-        handleUpdateSessionKeep(req, ctx, sessionId, wsManager),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/tags$/,
-      handler: async (req, ctx, sessionId) =>
-        handleUpdateSessionTags(req, ctx, sessionId, wsManager),
-    },
+    ["GET", /^\/sessions$/, routes.handleListSessions],
+    ["POST", /^\/sessions$/, routes.handleCreateSession],
+    ["GET", /^\/session-launches\/([^/]+)$/, handleGetSessionLaunch],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)$/, routes.handleGetSession],
+    ["DELETE", /^\/sessions\/([a-zA-Z0-9-]+)$/, routes.handleDeleteSession],
+    ["PUT", /^\/sessions\/([a-zA-Z0-9-]+)\/name$/, routes.handleUpdateSessionName],
+    [
+      "PUT",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/keep$/,
+      (req, ctx, sessionId) => handleUpdateSessionKeep(req, ctx, sessionId, wsManager),
+    ],
+    [
+      "PUT",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/tags$/,
+      (req, ctx, sessionId) => handleUpdateSessionTags(req, ctx, sessionId, wsManager),
+    ],
 
     // Session control
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/stop$/,
-      handler: async (req, ctx, sessionId) => routes.handleStopSession(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/kill$/,
-      handler: async (req, ctx, sessionId) => routes.handleKillSession(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/resume$/,
-      handler: async (req, ctx, sessionId) => routes.handleResumeSession(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/recover$/,
-      handler: async (req, ctx, sessionId) => routes.handleRecoverSession(req, ctx, sessionId),
-    },
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/stop$/, routes.handleStopSession],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/kill$/, routes.handleKillSession],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/resume$/, routes.handleResumeSession],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/recover$/, routes.handleRecoverSession],
 
     // Session input
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/paths$/,
-      handler: workspaceRoutes.handleSessionPaths,
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/send$/,
-      handler: async (req, ctx, sessionId) => routes.handleSendText(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/keys$/,
-      handler: async (req, ctx, sessionId) => routes.handleSendKeys(req, ctx, sessionId),
-    },
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/paths$/, workspaceRoutes.handleSessionPaths],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/send$/, routes.handleSendText],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/keys$/, routes.handleSendKeys],
 
     // Model switching (claude-code only)
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: modelRoutes.handleSwitchModel,
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/model$/,
-      handler: modelRoutes.handleGetModel,
-    },
+    ["PUT", /^\/sessions\/([a-zA-Z0-9-]+)\/model$/, modelRoutes.handleSwitchModel],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/model$/, modelRoutes.handleGetModel],
 
     // Session-specific policies
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/policy$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetSessionPolicy(req, ctx, sessionId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/policy$/,
-      handler: async (req, ctx, sessionId) => routes.handleSetSessionPolicy(req, ctx, sessionId),
-    },
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/policy$/, routes.handleGetSessionPolicy],
+    ["PUT", /^\/sessions\/([a-zA-Z0-9-]+)\/policy$/, routes.handleSetSessionPolicy],
 
     // Session output (current terminal capture)
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/output$/,
-      handler: async (req, ctx, sessionId) => routes.handleGetSessionOutput(req, ctx, sessionId),
-    },
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/output$/, routes.handleGetSessionOutput],
 
     // Session resize
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/resize$/,
-      handler: async (req, ctx, sessionId) => routes.handleResizeSession(req, ctx, sessionId),
-    },
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/resize$/, routes.handleResizeSession],
 
     // Session image upload
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/upload-image$/,
-      handler: async (req, ctx, sessionId) => routes.handleUploadImage(req, ctx, sessionId),
-    },
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/upload-image$/, routes.handleUploadImage],
 
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/history$/,
-      handler: handleHistory,
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/export$/,
-      handler: handleExportSession,
-    },
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/history$/, handleHistory],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/export$/, handleExportSession],
 
     // Session events (all sources, or filtered by ?source=hook|transcript)
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/events$/,
-      handler: handleGetEvents,
-    },
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/events$/, handleGetEvents],
 
     // Session notification preferences
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/notifications\/prefs$/,
-      handler: async (req, ctx, sessionId) =>
-        notificationRoutes.handleGetSessionNotificationPrefs(req, ctx, sessionId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/notifications\/prefs$/,
-      handler: async (req, ctx, sessionId) =>
-        notificationRoutes.handleUpdateSessionNotificationPrefs(req, ctx, sessionId),
-    },
+    [
+      "GET",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/notifications\/prefs$/,
+      notificationRoutes.handleGetSessionNotificationPrefs,
+    ],
+    [
+      "PUT",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/notifications\/prefs$/,
+      notificationRoutes.handleUpdateSessionNotificationPrefs,
+    ],
 
     // Notification inbox
-    {
-      method: "GET",
-      pattern: /^\/notifications$/,
-      handler: async (req, ctx) => notificationRoutes.handleListNotifications(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/notifications\/counts$/,
-      handler: async (req, ctx) => notificationRoutes.handleGetNotificationCounts(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/notifications\/push\/status$/,
-      handler: async (req, ctx) => notificationRoutes.handleGetPushStatus(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/notifications\/push\/test$/,
-      handler: async (req, ctx) => notificationRoutes.handleSendTestPushNotification(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/notifications\/push\/subscriptions$/,
-      handler: async (req, ctx) => notificationRoutes.handleListPushSubscriptions(req, ctx),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/notifications\/push\/subscriptions$/,
-      handler: async (req, ctx) => notificationRoutes.handleUpsertPushSubscription(req, ctx),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/notifications\/push\/subscriptions$/,
-      handler: async (req, ctx) => notificationRoutes.handleDeletePushSubscription(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/notifications\/read$/,
-      handler: async (req, ctx) => notificationRoutes.handleMarkNotificationsRead(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/notifications\/([0-9]+)\/read$/,
-      handler: async (req, ctx, notificationId) =>
-        notificationRoutes.handleMarkNotificationRead(req, ctx, notificationId),
-    },
+    ["GET", /^\/notifications$/, notificationRoutes.handleListNotifications],
+    ["GET", /^\/notifications\/counts$/, notificationRoutes.handleGetNotificationCounts],
+    ["GET", /^\/notifications\/push\/status$/, notificationRoutes.handleGetPushStatus],
+    ["POST", /^\/notifications\/push\/test$/, notificationRoutes.handleSendTestPushNotification],
+    [
+      "GET",
+      /^\/notifications\/push\/subscriptions$/,
+      notificationRoutes.handleListPushSubscriptions,
+    ],
+    [
+      "PUT",
+      /^\/notifications\/push\/subscriptions$/,
+      notificationRoutes.handleUpsertPushSubscription,
+    ],
+    [
+      "DELETE",
+      /^\/notifications\/push\/subscriptions$/,
+      notificationRoutes.handleDeletePushSubscription,
+    ],
+    ["POST", /^\/notifications\/read$/, notificationRoutes.handleMarkNotificationsRead],
+    ["POST", /^\/notifications\/([0-9]+)\/read$/, notificationRoutes.handleMarkNotificationRead],
 
     // Hooks
-    {
-      method: "POST",
-      pattern: /^\/hooks\/claude$/,
-      handler: async (req, ctx) => routes.handleClaudeHook(req, ctx),
-    },
+    ["POST", /^\/hooks\/claude$/, handleHookEvent],
 
-    // Auth (these are also handled specially, but included for route existence checks)
-    {
-      method: "GET",
-      pattern: /^\/auth\/status$/,
-      handler: async (req, ctx) => {
-        const { handleAuthStatus } = await import("./authRoutes");
-        return handleAuthStatus(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/setup$/,
-      handler: async (req, ctx) => {
-        const { handleAuthSetup } = await import("./authRoutes");
-        return handleAuthSetup(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/login$/,
-      handler: async (req, ctx) => {
-        const { handleAuthLogin } = await import("./authRoutes");
-        return handleAuthLogin(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/logout$/,
-      handler: async (req, ctx) => {
-        const { handleAuthLogout } = await import("./authRoutes");
-        return handleAuthLogout(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/password$/,
-      handler: async (req, ctx) => {
-        const { handleAuthChangePassword } = await import("./authRoutes");
-        return handleAuthChangePassword(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/mfa\/setup$/,
-      handler: async (req, ctx) => {
-        const { handleMfaSetup } = await import("./authRoutes");
-        return handleMfaSetup(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/mfa\/verify$/,
-      handler: async (req, ctx) => {
-        const { handleMfaVerify } = await import("./authRoutes");
-        return handleMfaVerify(req, ctx);
-      },
-    },
-    {
-      method: "GET",
-      pattern: /^\/auth\/sessions$/,
-      handler: async (req, ctx) => {
-        const { handleAuthSessions } = await import("./authRoutes");
-        return handleAuthSessions(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/sessions\/revoke-all$/,
-      handler: async (req, ctx) => {
-        const { handleAuthRevokeAll } = await import("./authRoutes");
-        return handleAuthRevokeAll(req, ctx);
-      },
-    },
+    // Auth
+    ["GET", /^\/auth\/status$/, authRoutes.handleAuthStatus],
+    ["POST", /^\/auth\/setup$/, authRoutes.handleAuthSetup],
+    ["POST", /^\/auth\/login$/, authRoutes.handleAuthLogin],
+    ["POST", /^\/auth\/logout$/, authRoutes.handleAuthLogout],
+    ["POST", /^\/auth\/password$/, authRoutes.handleAuthChangePassword],
+    ["POST", /^\/auth\/mfa\/setup$/, authRoutes.handleMfaSetup],
+    ["POST", /^\/auth\/mfa\/verify$/, authRoutes.handleMfaVerify],
+    ["GET", /^\/auth\/sessions$/, authRoutes.handleAuthSessions],
+    ["POST", /^\/auth\/sessions\/revoke-all$/, authRoutes.handleAuthRevokeAll],
     // CLI-only auth routes (Unix socket access only, but registered here for routing)
-    {
-      method: "POST",
-      pattern: /^\/auth\/cli\/reset-password$/,
-      handler: async (req, ctx) => {
-        const { handleCliResetPassword } = await import("./authRoutes");
-        return handleCliResetPassword(req, ctx);
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/auth\/cli\/reset-mfa$/,
-      handler: async (req, ctx) => {
-        const { handleCliResetMfa } = await import("./authRoutes");
-        return handleCliResetMfa(req, ctx);
-      },
-    },
+    ["POST", /^\/auth\/cli\/reset-password$/, authRoutes.handleCliResetPassword],
+    ["POST", /^\/auth\/cli\/reset-mfa$/, authRoutes.handleCliResetMfa],
 
     // Policies
-    {
-      method: "GET",
-      pattern: /^\/policies$/,
-      handler: async (req, ctx) => policyRoutes.handleListPolicies(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/policies$/,
-      handler: async (req, ctx) => policyRoutes.handleCreatePolicy(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/policies\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, policyId) => policyRoutes.handleGetPolicy(req, ctx, policyId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/policies\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, policyId) => policyRoutes.handleUpdatePolicy(req, ctx, policyId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/policies\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, policyId) => policyRoutes.handleDeletePolicy(req, ctx, policyId),
-    },
+    ["GET", /^\/policies$/, policyRoutes.handleListPolicies],
+    ["POST", /^\/policies$/, policyRoutes.handleCreatePolicy],
+    ["GET", /^\/policies\/([a-zA-Z0-9-]+)$/, policyRoutes.handleGetPolicy],
+    ["PUT", /^\/policies\/([a-zA-Z0-9-]+)$/, policyRoutes.handleUpdatePolicy],
+    ["DELETE", /^\/policies\/([a-zA-Z0-9-]+)$/, policyRoutes.handleDeletePolicy],
 
     // Policy Sets
-    {
-      method: "GET",
-      pattern: /^\/policy-sets$/,
-      handler: async (req, ctx) => policySetRoutes.handleListPolicySets(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/policy-sets$/,
-      handler: async (req, ctx) => policySetRoutes.handleCreatePolicySet(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/policy-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, setId) => policySetRoutes.handleGetPolicySet(req, ctx, setId),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/policy-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, setId) => policySetRoutes.handleUpdatePolicySet(req, ctx, setId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/policy-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, setId) => policySetRoutes.handleDeletePolicySet(req, ctx, setId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/policy-sets\/([a-zA-Z0-9-]+)\/policies$/,
-      handler: async (req, ctx, setId) => policySetRoutes.handleAddPolicyToSet(req, ctx, setId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/policy-sets\/([a-zA-Z0-9-]+)\/policies\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, setId, policyId) =>
-        policySetRoutes.handleRemovePolicyFromSet(req, ctx, setId, policyId),
-    },
+    ["GET", /^\/policy-sets$/, policySetRoutes.handleListPolicySets],
+    ["POST", /^\/policy-sets$/, policySetRoutes.handleCreatePolicySet],
+    ["GET", /^\/policy-sets\/([a-zA-Z0-9-]+)$/, policySetRoutes.handleGetPolicySet],
+    ["PUT", /^\/policy-sets\/([a-zA-Z0-9-]+)$/, policySetRoutes.handleUpdatePolicySet],
+    ["DELETE", /^\/policy-sets\/([a-zA-Z0-9-]+)$/, policySetRoutes.handleDeletePolicySet],
+    ["POST", /^\/policy-sets\/([a-zA-Z0-9-]+)\/policies$/, policySetRoutes.handleAddPolicyToSet],
+    [
+      "DELETE",
+      /^\/policy-sets\/([a-zA-Z0-9-]+)\/policies\/([a-zA-Z0-9-]+)$/,
+      policySetRoutes.handleRemovePolicyFromSet,
+    ],
     // Session policy sets
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets$/,
-      handler: async (req, ctx, sessionId) =>
-        policySetRoutes.handleGetSessionPolicySets(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets$/,
-      handler: async (req, ctx, sessionId) =>
-        policySetRoutes.handleApplyPolicySetToSession(req, ctx, sessionId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, sessionId, setId) =>
-        policySetRoutes.handleRemovePolicySetFromSession(req, ctx, sessionId, setId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/effective-policies$/,
-      handler: async (req, ctx, sessionId) =>
-        policySetRoutes.handleGetEffectivePolicies(req, ctx, sessionId),
-    },
+    [
+      "GET",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets$/,
+      policySetRoutes.handleGetSessionPolicySets,
+    ],
+    [
+      "POST",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets$/,
+      policySetRoutes.handleApplyPolicySetToSession,
+    ],
+    [
+      "DELETE",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/policy-sets\/([a-zA-Z0-9-]+)$/,
+      policySetRoutes.handleRemovePolicySetFromSession,
+    ],
+    [
+      "GET",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/effective-policies$/,
+      policySetRoutes.handleGetEffectivePolicies,
+    ],
     // Policy decisions (audit log)
-    {
-      method: "GET",
-      pattern: /^\/policy-decisions$/,
-      handler: async (req, ctx) => policySetRoutes.handleListPolicyDecisions(req, ctx),
-    },
+    ["GET", /^\/policy-decisions$/, policySetRoutes.handleListPolicyDecisions],
 
     // Workspaces
-    {
-      method: "POST",
-      pattern: /^\/workspaces\/browse$/,
-      handler: async (req) => workspaceRoutes.handleBrowseFolders(req),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workspaces$/,
-      handler: async (req, ctx) => workspaceRoutes.handleListWorkspaces(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workspaces$/,
-      handler: async (req, ctx) => workspaceRoutes.handleCreateWorkspace(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workspaces\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => workspaceRoutes.handleGetWorkspace(req, ctx, id),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/workspaces\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => workspaceRoutes.handleUpdateWorkspace(req, ctx, id),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/workspaces\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => workspaceRoutes.handleDeleteWorkspace(req, ctx, id),
-    },
+    ["POST", /^\/workspaces\/browse$/, workspaceRoutes.handleBrowseFolders],
+    ["GET", /^\/workspaces$/, workspaceRoutes.handleListWorkspaces],
+    ["POST", /^\/workspaces$/, workspaceRoutes.handleCreateWorkspace],
+    ["GET", /^\/workspaces\/([a-zA-Z0-9-]+)$/, workspaceRoutes.handleGetWorkspace],
+    ["PUT", /^\/workspaces\/([a-zA-Z0-9-]+)$/, workspaceRoutes.handleUpdateWorkspace],
+    ["DELETE", /^\/workspaces\/([a-zA-Z0-9-]+)$/, workspaceRoutes.handleDeleteWorkspace],
 
     // Env Sets
-    {
-      method: "GET",
-      pattern: /^\/env-sets$/,
-      handler: async (req, ctx) => envSetRoutes.handleListEnvSets(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/env-sets$/,
-      handler: async (req, ctx) => envSetRoutes.handleCreateEnvSet(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/env-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => envSetRoutes.handleGetEnvSet(req, ctx, id),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/env-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => envSetRoutes.handleUpdateEnvSet(req, ctx, id),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/env-sets\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, id) => envSetRoutes.handleDeleteEnvSet(req, ctx, id),
-    },
+    ["GET", /^\/env-sets$/, envSetRoutes.handleListEnvSets],
+    ["POST", /^\/env-sets$/, envSetRoutes.handleCreateEnvSet],
+    ["GET", /^\/env-sets\/([a-zA-Z0-9-]+)$/, envSetRoutes.handleGetEnvSet],
+    ["PUT", /^\/env-sets\/([a-zA-Z0-9-]+)$/, envSetRoutes.handleUpdateEnvSet],
+    ["DELETE", /^\/env-sets\/([a-zA-Z0-9-]+)$/, envSetRoutes.handleDeleteEnvSet],
 
     // Daemon Settings
-    {
-      method: "GET",
-      pattern: /^\/settings\/daemon$/,
-      handler: async (req, ctx) => settingsRoutes.handleGetDaemonSettings(req, ctx),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/settings\/daemon$/,
-      handler: async (req, ctx) => settingsRoutes.handleUpdateDaemonSettings(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/settings\/daemon\/restart$/,
-      handler: async (req, ctx) => settingsRoutes.handleRestartDaemon(req, ctx),
-    },
+    ["GET", /^\/settings\/daemon$/, settingsRoutes.handleGetDaemonSettings],
+    ["PUT", /^\/settings\/daemon$/, settingsRoutes.handleUpdateDaemonSettings],
+    ["POST", /^\/settings\/daemon\/restart$/, settingsRoutes.handleRestartDaemon],
 
     // Session Validation
-    {
-      method: "POST",
-      pattern: /^\/sessions\/validate$/,
-      handler: async (req, ctx) => validationRoutes.handleValidateSession(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/validate-git$/,
-      handler: async (req, ctx) => validationRoutes.handleValidateGit(req, ctx),
-    },
+    ["POST", /^\/sessions\/validate$/, validationRoutes.handleValidateSession],
+    ["POST", /^\/sessions\/validate-git$/, validationRoutes.handleValidateGit],
 
     // Analytics
-    {
-      method: "GET",
-      pattern: /^\/analytics\/overview$/,
-      handler: async (req, ctx) => analyticsRoutes.handleAnalyticsOverview(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/activity-timeline$/,
-      handler: async (req, ctx) => analyticsRoutes.handleActivityTimeline(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/tokens-by-model$/,
-      handler: async (req, ctx) => analyticsRoutes.handleTokensByModel(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/token-usage$/,
-      handler: async (req, ctx) => analyticsRoutes.handleTokenUsage(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/sessions-by-provider$/,
-      handler: async (req, ctx) => analyticsRoutes.handleSessionsByProvider(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/tool-usage$/,
-      handler: async (req, ctx) => analyticsRoutes.handleToolUsage(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/analytics\/policy-decisions$/,
-      handler: async (req, ctx) => analyticsRoutes.handlePolicyDecisions(req, ctx),
-    },
+    ["GET", /^\/analytics\/overview$/, analyticsRoutes.handleAnalyticsOverview],
+    ["GET", /^\/analytics\/activity-timeline$/, analyticsRoutes.handleActivityTimeline],
+    ["GET", /^\/analytics\/tokens-by-model$/, analyticsRoutes.handleTokensByModel],
+    ["GET", /^\/analytics\/token-usage$/, analyticsRoutes.handleTokenUsage],
+    ["GET", /^\/analytics\/sessions-by-provider$/, analyticsRoutes.handleSessionsByProvider],
+    ["GET", /^\/analytics\/tool-usage$/, analyticsRoutes.handleToolUsage],
+    ["GET", /^\/analytics\/policy-decisions$/, analyticsRoutes.handlePolicyDecisions],
 
     // Git operations
-    {
-      method: "POST",
-      pattern: /^\/git\/retained-worktrees$/,
-      handler: async (req, ctx) => gitRoutes.handleRetainedWorktrees(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/status$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitStatus(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/versions$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitVersions(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/branches$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitBranches(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/log$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitLog(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/diff$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitDiff(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/file$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitFile(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/file-raw$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitFileRaw(req, ctx, sessionId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/diff-stat$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitDiffStat(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/stage$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitStage(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/git\/unstage$/,
-      handler: async (req, ctx, sessionId) => gitRoutes.handleGitUnstage(req, ctx, sessionId),
-    },
+    ["POST", /^\/git\/retained-worktrees$/, gitRoutes.handleRetainedWorktrees],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/status$/, gitRoutes.handleGitStatus],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/versions$/, gitRoutes.handleGitVersions],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/branches$/, gitRoutes.handleGitBranches],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/log$/, gitRoutes.handleGitLog],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/diff$/, gitRoutes.handleGitDiff],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/file$/, gitRoutes.handleGitFile],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/file-raw$/, gitRoutes.handleGitFileRaw],
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/diff-stat$/, gitRoutes.handleGitDiffStat],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/stage$/, gitRoutes.handleGitStage],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/git\/unstage$/, gitRoutes.handleGitUnstage],
 
     // Terminal modes (scroll, search)
-    {
-      method: "GET",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/info$/,
-      handler: async (req, ctx, sessionId) =>
-        terminalRoutes.handleGetTerminalInfo(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/mode$/,
-      handler: async (req, ctx, sessionId) =>
-        terminalRoutes.handleTerminalMode(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/scroll$/,
-      handler: async (req, ctx, sessionId) =>
-        terminalRoutes.handleTerminalScroll(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/search$/,
-      handler: async (req, ctx, sessionId) =>
-        terminalRoutes.handleTerminalSearch(req, ctx, sessionId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/transcribe$/,
-      handler: async (req, ctx, sessionId) =>
-        terminalRoutes.handleTerminalTranscribe(req, ctx, sessionId),
-    },
+    ["GET", /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/info$/, terminalRoutes.handleGetTerminalInfo],
+    ["POST", /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/mode$/, terminalRoutes.handleTerminalMode],
+    [
+      "POST",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/scroll$/,
+      terminalRoutes.handleTerminalScroll,
+    ],
+    [
+      "POST",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/search$/,
+      terminalRoutes.handleTerminalSearch,
+    ],
+    [
+      "POST",
+      /^\/sessions\/([a-zA-Z0-9-]+)\/terminal\/transcribe$/,
+      terminalRoutes.handleTerminalTranscribe,
+    ],
 
     // Workflows
-    {
-      method: "GET",
-      pattern: /^\/workflows$/,
-      handler: async (req, ctx) => workflowRoutes.handleListWorkflows(req, ctx),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workflows$/,
-      handler: async (req, ctx) => workflowRoutes.handleCreateWorkflow(req, ctx),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workflows\/executions\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, execId) => workflowRoutes.handleGetExecutionById(req, ctx, execId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workflows\/executions\/([a-zA-Z0-9-]+)\/cancel$/,
-      handler: async (req, ctx, execId) =>
-        workflowRoutes.handleCancelExecutionById(req, ctx, execId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
-      handler: async (req, ctx, workflowId) =>
-        workflowRoutes.handleGetWorkflow(req, ctx, workflowId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workflows\/validate$/,
-      handler: async (req, ctx) => workflowRoutes.handleValidateWorkflow(req, ctx),
-    },
-    {
-      method: "PUT",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
-      handler: async (req, ctx, workflowId) =>
-        workflowRoutes.handleUpdateWorkflow(req, ctx, workflowId),
-    },
-    {
-      method: "DELETE",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)$/,
-      handler: async (req, ctx, workflowId) =>
-        workflowRoutes.handleDeleteWorkflow(req, ctx, workflowId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)\/execute$/,
-      handler: async (req, ctx, workflowId) =>
-        workflowRoutes.handleExecuteWorkflow(req, ctx, workflowId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)\/executions$/,
-      handler: async (req, ctx, workflowId) =>
-        workflowRoutes.handleListExecutions(req, ctx, workflowId),
-    },
-    {
-      method: "GET",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)\/executions\/([a-zA-Z0-9-]+)$/,
-      handler: async (req, ctx, workflowId, execId) =>
-        workflowRoutes.handleGetExecution(req, ctx, workflowId, execId),
-    },
-    {
-      method: "POST",
-      pattern: /^\/workflows\/([a-zA-Z0-9-_]+)\/executions\/([a-zA-Z0-9-]+)\/cancel$/,
-      handler: async (req, ctx, workflowId, execId) =>
-        workflowRoutes.handleCancelExecution(req, ctx, workflowId, execId),
-    },
+    ["GET", /^\/workflows$/, workflowRoutes.handleListWorkflows],
+    ["POST", /^\/workflows$/, workflowRoutes.handleCreateWorkflow],
+    ["GET", /^\/workflows\/executions\/([a-zA-Z0-9-]+)$/, workflowRoutes.handleGetExecutionById],
+    [
+      "POST",
+      /^\/workflows\/executions\/([a-zA-Z0-9-]+)\/cancel$/,
+      workflowRoutes.handleCancelExecutionById,
+    ],
+    ["GET", /^\/workflows\/([a-zA-Z0-9-_]+)$/, workflowRoutes.handleGetWorkflow],
+    ["POST", /^\/workflows\/validate$/, workflowRoutes.handleValidateWorkflow],
+    ["PUT", /^\/workflows\/([a-zA-Z0-9-_]+)$/, workflowRoutes.handleUpdateWorkflow],
+    ["DELETE", /^\/workflows\/([a-zA-Z0-9-_]+)$/, workflowRoutes.handleDeleteWorkflow],
+    ["POST", /^\/workflows\/([a-zA-Z0-9-_]+)\/execute$/, workflowRoutes.handleExecuteWorkflow],
+    ["GET", /^\/workflows\/([a-zA-Z0-9-_]+)\/executions$/, workflowRoutes.handleListExecutions],
+    [
+      "GET",
+      /^\/workflows\/([a-zA-Z0-9-_]+)\/executions\/([a-zA-Z0-9-]+)$/,
+      workflowRoutes.handleGetExecution,
+    ],
+    [
+      "POST",
+      /^\/workflows\/([a-zA-Z0-9-_]+)\/executions\/([a-zA-Z0-9-]+)\/cancel$/,
+      workflowRoutes.handleCancelExecution,
+    ],
   ];
 
   // Server reference (will be set after Bun.serve)
@@ -1095,18 +596,16 @@ export async function createServer(
     req = bodyLimitResult;
 
     // Find matching route
-    for (const route of routeHandlers) {
-      if (route.method !== method) {
+    for (const [routeMethod, pattern, handler] of routeHandlers) {
+      if (routeMethod !== method) {
         continue;
       }
 
-      const match = pathname.match(route.pattern);
+      const match = pathname.match(pattern);
       if (match) {
         pendingHandlers++;
         try {
-          // Extract path parameters (exclude full match)
-          const params = match.slice(1);
-          return await route.handler(req, ctx, ...params);
+          return await handler(req, ctx, ...match.slice(1));
         } catch (error) {
           // Handle JSON parsing errors
           if (error instanceof SyntaxError) {
@@ -1123,7 +622,7 @@ export async function createServer(
     }
 
     // Check if route exists but method is wrong
-    const routeExists = routeHandlers.some((route) => pathname.match(route.pattern));
+    const routeExists = routeHandlers.some(([, pattern]) => pathname.match(pattern));
 
     if (routeExists) {
       return Response.json(
@@ -1194,33 +693,44 @@ export async function createServer(
   }
 
   const server = serverRef;
+  let wsServer: Server<unknown> | undefined;
+  let httpServer: Server<unknown> | null = null;
+
+  const shutdown = () => {
+    pushNotifier.stop();
+    wsManager.shutdown();
+    server.stop(true);
+    wsServer?.stop(true);
+    httpServer?.stop(true);
+    apiRateLimiter.destroy();
+  };
+
+  // The token comes from the cookie or the Authorization header, never from a query parameter.
+  const upgradeSocket = (target: Server<unknown>, req: Request): Response => {
+    if (authService) {
+      const tokenHash = extractAndHashToken(req);
+      if (!(tokenHash && authService.validateSession(tokenHash))) {
+        return Response.json({ error: "Authentication required" }, { status: 401 });
+      }
+    }
+    if (target.upgrade(req, { data: WS_UPGRADE_DATA })) {
+      return new Response(null);
+    }
+    return new Response("WebSocket upgrade failed", { status: 400 });
+  };
 
   // Also start WebSocket server on TCP for clients that don't support Unix socket WebSockets
   // In test mode, use port 0 to get random available port
   const wsPort = isTestMode ? 0 : Number.parseInt(process.env.CODEPIPER_WS_PORT || "9999", 10);
 
-  let wsServer: ReturnType<typeof Bun.serve>;
   try {
     wsServer = Bun.serve({
       port: wsPort,
       hostname: "127.0.0.1",
-      fetch: async (req: Request) => {
+      fetch: async (req, server) => {
         const url = new URL(req.url);
         if (url.pathname === "/ws") {
-          const originReject = rejectNonLocalOrigin(req);
-          if (originReject) return originReject;
-
-          // Auth check on WS upgrade (cookie or Authorization header only — no query params)
-          if (authService) {
-            const token = extractToken(req);
-            if (!(token && authService.validateSession(hashToken(token)))) {
-              return Response.json({ error: "Authentication required" }, { status: 401 });
-            }
-          }
-          if (wsServer.upgrade(req, { data: WS_UPGRADE_DATA })) {
-            return new Response(null);
-          }
-          return new Response("WebSocket upgrade failed", { status: 400 });
+          return rejectNonLocalOrigin(req) ?? upgradeSocket(server, req);
         }
         return new Response("WebSocket endpoint only - use Unix socket for HTTP API", {
           status: 400,
@@ -1230,10 +740,7 @@ export async function createServer(
       maxRequestBodySize: MAX_IMAGE_BODY_SIZE,
     });
   } catch (err: any) {
-    pushNotifier.stop();
-    wsManager.shutdown();
-    apiRateLimiter.destroy();
-    server.stop(true);
+    shutdown();
     cleanupSocketFile(socketPath);
     if (err?.code === "EADDRINUSE") {
       throw new Error(
@@ -1250,28 +757,16 @@ export async function createServer(
   const shouldStartHttp = isDevelopment || webDir;
   const httpPort =
     options?.httpPort ?? Number.parseInt(process.env.CODEPIPER_HTTP_PORT || "3000", 10);
-  let httpServer: Server<unknown> | null = null;
 
   // Create HTTP request handler that serves API + static files (with auth)
-  const httpFetchHandler = async (req: Request): Promise<Response> => {
+  const httpFetchHandler = async (req: Request, server: Server<unknown>): Promise<Response> => {
     const url = new URL(req.url);
     const pathname = url.pathname;
 
-    // Handle WebSocket upgrade (with auth — cookie or Authorization header only)
     if (pathname === "/ws") {
       const originReject = rejectNonLocalOrigin(req);
       if (originReject) return addSecurityHeaders(originReject);
-
-      if (authService) {
-        const token = extractToken(req);
-        if (!(token && authService.validateSession(hashToken(token)))) {
-          return Response.json({ error: "Authentication required" }, { status: 401 });
-        }
-      }
-      if (httpServer?.upgrade(req, { data: WS_UPGRADE_DATA })) {
-        return new Response(null);
-      }
-      return new Response("WebSocket upgrade failed", { status: 400 });
+      return upgradeSocket(server, req);
     }
 
     // Determine the API path (strip /api prefix if present)
@@ -1291,42 +786,10 @@ export async function createServer(
     }
 
     // Auth enforcement for API routes
-    if (authService && isApiRoute) {
-      if (!isPublicRoute(req.method, apiPath)) {
-        const sessionTokenHash = extractAndHashToken(req);
-        if (!sessionTokenHash) {
-          const allowsOnboardingBypass =
-            isMfaOnboardingRoute(apiPath) && authService.isMfaSetupPending();
-          if (allowsOnboardingBypass) {
-            const onboardingTokenHash = extractAndHashOnboardingToken(req);
-            if (onboardingTokenHash && authService.validateOnboardingToken(onboardingTokenHash)) {
-              // Allow onboarding MFA routes with a valid onboarding cookie token.
-              // No auth session to touch in this branch.
-            } else {
-              return addSecurityHeaders(
-                Response.json(
-                  {
-                    error: "Authentication required",
-                    setupRequired: authService.isSetupRequired(),
-                    mfaSetupRequired: authService.isMfaSetupPending(),
-                  },
-                  { status: 401 }
-                )
-              );
-            }
-          } else {
-            return addSecurityHeaders(
-              Response.json(
-                {
-                  error: "Authentication required",
-                  setupRequired: authService.isSetupRequired(),
-                  mfaSetupRequired: authService.isMfaSetupPending(),
-                },
-                { status: 401 }
-              )
-            );
-          }
-        } else if (!authService.validateSession(sessionTokenHash)) {
+    if (authService && isApiRoute && !isPublicRoute(req.method, apiPath)) {
+      const sessionTokenHash = extractAndHashToken(req);
+      if (sessionTokenHash) {
+        if (!authService.validateSession(sessionTokenHash)) {
           return addSecurityHeaders(
             Response.json(
               {
@@ -1336,8 +799,24 @@ export async function createServer(
               { status: 401 }
             )
           );
-        } else {
-          authService.touchSession(sessionTokenHash);
+        }
+        authService.touchSession(sessionTokenHash);
+      } else {
+        // The MFA setup routes also accept the onboarding cookie while that setup is pending.
+        const onboardingTokenHash = isMfaOnboardingRoute(apiPath)
+          ? extractAndHashOnboardingToken(req)
+          : null;
+        if (!(onboardingTokenHash && authService.validateOnboardingToken(onboardingTokenHash))) {
+          return addSecurityHeaders(
+            Response.json(
+              {
+                error: "Authentication required",
+                setupRequired: authService.isSetupRequired(),
+                mfaSetupRequired: authService.isMfaSetupPending(),
+              },
+              { status: 401 }
+            )
+          );
         }
       }
     }
@@ -1345,7 +824,7 @@ export async function createServer(
     // Route API requests
     if (isApiRoute) {
       // Basic API abuse protection for browser-facing HTTP routes.
-      const clientIp = getClientIp(req, httpServer ?? undefined);
+      const clientIp = getClientIp(req, server);
       const rateLimit = apiRateLimiter.consume(clientIp);
       if (!rateLimit.allowed) {
         const retryAfterSeconds = Math.max(1, Math.ceil((rateLimit.retryAfterMs ?? 0) / 1000));
@@ -1363,7 +842,7 @@ export async function createServer(
         );
       }
 
-      if (httpServer) allowLaunchTime(httpServer, req, apiPath);
+      allowLaunchTime(server, req, apiPath);
       const apiUrl = new URL(apiPath + url.search, url.origin);
       const apiReq = new Request(apiUrl.toString(), req);
       const response = await handleRequest(apiReq);
@@ -1428,11 +907,7 @@ export async function createServer(
         maxRequestBodySize: MAX_IMAGE_BODY_SIZE,
       });
     } catch (err: any) {
-      pushNotifier.stop();
-      wsManager.shutdown();
-      apiRateLimiter.destroy();
-      server.stop(true);
-      wsServer.stop(true);
+      shutdown();
       cleanupSocketFile(socketPath);
       if (err?.code === "EADDRINUSE") {
         throw new Error(
@@ -1462,23 +937,8 @@ export async function createServer(
       );
     },
     async stop() {
-      pushNotifier.stop();
-
-      // Shutdown WebSocket manager first
-      wsManager.shutdown();
-
-      // Stop all servers
-      server.stop(true);
-      wsServer.stop(true);
-      if (httpServer) {
-        httpServer.stop(true);
-      }
-      apiRateLimiter.destroy();
-
-      // Close database
+      shutdown();
       db.close();
-
-      // Clean up socket file
       cleanupSocketFile(socketPath);
     },
   };

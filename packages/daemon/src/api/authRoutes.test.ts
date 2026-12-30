@@ -63,7 +63,7 @@ describe("authRoutes onboarding MFA hardening", () => {
   });
 
   it("auth status reports onboardingPending without mfaSetupRequired when onboarding cookie is absent", async () => {
-    await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
+    await authService.setupPassword("test-password-123");
     const req = new Request("http://localhost/auth/status");
 
     const response = await handleAuthStatus(req, ctx);

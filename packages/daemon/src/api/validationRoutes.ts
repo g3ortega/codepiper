@@ -1,53 +1,46 @@
 import * as fs from "node:fs";
 import { GitUtils } from "../git/gitUtils";
 import type { RouteContext } from "./routes";
+import { parseJsonBody } from "./routeUtils";
 
 /**
  * POST /sessions/validate - Full pre-flight validation for session creation
  */
 export async function handleValidateSession(req: Request, _ctx: RouteContext): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body?.cwd || typeof body.cwd !== "string") {
     return Response.json({ error: "Missing required field: cwd" }, { status: 400 });
   }
 
-  const errors: string[] = [];
-  const warnings: string[] = [];
-
   // Check directory existence
   const directoryExists = fs.existsSync(body.cwd);
   if (!directoryExists) {
-    errors.push(`Directory does not exist: ${body.cwd}`);
     return Response.json({
       valid: false,
       directoryExists: false,
       isGitRepo: false,
-      errors,
-      warnings,
+      errors: [`Directory does not exist: ${body.cwd}`],
+      warnings: [],
     });
   }
 
   // Check if stat shows a directory
   const stat = fs.statSync(body.cwd);
   if (!stat.isDirectory()) {
-    errors.push(`Path is not a directory: ${body.cwd}`);
     return Response.json({
       valid: false,
       directoryExists: true,
       isGitRepo: false,
-      errors,
-      warnings,
+      errors: [`Path is not a directory: ${body.cwd}`],
+      warnings: [],
     });
   }
 
   // Check if git repo
   const isGitRepo = await GitUtils.isGitRepo(body.cwd);
+  const warnings: string[] = [];
   let gitInfo: any;
 
   if (isGitRepo) {
@@ -77,10 +70,10 @@ export async function handleValidateSession(req: Request, _ctx: RouteContext): P
   }
 
   return Response.json({
-    valid: errors.length === 0,
+    valid: true,
     directoryExists: true,
     isGitRepo,
-    errors,
+    errors: [],
     warnings,
     gitInfo,
   });
@@ -90,12 +83,8 @@ export async function handleValidateSession(req: Request, _ctx: RouteContext): P
  * POST /sessions/validate-git - Validate git worktree options
  */
 export async function handleValidateGit(req: Request, _ctx: RouteContext): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body?.cwd || typeof body.cwd !== "string") {
     return Response.json({ error: "Missing required field: cwd" }, { status: 400 });
@@ -122,8 +111,6 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
       { status: 400 }
     );
   }
-  const errors: string[] = [];
-  const warnings: string[] = [];
 
   // Validate git repo
   const isGitRepo = await GitUtils.isGitRepo(body.cwd);
@@ -139,11 +126,10 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
   }
 
   if (!(await GitUtils.isBranchName(body.cwd, body.branch))) {
-    errors.push("Invalid branch name");
     return Response.json({
       valid: false,
-      errors,
-      warnings,
+      errors: ["Invalid branch name"],
+      warnings: [],
       branchExists: false,
       branchCheckedOut: false,
     });
@@ -166,6 +152,9 @@ export async function handleValidateGit(req: Request, _ctx: RouteContext): Promi
     branchCheckedOut = checkResult.checkedOut;
     checkedOutIn = checkResult.worktreePath;
   }
+
+  const errors: string[] = [];
+  const warnings: string[] = [];
 
   // Validate based on createBranch flag
   if (body.createBranch) {

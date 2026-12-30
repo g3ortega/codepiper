@@ -2,12 +2,9 @@ import { HISTORY_SOURCES, type HistoryQuery, historyProblem } from "../../../cor
 import { readEvents, readHistory } from "../db/history";
 import { getProviderDefinition, isProviderId } from "../providers/registry";
 import type { RouteContext } from "./routes";
+import { failure } from "./routeUtils";
 
 const MAX_EVENTS = 500;
-
-function failure(status: number, error: string) {
-  return Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
-}
 
 export async function handleHistory(
   req: Request,

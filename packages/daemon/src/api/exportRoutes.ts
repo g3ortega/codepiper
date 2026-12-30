@@ -10,6 +10,7 @@ import type { EventRecord } from "../db/db";
 import { lastEventId, readEvents } from "../db/history";
 import { getProviderDefinition, isProviderId } from "../providers/registry";
 import type { RouteContext } from "./routes";
+import { failure } from "./routeUtils";
 
 const BATCH = 500;
 const SPEAKERS: Record<Exclude<HistoryRole, "tool">, string> = {
@@ -17,10 +18,6 @@ const SPEAKERS: Record<Exclude<HistoryRole, "tool">, string> = {
   assistant: "Assistant",
   system: "System",
 };
-
-function failure(status: number, error: string) {
-  return Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
-}
 
 function plain(text: string) {
   return text

@@ -15,6 +15,17 @@ function errorResponse(error: unknown): Response {
   return Response.json({ error: msg }, { status: 400 });
 }
 
+async function screenReply(
+  run: () => Promise<TerminalScreen>,
+  extra?: Record<string, unknown>
+): Promise<Response> {
+  try {
+    return Response.json({ success: true, ...extra, ...(await run()) });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
 async function parseBody(req: Request): Promise<any | null> {
   try {
     return await req.json();
@@ -51,16 +62,14 @@ export async function handleTerminalMode(
     return Response.json({ error: 'mode must be "interactive" or "scroll"' }, { status: 400 });
   }
 
-  try {
-    const { sessionManager } = ctx;
-    const screen =
+  const { sessionManager } = ctx;
+  return screenReply(
+    () =>
       mode === "scroll"
-        ? await sessionManager.enterScrollMode(sessionId)
-        : await sessionManager.exitScrollMode(sessionId);
-    return Response.json({ success: true, mode, ...screen });
-  } catch (error) {
-    return errorResponse(error);
-  }
+        ? sessionManager.enterScrollMode(sessionId)
+        : sessionManager.exitScrollMode(sessionId),
+    { mode }
+  );
 }
 
 export async function handleTerminalScroll(
@@ -80,12 +89,7 @@ export async function handleTerminalScroll(
     if (edge !== "top" && edge !== "bottom") {
       return Response.json({ error: 'edge must be "top" or "bottom"' }, { status: 400 });
     }
-    try {
-      const screen = await ctx.sessionManager.scrollToEdge(sessionId, edge);
-      return Response.json({ success: true, ...screen });
-    } catch (error) {
-      return errorResponse(error);
-    }
+    return screenReply(() => ctx.sessionManager.scrollToEdge(sessionId, edge));
   }
 
   if (direction !== "up" && direction !== "down") {
@@ -101,13 +105,8 @@ export async function handleTerminalScroll(
     }
   }
 
-  try {
-    const options = { lines, page: !!page };
-    const screen = await ctx.sessionManager.scrollTerminal(sessionId, direction, options);
-    return Response.json({ success: true, ...screen });
-  } catch (error) {
-    return errorResponse(error);
-  }
+  const options = { lines, page: !!page };
+  return screenReply(() => ctx.sessionManager.scrollTerminal(sessionId, direction, options));
 }
 
 export async function handleTerminalSearch(
@@ -130,16 +129,12 @@ export async function handleTerminalSearch(
         { status: 400 }
       );
     }
-    try {
-      const { sessionManager } = ctx;
-      let screen: TerminalScreen;
-      if (action === "cancel") screen = await sessionManager.exitScrollMode(sessionId);
-      else if (action === "next") screen = await sessionManager.searchNext(sessionId);
-      else screen = await sessionManager.searchPrevious(sessionId);
-      return Response.json({ success: true, ...screen });
-    } catch (error) {
-      return errorResponse(error);
-    }
+    const { sessionManager } = ctx;
+    return screenReply(() => {
+      if (action === "cancel") return sessionManager.exitScrollMode(sessionId);
+      if (action === "next") return sessionManager.searchNext(sessionId);
+      return sessionManager.searchPrevious(sessionId);
+    });
   }
 
   // query-based: start a new search
@@ -151,12 +146,7 @@ export async function handleTerminalSearch(
     return Response.json({ error: "query must be at most 1000 characters" }, { status: 400 });
   }
 
-  try {
-    const screen = await ctx.sessionManager.searchTerminal(sessionId, query);
-    return Response.json({ success: true, ...screen });
-  } catch (error) {
-    return errorResponse(error);
-  }
+  return screenReply(() => ctx.sessionManager.searchTerminal(sessionId, query));
 }
 
 export async function handleTerminalTranscribe(

@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { listProviderDefinitions, providerCommand } from "../providers/registry";
-import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import { SessionManager } from "../sessions/sessionManager";
 import { handleListProviders, type RouteContext } from "./routes";
@@ -24,7 +23,6 @@ describe("provider capability routes", () => {
     await db.init();
     const eventBus = new EventBus();
     const policyEngine = new PolicyEngine({ defaultAction: "ask" });
-    const auditLogger = new AuditLogger(db);
     const sessionManager = new SessionManager(db, eventBus);
 
     const ctx: RouteContext = {
@@ -32,7 +30,6 @@ describe("provider capability routes", () => {
       db,
       eventBus,
       policyEngine,
-      auditLogger,
     };
 
     const response = await handleListProviders(new Request("http://localhost/providers"), ctx);

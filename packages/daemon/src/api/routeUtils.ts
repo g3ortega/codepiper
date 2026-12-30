@@ -10,13 +10,16 @@ export function jsonError(
   return Response.json(extra ? { error: message, ...extra } : { error: message }, { status });
 }
 
-export type ParsedJsonBody<T> = { ok: true; body: T } | { ok: false; response: Response };
+/** An error about private history, which no cache may keep. */
+export function failure(status: number, error: string): Response {
+  return Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
+}
 
-export async function parseJsonBody<T = any>(req: Request): Promise<ParsedJsonBody<T>> {
+export async function parseJsonBody<T = Record<string, any>>(req: Request): Promise<T | Response> {
   try {
-    return { ok: true, body: (await req.json()) as T };
+    return (await req.json()) as T;
   } catch {
-    return { ok: false, response: jsonError(400, "Invalid JSON in request body") };
+    return jsonError(400, "Invalid JSON in request body");
   }
 }
 

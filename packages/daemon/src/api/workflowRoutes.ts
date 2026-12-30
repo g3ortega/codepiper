@@ -2,20 +2,26 @@ import { isRecord, type WorkflowSource } from "../../../core";
 import {
   type CreateWorkflowParams,
   createWorkflowDb,
+  type ListExecutionsOptions,
   type WorkflowDb,
   type WorkflowExecution,
 } from "../db/workflowDb";
 import { parseWorkflow } from "../workflows/workflowParser";
 import { WorkflowRunner } from "../workflows/workflowRunner";
 import { readSource, syntaxError, withLines } from "../workflows/workflowSource";
-import { WORKFLOW_STATUSES, type WorkflowValidationError } from "../workflows/workflowTypes";
+import {
+  WORKFLOW_STATUSES,
+  type WorkflowStatus,
+  type WorkflowValidationError,
+} from "../workflows/workflowTypes";
 import { validateWorkflow } from "../workflows/workflowValidator";
-import { assertInputPolicyAllowed, enforceInputPolicyPreflight } from "./inputPolicy";
+import { enforceInputPolicyPreflight } from "./inputPolicy";
 import type { RouteContext } from "./routes";
+import { jsonError, parseJsonBody } from "./routeUtils";
+import { getErrorMessage } from "./sqliteErrors";
 
 const activeWorkflowRunners = new Map<string, WorkflowRunner>();
 const EXECUTION_TRACK_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24 hours
-const VALID_WORKFLOW_EXECUTION_STATUSES = new Set<string>(WORKFLOW_STATUSES);
 
 async function trackExecutionLifecycle(executionId: string, runner: WorkflowRunner): Promise<void> {
   try {
@@ -43,21 +49,12 @@ function resolveExecutionForRoute(
   workflowDb: WorkflowDb,
   executionId: string,
   workflowId?: string
-): { execution: WorkflowExecution } | { response: Response } {
+): WorkflowExecution | Response {
   const execution = workflowDb.getExecution(executionId);
-  if (!execution) {
-    return {
-      response: Response.json({ error: `Execution not found: ${executionId}` }, { status: 404 }),
-    };
+  if (!execution || (workflowId && execution.workflowId !== workflowId)) {
+    return jsonError(404, `Execution not found: ${executionId}`);
   }
-
-  if (workflowId && execution.workflowId !== workflowId) {
-    return {
-      response: Response.json({ error: `Execution not found: ${executionId}` }, { status: 404 }),
-    };
-  }
-
-  return { execution };
+  return execution;
 }
 
 async function getExecutionWithSteps(
@@ -67,18 +64,13 @@ async function getExecutionWithSteps(
 ): Promise<Response> {
   try {
     const workflowDb = createWorkflowDb(ctx.db);
-    const resolved = resolveExecutionForRoute(workflowDb, executionId, workflowId);
-    if ("response" in resolved) {
-      return resolved.response;
-    }
+    const execution = resolveExecutionForRoute(workflowDb, executionId, workflowId);
+    if (execution instanceof Response) return execution;
 
     const steps = workflowDb.getSteps(executionId);
-    return Response.json({ execution: resolved.execution, steps });
+    return Response.json({ execution, steps });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -89,11 +81,8 @@ async function cancelExecutionById(
 ): Promise<Response> {
   try {
     const workflowDb = createWorkflowDb(ctx.db);
-    const resolved = resolveExecutionForRoute(workflowDb, executionId, workflowId);
-    if ("response" in resolved) {
-      return resolved.response;
-    }
-    const execution = resolved.execution;
+    const execution = resolveExecutionForRoute(workflowDb, executionId, workflowId);
+    if (execution instanceof Response) return execution;
 
     if (
       execution.status === "completed" ||
@@ -132,10 +121,7 @@ async function cancelExecutionById(
 
     return Response.json({ success: true, cancelMode: runner ? "runner" : "fallback" });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -208,7 +194,7 @@ export async function handleCreateWorkflow(req: Request, ctx: RouteContext): Pro
     workflowDb.createWorkflow({ id, ...checked });
     return Response.json({ workflow: workflowDb.getWorkflow(id) }, { status: 201 });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = getErrorMessage(error);
     if (message.includes("UNIQUE constraint failed")) {
       // After a lost reply, the saved workflow tells the sender that the first request worked.
       return Response.json(
@@ -266,10 +252,7 @@ export async function handleListWorkflows(_req: Request, ctx: RouteContext): Pro
 
     return Response.json({ workflows });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -288,10 +271,7 @@ export async function handleGetWorkflow(
 
     return Response.json({ workflow });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -312,10 +292,7 @@ export async function handleDeleteWorkflow(
 
     return Response.json({ success: true });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -324,12 +301,8 @@ export async function handleExecuteWorkflow(
   ctx: RouteContext,
   workflowId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   try {
     const variables = body.variables ?? {};
@@ -354,37 +327,28 @@ export async function handleExecuteWorkflow(
       definition: workflow.definition,
     });
 
-    if (ctx.sessionManager) {
-      const runner = new WorkflowRunner({
-        sessionManager: ctx.sessionManager,
-        database: ctx.db,
-        checkInput: async (sessionId, input) => {
-          assertInputPolicyAllowed(
-            await enforceInputPolicyPreflight(ctx, sessionId, {
-              kind: "text",
-              input,
-              newline: true,
-            })
-          );
-        },
-      });
+    const runner = new WorkflowRunner({
+      sessionManager: ctx.sessionManager,
+      database: ctx.db,
+      checkInput: (sessionId, input) =>
+        enforceInputPolicyPreflight(ctx, sessionId, { kind: "text", input, newline: true }),
+    });
 
-      activeWorkflowRunners.set(executionId, runner);
+    activeWorkflowRunners.set(executionId, runner);
 
-      runner
-        .start(workflow.definition, executionId, variables)
-        .then(() => {
-          void trackExecutionLifecycle(executionId, runner);
-        })
-        .catch((error) => {
-          console.error(`Workflow execution ${executionId} failed:`, error);
-          workflowDb.updateExecution(executionId, {
-            status: "failed",
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
-          activeWorkflowRunners.delete(executionId);
+    runner
+      .start(workflow.definition, executionId, variables)
+      .then(() => {
+        void trackExecutionLifecycle(executionId, runner);
+      })
+      .catch((error) => {
+        console.error(`Workflow execution ${executionId} failed:`, error);
+        workflowDb.updateExecution(executionId, {
+          status: "failed",
+          errorMessage: error instanceof Error ? error.message : String(error),
         });
-    }
+        activeWorkflowRunners.delete(executionId);
+      });
 
     return Response.json(
       {
@@ -394,10 +358,7 @@ export async function handleExecuteWorkflow(
       { status: 202 }
     );
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -413,46 +374,32 @@ export async function handleListExecutions(
     const statusParam = url.searchParams.get("status");
     const limitParam = url.searchParams.get("limit");
 
-    const options: any = {};
+    const options: ListExecutionsOptions = {};
 
     if (statusParam !== null) {
-      if (!VALID_WORKFLOW_EXECUTION_STATUSES.has(statusParam)) {
-        return Response.json(
-          {
-            error:
-              "Invalid status query parameter. Must be one of: pending, running, completed, failed, cancelled",
-          },
-          { status: 422 }
+      const status = statusParam as WorkflowStatus;
+      if (!WORKFLOW_STATUSES.includes(status)) {
+        return jsonError(
+          422,
+          `Invalid status query parameter. Must be one of: ${WORKFLOW_STATUSES.join(", ")}`
         );
       }
-      options.status = statusParam;
+      options.status = status;
     }
 
     if (limitParam !== null) {
-      if (!/^\d+$/.test(limitParam)) {
-        return Response.json(
-          { error: "Invalid limit query parameter. Must be a positive integer" },
-          { status: 422 }
-        );
+      const limit = Number.parseInt(limitParam, 10);
+      if (!(/^\d+$/.test(limitParam) && Number.isInteger(limit) && limit > 0)) {
+        return jsonError(422, "Invalid limit query parameter. Must be a positive integer");
       }
-      const parsedLimit = Number.parseInt(limitParam, 10);
-      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
-        return Response.json(
-          { error: "Invalid limit query parameter. Must be a positive integer" },
-          { status: 422 }
-        );
-      }
-      options.limit = parsedLimit;
+      options.limit = limit;
     }
 
     const executions = workflowDb.listExecutions(workflowId, options);
 
     return Response.json({ executions });
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 }
-    );
+    return jsonError(500, getErrorMessage(error));
   }
 }
 

@@ -24,7 +24,7 @@ describe("AuthService", () => {
     });
 
     it("should set up password and return onboarding token", async () => {
-      const result = await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
+      const result = await authService.setupPassword("test-password-123");
       expect(result.mfaSetupRequired).toBe(true);
       expect(result.onboardingToken).toBeDefined();
       expect(result.onboardingToken.length).toBe(64); // 32 bytes hex
@@ -33,7 +33,7 @@ describe("AuthService", () => {
     });
 
     it("requires MFA onboarding before regular login sessions are issued", async () => {
-      await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
+      await authService.setupPassword("test-password-123");
       const loginResult = await authService.login(
         "test-password-123",
         undefined,
@@ -44,11 +44,7 @@ describe("AuthService", () => {
     });
 
     it("completes onboarding MFA and issues a session token", async () => {
-      const setupResult = await authService.setupPassword(
-        "test-password-123",
-        "127.0.0.1",
-        "TestAgent"
-      );
+      const setupResult = await authService.setupPassword("test-password-123");
       expect(authService.validateOnboardingToken(hashToken(setupResult.onboardingToken))).toBe(
         true
       );
@@ -80,16 +76,14 @@ describe("AuthService", () => {
     });
 
     it("should reject setup if already configured", async () => {
-      await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
-      await expect(
-        authService.setupPassword("another-password", "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Password is already configured");
+      await authService.setupPassword("test-password-123");
+      await expect(authService.setupPassword("another-password")).rejects.toThrow(
+        "Password is already configured"
+      );
     });
 
     it("should reject password shorter than 8 characters", async () => {
-      await expect(authService.setupPassword("short", "127.0.0.1", "TestAgent")).rejects.toThrow(
-        "at least 8 characters"
-      );
+      await expect(authService.setupPassword("short")).rejects.toThrow("at least 8 characters");
     });
 
     it("initializes first-run bootstrap password with MFA onboarding pending", async () => {
@@ -108,7 +102,7 @@ describe("AuthService", () => {
     });
 
     it("generates secure passwords with mixed character classes", () => {
-      const password = authService.generateSecurePassword(24);
+      const password = authService.generateSecurePassword();
       expect(password.length).toBe(24);
       expect(/[A-Z]/.test(password)).toBe(true);
       expect(/[a-z]/.test(password)).toBe(true);

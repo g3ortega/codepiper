@@ -2,7 +2,7 @@ import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { version } from "../../../../package.json";
 import type { EventBus, SessionHandle } from "../../../core";
-import { isRecord, SessionNotFoundError } from "../../../core";
+import { isRecord, SessionNotFoundError, SUPPORTED_PROVIDERS } from "../../../core";
 import { launchModelFields } from "../../../core/src/launchModel";
 import { filterSessions, withSessionCustomName } from "../../../core/src/sessionLibrary";
 import type { Database } from "../db/db";
@@ -15,10 +15,8 @@ import {
   getProviderLaunchError,
   isProviderId,
   listProviderDefinitions,
-  listSupportedProviders,
   providerCommand,
 } from "../providers/registry";
-import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
 import { policyRulesError } from "../sessions/policyTypes";
 import {
@@ -32,22 +30,24 @@ import {
   TmuxSessionMissingError,
   TmuxUnavailableError,
 } from "../sessions/tmuxSessionProbe";
-import { handleHookEvent } from "./hooks";
-import { enforceInputPolicyPreflight } from "./inputPolicy";
+import { enforceInputPolicyPreflight, InputPolicyBlockedError } from "./inputPolicy";
 import { renderMetrics } from "./metrics";
+import { jsonError, parseJsonBody } from "./routeUtils";
 import {
   createSessionForLaunch,
   readSessionLaunchId,
   sessionLaunchConflict,
 } from "./sessionLaunchRoutes";
 import { parseSessionListQuery } from "./sessionLibraryRoutes";
+import { getErrorMessage } from "./sqliteErrors";
 import {
-  validateArgs,
-  validateCwd,
-  validateEnv,
+  argsError,
+  cwdError,
+  envError,
+  hasControlCharacters,
+  keysError,
+  textError,
   validateImageUpload,
-  validateKeys,
-  validateText,
 } from "./validation";
 
 export interface RouteContext {
@@ -55,7 +55,6 @@ export interface RouteContext {
   db: Database;
   eventBus: EventBus;
   policyEngine: PolicyEngine;
-  auditLogger: AuditLogger;
   authService?: import("../auth/authService").AuthService;
   rateLimiter?: import("../auth/rateLimiter").RateLimiter;
   /** Shared daemon secret for authenticating hook requests */
@@ -67,16 +66,6 @@ export interface RouteContext {
 }
 
 const SESSION_CUSTOM_NAME_MAX_LENGTH = 80;
-
-function hasControlCharacters(value: string): boolean {
-  for (let index = 0; index < value.length; index++) {
-    const codePoint = value.charCodeAt(index);
-    if ((codePoint >= 0 && codePoint <= 31) || codePoint === 127) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function errorResponse(error: unknown, fallbackStatus = 500): Response {
   if (
@@ -91,10 +80,11 @@ function errorResponse(error: unknown, fallbackStatus = 500): Response {
   if (error instanceof SessionNotFoundError) {
     return Response.json({ error: error.message }, { status: 404 });
   }
-  return Response.json(
-    { error: error instanceof Error ? error.message : "Unknown error" },
-    { status: fallbackStatus }
-  );
+  if (error instanceof InputPolicyBlockedError) {
+    const { message, policyAction, provider, status } = error;
+    return Response.json({ error: message, policyAction, provider }, { status });
+  }
+  return jsonError(fallbackStatus, getErrorMessage(error));
 }
 
 export async function handleHealth(_req: Request, ctx: RouteContext): Promise<Response> {
@@ -206,12 +196,8 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   const launchId = readSessionLaunchId(req);
   if (launchId instanceof Response) return launchId;
 
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body?.provider) {
     return Response.json({ error: "Missing required field: provider" }, { status: 400 });
@@ -222,11 +208,10 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   }
 
   // Validate provider
-  const validProviders = listSupportedProviders();
   if (!(typeof body.provider === "string" && isProviderId(body.provider))) {
     return Response.json(
       {
-        error: `Invalid provider: ${body.provider}. Must be one of: ${validProviders.join(", ")}`,
+        error: `Invalid provider: ${body.provider}. Must be one of: ${SUPPORTED_PROVIDERS.join(", ")}`,
       },
       { status: 400 }
     );
@@ -234,9 +219,9 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
   const providerDefinition = getProviderDefinition(body.provider);
 
   // Validate cwd (path length, format)
-  const cwdValidation = validateCwd(body.cwd);
-  if (!cwdValidation.valid) {
-    return Response.json({ error: cwdValidation.error }, { status: 400 });
+  const cwdProblem = cwdError(body.cwd);
+  if (cwdProblem) {
+    return Response.json({ error: cwdProblem }, { status: 400 });
   }
 
   // A retry must still find the attempt if its environment or launch options changed.
@@ -245,20 +230,9 @@ export async function handleCreateSession(req: Request, ctx: RouteContext): Prom
     if (conflict) return conflict;
   }
 
-  // Validate optional env (if provided)
-  if (body.env !== undefined) {
-    const envValidation = validateEnv(body.env);
-    if (!envValidation.valid) {
-      return Response.json({ error: envValidation.error }, { status: 400 });
-    }
-  }
-
-  // Validate optional args (if provided)
-  if (body.args !== undefined) {
-    const argsValidation = validateArgs(body.args);
-    if (!argsValidation.valid) {
-      return Response.json({ error: argsValidation.error }, { status: 400 });
-    }
+  const optionProblem = envError(body.env) ?? argsError(body.args);
+  if (optionProblem) {
+    return Response.json({ error: optionProblem }, { status: 400 });
   }
 
   // Validate optional billingMode (if provided)
@@ -517,12 +491,8 @@ export async function handleUpdateSessionName(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
 
   if (!(isRecord(body) && "name" in body)) {
     return Response.json({ error: "Missing required field: name" }, { status: 400 });
@@ -591,28 +561,17 @@ export async function handleSendText(
       { status: 400 }
     );
   }
-  const textValidation = validateText(body.text);
-  if (!textValidation.valid) {
-    return Response.json({ error: textValidation.error }, { status: 400 });
+  const problem = textError(body.text);
+  if (problem) {
+    return Response.json({ error: problem }, { status: 400 });
   }
 
   try {
-    const policyCheck = await enforceInputPolicyPreflight(ctx, sessionId, {
+    await enforceInputPolicyPreflight(ctx, sessionId, {
       kind: "text",
       input: body.text,
       newline: submit,
     });
-    if (!policyCheck.allowed) {
-      return Response.json(
-        {
-          error: policyCheck.error || "Input blocked by policy",
-          policyAction: policyCheck.policyAction,
-          provider: policyCheck.provider,
-        },
-        { status: policyCheck.status ?? 403 }
-      );
-    }
-
     await ctx.sessionManager.sendText(sessionId, body.text, raw ? undefined : { submit });
     return Response.json({ success: true });
   } catch (error) {
@@ -635,52 +594,22 @@ export async function handleSendKeys(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
-  // Validate keys array
-  const keysValidation = validateKeys(body.keys);
-  if (!keysValidation.valid) {
-    return Response.json({ error: keysValidation.error }, { status: 400 });
+  const problem = keysError(body.keys);
+  if (problem) {
+    return Response.json({ error: problem }, { status: 400 });
   }
 
   try {
-    const policyCheck = await enforceInputPolicyPreflight(ctx, sessionId, {
-      kind: "keys",
-      keys: body.keys,
-    });
-    if (!policyCheck.allowed) {
-      return Response.json(
-        {
-          error: policyCheck.error || "Input blocked by policy",
-          policyAction: policyCheck.policyAction,
-          provider: policyCheck.provider,
-        },
-        { status: policyCheck.status ?? 403 }
-      );
-    }
-
+    await enforceInputPolicyPreflight(ctx, sessionId, { kind: "keys", keys: body.keys });
     await ctx.sessionManager.sendKeys(sessionId, body.keys);
 
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);
   }
-}
-
-export async function handleClaudeHook(req: Request, ctx: RouteContext): Promise<Response> {
-  return handleHookEvent(req, {
-    db: ctx.db,
-    eventBus: ctx.eventBus,
-    sessionManager: ctx.sessionManager,
-    policyEngine: ctx.policyEngine,
-    auditLogger: ctx.auditLogger,
-    hookSecret: ctx.hookSecret,
-  });
 }
 
 export async function handleGetSessionPolicy(
@@ -737,12 +666,8 @@ export async function handleResizeSession(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   const cols = body.cols;
   const rows = body.rows;
@@ -771,12 +696,8 @@ export async function handleSetSessionPolicy(
       return Response.json({ error: `Session not found: ${sessionId}` }, { status: 404 });
     }
 
-    let body: any;
-    try {
-      body = await req.json();
-    } catch {
-      return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-    }
+    const body = await parseJsonBody(req);
+    if (body instanceof Response) return body;
 
     // Validate policy structure
     if (!body.policy || typeof body.policy !== "object") {
@@ -794,49 +715,18 @@ export async function handleSetSessionPolicy(
     const problem = policyRulesError(body.policy.rules);
     if (problem) return Response.json({ error: problem }, { status: 400 });
 
-    // Generate policy ID (session-id-policy format)
-    const policyId = `${sessionId}-policy`;
+    const { name, description, enabled = true, priority = 50, rules } = body.policy;
+    const fields = { name, description, enabled, priority, rules };
+    const [existing] = ctx.db.listPolicies({ sessionId });
+    const policyId = existing?.id ?? `${sessionId}-policy`;
+    if (existing) ctx.db.updatePolicy(policyId, fields);
+    else ctx.db.createPolicy({ id: policyId, sessionId, ...fields });
 
-    // Check if policy already exists for this session
-    const existingPolicies = ctx.db.listPolicies({ sessionId });
-
-    if (existingPolicies.length > 0) {
-      // Update existing policy
-      const existingPolicy = existingPolicies[0]; // Use first one
-      if (!existingPolicy) {
-        return Response.json({ error: "Failed to load existing policy" }, { status: 500 });
-      }
-      ctx.db.updatePolicy(existingPolicy.id, {
-        name: body.policy.name,
-        description: body.policy.description,
-        enabled: body.policy.enabled !== undefined ? body.policy.enabled : true,
-        priority: body.policy.priority !== undefined ? body.policy.priority : 50,
-        rules: body.policy.rules,
-      });
-
-      return Response.json({
-        success: true,
-        policyId: existingPolicy.id,
-        action: "updated",
-      });
-    } else {
-      // Create new policy
-      ctx.db.createPolicy({
-        id: policyId,
-        name: body.policy.name,
-        description: body.policy.description,
-        enabled: body.policy.enabled !== undefined ? body.policy.enabled : true,
-        priority: body.policy.priority !== undefined ? body.policy.priority : 50,
-        sessionId, // Link to this session
-        rules: body.policy.rules,
-      });
-
-      return Response.json({
-        success: true,
-        policyId,
-        action: "created",
-      });
-    }
+    return Response.json({
+      success: true,
+      policyId,
+      action: existing ? "updated" : "created",
+    });
   } catch (error) {
     return errorResponse(error);
   }

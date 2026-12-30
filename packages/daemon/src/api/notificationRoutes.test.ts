@@ -59,7 +59,7 @@ describe("Notification Routes", () => {
     sessionId: string,
     overrides: { eventType?: string; title?: string; readAt?: Date; readSource?: string } = {}
   ) {
-    return db.insertSessionNotification({
+    return db.insertSessionNotificationWithStatus({
       sessionId,
       provider: "claude-code",
       eventType: overrides.eventType ?? "session.turn_completed",
@@ -67,7 +67,7 @@ describe("Notification Routes", () => {
       payload: { sessionId },
       readAt: overrides.readAt,
       readSource: overrides.readSource,
-    });
+    }).id;
   }
 
   function createPushSubscriptionPayload(

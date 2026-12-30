@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { createWorkflowDb } from "../db/workflowDb";
-import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import type { RouteContext } from "./routes";
 import {
@@ -37,7 +36,6 @@ describe("Workflow API Routes", () => {
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 
@@ -582,7 +580,6 @@ steps:
       ...ctx,
       eventBus: new EventBus(),
       policyEngine: new PolicyEngine({ defaultAction: "allow" }),
-      auditLogger: new AuditLogger(db),
       sessionManager: {
         createSession,
         getSession: () => undefined,

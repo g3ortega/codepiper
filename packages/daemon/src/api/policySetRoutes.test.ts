@@ -24,7 +24,6 @@ describe("Policy Set API Routes", () => {
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
 
     db.createPolicy({

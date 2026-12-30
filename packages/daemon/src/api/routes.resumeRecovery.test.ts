@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
-import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import type { RouteContext } from "./routes";
 import { handleCreateSession, handleRecoverSession, handleResumeSession } from "./routes";
@@ -10,14 +9,12 @@ describe("session create/resume/recover routes", () => {
   let db: Database;
   let eventBus: EventBus;
   let policyEngine: PolicyEngine;
-  let auditLogger: AuditLogger;
 
   beforeEach(async () => {
     db = new Database(":memory:");
     await db.init();
     eventBus = new EventBus();
     policyEngine = new PolicyEngine({ defaultAction: "ask" });
-    auditLogger = new AuditLogger(db);
   });
 
   afterEach(() => {
@@ -62,7 +59,6 @@ describe("session create/resume/recover routes", () => {
       db,
       eventBus,
       policyEngine,
-      auditLogger,
     };
   }
 

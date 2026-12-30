@@ -5,6 +5,7 @@
 import type { ServerWebSocket } from "bun";
 import { isRecord, type ProviderEvent } from "../../../core";
 import type { TerminalCursor } from "../sessions/tmuxSession";
+import { InputPolicyBlockedError } from "./inputPolicy";
 
 export interface WSMessage {
   op: string;
@@ -68,48 +69,8 @@ interface NotificationsMessage {
 
 type OutboundWSMessage = SessionEventsMessage | SessionsMessage | NotificationsMessage;
 type InputOperation = "pty_input" | "pty_key" | "pty_paste";
-type InboundRateClass = "control" | "pty_input" | "pty_key" | "pty_paste";
-type PolicyAction = "allow" | "deny" | "ask";
 type DisconnectReason =
   "client_disconnect" | "rate_limit" | "backpressure" | "drop" | "send_error" | "shutdown";
-
-export interface WsTransportTelemetrySnapshot {
-  startedAt: number;
-  uptimeMs: number;
-  activeConnections: number;
-  totalConnectionsAccepted: number;
-  totalConnectionsDisconnected: number;
-  disconnectReasons: Record<DisconnectReason, number>;
-  inboundMessages: number;
-  rateLimitedMessages: number;
-  rateLimitedControlMessages: number;
-  rateLimitedPtyInputMessages: number;
-  rateLimitedPtyKeyMessages: number;
-  rateLimitedPtyPasteMessages: number;
-  subscribeOps: number;
-  unsubscribeOps: number;
-  ptyInputOps: number;
-  ptyKeyOps: number;
-  ptyPasteOps: number;
-  ptyInputDispatchErrors: number;
-  inputQueuePauses: number;
-  inputQueueOverflows: number;
-  helloOps: number;
-  helloAckSent: number;
-  ptyFramesBroadcast: number;
-  ptyPatchFramesBroadcast: number;
-  ptyBytesBroadcast: number;
-  replayRequests: number;
-  replayFramesSent: number;
-  replayMisses: number;
-  sendSuccess: number;
-  sendBackpressureSignals: number;
-  sendQueued: number;
-  sendQueueFlushes: number;
-  sendQueueOverflows: number;
-  sendDrops: number;
-  sendErrors: number;
-}
 
 interface WsTransportTelemetryCounters {
   totalConnectionsAccepted: number;
@@ -146,6 +107,12 @@ interface WsTransportTelemetryCounters {
   sendErrors: number;
 }
 
+export interface WsTransportTelemetrySnapshot extends WsTransportTelemetryCounters {
+  startedAt: number;
+  uptimeMs: number;
+  activeConnections: number;
+}
+
 export const MAX_WS_MESSAGE_BYTES = 64 * 1024; // 64KB
 export const WS_PROTOCOL_VERSION = 1;
 export const WS_RATE_WINDOW_MS = 10_000; // 10 seconds
@@ -157,8 +124,6 @@ export const WS_MAX_PTY_PASTE_CHUNKS = 512;
 export const WS_MAX_PTY_PASTE_BYTES = 2 * 1024 * 1024;
 export const WS_MAX_ACTIVE_PASTE_ASSEMBLIES_PER_CLIENT = 8;
 export const WS_PTY_PASTE_ASSEMBLY_TTL_MS = 30_000;
-// Backward-compatible alias for tests/tools using the previous single-quota name.
-export const WS_MAX_MESSAGES_PER_WINDOW = WS_MAX_CONTROL_MESSAGES_PER_WINDOW;
 export const WS_MAX_SUBSCRIPTIONS = 200;
 export const WS_INPUT_PAUSE_COUNT = 32;
 const WS_INPUT_PAUSE_BYTES = 256 * 1024;
@@ -171,6 +136,27 @@ export const WS_MAX_PENDING_OUTBOUND_MESSAGES = 256;
 export const WS_MAX_PENDING_OUTBOUND_BYTES = 2 * 1024 * 1024;
 const WS_PTY_PATCH_ENABLED = process.env.CODEPIPER_WS_PTY_PATCH === "1";
 const WS_PTY_PASTE_ENABLED = process.env.CODEPIPER_WS_PTY_PASTE !== "0";
+
+/** Each operation with a row of its own counts apart. All others share "control". */
+const RATE_LIMITS = {
+  control: { max: WS_MAX_CONTROL_MESSAGES_PER_WINDOW, counter: "rateLimitedControlMessages" },
+  pty_input: {
+    max: WS_MAX_PTY_INPUT_MESSAGES_PER_WINDOW,
+    counter: "rateLimitedPtyInputMessages",
+  },
+  pty_key: { max: WS_MAX_PTY_KEY_MESSAGES_PER_WINDOW, counter: "rateLimitedPtyKeyMessages" },
+  pty_paste: {
+    max: WS_MAX_PTY_PASTE_MESSAGES_PER_WINDOW,
+    counter: "rateLimitedPtyPasteMessages",
+  },
+} as const;
+type InboundRateClass = keyof typeof RATE_LIMITS;
+
+function emptyRateWindow(): Record<InboundRateClass, number> {
+  return { control: 0, pty_input: 0, pty_key: 0, pty_paste: 0 };
+}
+
+const TOPIC = /^(?:session:[a-zA-Z0-9-]+:(?:events|pty)|sessions|notifications)$/;
 
 /**
  * Parse and validate incoming WS message with size guard.
@@ -196,6 +182,72 @@ export function parseWsMessage(raw: string | Buffer): WSMessage {
   return parsed as WSMessage;
 }
 
+function readInteger(value: unknown, field: string, min: 0 | 1): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min) {
+    const kind = min === 0 ? "non-negative" : "positive";
+    throw new Error(`Invalid message: '${field}' must be a ${kind} integer`);
+  }
+  return value;
+}
+
+function readText(value: unknown, field: string, maxLength = Infinity): string {
+  if (typeof value !== "string") {
+    throw new Error(`Invalid message: '${field}' must be a string`);
+  }
+  if (!value) {
+    throw new Error(`Invalid message: '${field}' must not be empty`);
+  }
+  if (value.length > maxLength) {
+    throw new Error(`Invalid message: '${field}' exceeds max length`);
+  }
+  return value;
+}
+
+function readTopic(value: unknown): WSTopic {
+  if (typeof value !== "string" || !value) {
+    throw new Error("Invalid message: missing 'topic' field");
+  }
+  if (!TOPIC.test(value)) {
+    throw new Error(`Invalid topic format: ${value}`);
+  }
+  return value as WSTopic;
+}
+
+function readSessionId(value: unknown): string {
+  if (typeof value !== "string" || !value) {
+    throw new Error("Invalid message: 'sessionId' must be a non-empty string");
+  }
+  if (!/^[a-zA-Z0-9-]+$/.test(value)) {
+    throw new Error("Invalid message: 'sessionId' format is invalid");
+  }
+  return value;
+}
+
+function readRequestId(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const requestId = readText(value, "requestId", 128);
+  if (!/^[a-zA-Z0-9_-]+$/.test(requestId)) {
+    throw new Error("Invalid message: 'requestId' format is invalid");
+  }
+  return requestId;
+}
+
+function readChunkCount(value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > WS_MAX_PTY_PASTE_CHUNKS
+  ) {
+    throw new Error(
+      `Invalid message: 'chunkCount' must be an integer between 1 and ${WS_MAX_PTY_PASTE_CHUNKS}`
+    );
+  }
+  return value;
+}
+
 interface ClientState {
   ws: ServerWebSocket<unknown>;
   subscriptions: Set<WSTopic>;
@@ -203,10 +255,7 @@ interface ClientState {
   /** Ends the full-speed reading of each terminal that this client shows. */
   watches: Map<WSTopic, () => void>;
   rateWindowStartedAt: number;
-  controlMessagesInWindow: number;
-  ptyInputMessagesInWindow: number;
-  ptyKeyMessagesInWindow: number;
-  ptyPasteMessagesInWindow: number;
+  messagesInWindow: Record<InboundRateClass, number>;
   consecutiveBackpressure: number;
   supportsPtyPatch: boolean;
   supportsPtyPaste: boolean;
@@ -221,7 +270,6 @@ interface ClientState {
   pendingInputs: Set<PendingInput>;
   pendingInputBytes: number;
   inputPauseTimer?: Timer;
-  pendingDisconnectReason?: DisconnectReason;
 }
 
 interface PendingInput {
@@ -256,7 +304,6 @@ interface WebSocketManagerOptions {
 export class WebSocketManager {
   private clients = new Map<ServerWebSocket<unknown>, ClientState>();
   private inputsBySession = new Map<string, Set<PendingInput>>();
-  private ptySequenceBySession = new Map<string, number>();
   private ptyLastFrameBySession = new Map<string, PtyOutputMessage>();
   private readonly enablePtyPatch: boolean;
   private readonly enablePtyPaste: boolean;
@@ -305,16 +352,8 @@ export class WebSocketManager {
     sendDrops: 0,
     sendErrors: 0,
   };
-  private eventBusUnsubscribes: Array<() => void> = [];
+  private eventBusUnsubscribes: Array<() => void>;
   private isShutdown = false;
-
-  // Valid topic patterns
-  private readonly topicPatterns = {
-    sessionEvents: /^session:[a-zA-Z0-9-]+:events$/,
-    sessionPty: /^session:[a-zA-Z0-9-]+:pty$/,
-    sessions: /^sessions$/,
-    notifications: /^notifications$/,
-  };
 
   constructor(eventBus: EventBusSubscriber, options: WebSocketManagerOptions = {}) {
     this.enablePtyPatch = options.enablePtyPatch ?? WS_PTY_PATCH_ENABLED;
@@ -322,27 +361,21 @@ export class WebSocketManager {
     this.onPtyInput = options.onPtyInput;
     this.onPtyKey = options.onPtyKey;
     this.watchTerminal = options.watchTerminal;
-    // Listen to event bus for session events
-    this.eventBusUnsubscribes.push(
+    this.eventBusUnsubscribes = [
       eventBus.on("session:event", (event) => {
-        this.handleProviderEvent(event as ProviderEvent);
-      })
-    );
-    this.eventBusUnsubscribes.push(
+        const providerEvent = event as ProviderEvent;
+        this.broadcastSessionEvent(providerEvent.sessionId, providerEvent);
+      }),
       eventBus.on("notification:created", (event) => {
         this.handleNotificationEvent("notification_created", event);
-      })
-    );
-    this.eventBusUnsubscribes.push(
+      }),
       eventBus.on("notification:read", (event) => {
         this.handleNotificationEvent("notification_read", event);
-      })
-    );
-    this.eventBusUnsubscribes.push(
+      }),
       eventBus.on("notification:counts_updated", (event) => {
         this.handleNotificationEvent("notification_counts_updated", event);
-      })
-    );
+      }),
+    ];
   }
 
   handleConnection(ws: ServerWebSocket<unknown>): void {
@@ -357,10 +390,7 @@ export class WebSocketManager {
       ptyBaseSequences: new Map(),
       watches: new Map(),
       rateWindowStartedAt: Date.now(),
-      controlMessagesInWindow: 0,
-      ptyInputMessagesInWindow: 0,
-      ptyKeyMessagesInWindow: 0,
-      ptyPasteMessagesInWindow: 0,
+      messagesInWindow: emptyRateWindow(),
       consecutiveBackpressure: 0,
       supportsPtyPatch: false,
       supportsPtyPaste: false,
@@ -390,42 +420,41 @@ export class WebSocketManager {
     }
 
     const op = message.op;
-    const rateClass = this.resolveInboundRateClass(op);
+    const rateClass = Object.hasOwn(RATE_LIMITS, op) ? (op as InboundRateClass) : "control";
     this.telemetry.inboundMessages += 1;
     if (!this.consumeMessageQuota(client, rateClass)) {
       this.telemetry.rateLimitedMessages += 1;
-      this.incrementRateLimitTelemetry(rateClass);
+      this.telemetry[RATE_LIMITS[rateClass].counter] += 1;
       this.removeClient(ws, "rate_limit", 1008, "Rate limit exceeded");
       throw new Error("WebSocket rate limit exceeded");
     }
 
-    const topic = typeof message.topic === "string" ? message.topic : "";
-
     switch (op) {
       case "hello":
-        this.handleHello(ws, message);
+        this.handleHello(client, message);
         break;
 
       case "pty_input":
-        this.handlePtyInput(ws, message);
+        this.handlePtyInput(client, message);
         break;
 
       case "pty_key":
-        this.handlePtyKey(ws, message);
+        this.handlePtyKey(client, message);
         break;
 
       case "pty_paste":
-        this.handlePtyPaste(ws, message);
+        this.handlePtyPaste(client, message);
         break;
 
       case "subscribe": {
-        const sinceSeq = this.parseOptionalSinceSeq(message.sinceSeq);
-        this.handleSubscribe(ws, topic, sinceSeq);
+        const sinceSeq =
+          message.sinceSeq === undefined ? undefined : readInteger(message.sinceSeq, "sinceSeq", 0);
+        this.handleSubscribe(client, readTopic(message.topic), sinceSeq);
         break;
       }
 
       case "unsubscribe":
-        this.handleUnsubscribe(ws, topic);
+        this.handleUnsubscribe(client, readTopic(message.topic));
         break;
 
       default:
@@ -455,11 +484,12 @@ export class WebSocketManager {
 
     const topic = `session:${sessionId}:pty` as SessionPtyTopic;
     const previous = this.ptyLastFrameBySession.get(sessionId);
+    const lastSeq = previous?.seq ?? 0;
     const frame: PtyOutputMessage = {
       topic,
       type: "pty_output",
       data: output,
-      seq: this.nextPtySequence(sessionId),
+      seq: lastSeq >= Number.MAX_SAFE_INTEGER ? 1 : lastSeq + 1,
       ...(cursor ? { cursor } : {}),
     };
     this.telemetry.ptyFramesBroadcast += 1;
@@ -469,7 +499,6 @@ export class WebSocketManager {
   }
 
   clearPtySequence(sessionId: string): void {
-    this.ptySequenceBySession.delete(sessionId);
     this.ptyLastFrameBySession.delete(sessionId);
 
     // A recovered session may reuse this ID. Do not deliver old keystrokes to it.
@@ -504,7 +533,7 @@ export class WebSocketManager {
     this.broadcastToTopic(topic, wsMessage);
   }
 
-  broadcastSessionEvent(sessionId: string, event: Record<string, unknown>): void {
+  broadcastSessionEvent(sessionId: string, event: SessionEventsMessage["data"]): void {
     if (this.isShutdown) return;
 
     const topic = `session:${sessionId}:events` as SessionEventsTopic;
@@ -526,40 +555,8 @@ export class WebSocketManager {
       startedAt: this.telemetryStartedAt,
       uptimeMs: Math.max(0, now - this.telemetryStartedAt),
       activeConnections: this.clients.size,
-      totalConnectionsAccepted: this.telemetry.totalConnectionsAccepted,
-      totalConnectionsDisconnected: this.telemetry.totalConnectionsDisconnected,
-      disconnectReasons: {
-        ...this.telemetry.disconnectReasons,
-      },
-      inboundMessages: this.telemetry.inboundMessages,
-      rateLimitedMessages: this.telemetry.rateLimitedMessages,
-      rateLimitedControlMessages: this.telemetry.rateLimitedControlMessages,
-      rateLimitedPtyInputMessages: this.telemetry.rateLimitedPtyInputMessages,
-      rateLimitedPtyKeyMessages: this.telemetry.rateLimitedPtyKeyMessages,
-      rateLimitedPtyPasteMessages: this.telemetry.rateLimitedPtyPasteMessages,
-      subscribeOps: this.telemetry.subscribeOps,
-      unsubscribeOps: this.telemetry.unsubscribeOps,
-      ptyInputOps: this.telemetry.ptyInputOps,
-      ptyKeyOps: this.telemetry.ptyKeyOps,
-      ptyPasteOps: this.telemetry.ptyPasteOps,
-      ptyInputDispatchErrors: this.telemetry.ptyInputDispatchErrors,
-      inputQueuePauses: this.telemetry.inputQueuePauses,
-      inputQueueOverflows: this.telemetry.inputQueueOverflows,
-      helloOps: this.telemetry.helloOps,
-      helloAckSent: this.telemetry.helloAckSent,
-      ptyFramesBroadcast: this.telemetry.ptyFramesBroadcast,
-      ptyPatchFramesBroadcast: this.telemetry.ptyPatchFramesBroadcast,
-      ptyBytesBroadcast: this.telemetry.ptyBytesBroadcast,
-      replayRequests: this.telemetry.replayRequests,
-      replayFramesSent: this.telemetry.replayFramesSent,
-      replayMisses: this.telemetry.replayMisses,
-      sendSuccess: this.telemetry.sendSuccess,
-      sendBackpressureSignals: this.telemetry.sendBackpressureSignals,
-      sendQueued: this.telemetry.sendQueued,
-      sendQueueFlushes: this.telemetry.sendQueueFlushes,
-      sendQueueOverflows: this.telemetry.sendQueueOverflows,
-      sendDrops: this.telemetry.sendDrops,
-      sendErrors: this.telemetry.sendErrors,
+      ...this.telemetry,
+      disconnectReasons: { ...this.telemetry.disconnectReasons },
     };
   }
 
@@ -568,7 +565,6 @@ export class WebSocketManager {
    */
   shutdown(): void {
     this.isShutdown = true;
-    this.ptySequenceBySession.clear();
     this.ptyLastFrameBySession.clear();
 
     // Unsubscribe from event bus
@@ -585,17 +581,14 @@ export class WebSocketManager {
   }
 
   /**
-   * Handle subscribe operation
+   * Handle hello operation: check the protocol version and settle the optional features.
    */
-  private handleHello(ws: ServerWebSocket<unknown>, message: WSMessage): void {
-    const client = this.clients.get(ws);
-    if (!client) {
-      throw new Error("Client not found");
-    }
-
-    const version = this.parseOptionalProtocolVersion(message.version);
-    if (version !== undefined && version !== WS_PROTOCOL_VERSION) {
-      throw new Error(`Unsupported protocol version: ${version} (server=${WS_PROTOCOL_VERSION})`);
+  private handleHello(client: ClientState, message: WSMessage): void {
+    if (message.version !== undefined) {
+      const version = readInteger(message.version, "version", 1);
+      if (version !== WS_PROTOCOL_VERSION) {
+        throw new Error(`Unsupported protocol version: ${version} (server=${WS_PROTOCOL_VERSION})`);
+      }
     }
     const supports = isRecord(message.supports) ? message.supports : {};
     client.supportsPtyPatch = this.enablePtyPatch && supports.ptyPatch === true;
@@ -616,30 +609,20 @@ export class WebSocketManager {
       },
     };
 
-    const ok = this.sendToClient(client, JSON.stringify(ack));
-    if (!ok) {
-      this.removeClient(client.ws, client.pendingDisconnectReason ?? "send_error");
-      return;
-    }
-    this.telemetry.helloAckSent += 1;
+    if (this.sendToClient(client, JSON.stringify(ack))) this.telemetry.helloAckSent += 1;
   }
 
   /**
    * Handle live PTY text input operation.
    */
-  private handlePtyInput(ws: ServerWebSocket<unknown>, message: WSMessage): void {
+  private handlePtyInput(client: ClientState, message: WSMessage): void {
     if (!this.onPtyInput) {
       throw new Error("PTY input operation is not enabled");
     }
 
-    const client = this.clients.get(ws);
-    if (!client) {
-      throw new Error("Client not found");
-    }
-
-    const sessionId = this.parseRequiredSessionId(message.sessionId);
-    const data = this.parseRequiredInputData(message.data);
-    const requestId = this.parseOptionalInputRequestId(message.requestId);
+    const sessionId = readSessionId(message.sessionId);
+    const data = readText(message.data, "data");
+    const requestId = readRequestId(message.requestId);
     this.telemetry.ptyInputOps += 1;
 
     this.queueInput(client, "pty_input", sessionId, requestId, data);
@@ -648,19 +631,14 @@ export class WebSocketManager {
   /**
    * Handle live PTY key input operation.
    */
-  private handlePtyKey(ws: ServerWebSocket<unknown>, message: WSMessage): void {
+  private handlePtyKey(client: ClientState, message: WSMessage): void {
     if (!this.onPtyKey) {
       throw new Error("PTY key operation is not enabled");
     }
 
-    const client = this.clients.get(ws);
-    if (!client) {
-      throw new Error("Client not found");
-    }
-
-    const sessionId = this.parseRequiredSessionId(message.sessionId);
-    const key = this.parseRequiredInputKey(message.key);
-    const requestId = this.parseOptionalInputRequestId(message.requestId);
+    const sessionId = readSessionId(message.sessionId);
+    const key = readText(message.key, "key", 128);
+    const requestId = readRequestId(message.requestId);
     this.telemetry.ptyKeyOps += 1;
 
     this.queueInput(client, "pty_key", sessionId, requestId, key);
@@ -672,7 +650,7 @@ export class WebSocketManager {
    * Chunks are assembled server-side and dispatched atomically once all chunks
    * arrive in strict order, preventing partial writes on transport interruption.
    */
-  private handlePtyPaste(ws: ServerWebSocket<unknown>, message: WSMessage): void {
+  private handlePtyPaste(client: ClientState, message: WSMessage): void {
     if (!this.enablePtyPaste) {
       throw new Error("PTY paste operation is disabled");
     }
@@ -680,18 +658,13 @@ export class WebSocketManager {
       throw new Error("PTY paste operation is not enabled");
     }
 
-    const client = this.clients.get(ws);
-    if (!client) {
-      throw new Error("Client not found");
-    }
-
     this.purgeExpiredPasteAssemblies(client);
 
-    const sessionId = this.parseRequiredSessionId(message.sessionId);
-    const chunkData = this.parseRequiredInputData(message.data);
-    const chunkIndex = this.parseRequiredPasteChunkIndex(message.chunkIndex);
-    const chunkCount = this.parseRequiredPasteChunkCount(message.chunkCount);
-    const requestId = this.parseOptionalInputRequestId(message.requestId);
+    const sessionId = readSessionId(message.sessionId);
+    const chunkData = readText(message.data, "data");
+    const chunkIndex = readInteger(message.chunkIndex, "chunkIndex", 0);
+    const chunkCount = readChunkCount(message.chunkCount);
+    const requestId = readRequestId(message.requestId);
 
     if (!requestId) {
       throw new Error("Invalid message: 'requestId' is required for pty_paste");
@@ -768,99 +741,30 @@ export class WebSocketManager {
     this.queueInput(client, "pty_paste", sessionId, requestId, fullPaste);
   }
 
-  private handleSubscribe(ws: ServerWebSocket<unknown>, topic: string, sinceSeq?: number): void {
-    if (!topic) {
-      throw new Error("Invalid message: missing 'topic' field");
-    }
-
-    // Validate topic format
-    this.validateTopic(topic);
-    const normalizedTopic = topic as WSTopic;
-
-    const client = this.clients.get(ws);
-    if (!client) {
-      throw new Error("Client not found");
-    }
-
-    if (
-      !client.subscriptions.has(normalizedTopic) &&
-      client.subscriptions.size >= WS_MAX_SUBSCRIPTIONS
-    ) {
+  private handleSubscribe(client: ClientState, topic: WSTopic, sinceSeq?: number): void {
+    if (!client.subscriptions.has(topic) && client.subscriptions.size >= WS_MAX_SUBSCRIPTIONS) {
       throw new Error(`Too many subscriptions (max ${WS_MAX_SUBSCRIPTIONS})`);
     }
 
-    client.subscriptions.add(normalizedTopic);
+    client.subscriptions.add(topic);
     this.telemetry.subscribeOps += 1;
 
-    if (!this.topicPatterns.sessionPty.test(normalizedTopic)) return;
+    if (!topic.endsWith(":pty")) return;
     if (sinceSeq !== undefined) {
       this.telemetry.replayRequests += 1;
-      this.telemetry.replayFramesSent += this.replayPtySince(
-        client,
-        normalizedTopic as SessionPtyTopic,
-        sinceSeq
-      );
+      this.telemetry.replayFramesSent += this.replayPtySince(client, topic, sinceSeq);
     }
     // The replay can fail and remove the client. The terminal then has no reader to release.
-    if (this.watchTerminal && this.clients.has(ws) && !client.watches.has(normalizedTopic))
-      client.watches.set(normalizedTopic, this.watchTerminal(topicSession(normalizedTopic)));
+    if (this.watchTerminal && this.clients.has(client.ws) && !client.watches.has(topic))
+      client.watches.set(topic, this.watchTerminal(topicSession(topic)));
   }
 
-  private handleUnsubscribe(ws: ServerWebSocket<unknown>, topic: string): void {
-    if (!topic) {
-      throw new Error("Invalid message: missing 'topic' field");
-    }
-    this.validateTopic(topic);
-    const normalizedTopic = topic as WSTopic;
-
-    const client = this.clients.get(ws);
-    if (!client) {
-      return; // Silently ignore if client not found
-    }
-
-    client.subscriptions.delete(normalizedTopic);
-    client.ptyBaseSequences.delete(normalizedTopic);
-    client.watches.get(normalizedTopic)?.();
-    client.watches.delete(normalizedTopic);
+  private handleUnsubscribe(client: ClientState, topic: WSTopic): void {
+    client.subscriptions.delete(topic);
+    client.ptyBaseSequences.delete(topic);
+    client.watches.get(topic)?.();
+    client.watches.delete(topic);
     this.telemetry.unsubscribeOps += 1;
-  }
-
-  private validateTopic(topic: string): void {
-    const isValid = Object.values(this.topicPatterns).some((pattern) => pattern.test(topic));
-
-    if (!isValid) {
-      throw new Error(`Invalid topic format: ${topic}`);
-    }
-  }
-
-  private resolveInboundRateClass(op: string): InboundRateClass {
-    switch (op) {
-      case "pty_input":
-        return "pty_input";
-      case "pty_key":
-        return "pty_key";
-      case "pty_paste":
-        return "pty_paste";
-      default:
-        return "control";
-    }
-  }
-
-  private incrementRateLimitTelemetry(rateClass: InboundRateClass): void {
-    switch (rateClass) {
-      case "pty_input":
-        this.telemetry.rateLimitedPtyInputMessages += 1;
-        break;
-      case "pty_key":
-        this.telemetry.rateLimitedPtyKeyMessages += 1;
-        break;
-      case "pty_paste":
-        this.telemetry.rateLimitedPtyPasteMessages += 1;
-        break;
-      default:
-        this.telemetry.rateLimitedControlMessages += 1;
-        break;
-    }
   }
 
   /**
@@ -870,40 +774,11 @@ export class WebSocketManager {
     const now = Date.now();
     if (now - client.rateWindowStartedAt >= WS_RATE_WINDOW_MS) {
       client.rateWindowStartedAt = now;
-      client.controlMessagesInWindow = 0;
-      client.ptyInputMessagesInWindow = 0;
-      client.ptyKeyMessagesInWindow = 0;
-      client.ptyPasteMessagesInWindow = 0;
+      client.messagesInWindow = emptyRateWindow();
     }
 
-    switch (rateClass) {
-      case "pty_input":
-        client.ptyInputMessagesInWindow += 1;
-        return client.ptyInputMessagesInWindow <= WS_MAX_PTY_INPUT_MESSAGES_PER_WINDOW;
-      case "pty_key":
-        client.ptyKeyMessagesInWindow += 1;
-        return client.ptyKeyMessagesInWindow <= WS_MAX_PTY_KEY_MESSAGES_PER_WINDOW;
-      case "pty_paste":
-        client.ptyPasteMessagesInWindow += 1;
-        return client.ptyPasteMessagesInWindow <= WS_MAX_PTY_PASTE_MESSAGES_PER_WINDOW;
-      default:
-        client.controlMessagesInWindow += 1;
-        return client.controlMessagesInWindow <= WS_MAX_CONTROL_MESSAGES_PER_WINDOW;
-    }
-  }
-
-  private handleProviderEvent(event: ProviderEvent): void {
-    if (this.isShutdown) {
-      return;
-    }
-
-    const topic = `session:${event.sessionId}:events` as SessionEventsTopic;
-    const message: SessionEventsMessage = {
-      topic,
-      data: event,
-    };
-
-    this.broadcastToTopic(topic, message);
+    client.messagesInWindow[rateClass] += 1;
+    return client.messagesInWindow[rateClass] <= RATE_LIMITS[rateClass].max;
   }
 
   /**
@@ -957,9 +832,7 @@ export class WebSocketManager {
         fullJson ??= JSON.stringify(fullFrame);
         payload = fullJson;
       }
-      if (!this.sendToClient(client, payload, topic)) {
-        this.removeClient(client.ws, client.pendingDisconnectReason ?? "send_error");
-      } else if (client.supportsPtyPatch) {
+      if (this.sendToClient(client, payload, topic) && client.supportsPtyPatch) {
         client.ptyBaseSequences.set(topic, fullFrame.seq);
       }
     }
@@ -983,110 +856,8 @@ export class WebSocketManager {
         continue;
       }
 
-      if (!this.sendToClient(client, messageStr)) {
-        this.removeClient(client.ws, client.pendingDisconnectReason ?? "send_error");
-      }
+      this.sendToClient(client, messageStr);
     }
-  }
-
-  private parseOptionalSinceSeq(value: unknown): number | undefined {
-    if (value === undefined) {
-      return undefined;
-    }
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-      throw new Error("Invalid message: 'sinceSeq' must be a non-negative integer");
-    }
-    return value;
-  }
-
-  private parseOptionalProtocolVersion(value: unknown): number | undefined {
-    if (value === undefined) {
-      return undefined;
-    }
-    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-      throw new Error("Invalid message: 'version' must be a positive integer");
-    }
-    return value;
-  }
-
-  private parseRequiredSessionId(value: unknown): string {
-    if (typeof value !== "string" || !value) {
-      throw new Error("Invalid message: 'sessionId' must be a non-empty string");
-    }
-    if (!/^[a-zA-Z0-9-]+$/.test(value)) {
-      throw new Error("Invalid message: 'sessionId' format is invalid");
-    }
-    return value;
-  }
-
-  private parseRequiredInputData(value: unknown): string {
-    if (typeof value !== "string") {
-      throw new Error("Invalid message: 'data' must be a string");
-    }
-    if (!value) {
-      throw new Error("Invalid message: 'data' must not be empty");
-    }
-    return value;
-  }
-
-  private parseRequiredInputKey(value: unknown): string {
-    if (typeof value !== "string") {
-      throw new Error("Invalid message: 'key' must be a string");
-    }
-    if (!value) {
-      throw new Error("Invalid message: 'key' must not be empty");
-    }
-    if (value.length > 128) {
-      throw new Error("Invalid message: 'key' exceeds max length");
-    }
-    return value;
-  }
-
-  private parseRequiredPasteChunkIndex(value: unknown): number {
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-      throw new Error("Invalid message: 'chunkIndex' must be a non-negative integer");
-    }
-    return value;
-  }
-
-  private parseRequiredPasteChunkCount(value: unknown): number {
-    if (
-      typeof value !== "number" ||
-      !Number.isInteger(value) ||
-      value <= 0 ||
-      value > WS_MAX_PTY_PASTE_CHUNKS
-    ) {
-      throw new Error(
-        `Invalid message: 'chunkCount' must be an integer between 1 and ${WS_MAX_PTY_PASTE_CHUNKS}`
-      );
-    }
-    return value;
-  }
-
-  private parseOptionalInputRequestId(value: unknown): string | undefined {
-    if (value === undefined) {
-      return undefined;
-    }
-    if (typeof value !== "string") {
-      throw new Error("Invalid message: 'requestId' must be a string");
-    }
-    if (!value) {
-      throw new Error("Invalid message: 'requestId' must not be empty");
-    }
-    if (value.length > 128) {
-      throw new Error("Invalid message: 'requestId' exceeds max length");
-    }
-    if (!/^[a-zA-Z0-9_-]+$/.test(value)) {
-      throw new Error("Invalid message: 'requestId' format is invalid");
-    }
-    return value;
-  }
-
-  private parsePolicyAction(value: unknown): PolicyAction | undefined {
-    if (value === "allow" || value === "deny" || value === "ask") {
-      return value;
-    }
-    return undefined;
   }
 
   private queueInput(
@@ -1167,50 +938,32 @@ export class WebSocketManager {
       reply = { op: `${op}_ack`, sessionId, requestId };
     } catch (error) {
       this.telemetry.ptyInputDispatchErrors += 1;
-      const errorMsg = error instanceof Error ? error.message : "Unknown dispatch error";
+      const blocked = error instanceof InputPolicyBlockedError ? error : undefined;
       const fallbackErrorMessage =
         op === "pty_key"
           ? "Failed to deliver PTY key input"
           : op === "pty_paste"
             ? "Failed to deliver PTY paste input"
             : "Failed to deliver PTY input";
-      const errorRecord =
-        typeof error === "object" && error !== null
-          ? (error as Record<string, unknown>)
-          : undefined;
-      const errorCode = typeof errorRecord?.code === "string" ? errorRecord.code : undefined;
       reply = {
         op: `${op}_error`,
         sessionId,
-        ...(requestId ? { requestId } : {}),
-        error: errorCode === "policy_blocked" ? errorMsg : fallbackErrorMessage,
+        requestId,
+        error: blocked?.message ?? fallbackErrorMessage,
+        ...(blocked && {
+          code: blocked.code,
+          status: blocked.status,
+          policyAction: blocked.policyAction,
+          provider: blocked.provider,
+        }),
       };
-
-      if (errorCode === "policy_blocked") {
-        reply.code = errorCode;
-        if (typeof errorRecord?.status === "number" && Number.isFinite(errorRecord.status)) {
-          reply.status = Math.trunc(errorRecord.status);
-        }
-        const policyAction = this.parsePolicyAction(errorRecord?.policyAction);
-        if (policyAction) {
-          reply.policyAction = policyAction;
-        }
-        if (typeof errorRecord?.provider === "string") {
-          reply.provider = errorRecord.provider;
-        }
-      }
     }
 
     if (!client.pendingInputs.has(input) || client.ws.readyState !== 1) return;
-    if (!this.sendToClient(client, JSON.stringify(reply))) {
-      this.removeClient(client.ws, client.pendingDisconnectReason ?? "send_error");
-    }
+    this.sendToClient(client, JSON.stringify(reply));
   }
 
   private purgeExpiredPasteAssemblies(client: ClientState): void {
-    if (client.pasteAssemblies.size === 0) {
-      return;
-    }
     const now = Date.now();
     for (const [requestId, assembly] of client.pasteAssemblies.entries()) {
       if (now - assembly.startedAt > WS_PTY_PASTE_ASSEMBLY_TTL_MS) {
@@ -1220,17 +973,14 @@ export class WebSocketManager {
   }
 
   /** Send the last screen if it is newer than the one the client already has. */
-  private replayPtySince(client: ClientState, topic: SessionPtyTopic, sinceSeq: number): number {
+  private replayPtySince(client: ClientState, topic: WSTopic, sinceSeq: number): number {
     const frame = this.ptyLastFrameBySession.get(topicSession(topic));
     if (!frame || frame.seq <= sinceSeq) {
       this.telemetry.replayMisses += 1;
       return 0;
     }
     if (client.ws.readyState !== 1) return 0;
-    if (!this.sendToClient(client, JSON.stringify(frame))) {
-      this.removeClient(client.ws, client.pendingDisconnectReason ?? "send_error");
-      return 0;
-    }
+    if (!this.sendToClient(client, JSON.stringify(frame))) return 0;
     if (client.supportsPtyPatch) client.ptyBaseSequences.set(topic, frame.seq);
     return 1;
   }
@@ -1296,50 +1046,46 @@ export class WebSocketManager {
     };
   }
 
+  /** Sends a message or queues it. Returns false after the client had to be removed. */
   private sendToClient(client: ClientState, message: string, liveTopic?: SessionPtyTopic): boolean {
     if (client.backpressureActive || client.pendingOutbound.length > 0) {
       return this.enqueuePendingOutbound(client, message, liveTopic);
     }
+    return this.deliver(client, message);
+  }
 
+  private deliver(client: ClientState, payload: string): boolean {
+    let status: number;
     try {
-      const status = client.ws.send(message);
-      if (typeof status === "number" && status > 0) {
-        client.consecutiveBackpressure = 0;
-        client.backpressureActive = false;
-        client.pendingDisconnectReason = undefined;
-        this.telemetry.sendSuccess += 1;
-        return true;
-      }
-
-      // 0 means dropped, -1 means backpressure.
-      if (status === -1) {
-        this.telemetry.sendBackpressureSignals += 1;
-        client.backpressureActive = true;
-        client.consecutiveBackpressure += 1;
-        if (client.consecutiveBackpressure < WS_MAX_CONSECUTIVE_BACKPRESSURE) {
-          return true;
-        }
-
-        client.pendingDisconnectReason = "backpressure";
-      } else {
-        this.telemetry.sendDrops += 1;
-        client.pendingDisconnectReason = "drop";
-      }
-
-      // Disconnect persistently slow or dropped clients to avoid unbounded pressure.
-      try {
-        client.ws.close(1013, "Backpressure");
-      } catch {
-        // best-effort close
-      }
-      return false;
+      status = client.ws.send(payload);
     } catch (error) {
       console.error(`Error sending to WebSocket:`, error);
       this.telemetry.sendErrors += 1;
-      client.pendingDisconnectReason = "send_error";
-      // Connection might be broken, clean it up
+      this.removeClient(client.ws, "send_error");
       return false;
     }
+
+    if (status > 0) {
+      client.consecutiveBackpressure = 0;
+      this.telemetry.sendSuccess += 1;
+      return true;
+    }
+
+    // 0 means dropped, -1 means backpressure.
+    // Disconnect persistently slow or dropped clients to avoid unbounded pressure.
+    if (status === -1) {
+      this.telemetry.sendBackpressureSignals += 1;
+      client.backpressureActive = true;
+      client.consecutiveBackpressure += 1;
+      if (client.consecutiveBackpressure < WS_MAX_CONSECUTIVE_BACKPRESSURE) {
+        return true;
+      }
+      this.removeClient(client.ws, "backpressure", 1013, "Backpressure");
+    } else {
+      this.telemetry.sendDrops += 1;
+      this.removeClient(client.ws, "drop", 1013, "Backpressure");
+    }
+    return false;
   }
 
   private flushPendingOutbound(client: ClientState): void {
@@ -1349,49 +1095,13 @@ export class WebSocketManager {
       client.consecutiveBackpressure = 0;
     }
     client.backpressureActive = false;
-    client.pendingDisconnectReason = undefined;
 
-    while (client.pendingOutbound.length > 0) {
-      if (client.ws.readyState !== 1) {
-        return;
-      }
+    while (client.ws.readyState === 1) {
       const next = client.pendingOutbound.shift();
-      if (!next) {
-        break;
-      }
-      client.pendingOutboundBytes = Math.max(0, client.pendingOutboundBytes - next.bytes);
-
-      try {
-        const status = client.ws.send(next.payload);
-        if (typeof status === "number" && status > 0) {
-          client.consecutiveBackpressure = 0;
-          this.telemetry.sendSuccess += 1;
-          this.telemetry.sendQueueFlushes += 1;
-          continue;
-        }
-
-        if (status === -1) {
-          this.telemetry.sendBackpressureSignals += 1;
-          client.backpressureActive = true;
-          client.consecutiveBackpressure += 1;
-          if (client.consecutiveBackpressure >= WS_MAX_CONSECUTIVE_BACKPRESSURE) {
-            client.pendingDisconnectReason = "backpressure";
-            this.removeClient(client.ws, "backpressure", 1013, "Backpressure");
-          }
-          return;
-        }
-
-        this.telemetry.sendDrops += 1;
-        client.pendingDisconnectReason = "drop";
-        this.removeClient(client.ws, "drop", 1013, "Backpressure");
-        return;
-      } catch (error) {
-        console.error(`Error sending to WebSocket:`, error);
-        this.telemetry.sendErrors += 1;
-        client.pendingDisconnectReason = "send_error";
-        this.removeClient(client.ws, "send_error");
-        return;
-      }
+      if (!next) return;
+      client.pendingOutboundBytes -= next.bytes;
+      if (!this.deliver(client, next.payload) || client.backpressureActive) return;
+      this.telemetry.sendQueueFlushes += 1;
     }
   }
 
@@ -1411,12 +1121,7 @@ export class WebSocketManager {
       nextByteSize > WS_MAX_PENDING_OUTBOUND_BYTES
     ) {
       this.telemetry.sendQueueOverflows += 1;
-      client.pendingDisconnectReason = "backpressure";
-      try {
-        client.ws.close(1013, "Backpressure");
-      } catch {
-        // best-effort close
-      }
+      this.removeClient(client.ws, "backpressure", 1013, "Backpressure");
       return false;
     }
 
@@ -1425,13 +1130,6 @@ export class WebSocketManager {
     client.pendingOutboundBytes = nextByteSize;
     this.telemetry.sendQueued += 1;
     return true;
-  }
-
-  private nextPtySequence(sessionId: string): number {
-    const current = this.ptySequenceBySession.get(sessionId) ?? 0;
-    const next = current >= Number.MAX_SAFE_INTEGER ? 1 : current + 1;
-    this.ptySequenceBySession.set(sessionId, next);
-    return next;
   }
 
   private removeClient(

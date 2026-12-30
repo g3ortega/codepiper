@@ -9,7 +9,9 @@ import {
 import { inspectRetainedWorktrees } from "../git/retainedWorktrees";
 import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIdentity";
 import type { RouteContext } from "./routes";
-import { validateCwd } from "./validation";
+import { jsonError } from "./routeUtils";
+import { getErrorMessage } from "./sqliteErrors";
+import { cwdError } from "./validation";
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   png: "image/png",
@@ -55,7 +57,7 @@ export async function handleRetainedWorktrees(req: Request, _ctx: RouteContext):
     !isRecord(body) ||
     Object.keys(body).length !== 1 ||
     typeof body.cwd !== "string" ||
-    !validateCwd(body.cwd).valid ||
+    cwdError(body.cwd) ||
     /\p{Cc}/u.test(body.cwd)
   ) {
     return Response.json(
@@ -104,8 +106,7 @@ async function resolveGitFileParams(
     validateGitRef(ref);
     validateFilePath(filePath);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid input";
-    return Response.json({ error: msg }, { status: 400 });
+    return jsonError(400, getErrorMessage(error));
   }
 
   return { cwd: result.cwd, ref, filePath };
@@ -124,8 +125,7 @@ async function statusReply(ctx: RouteContext, sessionId: string, hashed?: string
       })
     );
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -165,8 +165,7 @@ export async function handleGitBranches(
     ]);
     return Response.json({ branches, currentBranch });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -191,8 +190,7 @@ export async function handleGitLog(
     const log = await GitUtils.getLog(result.cwd, { limit });
     return Response.json({ log });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -220,8 +218,7 @@ export async function handleGitDiff(
     if (commitB) validateGitRef(commitB);
     if (filePath) validateFilePath(filePath);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid input";
-    return Response.json({ error: msg }, { status: 400 });
+    return jsonError(400, getErrorMessage(error));
   }
 
   try {
@@ -240,8 +237,7 @@ export async function handleGitDiff(
 
     return Response.json({ diff });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -293,10 +289,7 @@ export async function handleGitDiffStat(
     if (base) validateGitRef(base);
     if (ref) validateGitRef(ref);
   } catch (error) {
-    return Response.json(
-      { error: error instanceof Error ? error.message : "Invalid input" },
-      { status: 400 }
-    );
+    return jsonError(400, getErrorMessage(error));
   }
   try {
     return Response.json(
@@ -350,8 +343,7 @@ function pathsError(paths: unknown) {
       validateFilePath(path);
     }
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid input";
-    return Response.json({ error: msg }, { status: 400 });
+    return jsonError(400, getErrorMessage(error));
   }
 }
 
@@ -392,8 +384,7 @@ async function changeIndex(
   } catch (error) {
     if (error instanceof FilesChangedError)
       return Response.json({ error: error.message, changed: error.changed }, { status: 409 });
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return Response.json({ error: msg }, { status: 500 });
+    return jsonError(500, getErrorMessage(error));
   }
 }
 

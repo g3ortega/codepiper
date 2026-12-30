@@ -7,7 +7,7 @@ import { verifySessionWorktree, WorktreeIdentityError } from "../git/worktreeIde
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import { getErrorMessage, isSqliteUniqueConstraintError } from "./sqliteErrors";
-import { validateCwd } from "./validation";
+import { cwdError } from "./validation";
 
 const folderNames = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 const pageSize = 50;
@@ -17,7 +17,7 @@ function searchKey(value: string) {
 }
 
 function validPath(path: string) {
-  return validateCwd(path).valid && !/[\r\n]/.test(path);
+  return !(cwdError(path) || /[\r\n]/.test(path));
 }
 
 async function workspacePathError(path: string) {
@@ -29,10 +29,10 @@ async function workspacePathError(path: string) {
 }
 
 export async function handleBrowseFolders(req: Request): Promise<Response> {
-  const parsed = await parseJsonBody<unknown>(req);
-  if (!parsed.ok) return parsed.response;
-  if (!isRecord(parsed.body)) return jsonError(400, "Expected a JSON object.");
-  const { path = "~", query = "", hidden = false, offset = 0 } = parsed.body;
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
+  if (!isRecord(body)) return jsonError(400, "Expected a JSON object.");
+  const { path = "~", query = "", hidden = false, offset = 0 } = body;
   if (
     typeof path !== "string" ||
     typeof query !== "string" ||
@@ -235,11 +235,8 @@ export async function handleListWorkspaces(_req: Request, ctx: RouteContext): Pr
 }
 
 export async function handleCreateWorkspace(req: Request, ctx: RouteContext): Promise<Response> {
-  const parsed = await parseJsonBody<unknown>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const { body } = parsed;
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
   if (!isRecord(body)) return jsonError(400, "Expected a JSON object.");
 
   if (!body.name || typeof body.name !== "string") {
@@ -264,11 +261,10 @@ export async function handleCreateWorkspace(req: Request, ctx: RouteContext): Pr
     const workspace = ctx.db.getWorkspace(id);
     return Response.json({ workspace }, { status: 201 });
   } catch (error) {
-    const msg = getErrorMessage(error);
     if (isSqliteUniqueConstraintError(error)) {
       return jsonError(409, `Workspace name already exists: ${body.name}`);
     }
-    return jsonError(500, msg);
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -289,11 +285,8 @@ export async function handleUpdateWorkspace(
   ctx: RouteContext,
   workspaceId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody<unknown>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const { body } = parsed;
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
   if (!isRecord(body)) return jsonError(400, "Expected a JSON object.");
 
   const existing = ctx.db.getWorkspace(workspaceId);
@@ -329,11 +322,10 @@ export async function handleUpdateWorkspace(
     const workspace = ctx.db.getWorkspace(workspaceId);
     return Response.json({ workspace });
   } catch (error) {
-    const msg = getErrorMessage(error);
     if (isSqliteUniqueConstraintError(error)) {
       return jsonError(409, `Workspace name already exists: ${body.name}`);
     }
-    return jsonError(500, msg);
+    return jsonError(500, getErrorMessage(error));
   }
 }
 

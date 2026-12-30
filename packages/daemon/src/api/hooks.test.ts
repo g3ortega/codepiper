@@ -53,7 +53,6 @@ describe("Hooks Ingestion", () => {
         enabled: null,
         updatedAt: new Date(),
       })),
-      insertSessionNotification: mock(() => 1),
       insertSessionNotificationWithStatus: mock(() => ({
         id: 1,
         inserted: true,
