@@ -127,10 +127,7 @@ function button(page: Page, name: string) {
 }
 
 async function holdNext(page: Page, url: string) {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
   await page.route(
     url,
     async (route) => {

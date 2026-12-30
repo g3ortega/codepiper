@@ -684,10 +684,7 @@ test("checkout inspection ignores an obsolete response when the source changes",
   page,
 }) => {
   const state = await setup(page);
-  let finish!: () => void;
-  const held = new Promise<void>((r) => {
-    finish = r;
-  });
+  const { promise: held, resolve: finish } = Promise.withResolvers<void>();
   await page.route("**/api/git/retained-worktrees", async (route) => {
     const { cwd } = route.request().postDataJSON();
     if (cwd === state.run.repoRoot) await held;
