@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import * as OTPAuth from "otpauth";
@@ -82,6 +82,23 @@ try {
   await expect(folders.getByText("No subfolders here.")).toBeVisible();
   await folders.getByRole("button", { name: "Use folder" }).click();
   await expect(dialog.getByLabel("Working directory")).toHaveValue(project);
+  step = "save only the validated folder and choose it again in a fresh form";
+  await clickButton("Save workspace");
+  const save = page.getByRole("dialog", { name: "Save workspace" });
+  await expect(save.getByLabel("Name")).toHaveValue("sample project");
+  await save.getByLabel("Name").fill("June reports");
+  await save.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(save).toBeHidden();
+  const selected = dialog.getByLabel("Saved workspace");
+  await expect(selected.locator("option:checked")).toContainText("June reports");
+  const savedId = await selected.inputValue();
+  assert(savedId);
+  await clickButton("Close session form");
+  assert.equal((await (await context.request.get("/api/sessions")).json()).sessions.length, 0);
+  await page.reload();
+  await choose.click();
+  await selected.selectOption(savedId);
+  await expect(dialog.getByRole("region", { name: "Launch summary" })).toContainText(project);
   step = "launch a stand-in through the production session form";
   await dialog.getByText("Directory valid").waitFor();
   await expect(dialog.getByRole("button", { name: "Create Session" })).toBeEnabled();
@@ -100,6 +117,32 @@ try {
       return output.ok() && (await output.json()).output.includes("Standalone fixture ready");
     })
     .toBe(true);
+
+  step = "insert a file path from the active session without sending the draft";
+  await mkdir(join(project, "reports"));
+  await writeFile(
+    join(project, "reports", "June totals.csv"),
+    "Only the name belongs in the picker."
+  );
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await page.getByTitle("Write a message, with images").click();
+  await message.fill("Check the totals in ");
+  await clickButton("Insert path");
+  const paths = page.getByRole("dialog", { name: "Insert a path" });
+  await paths.getByRole("option", { name: "Open reports/" }).click();
+  const report = paths.getByRole("option", { name: "Insert reports/June totals.csv" });
+  await expect(report).toBeVisible();
+  await capture(page, "04-path-phone");
+  await report.click();
+  const draft = 'Check the totals in "./reports/June totals.csv"';
+  await expect(message).toHaveValue(draft);
+  await expect(message).toBeFocused();
+  await page.reload();
+  await expect(message).toHaveValue(draft);
+  const screen = await context.request.get(`/api/sessions/${id}/output`);
+  assert.equal(screen.status(), 200);
+  assert(!(await screen.json()).output.includes("June totals"));
+  await message.fill("");
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");

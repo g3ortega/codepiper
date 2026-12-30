@@ -308,8 +308,100 @@ test("a checkout source changes without inspecting until requested", async ({ pa
   expect(inspections).toEqual(["/git/store"]);
 });
 
+test("a workspace saved from a parallel run does not submit the parent form", async ({ page }) => {
+  const view = await folders(page);
+  const writes: unknown[] = [];
+  const starts: unknown[] = [];
+  await page.route("**/api/parallel", (route) => {
+    if (route.request().method() === "POST") starts.push(route.request().postDataJSON());
+    return route.fallback();
+  });
+  await page.route("**/api/workspaces", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { workspaces: [] } });
+    const input = route.request().postDataJSON();
+    writes.push(input);
+    return route.fulfill({ status: 201, json: { workspace: { id: "market", ...input } } });
+  });
+  await page.goto("/parallel?run=new");
+  const folder = page.getByLabel("Repository directory");
+  const bookmark = page.getByRole("button", { name: "Save workspace" });
+  await folder.fill("/client");
+  await expect(page.getByText("Choose a Git repository.")).toBeVisible();
+  await expect(bookmark).toHaveCount(0);
+  await folder.fill("/git/market");
+  const base = page.getByLabel("Branch or commit");
+  await base.fill("release");
+  await bookmark.click();
+  await page.getByRole("dialog", { name: "Save workspace" }).getByLabel("Name").press("Enter");
+  const select = page.getByLabel("Saved workspace");
+  await expect(select).toHaveValue("market");
+  await expect(base).toHaveValue("release");
+  await page.getByRole("button", { name: "Use typed path" }).click();
+  await expect(folder).toHaveValue("/git/market");
+  await folder.fill("/git/shop");
+  await base.fill("dev");
+  await select.selectOption("market");
+  await expect(base).toHaveValue("");
+  expect(writes).toEqual([{ name: "market", path: "/git/market" }]);
+  expect(starts).toEqual([]);
+  expect(view.posts).toEqual([]);
+});
+
 test.describe("folder picker on a phone", () => {
   test.use({ viewport: { width: 320, height: 568 }, hasTouch: true });
+
+  test("a lost workspace reply is checked without saving twice or starting a session", async ({
+    page,
+  }) => {
+    const view = await folders(page);
+    const saved = { id: "design", name: "فريق التصميم", path: `${projects}/Design system` };
+    const writes: unknown[] = [];
+    let online = true;
+    await page.route("**/api/workspaces", (route) => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        if (!online) return route.abort();
+        return route.fulfill({ json: { workspaces: writes.length ? [saved] : [] } });
+      }
+      writes.push(request.postDataJSON());
+      online = false;
+      return route.abort();
+    });
+    await view.start();
+    await view.browse.tap();
+    await view.option("Projects").tap();
+    await view.option("Design system Link").tap();
+    await view.use.tap();
+    await view.dialog.getByRole("button", { name: "Save workspace" }).tap();
+    const save = page.getByRole("dialog", { name: "Save workspace" });
+    const name = save.getByLabel("Name");
+    await expect(name).toHaveValue("Design system");
+    await expect(save.getByText(saved.path)).toBeVisible();
+    await name.fill(saved.name);
+    await expect(name).toHaveCSS("direction", "rtl");
+    const confirm = save.getByRole("button", { name: "Save", exact: true });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    const cancel = save.getByRole("button", { name: "Cancel" });
+    const endOfSave = await confirm.evaluate((el) => el.getBoundingClientRect().bottom);
+    const startOfCancel = await cancel.evaluate((el) => el.getBoundingClientRect().top);
+    expect(startOfCancel - endOfSave).toBeGreaterThanOrEqual(6);
+    expect(await save.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await capture(page, "workspace-save-phone");
+    await confirm.tap();
+    await expect(save.getByRole("alert")).toContainText("confirm the save");
+    await expect(name).not.toBeEditable();
+    online = true;
+    await save.getByRole("button", { name: "Check saved workspaces" }).tap();
+    await expect(save).toBeHidden();
+    await expect(view.dialog.getByLabel("Saved workspace")).toHaveValue(saved.id);
+    await expect(view.summary).toContainText(saved.path);
+    await view.dialog.getByRole("button", { name: "Close session form" }).tap();
+    await view.open.tap();
+    await view.dialog.getByLabel("Saved workspace").selectOption(saved.id);
+    await expect(view.summary).toContainText(saved.path);
+    expect(writes).toEqual([{ name: saved.name, path: saved.path }]);
+    expect(view.posts).toEqual([]);
+  });
 
   test("allows hidden and linked folders, long names and enlarged text", async ({ page }) => {
     const view = await folders(page);

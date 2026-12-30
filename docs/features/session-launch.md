@@ -8,7 +8,9 @@ In **New Session** or **New parallel run**, type an absolute path or choose **Br
 
 Open a folder, check the full path at the bottom, then choose **Use folder** to fill in the form. If an unfinished path fails to open, choose **Find in parent** to see possible matches. Changing repositories clears the previous branch or starting commit. You still decide when to start.
 
-The [dashboard guide](../../packages/site/src/content/docs/getting-started/dashboard.mdx#choose-a-folder) covers shortcuts and saved workspaces.
+After the directory check, **Save workspace** gives the folder a name in both launch forms. The bookmark stores only its path and name. You can keep choosing your model and branch before you start. The [dashboard guide](../../packages/site/src/content/docs/getting-started/dashboard.mdx#choose-a-folder) covers shortcuts and how to manage bookmarks.
+
+Once a session is running, use **@** in the message box to [insert a path from that session](../../packages/site/src/content/docs/guides/multi-device.mdx). The path stays in the draft until you send it.
 
 ## If a launch stalls
 

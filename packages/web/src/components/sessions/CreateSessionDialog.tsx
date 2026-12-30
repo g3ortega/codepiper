@@ -10,7 +10,7 @@ import { useProviderCatalog } from "../../lib/hooks/useProviderCatalog";
 import { chooseProvider, providerBlocker } from "../../lib/providerAvailability";
 import { cn } from "../../lib/utils";
 import type { ProviderId, Session } from "../../types/api";
-import { FolderPicker, recentFolders } from "../FolderPicker";
+import { recentFolders } from "../FolderPicker";
 import { useInitialLibraryVisit, useSessionNavigation } from "../layout/SessionNavigation";
 import { sessionPath } from "../layout/sessionOrder";
 import { Button } from "../ui/button";
@@ -24,6 +24,7 @@ import {
   DialogTrigger,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { LaunchDirectory } from "./LaunchDirectory";
 import { ModelPicker, useModelPicker } from "./ModelPicker";
 import { modelChoices } from "./modelChoice";
 import {
@@ -56,7 +57,6 @@ interface CreateSessionDialogProps {
 
 const footerAction =
   "min-h-[44px] max-w-full !h-auto !px-[14px] !py-[8px] [overflow-wrap:anywhere]";
-const loadWorkspaces = (signal: AbortSignal) => api.getWorkspaces(signal);
 const loadEnvironments = (signal: AbortSignal) => api.getEnvSets(signal);
 
 export function CreateSessionDialog({
@@ -142,10 +142,9 @@ function SessionForm({
   const [explicitProvider, setExplicitProvider] = useState(
     initialProvider ?? (query?.provider || undefined)
   );
-  const [typedPath, setTypedPath] = useState(
+  const [cwd, setCwd] = useState(
     resumeFrom ? (resumeFrom.metadata?.worktree ? "" : resumeFrom.cwd) : (query?.project ?? "")
   );
-  const [workspaceId, setWorkspaceId] = useState("");
   const [options, setOptions] = useState<LaunchOptions>(
     resumeFrom ? { ...defaultOptions, mode: "resume" } : defaultOptions
   );
@@ -158,7 +157,6 @@ function SessionForm({
   useEffect(() => {
     if (error) errorMessage.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
-  const pathList = useId();
   const branchList = useId();
   const resumeInput = useId();
   const branchInput = useId();
@@ -174,14 +172,10 @@ function SessionForm({
 
   const providerList = useProviderCatalog();
   const picker = useModelPicker(sessions);
-  const workspaceList = useLaunchCheck(loadWorkspaces);
   const envList = useLaunchCheck(loadEnvironments);
   const { providers } = providerList;
   const selected = chooseProvider(providers, explicitProvider);
-  const workspaces = workspaceList.data?.workspaces ?? [];
   const envSets = envList.data?.envSets ?? [];
-  const workspace = workspaces.find((item) => item.id === workspaceId);
-  const cwd = workspaceId ? (workspace?.path ?? "") : typedPath;
   const pathError = directoryIssue(cwd);
   const recentPaths = useMemo(() => recentFolders(sessions), [sessions]);
   const readDirectory = useMemo(
@@ -246,15 +240,9 @@ function SessionForm({
     setExplicitProvider(id);
   }
 
-  function switchWorkspace(id: string) {
-    setWorkspaceId(id);
-    edit({ worktree: undefined });
-  }
-
   function changeDirectory(path: string) {
     if (path === cwd) return;
-    setWorkspaceId("");
-    setTypedPath(path);
+    setCwd(path);
     edit({ worktree: undefined });
   }
 
@@ -339,61 +327,12 @@ function SessionForm({
                 error={modelIssue}
               />
             )}
-          <section className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <h3 className="text-sm font-semibold">Working directory</h3>
-              <FolderPicker value={cwd} recent={recentPaths} onSelect={changeDirectory} />
-            </div>
-            {!!workspaces.length && (
-              <select
-                className={selectStyle}
-                aria-label="Saved workspace"
-                value={workspaceId}
-                onChange={(event) => switchWorkspace(event.target.value)}
-              >
-                <option value="">Type a path</option>
-                {workspaces.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.name} · {entry.path}
-                  </option>
-                ))}
-              </select>
-            )}
-            {workspaceList.failed && (
-              <div role="status" className={warningStyle}>
-                Saved workspaces couldn’t load. You can still enter a path.{" "}
-                <button type="button" className={linkStyle} onClick={workspaceList.retry}>
-                  Retry workspaces
-                </button>
-              </div>
-            )}
-            {workspaceId ? (
-              <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <code className="break-all text-sm">{cwd}</code>
-                <button type="button" className={linkStyle} onClick={() => switchWorkspace("")}>
-                  Use typed path
-                </button>
-              </div>
-            ) : (
-              <>
-                <Input
-                  aria-label="Working directory"
-                  placeholder="/path/to/project"
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={typedPath}
-                  list={pathList}
-                  onChange={(event) => changeDirectory(event.target.value)}
-                  className={cn(inputStyle, "font-mono")}
-                />
-                <datalist id={pathList}>
-                  {recentPaths.map((path) => (
-                    <option key={path} value={path} />
-                  ))}
-                </datalist>
-              </>
-            )}
+          <LaunchDirectory
+            value={cwd}
+            onChange={changeDirectory}
+            recent={recentPaths}
+            valid={!!directory.data?.valid}
+          >
             {pathError ? (
               <p role="alert" className={alertStyle}>
                 {pathError}
@@ -401,7 +340,7 @@ function SessionForm({
             ) : (
               <CheckFeedback check={directory} kind="directory" />
             )}
-          </section>
+          </LaunchDirectory>
           {selected && !interactive && !providerList.pending && (
             <section className="space-y-2">
               <h3 className="text-sm font-semibold">Session mode</h3>

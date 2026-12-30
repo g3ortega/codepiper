@@ -4,11 +4,12 @@ import type { ParallelGroup, ParallelLaunch } from "@codepiper/core/src/parallel
 import { sessionProjectPath } from "@codepiper/core/src/sessionLibrary";
 import { CheckCircle2, GitBranch, GitFork, Minus, Plus, Terminal } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { FolderPicker, recentFolders } from "@/components/FolderPicker";
+import { recentFolders } from "@/components/FolderPicker";
 import {
   useInitialLibraryVisit,
   useSessionNavigation,
 } from "@/components/layout/SessionNavigation";
+import { LaunchDirectory } from "@/components/sessions/LaunchDirectory";
 import { ProviderLogo } from "@/components/sessions/ProviderLogo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +24,6 @@ import { modelChoices, parallelModels } from "../sessions/modelChoice";
 import { LaunchRecovery, type RecoveryProps } from "./LaunchRecovery";
 import { runProviders } from "./runProviders";
 
-const loadWorkspaces = (signal: AbortSignal) => api.getWorkspaces(signal);
 const positions = ["A", "B", "C", "D"];
 export const selectStyle =
   "h-11 w-full min-w-0 truncate rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring";
@@ -82,13 +82,7 @@ export function LaunchForm({
         .filter(Boolean)
     ),
   ];
-  const { data: saved } = useLaunchCheck(loadWorkspaces);
   const recent = useMemo(() => recentFolders(sessions, sessionProjectPath), [sessions]);
-  const paths = new Set([
-    ...(saved?.workspaces ?? []).map((item) => item.path),
-    ...recent,
-    ...(groups ?? []).map((group) => group.repoRoot),
-  ]);
   function changeDirectory(path: string) {
     if (path === cwd) return;
     if (cwd) setBase("");
@@ -215,67 +209,52 @@ export function LaunchForm({
             <GitBranch size={17} aria-hidden />
             Starting point
           </h2>
-          <div className="space-y-2 text-sm font-medium">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <label htmlFor="parallel-repo">Repository directory</label>
-              <FolderPicker value={cwd} recent={recent} onSelect={changeDirectory} />
-            </div>
-            <Input
-              id="parallel-repo"
-              autoComplete="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              placeholder="/path/to/project"
-              className="min-h-[44px] font-mono text-base sm:text-sm"
-              list="parallel-paths"
-              value={cwd}
-              required
-              onChange={(event) => changeDirectory(event.target.value)}
-            />
-            <datalist id="parallel-paths">
-              {[...paths].map((dir) => (
-                <option key={dir} value={dir} />
-              ))}
-            </datalist>
-          </div>
-          {cwd && !check && (
-            <p className={warningStyle} role="status">
-              Use an absolute path on the daemon host.
-            </p>
-          )}
-          {checkingDirectory && (
-            <p role="status" className="text-xs text-muted-foreground">
-              Checking repository…
-            </p>
-          )}
-          {info && (
-            <div className="flex items-start gap-2 text-xs text-muted-foreground">
-              <CheckCircle2
-                className="shrink-0 text-emerald-600 dark:text-emerald-400"
-                size={14}
-                aria-hidden
-              />
-              <span className="break-all">
-                {info.repoRoot} · {info.currentBranch}
-              </span>
-            </div>
-          )}
-          {invalid && (
-            <p role="alert" className={warningStyle}>
-              {preview.errors?.[0] ?? "Choose a Git repository."}{" "}
-              <button type="button" className="underline" onClick={recheck}>
-                Check again
-              </button>
-            </p>
-          )}
-          {checkError && (
-            <p role="status" className={warningStyle}>
-              Couldn’t check this directory. The daemon will check it at launch.{" "}
-              <button type="button" className="underline" onClick={recheck}>
-                Retry check
-              </button>
-            </p>
-          )}
+          <LaunchDirectory
+            value={cwd}
+            onChange={changeDirectory}
+            recent={recent}
+            valid={!!preview?.valid && !!preview.isGitRepo}
+            repositories={(groups ?? []).map((group) => group.repoRoot)}
+          >
+            {cwd && !check && (
+              <p className={warningStyle} role="status">
+                Use an absolute path on the daemon host.
+              </p>
+            )}
+            {checkingDirectory && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Checking repository…
+              </p>
+            )}
+            {info && (
+              <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                <CheckCircle2
+                  className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                  size={14}
+                  aria-hidden
+                />
+                <span className="break-all">
+                  {info.repoRoot} · {info.currentBranch}
+                </span>
+              </div>
+            )}
+            {invalid && (
+              <p role="alert" className={warningStyle}>
+                {preview.errors?.[0] ?? "Choose a Git repository."}{" "}
+                <button type="button" className="underline" onClick={recheck}>
+                  Check again
+                </button>
+              </p>
+            )}
+            {checkError && (
+              <p role="status" className={warningStyle}>
+                Couldn’t check this directory. The daemon will check it at launch.{" "}
+                <button type="button" className="underline" onClick={recheck}>
+                  Retry check
+                </button>
+              </p>
+            )}
+          </LaunchDirectory>
           {info?.hasUncommittedChanges && (
             <p role="status" className={warningStyle}>
               Local edits will stay in your original checkout.

@@ -996,6 +996,78 @@ const modelProvider = {
   },
 };
 
+test("saving a workspace keeps the model, effort and branch without launching", async ({
+  page,
+}) => {
+  const view = await fixture(page);
+  const path = "/git/store";
+  await page.route("**/api/providers", (route) =>
+    route.fulfill({ json: { providers: [modelProvider] } })
+  );
+  await page.route("**/api/providers/codex/models", (route) =>
+    route.fulfill({ json: { models: [{ id: "example-v2", efforts: ["low", "high"] }] } })
+  );
+  const writes: unknown[] = [];
+  const saved = { id: "new", name: "Corner shop", path };
+  await page.route("**/api/workspaces", (route) => {
+    const req = route.request();
+    if (req.method() === "GET")
+      return route.fulfill({
+        json: { workspaces: [{ id: "taken", name: "store", path: "/git/older" }] },
+      });
+    writes.push(req.postDataJSON());
+    if (writes.length === 1)
+      return route.fulfill({
+        status: 409,
+        json: { error: "Workspace name already exists: store" },
+      });
+    return route.fulfill({ status: 201, json: { workspace: saved } });
+  });
+  await view.start();
+  const bookmark = view.dialog.getByRole("button", { name: "Save workspace" });
+  await expect(bookmark).toHaveCount(0);
+  await view.cwd.fill(path);
+  await view.dialog.getByLabel(/Model and effort/).click();
+  await view.dialog.getByLabel("Model", { exact: true }).selectOption("example-v2");
+  await view.dialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high");
+  await view.dialog.getByLabel("Use Git worktree").check();
+  const branch = view.dialog.getByLabel("Branch", { exact: true });
+  await branch.fill("release");
+  await bookmark.click();
+  const save = page.getByRole("dialog", { name: "Save workspace" });
+  const name = save.getByRole("textbox", { name: "Name" });
+  await expect(name).toHaveValue("store");
+  await name.fill("Discard me");
+  await name.press("Escape");
+  await expect(bookmark).toBeFocused();
+  await expect(branch).toHaveValue("release");
+  expect(writes).toEqual([]);
+  await bookmark.press("Enter");
+  await expect(name).toHaveValue("store");
+  await name.press("Enter");
+  await expect(save.getByRole("alert")).toContainText("already exists");
+  await name.fill("  Corner shop  ");
+  await save.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(save).toBeHidden();
+  const select = view.dialog.getByLabel("Saved workspace");
+  await expect(select).toHaveValue("new");
+  await expect(select).toBeFocused();
+  await expect(branch).toHaveValue("release");
+  await expect(view.summary).toContainText("example-v2 · high effort");
+  await view.dialog.getByRole("button", { name: "Use typed path" }).click();
+  await expect(view.cwd).toHaveValue(path);
+  await expect(bookmark).toHaveCount(0);
+  await expect(view.dialog.getByText("Saved as Corner shop")).toBeVisible();
+  await expect(branch).toHaveValue("release");
+  expect(writes).toEqual([
+    { name: "store", path },
+    { name: "Corner shop", path },
+  ]);
+  expect(view.posts).toEqual([]);
+  await select.selectOption("taken");
+  await expect(view.dialog.getByLabel("Use Git worktree")).not.toBeChecked();
+});
+
 test("model selection reads the installed list on demand and separates a request from a reply", async ({
   page,
 }) => {
