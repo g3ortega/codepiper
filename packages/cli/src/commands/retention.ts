@@ -1,5 +1,5 @@
 import { constants, Database } from "bun:sqlite";
-import { statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { daemonDatabasePath } from "../../../core/src/daemonOptions";
 import { HOUR_MS, previewRetention, sessionRetention } from "../../../daemon/src/db/retention";
@@ -13,22 +13,29 @@ const empty = {
   parallelSlots: 0,
 };
 
-function openHistory(path: string): Database {
-  const db = new Database(path, { readonly: true });
+/** In WAL mode a restored copy has no WAL file. Then no daemon has it open and nothing changes it. */
+function isClosedCopy(path: string): boolean {
+  if (existsSync(`${path}-wal`)) return false;
+  const header = new Uint8Array(19);
+  const file = openSync(path, "r");
   try {
-    db.run("PRAGMA busy_timeout = 2000");
-    db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
-    return db;
-  } catch (error) {
-    db.close();
-    if ((error as { code?: string }).code !== "SQLITE_CANTOPEN") throw error;
-    // A restored copy has no WAL files, and a read-only connection cannot create them.
-    // Without them no daemon has the file open, so reading it as fixed is safe.
-    return new Database(
-      `${pathToFileURL(path).href}?immutable=1`,
-      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI
-    );
+    readSync(file, header);
+  } finally {
+    closeSync(file);
   }
+  return header[18] === 2;
+}
+
+function openHistory(path: string): Database {
+  // For such a copy, an ordinary read-only connection fails on macOS and leaves new files on Linux.
+  const db = isClosedCopy(path)
+    ? new Database(
+        `${pathToFileURL(path).href}?immutable=1`,
+        constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI
+      )
+    : new Database(path, { readonly: true });
+  db.run("PRAGMA busy_timeout = 2000");
+  return db;
 }
 
 function inspectHistory(path: string, cutoff: number | null) {

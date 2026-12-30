@@ -164,7 +164,7 @@ describe("codepiper retention", () => {
     copyFileSync(original, path);
     const env = { CODEPIPER_DB_PATH: path, CODEPIPER_RETENTION_HOURS: "24" };
     expect(report(env).wouldRemove.sessions).toBe(1);
-    expect(existsSync(`${path}-wal`)).toBe(false);
+    for (const end of ["-wal", "-shm"]) expect(existsSync(path + end)).toBe(false);
   });
 
   test("says when the history is in use instead of blaming the file", () => {
