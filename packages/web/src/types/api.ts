@@ -20,14 +20,7 @@ export type {
   TerminalScreen,
   WorkflowSource,
 } from "@codepiper/core/src/records";
-export type {
-  KnownProviderId,
-  ProviderCapabilities,
-  ProviderId,
-  ProviderInfo,
-  ProviderLaunchHints,
-  ProviderResumeCommandHints,
-} from "@codepiper/core/src/types";
+export type { ProviderCapabilities, ProviderId, ProviderInfo } from "@codepiper/core/src/types";
 
 export type Session = core.Json<SessionHandle>;
 export type SessionNotificationRecord = core.Json<core.SessionNotificationRecord>;

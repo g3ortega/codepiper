@@ -1,105 +1,39 @@
 import type { DaemonTerminalFeaturesSettings } from "@/types/api";
 
-export interface TerminalFeatureGateState {
-  enabled: boolean;
-  source: "default" | "env" | "local_override";
-}
-
-export interface TerminalFeatureFlags {
-  sessionId: string;
-  wsPtyPaste: TerminalFeatureGateState;
-  latencyProbes: TerminalFeatureGateState;
-  diagnosticsPanel: TerminalFeatureGateState;
-}
-
-type FeatureConfig = {
-  enabledEnv: string | undefined;
-  defaultEnabled: boolean;
-  localStorageKey: string;
-};
-
-function parseBooleanEnv(value: string | undefined, fallback: boolean): boolean {
-  if (value === undefined) {
-    return fallback;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (["0", "false", "off", "no", "disable", "disabled"].includes(normalized)) {
-    return false;
-  }
-  if (["1", "true", "on", "yes", "enable", "enabled"].includes(normalized)) {
-    return true;
-  }
-  return fallback;
-}
-
-function parseLocalOverride(value: string | null): boolean | undefined {
-  if (!value) {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (["1", "true", "on", "yes", "enable", "enabled"].includes(normalized)) {
-    return true;
-  }
-  if (["0", "false", "off", "no", "disable", "disabled"].includes(normalized)) {
-    return false;
-  }
+function parseSwitch(value?: string | null): boolean | undefined {
+  const word = value?.trim().toLowerCase() ?? "";
+  if (["1", "true", "on", "yes", "enable", "enabled"].includes(word)) return true;
+  if (["0", "false", "off", "no", "disable", "disabled"].includes(word)) return false;
   return undefined;
 }
 
-function getLocalOverride(storageKey: string): boolean | undefined {
-  if (typeof window === "undefined") {
-    return undefined;
-  }
+function resolveFlag(name: string, env: string | undefined, fallback: boolean): boolean {
+  let override: boolean | undefined;
   try {
-    return parseLocalOverride(window.localStorage.getItem(storageKey));
+    override = parseSwitch(window.localStorage.getItem(`codepiper:feature:${name}`));
   } catch {
-    return undefined;
+    // Storage can be unavailable in private tabs.
   }
+  return override ?? parseSwitch(env) ?? fallback;
 }
 
-function resolveFeatureState(config: FeatureConfig): TerminalFeatureGateState {
-  const override = getLocalOverride(config.localStorageKey);
-  if (override !== undefined) {
-    return {
-      enabled: override,
-      source: "local_override",
-    };
-  }
-
-  const source = config.enabledEnv === undefined ? "default" : "env";
-  const envEnabled = parseBooleanEnv(config.enabledEnv, config.defaultEnabled);
+// Vite replaces each `import.meta.env` name as text, so they stay written out in full.
+export function getTerminalFeatureFlags(daemon: DaemonTerminalFeaturesSettings | null) {
   return {
-    enabled: envEnabled,
-    source,
-  };
-}
-
-export function getTerminalFeatureFlags(
-  sessionId: string,
-  daemonTerminalFeatures?: DaemonTerminalFeaturesSettings
-): TerminalFeatureFlags {
-  const wsPtyPaste = resolveFeatureState({
-    enabledEnv: import.meta.env.VITE_CODEPIPER_FEATURE_WS_PTY_PASTE,
-    defaultEnabled: daemonTerminalFeatures?.wsPtyPasteEnabled ?? true,
-    localStorageKey: "codepiper:feature:ws_pty_paste",
-  });
-
-  const latencyProbes = resolveFeatureState({
-    enabledEnv: import.meta.env.VITE_CODEPIPER_FEATURE_TERMINAL_LATENCY_PROBES,
-    defaultEnabled: daemonTerminalFeatures?.latencyProbesEnabled ?? true,
-    localStorageKey: "codepiper:feature:terminal_latency_probes",
-  });
-
-  const diagnosticsPanel = resolveFeatureState({
-    enabledEnv: import.meta.env.VITE_CODEPIPER_FEATURE_TERMINAL_DIAGNOSTICS,
-    defaultEnabled: daemonTerminalFeatures?.diagnosticsPanelEnabled ?? false,
-    localStorageKey: "codepiper:feature:terminal_diagnostics",
-  });
-
-  return {
-    sessionId,
-    wsPtyPaste,
-    latencyProbes,
-    diagnosticsPanel,
+    wsPtyPaste: resolveFlag(
+      "ws_pty_paste",
+      import.meta.env.VITE_CODEPIPER_FEATURE_WS_PTY_PASTE,
+      daemon?.wsPtyPasteEnabled ?? true
+    ),
+    latencyProbes: resolveFlag(
+      "terminal_latency_probes",
+      import.meta.env.VITE_CODEPIPER_FEATURE_TERMINAL_LATENCY_PROBES,
+      daemon?.latencyProbesEnabled ?? true
+    ),
+    diagnosticsPanel: resolveFlag(
+      "terminal_diagnostics",
+      import.meta.env.VITE_CODEPIPER_FEATURE_TERMINAL_DIAGNOSTICS,
+      daemon?.diagnosticsPanelEnabled ?? false
+    ),
   };
 }

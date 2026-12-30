@@ -115,18 +115,11 @@ export function supportsSessionHistoryViews(capabilities: ProviderCapabilities):
   return capabilities.nativeHooks || capabilities.supportsTranscriptTailing;
 }
 
-export function getSessionDetailTabsByCapabilities(
-  capabilities: ProviderCapabilities
-): readonly SessionDetailTab[] {
-  if (supportsSessionHistoryViews(capabilities)) {
-    return DEFAULT_SESSION_DETAIL_TABS;
-  }
-  return CORE_SESSION_DETAIL_TABS;
-}
-
 export function getSessionDetailTabsForProvider(
   providerId: string,
   providers?: readonly ProviderInfo[]
 ): readonly SessionDetailTab[] {
-  return getSessionDetailTabsByCapabilities(getProviderInfo(providerId, providers).capabilities);
+  return supportsSessionHistoryViews(getProviderInfo(providerId, providers).capabilities)
+    ? DEFAULT_SESSION_DETAIL_TABS
+    : CORE_SESSION_DETAIL_TABS;
 }

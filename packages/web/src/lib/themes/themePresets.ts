@@ -336,9 +336,6 @@ export const THEMES: readonly ThemeDefinition[] = [
   },
 ];
 
-export const THEMES_BY_ID = new Map(THEMES.map((theme) => [theme.id, theme]));
-
 export function getThemeById(themeId: string | null | undefined): ThemeDefinition | undefined {
-  if (!themeId) return undefined;
-  return THEMES_BY_ID.get(themeId);
+  return THEMES.find((theme) => theme.id === themeId);
 }

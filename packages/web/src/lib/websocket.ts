@@ -4,7 +4,7 @@
 
 import { isRecord } from "@codepiper/core/src/isRecord";
 import type { WsPayloadForTopic, WsTopic } from "@/types/websocket";
-import { isWsSessionPtyTopic, isWsTopic } from "@/types/websocket";
+import { isWsTopic } from "@/types/websocket";
 
 interface WebSocketMessage {
   topic: string;
@@ -29,7 +29,11 @@ type SubscribeOptions = {
 };
 
 type InputOperation = "pty_input" | "pty_key" | "pty_paste";
-type InputFailureHandler = () => Promise<void> | void;
+type InputCallbacks = {
+  onDispatchError?: () => Promise<void> | void;
+  onAcknowledged?: () => void;
+  onUnknown?: () => void;
+};
 
 interface InputErrorControlMessage extends WebSocketControlMessage {
   op: "pty_input_error" | "pty_key_error" | "pty_paste_error";
@@ -44,25 +48,14 @@ interface InputAckControlMessage extends WebSocketControlMessage {
   requestId: string;
 }
 
-interface PendingInputRequest {
+interface PendingInputRequest extends InputCallbacks {
   op: InputOperation;
   sessionId: string;
-  onError: InputFailureHandler;
-  onAcknowledged?: () => void;
-  onUnknown?: () => void;
   timeout: ReturnType<typeof setTimeout>;
 }
 
-type SendInputOptions = {
-  onDispatchError?: InputFailureHandler;
-  onAcknowledged?: () => void;
-  onUnknown?: () => void;
-  requestId?: string;
-};
-
 const WS_INPUT_REQUEST_TTL_MS = 30_000;
 const WS_PTY_PASTE_CHUNK_CHARS = 8192;
-const WS_PTY_PASTE_MAX_CHUNKS = 512;
 const WS_PTY_PASTE_MAX_BYTES = 2 * 1024 * 1024;
 const WS_PTY_PASTE_BUFFERED_AMOUNT_LIMIT = 256 * 1024;
 const WS_PTY_PASTE_BUFFER_WAIT_MS = 8;
@@ -83,8 +76,7 @@ export class WebSocketManager {
   private connected = false;
   private pendingInputRequests = new Map<string, PendingInputRequest>();
   private pendingPasteSends = new Map<string, Promise<void>>();
-  private serverHelloAcknowledged = false;
-  private serverNegotiatedPtyPaste = false;
+  private pasteRefused = false;
   private telemetry = {
     parseErrors: 0,
     sent: inputCounts(),
@@ -122,8 +114,7 @@ export class WebSocketManager {
 
       this.ws.onopen = () => {
         if (this.ws !== socket) return;
-        this.serverHelloAcknowledged = false;
-        this.serverNegotiatedPtyPaste = false;
+        this.pasteRefused = false;
         this.reconnectAttempts = 0;
         this.setConnectedState(true);
         this.sendHello();
@@ -207,7 +198,6 @@ export class WebSocketManager {
 
   private handleControlMessage(message: WebSocketControlMessage): void {
     if (message.op === "hello_ack") {
-      this.serverHelloAcknowledged = true;
       const version = message.version;
       if (typeof version === "number" && version !== WS_PROTOCOL_VERSION) {
         console.warn(
@@ -215,12 +205,11 @@ export class WebSocketManager {
         );
       }
 
-      if (isRecord(message.features)) {
-        this.serverNegotiatedPtyPaste = message.features.ptyPaste === true;
-      }
-      if (isRecord(message.negotiated) && "ptyPaste" in message.negotiated) {
-        this.serverNegotiatedPtyPaste = message.negotiated.ptyPaste === true;
-      }
+      const offer =
+        isRecord(message.negotiated) && "ptyPaste" in message.negotiated
+          ? message.negotiated
+          : message.features;
+      this.pasteRefused = !(isRecord(offer) && offer.ptyPaste === true);
       return;
     }
 
@@ -243,11 +232,7 @@ export class WebSocketManager {
   }
 
   private sendHello(): void {
-    if (this.ws?.readyState !== WebSocket.OPEN) {
-      return;
-    }
-
-    this.ws.send(
+    this.ws?.send(
       JSON.stringify({
         op: "hello",
         version: WS_PROTOCOL_VERSION,
@@ -261,17 +246,8 @@ export class WebSocketManager {
 
   private sendSubscribe(topic: WsTopic, options?: SubscribeOptions): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      const payload: Record<string, unknown> = { op: "subscribe", topic };
-      const replayCursor = options?.getReplayCursor?.();
-      if (
-        isWsSessionPtyTopic(topic) &&
-        typeof replayCursor === "number" &&
-        Number.isInteger(replayCursor) &&
-        replayCursor >= 0
-      ) {
-        payload.sinceSeq = replayCursor;
-      }
-      this.ws.send(JSON.stringify(payload));
+      const sinceSeq = options?.getReplayCursor?.();
+      this.ws.send(JSON.stringify({ op: "subscribe", topic, sinceSeq }));
     }
   }
 
@@ -281,30 +257,27 @@ export class WebSocketManager {
     }
   }
 
-  sendPtyInput(sessionId: string, data: string, options?: SendInputOptions): boolean {
+  sendPtyInput(sessionId: string, data: string, callbacks?: InputCallbacks): boolean {
     if (!(sessionId && data)) {
       return false;
     }
 
-    return this.sendInputOperation("pty_input", sessionId, { data }, options);
+    return this.sendInputOperation("pty_input", sessionId, { data }, callbacks);
   }
 
-  sendPtyKey(sessionId: string, key: string, options?: SendInputOptions): boolean {
+  sendPtyKey(sessionId: string, key: string, callbacks?: InputCallbacks): boolean {
     if (!(sessionId && key)) {
       return false;
     }
 
-    return this.sendInputOperation("pty_key", sessionId, { key }, options);
+    return this.sendInputOperation("pty_key", sessionId, { key }, callbacks);
   }
 
-  sendPtyPaste(sessionId: string, data: string, options?: SendInputOptions): boolean {
+  sendPtyPaste(sessionId: string, data: string, callbacks?: InputCallbacks): boolean {
     if (!(sessionId && data)) {
       return false;
     }
-    if (!WS_CLIENT_PTY_PASTE_ENABLED) {
-      return false;
-    }
-    if (this.serverHelloAcknowledged && !this.serverNegotiatedPtyPaste) {
+    if (!WS_CLIENT_PTY_PASTE_ENABLED || this.pasteRefused) {
       return false;
     }
     if (this.ws?.readyState !== WebSocket.OPEN) {
@@ -312,22 +285,12 @@ export class WebSocketManager {
     }
 
     const chunks = splitIntoPasteChunks(data);
-    if (!chunks || chunks.length === 0) {
+    if (!chunks) {
       return false;
     }
 
-    const requestId = this.resolveInputRequestId({
-      requestId: options?.requestId,
-      // pty_paste needs a request id for multi-chunk assembly and ack correlation.
-      onDispatchError: options?.onDispatchError ?? (() => undefined),
-    });
-    if (!requestId) {
-      return false;
-    }
-
-    const onDispatchError: InputFailureHandler = options?.onDispatchError ?? (() => undefined);
-    this.registerPendingInputRequest("pty_paste", sessionId, requestId, onDispatchError, options);
-    this.enqueuePtyPasteSend(sessionId, requestId, chunks, onDispatchError);
+    const requestId = this.registerInputRequest("pty_paste", sessionId, callbacks);
+    this.enqueuePtyPasteSend(sessionId, requestId, chunks);
     return true;
   }
 
@@ -377,8 +340,7 @@ export class WebSocketManager {
       this.ws = null;
     }
     this.setConnectedState(false);
-    this.serverHelloAcknowledged = false;
-    this.serverNegotiatedPtyPaste = false;
+    this.pasteRefused = false;
     this.clearPendingInputRequests();
     this.pendingPasteSends.clear();
 
@@ -470,23 +432,12 @@ export class WebSocketManager {
       return;
     }
 
+    // Older daemon versions may not echo requestId.
     const requestId =
-      typeof message.requestId === "string" && message.requestId ? message.requestId : undefined;
-    let pending =
-      requestId && this.pendingInputRequests.has(requestId)
-        ? this.pendingInputRequests.get(requestId)
-        : undefined;
-    if (requestId && pending && pending.op === op && pending.sessionId === message.sessionId) {
-      this.takePendingInputRequest(requestId);
-    } else if (requestId) {
-      pending = undefined;
-    }
-
-    // Compatibility path: older daemon versions may not echo requestId.
-    if (!(pending || requestId)) {
-      pending = this.takeFirstPendingInputRequest(op, message.sessionId);
-    }
-
+      typeof message.requestId === "string" && message.requestId
+        ? message.requestId
+        : this.firstPendingInputRequest(op, message.sessionId);
+    const pending = requestId && this.pendingInputRequests.get(requestId);
     if (!pending || pending.op !== op || pending.sessionId !== message.sessionId) {
       console.warn(
         `[WebSocket] Received unmatched ${message.op} for session ${message.sessionId}`,
@@ -495,8 +446,9 @@ export class WebSocketManager {
       return;
     }
 
+    this.takePendingInputRequest(requestId);
     this.telemetry.fallbacks[op] += 1;
-    void Promise.resolve(pending.onError()).catch((error) => {
+    void Promise.resolve(pending.onDispatchError?.()).catch((error) => {
       console.error(`[WebSocket] ${message.op} fallback failed:`, error);
     });
   }
@@ -505,82 +457,36 @@ export class WebSocketManager {
     op: InputOperation,
     sessionId: string,
     payload: { data?: string; key?: string },
-    options?: SendInputOptions
+    callbacks?: InputCallbacks
   ): boolean {
     if (this.ws?.readyState !== WebSocket.OPEN) {
       return false;
     }
 
-    const requestId = this.resolveInputRequestId(options);
-    if (
-      requestId &&
-      options &&
-      (options.onDispatchError || options.onAcknowledged || options.onUnknown)
-    ) {
-      this.registerPendingInputRequest(
-        op,
-        sessionId,
-        requestId,
-        options.onDispatchError ?? (() => undefined),
-        options
-      );
-    }
-
+    const requestId = this.registerInputRequest(op, sessionId, callbacks);
     try {
-      this.ws.send(
-        JSON.stringify({
-          op,
-          sessionId,
-          ...payload,
-          ...(requestId ? { requestId } : {}),
-        })
-      );
+      this.ws.send(JSON.stringify({ op, sessionId, ...payload, requestId }));
       this.telemetry.sent[op] += 1;
       return true;
     } catch (error) {
-      if (requestId) {
-        this.takePendingInputRequest(requestId);
-      }
+      this.takePendingInputRequest(requestId);
       console.error(`[WebSocket] Failed to send ${op}:`, error);
       return false;
     }
   }
 
-  private resolveInputRequestId(options?: SendInputOptions): string | undefined {
-    const provided = options?.requestId;
-    if (typeof provided === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(provided)) {
-      return provided;
-    }
-    if (!(options?.onDispatchError || options?.onAcknowledged || options?.onUnknown)) {
-      return undefined;
-    }
-    wsInputRequestSequence = (wsInputRequestSequence + 1) % Number.MAX_SAFE_INTEGER;
-    return `wr${Date.now().toString(36)}_${wsInputRequestSequence.toString(36)}`;
-  }
-
-  private registerPendingInputRequest(
+  private registerInputRequest(
     op: InputOperation,
     sessionId: string,
-    requestId: string,
-    onError: InputFailureHandler,
-    options?: SendInputOptions
-  ): void {
-    const existing = this.pendingInputRequests.get(requestId);
-    if (existing) {
-      clearTimeout(existing.timeout);
-      existing.onUnknown?.();
-    }
+    callbacks?: InputCallbacks
+  ): string {
+    wsInputRequestSequence = (wsInputRequestSequence + 1) % Number.MAX_SAFE_INTEGER;
+    const requestId = `wr${Date.now().toString(36)}_${wsInputRequestSequence.toString(36)}`;
     const timeout = setTimeout(() => {
       this.takePendingInputRequest(requestId)?.onUnknown?.();
     }, WS_INPUT_REQUEST_TTL_MS);
-    this.pendingInputRequests.set(requestId, {
-      op,
-      sessionId,
-      onError,
-      onAcknowledged: options?.onAcknowledged,
-      onUnknown: options?.onUnknown,
-      timeout,
-    });
+    this.pendingInputRequests.set(requestId, { ...callbacks, op, sessionId, timeout });
+    return requestId;
   }
 
   private takePendingInputRequest(requestId: string): PendingInputRequest | undefined {
@@ -593,13 +499,10 @@ export class WebSocketManager {
     return pending;
   }
 
-  private takeFirstPendingInputRequest(
-    op: InputOperation,
-    sessionId: string
-  ): PendingInputRequest | undefined {
-    for (const [requestId, pending] of this.pendingInputRequests.entries()) {
+  private firstPendingInputRequest(op: InputOperation, sessionId: string): string | undefined {
+    for (const [requestId, pending] of this.pendingInputRequests) {
       if (pending.op === op && pending.sessionId === sessionId) {
-        return this.takePendingInputRequest(requestId);
+        return requestId;
       }
     }
     return undefined;
@@ -613,12 +516,7 @@ export class WebSocketManager {
     this.pendingInputRequests.clear();
   }
 
-  private enqueuePtyPasteSend(
-    sessionId: string,
-    requestId: string,
-    chunks: string[],
-    onDispatchError: InputFailureHandler
-  ): void {
+  private enqueuePtyPasteSend(sessionId: string, requestId: string, chunks: string[]): void {
     const socket = this.ws;
     const previous = this.pendingPasteSends.get(sessionId) ?? Promise.resolve();
     const queued = previous
@@ -628,10 +526,11 @@ export class WebSocketManager {
         await this.sendPtyPasteChunks(sessionId, requestId, chunks, socket);
       })
       .catch((error) => {
-        if (!this.takePendingInputRequest(requestId)) return;
+        const pending = this.takePendingInputRequest(requestId);
+        if (!pending) return;
         this.telemetry.fallbacks.pty_paste += 1;
         console.error("[WebSocket] Failed to send pty_paste:", error);
-        return Promise.resolve(onDispatchError()).catch((fallbackError) => {
+        return Promise.resolve(pending.onDispatchError?.()).catch((fallbackError) => {
           console.error("[WebSocket] pty_paste fallback failed:", fallbackError);
         });
       });
@@ -651,15 +550,10 @@ export class WebSocketManager {
     socket: WebSocket
   ): Promise<void> {
     for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
-      const ws = this.ws;
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        throw new Error("WebSocket is not connected");
-      }
-
-      await this.waitForPasteBufferDrain(ws);
+      await this.waitForPasteBufferDrain(socket);
       if (socket !== this.ws || !this.pendingInputRequests.has(requestId)) return;
 
-      ws.send(
+      socket.send(
         JSON.stringify({
           op: "pty_paste",
           sessionId,
@@ -701,15 +595,7 @@ function isWebSocketControlMessage(value: unknown): value is WebSocketControlMes
 }
 
 function splitIntoPasteChunks(data: string): string[] | null {
-  if (!data) {
-    return [];
-  }
-
   if (WS_TEXT_ENCODER.encode(data).byteLength > WS_PTY_PASTE_MAX_BYTES) {
-    return null;
-  }
-
-  if (data.length > WS_PTY_PASTE_CHUNK_CHARS * WS_PTY_PASTE_MAX_CHUNKS) {
     return null;
   }
 

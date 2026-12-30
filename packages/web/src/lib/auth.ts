@@ -69,14 +69,12 @@ async function authRequest<T>(path: string, init?: AuthRequestInit): Promise<T> 
 
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    const error = new Error(data.error || `HTTP ${response.status}`);
-    (error as any).status = response.status;
-    (error as any).code = data.code;
-    (error as any).mfaRequired = data.mfaRequired;
-    (error as any).mfaSetupRequired = data.mfaSetupRequired;
-    (error as any).setupRequired = data.setupRequired;
-    (error as any).retryAfter = data.retryAfter;
-    throw error;
+    throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {
+      status: response.status,
+      mfaRequired: data.mfaRequired,
+      mfaSetupRequired: data.mfaSetupRequired,
+      retryAfter: data.retryAfter,
+    });
   }
 
   return response.json();

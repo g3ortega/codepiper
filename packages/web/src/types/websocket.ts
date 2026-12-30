@@ -62,7 +62,3 @@ export function isWsTopic(topic: string): topic is WsTopic {
     /^session:[a-zA-Z0-9-]+:(events|pty)$/.test(topic)
   );
 }
-
-export function isWsSessionPtyTopic(topic: WsTopic): topic is WsSessionPtyTopic {
-  return /^session:[a-zA-Z0-9-]+:pty$/.test(topic);
-}

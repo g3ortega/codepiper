@@ -1,5 +1,6 @@
 import { Check, Copy, Monitor } from "lucide-react";
 import { useState } from "react";
+import { isActiveStatus } from "@/lib/utils";
 
 function AttachCopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -65,11 +66,7 @@ export function AttachView({
   const tmuxDetachCommand = `tmux detach-client -s ${tmuxName}`;
   const cliCommand = `codepiper attach ${sessionId}`;
 
-  const isAttachable =
-    sessionStatus === "STARTING" ||
-    sessionStatus === "RUNNING" ||
-    sessionStatus === "NEEDS_PERMISSION" ||
-    sessionStatus === "NEEDS_INPUT";
+  const isAttachable = isActiveStatus(sessionStatus);
 
   return (
     <div className="h-full overflow-auto bg-background">

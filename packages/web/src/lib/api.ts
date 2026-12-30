@@ -80,6 +80,12 @@ export class LaunchOutcomeUnknown extends Error {
   }
 }
 
+/** Leaves out what is undefined or empty. */
+function queryString(params: object = {}): string {
+  const given = Object.entries(params).filter(([, value]) => value !== undefined && value !== "");
+  return given.length ? `?${new URLSearchParams(given)}` : "";
+}
+
 export class ApiClient {
   private baseUrl: string;
 
@@ -98,10 +104,11 @@ export class ApiClient {
       const response = await fetch(url, {
         ...init,
         cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          ...init?.headers,
-        },
+        // For a form the browser sets the type itself, with the boundary.
+        headers:
+          init?.body instanceof FormData
+            ? init.headers
+            : { "Content-Type": "application/json", ...init?.headers },
       });
 
       if (!response.ok) {
@@ -364,30 +371,14 @@ export class ApiClient {
     filename = "voice.webm",
     signal?: AbortSignal
   ): Promise<{ transcript: string; backend: string; durationMs: number }> {
-    const url = `${this.baseUrl}/sessions/${sessionId}/terminal/transcribe`;
     const formData = new FormData();
     formData.append("audio", new File([audioBlob], filename, { type: audioBlob.type }));
 
-    const response = await fetch(url, {
+    return this.request(`/sessions/${sessionId}/terminal/transcribe`, {
       method: "POST",
       body: formData,
       signal,
     });
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData?.error) {
-          errorMessage = String(errorData.error);
-        }
-      } catch {
-        // Ignore JSON parse errors
-      }
-      throw new ApiError(errorMessage, response.status);
-    }
-
-    return await response.json();
   }
 
   async sendKeys(id: string, req: SendKeysRequest): Promise<void> {
@@ -436,18 +427,7 @@ export class ApiClient {
     query?: EventsQuery,
     signal?: AbortSignal
   ): Promise<{ events: Event[]; hasMore: boolean }> {
-    const params = new URLSearchParams();
-    if (query?.since !== undefined) params.append("since", String(query.since));
-    if (query?.before) params.append("before", String(query.before));
-    if (query?.limit) params.append("limit", String(query.limit));
-    if (query?.source) params.append("source", query.source);
-    if (query?.type) params.append("type", query.type);
-    if (query?.order) params.append("order", query.order);
-
-    const queryString = params.toString();
-    const url = `/sessions/${id}/events${queryString ? `?${queryString}` : ""}`;
-
-    return this.request(url, { signal });
+    return this.request(`/sessions/${id}/events${queryString(query)}`, { signal });
   }
 
   // Policies
@@ -554,12 +534,7 @@ export class ApiClient {
     decision?: PolicyAction;
     limit?: number;
   }): Promise<{ decisions: PolicyDecision[] }> {
-    const searchParams = new URLSearchParams();
-    if (params?.sessionId) searchParams.append("sessionId", params.sessionId);
-    if (params?.decision) searchParams.append("decision", params.decision);
-    if (params?.limit) searchParams.append("limit", String(params.limit));
-    const qs = searchParams.toString();
-    return this.request(`/policy-decisions${qs ? `?${qs}` : ""}`);
+    return this.request(`/policy-decisions${queryString(params)}`);
   }
 
   // Workflows
@@ -744,16 +719,7 @@ export class ApiClient {
     query?: NotificationListQuery,
     signal?: AbortSignal
   ): Promise<{ notifications: SessionNotificationRecord[] }> {
-    const params = new URLSearchParams();
-    if (query?.sessionId) params.append("sessionId", query.sessionId);
-    if (query?.eventType) params.append("eventType", query.eventType);
-    if (typeof query?.unreadOnly === "boolean") {
-      params.append("unreadOnly", query.unreadOnly ? "true" : "false");
-    }
-    if (typeof query?.before === "number") params.append("before", String(query.before));
-    if (typeof query?.limit === "number") params.append("limit", String(query.limit));
-    const qs = params.toString();
-    return this.request(`/notifications${qs ? `?${qs}` : ""}`, { signal });
+    return this.request(`/notifications${queryString(query)}`, { signal });
   }
 
   async getNotificationCounts(): Promise<{ counts: SessionNotificationCounts }> {

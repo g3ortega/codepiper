@@ -303,16 +303,16 @@ describe("WebSocketManager input request lifecycle", () => {
     const ack = mock(() => {});
     expect(
       manager.sendPtyInput("s", "x", {
-        requestId: "current",
         onDispatchError: failed,
         onAcknowledged: ack,
       })
     ).toBe(true);
+    const { requestId } = JSON.parse(String(ws.sentMessages[0]));
     handler.handleMessage({ op: "pty_input_error", sessionId: "s", requestId: "expired" });
     await Bun.sleep(0);
     expect(failed).not.toHaveBeenCalled();
     expect(pendingRequestCount(manager)).toBe(1);
-    handler.handleMessage({ op: "pty_input_ack", sessionId: "s", requestId: "current" });
+    handler.handleMessage({ op: "pty_input_ack", sessionId: "s", requestId });
     expect(ack).toHaveBeenCalledTimes(1);
     expect(pendingRequestCount(manager)).toBe(0);
     manager.close();
@@ -328,7 +328,6 @@ describe("WebSocketManager input request lifecycle", () => {
     const unknown = mock(() => {});
     expect(
       manager.sendPtyPaste("s", data, {
-        requestId: "paste",
         onAcknowledged: ack,
         onUnknown: unknown,
       })
@@ -342,9 +341,10 @@ describe("WebSocketManager input request lifecycle", () => {
         .join("")
     ).toBe(data);
     expect(ack).not.toHaveBeenCalled();
-    handler.handleMessage({ op: "pty_paste_ack", sessionId: "other", requestId: "paste" });
+    const { requestId } = JSON.parse(String(ws.sentMessages[0]));
+    handler.handleMessage({ op: "pty_paste_ack", sessionId: "other", requestId });
     expect(ack).not.toHaveBeenCalled();
-    handler.handleMessage({ op: "pty_paste_ack", sessionId: "s", requestId: "paste" });
+    handler.handleMessage({ op: "pty_paste_ack", sessionId: "s", requestId });
     expect(ack).toHaveBeenCalledTimes(1);
     manager.close();
     expect(unknown).not.toHaveBeenCalled();
@@ -379,27 +379,12 @@ describe("WebSocketManager input request lifecycle", () => {
   test("disables pty_paste send when server does not negotiate support", () => {
     const manager = new WebSocketManager("ws://localhost:3000/ws");
     const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).ws = ws;
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).serverHelloAcknowledged = true;
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).serverNegotiatedPtyPaste = false;
+    (manager as unknown as { ws: unknown }).ws = ws;
+    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+      op: "hello_ack",
+      version: 1,
+      negotiated: { ptyPaste: false },
+    });
 
     const sent = manager.sendPtyPaste("session-unsupported", "hello");
     expect(sent).toBe(false);

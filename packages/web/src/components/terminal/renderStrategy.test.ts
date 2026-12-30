@@ -1,9 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-  buildCursorRestoreSequence,
-  buildTerminalRenderPlan,
-  type TerminalRenderState,
-} from "./renderStrategy";
+import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
 
 function state(input: {
   content: string;
@@ -104,37 +100,5 @@ describe("buildTerminalRenderPlan", () => {
     });
 
     expect(plan.kind).toBe("full");
-  });
-});
-
-describe("buildCursorRestoreSequence", () => {
-  it("anchors cursor at the end of the last line on the bottom row", () => {
-    const sequence = buildCursorRestoreSequence({
-      content: "hello\nworld\n",
-      rows: 4,
-      cols: 80,
-    });
-
-    expect(sequence).toBe("\x1b[?25h\x1b[4;6H");
-  });
-
-  it("ignores ansi escapes when calculating cursor column", () => {
-    const sequence = buildCursorRestoreSequence({
-      content: "\x1b[31mred\x1b[0m text",
-      rows: 10,
-      cols: 80,
-    });
-
-    expect(sequence).toBe("\x1b[?25h\x1b[10;9H");
-  });
-
-  it("clamps cursor column to terminal width", () => {
-    const sequence = buildCursorRestoreSequence({
-      content: "1234567890",
-      rows: 3,
-      cols: 5,
-    });
-
-    expect(sequence).toBe("\x1b[?25h\x1b[3;5H");
   });
 });

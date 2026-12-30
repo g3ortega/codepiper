@@ -1,5 +1,5 @@
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { type ITheme, Terminal } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import {
   ArrowDown,
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   ChevronsUp,
   Keyboard,
   Loader2,
+  type LucideIcon,
   MessageSquare,
   Monitor,
   PencilLine,
@@ -17,7 +18,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import "@xterm/xterm/css/xterm.css";
@@ -48,8 +49,13 @@ import {
   type TerminalKeyboardDispatch,
 } from "./inputMapping";
 import { orderedInput, reportUndelivered } from "./orderedInput";
-import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
+import {
+  buildTerminalRenderPlan,
+  normalizeContentLines,
+  type TerminalRenderState,
+} from "./renderStrategy";
 import { type ReopenActions, SessionEndedSplash } from "./SessionEndedSplash";
+import { createTransportTelemetry, TerminalDiagnostics } from "./TerminalDiagnostics";
 
 interface TerminalViewProps extends ReopenActions {
   sessionId: string;
@@ -62,121 +68,56 @@ type ViewMode = "terminal" | "conversation" | "attach";
 
 const TERMINAL_LATENCY_SAMPLE_LIMIT = 120;
 
-function createTransportTelemetry() {
-  return {
-    wsFramesReceived: 0,
-    staleFramesDropped: 0,
-    seqGapEvents: 0,
-    fullFrameRepaints: 0,
-    incrementalRepaints: 0,
-    dispatches: { key: 0, text: 0, paste: 0 },
-    keyToEchoMs: [] as number[],
-    scrollToPaintMs: [] as number[],
-    reconnectResyncMs: [] as number[],
-  };
-}
-
 function recordLatency(samples: number[], startedAt: number) {
   samples.push(Math.max(0, performance.now() - startedAt));
   if (samples.length > TERMINAL_LATENCY_SAMPLE_LIMIT) samples.shift();
 }
 
-function lastAndP95(samples: number[]): string {
-  const sorted = [...samples].sort((a, b) => a - b);
-  const p95 = sorted[Math.floor(0.95 * (sorted.length - 1))];
-  return `${formatLatency(samples[samples.length - 1])}/${formatLatency(p95)}`;
-}
-
-function formatLatency(valueMs: number | undefined): string {
-  if (valueMs === undefined) {
-    return "--";
-  }
-  if (valueMs >= 100) {
-    return `${Math.round(valueMs)}ms`;
-  }
-  return `${valueMs.toFixed(1)}ms`;
-}
-
-interface TerminalShortcutKey {
-  label: string;
-  key: string;
-}
-
-interface TerminalCursorState {
-  x: number;
-  y: number;
-  visible: boolean;
-}
-
-const DESKTOP_SHORTCUT_KEYS: TerminalShortcutKey[] = [
-  { label: "Ctrl+C", key: "ctrl+c" },
-  { label: "Ctrl+D", key: "ctrl+d" },
-  { label: "Ctrl+L", key: "ctrl+l" },
-  { label: "Enter", key: "enter" },
-  { label: "Esc", key: "escape" },
-  { label: "Tab", key: "tab" },
-  { label: "Shift+Tab", key: "shift+tab" },
-  { label: "\u232b", key: "backspace" },
-  { label: "Del", key: "delete" },
-  { label: "\u2191", key: "up" },
-  { label: "\u2193", key: "down" },
-  { label: "\u2190", key: "left" },
-  { label: "\u2192", key: "right" },
-  { label: "PgUp", key: "pageup" },
-  { label: "PgDn", key: "pagedown" },
-  { label: "Home", key: "home" },
-  { label: "End", key: "end" },
-];
+/** The keys of the shortcut buttons and their labels, in the order for a computer. */
+const SHORTCUT_LABELS: Record<string, string> = {
+  "ctrl+c": "Ctrl+C",
+  "ctrl+d": "Ctrl+D",
+  "ctrl+l": "Ctrl+L",
+  enter: "Enter",
+  escape: "Esc",
+  tab: "Tab",
+  "shift+tab": "Shift+Tab",
+  backspace: "\u232b",
+  delete: "Del",
+  up: "\u2191",
+  down: "\u2193",
+  left: "\u2190",
+  right: "\u2192",
+  pageup: "PgUp",
+  pagedown: "PgDn",
+  home: "Home",
+  end: "End",
+};
 
 // Mobile-first ordering inspired by common terminal overlays:
 // interrupt + control keys first, then navigation cluster.
-const MOBILE_SHORTCUT_KEYS: TerminalShortcutKey[] = [
-  { label: "Ctrl+C", key: "ctrl+c" },
-  { label: "Ctrl+D", key: "ctrl+d" },
-  { label: "Esc", key: "escape" },
-  { label: "Tab", key: "tab" },
-  { label: "Enter", key: "enter" },
-  { label: "\u232b", key: "backspace" },
-  { label: "\u2190", key: "left" },
-  { label: "\u2191", key: "up" },
-  { label: "\u2193", key: "down" },
-  { label: "\u2192", key: "right" },
-  { label: "PgUp", key: "pageup" },
-  { label: "PgDn", key: "pagedown" },
-  { label: "Home", key: "home" },
-  { label: "End", key: "end" },
-  { label: "Ctrl+L", key: "ctrl+l" },
-  { label: "Del", key: "delete" },
-  { label: "Shift+Tab", key: "shift+tab" },
+const MOBILE_SHORTCUT_KEYS = [
+  "ctrl+c",
+  "ctrl+d",
+  "escape",
+  "tab",
+  "enter",
+  "backspace",
+  "left",
+  "up",
+  "down",
+  "right",
+  "pageup",
+  "pagedown",
+  "home",
+  "end",
+  "ctrl+l",
+  "delete",
+  "shift+tab",
 ];
 
-const IS_TOUCH_DEVICE =
-  typeof window !== "undefined" &&
-  (window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
-
-function isTransparentColor(value: string | undefined): boolean {
-  if (!value) return true;
-  const normalized = value.trim().toLowerCase();
-  return (
-    normalized === "transparent" ||
-    normalized === "#0000" ||
-    normalized === "#00000000" ||
-    normalized === "rgba(0,0,0,0)" ||
-    normalized === "rgba(0, 0, 0, 0)"
-  );
-}
-
-function withVisibleTerminalCursor(theme: ITheme): ITheme {
-  const cursor = isTransparentColor(theme.cursor) ? theme.foreground || "#d4d4e0" : theme.cursor;
-  const cursorAccent = isTransparentColor(theme.cursorAccent)
-    ? theme.background || "#0e1016"
-    : theme.cursorAccent;
-  return {
-    ...theme,
-    cursor,
-    cursorAccent,
-  };
-}
+const IS_TOUCH_DEVICE = window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+const SHORTCUT_KEYS = IS_TOUCH_DEVICE ? MOBILE_SHORTCUT_KEYS : Object.keys(SHORTCUT_LABELS);
 
 function isTerminalMode(value: unknown): value is TerminalMode {
   return value === "interactive" || value === "scroll" || value === "search";
@@ -198,48 +139,31 @@ function applyPtyPatch(
   return previous.slice(0, patch.start) + patch.data + previous.slice(deleteEnd);
 }
 
-function normalizeCursorState(
-  cursor: TerminalCursorState | null | undefined,
+/** Short content stands at the bottom of the screen, so the cursor moves down with it. */
+function placeCursor(
+  cursor: WsTerminalCursor | null,
+  content: string,
   term: Terminal
-): TerminalCursorState | null {
+): WsTerminalCursor | null {
   if (!cursor) return null;
-  const maxCol = Math.max(0, term.cols - 1);
-  const maxRow = Math.max(0, term.rows - 1);
+  const padding = Math.max(0, term.rows - normalizeContentLines(content).length);
   return {
-    x: Math.min(maxCol, Math.max(0, Math.floor(cursor.x))),
-    y: Math.min(maxRow, Math.max(0, Math.floor(cursor.y))),
+    x: Math.min(term.cols - 1, Math.max(0, Math.floor(cursor.x))),
+    y: Math.min(term.rows - 1, Math.max(0, Math.floor(cursor.y) + padding)),
     visible: cursor.visible !== false,
   };
 }
 
-function mapCursorToRenderedFrame(
-  cursor: TerminalCursorState | null | undefined,
-  content: string,
-  rows: number
-): TerminalCursorState | null {
-  if (!cursor) return null;
-  const trimmed = content.endsWith("\n") ? content.slice(0, -1) : content;
-  const lineCount = trimmed.split("\n").length;
-  const topPadding = Math.max(0, rows - lineCount);
-  if (topPadding === 0) {
-    return cursor;
-  }
-  return {
-    ...cursor,
-    y: cursor.y + topPadding,
-  };
-}
-
 function isSameCursorState(
-  a: TerminalCursorState | null | undefined,
-  b: TerminalCursorState | null | undefined
+  a: WsTerminalCursor | null | undefined,
+  b: WsTerminalCursor | null | undefined
 ): boolean {
   if (a === b) return true;
   if (!(a && b)) return false;
   return a.x === b.x && a.y === b.y && a.visible === b.visible;
 }
 
-function buildCursorSequence(cursor: TerminalCursorState | null): string {
+function buildCursorSequence(cursor: WsTerminalCursor | null): string {
   if (!cursor) {
     return "\x1b[?25h";
   }
@@ -249,7 +173,7 @@ function buildCursorSequence(cursor: TerminalCursorState | null): string {
   return `\x1b[?25h\x1b[${cursor.y + 1};${cursor.x + 1}H`;
 }
 
-function parseWsCursor(cursor: WsTerminalCursor): TerminalCursorState | null {
+function parseWsCursor(cursor: WsTerminalCursor): WsTerminalCursor | null {
   if (
     typeof cursor.x !== "number" ||
     typeof cursor.y !== "number" ||
@@ -263,6 +187,11 @@ function parseWsCursor(cursor: WsTerminalCursor): TerminalCursorState | null {
     y: cursor.y,
     visible: cursor.visible !== false,
   };
+}
+
+function measureLines(container: HTMLElement | null, term: Terminal | null) {
+  const rows = term?.rows || 30;
+  return { rows, lineHeight: Math.max(8, container ? container.clientHeight / rows : 18) };
 }
 
 export function TerminalView({
@@ -280,8 +209,8 @@ export function TerminalView({
   const [daemonTerminalFeatures, setDaemonTerminalFeatures] =
     useState<DaemonTerminalFeaturesSettings | null>(null);
   const terminalFeatures = useMemo(
-    () => getTerminalFeatureFlags(sessionId, daemonTerminalFeatures ?? undefined),
-    [sessionId, daemonTerminalFeatures]
+    () => getTerminalFeatureFlags(daemonTerminalFeatures),
+    [daemonTerminalFeatures]
   );
   const terminalRef = useRef<HTMLDivElement>(null);
   const terminalInstanceRef = useRef<Terminal | null>(null);
@@ -295,7 +224,6 @@ export function TerminalView({
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [diagnosticsRefreshTick, setDiagnosticsRefreshTick] = useState(0);
   const [sessionNotificationEnabled, setSessionNotificationEnabled] = useState<boolean | null>(
     null
   );
@@ -318,22 +246,20 @@ export function TerminalView({
   // A mode change from another device must not redirect a draft to the shell.
   const composerVisible =
     composerOpen && (composerFocused || viewMode !== "terminal" || terminalMode === "interactive");
-  const conversationViewEnabled = supportsConversationView;
-  const shortcutKeys = IS_TOUCH_DEVICE ? MOBILE_SHORTCUT_KEYS : DESKTOP_SHORTCUT_KEYS;
   const writeRafRef = useRef<number | null>(null);
   const pendingWriteRef = useRef<string | null>(null);
-  const pendingCursorRef = useRef<TerminalCursorState | null>(null);
+  const pendingCursorRef = useRef<WsTerminalCursor | null>(null);
   const syncSizeRef = useRef<(() => void) | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDimsRef = useRef<{ cols: number; rows: number } | null>(null);
   const lastWrittenRef = useRef<{ content: string; rows: number; cols: number } | null>(null);
   const lastRenderStateRef = useRef<TerminalRenderState | null>(null);
-  const lastCursorRef = useRef<TerminalCursorState | null>(null);
+  const lastCursorRef = useRef<WsTerminalCursor | null>(null);
   const lastPtySeqRef = useRef(0);
   const liveWriteVersionRef = useRef(0);
   const latestOutputRef = useRef<string | null>(null);
   const resyncInFlightRef = useRef(false);
-  const terminalThemeRef = useRef<ITheme>(withVisibleTerminalCursor(theme.terminal));
+  const terminalThemeRef = useRef(theme.terminal);
   const suppressScrollModeUntilRef = useRef(0);
   const activeSearchQueryRef = useRef("");
   const knownScrollInfoRef = useRef<{ position: number; total: number } | null>(null);
@@ -342,17 +268,16 @@ export function TerminalView({
   const scrollThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollInFlightRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
-  const wsConnectedRef = useRef(websocketManager.isConnected());
   const transportTelemetryRef = useRef(createTransportTelemetry());
   const pendingEchoProbeQueueRef = useRef<number[]>([]);
   const reconnectResyncStartAtRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (conversationViewEnabled || viewMode !== "conversation") {
+    if (supportsConversationView || viewMode !== "conversation") {
       return;
     }
     setViewMode("terminal");
-  }, [conversationViewEnabled, viewMode]);
+  }, [supportsConversationView, viewMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -426,6 +351,12 @@ export function TerminalView({
     }
   }, [sessionId, sessionNotificationEnabled, sessionNotificationPrefLoading]);
 
+  // Helper: update terminal mode state + ref together
+  const updateMode = useCallback((mode: TerminalMode) => {
+    setTerminalMode(mode);
+    terminalModeRef.current = mode;
+  }, []);
+
   // Subscribe to terminal mode change events via WebSocket
   useEffect(() => {
     if (isEnded) return;
@@ -439,12 +370,11 @@ export function TerminalView({
         if (mode === "scroll" && Date.now() < suppressScrollModeUntilRef.current) {
           return;
         }
-        setTerminalMode(mode);
-        terminalModeRef.current = mode;
+        updateMode(mode);
       }
     );
     return unsubscribe;
-  }, [sessionId, isEnded]);
+  }, [sessionId, isEnded, updateMode]);
 
   const noteScrollInfo = useCallback(({ mode, scrollPosition, historySize }: TerminalInfo) => {
     if (scrollPosition === undefined || historySize === undefined) return;
@@ -476,8 +406,8 @@ export function TerminalView({
   // A ref, so that settings which arrive later do not build the terminal again.
   const latencyProbesRef = useRef(false);
   useEffect(() => {
-    latencyProbesRef.current = terminalFeatures.latencyProbes.enabled;
-  }, [terminalFeatures.latencyProbes.enabled]);
+    latencyProbesRef.current = terminalFeatures.latencyProbes;
+  }, [terminalFeatures.latencyProbes]);
 
   const markInputDispatch = useCallback((kind: "key" | "text" | "paste") => {
     transportTelemetryRef.current.dispatches[kind] += 1;
@@ -503,35 +433,11 @@ export function TerminalView({
   }, []);
 
   useEffect(() => {
-    if (!showDiagnostics) {
-      return;
-    }
-    const interval = setInterval(() => {
-      setDiagnosticsRefreshTick((current) => current + 1);
-    }, 500);
-    return () => clearInterval(interval);
-  }, [showDiagnostics]);
-
-  useEffect(() => {
-    if (terminalFeatures.diagnosticsPanel.enabled || !showDiagnostics) {
+    if (terminalFeatures.diagnosticsPanel || !showDiagnostics) {
       return;
     }
     setShowDiagnostics(false);
-  }, [showDiagnostics, terminalFeatures.diagnosticsPanel.enabled]);
-
-  const terminalDiagnostics = useMemo(() => {
-    if (!showDiagnostics) {
-      return null;
-    }
-    void diagnosticsRefreshTick;
-
-    return {
-      capturedAt: Date.now(),
-      terminal: transportTelemetryRef.current,
-      ws: websocketManager.getTelemetrySnapshot(),
-      queueDepth: websocketManager.getSessionInputQueueDepth(sessionId),
-    };
-  }, [showDiagnostics, diagnosticsRefreshTick, sessionId]);
+  }, [showDiagnostics, terminalFeatures.diagnosticsPanel]);
 
   useEffect(() => {
     if (isEnded || viewMode !== "terminal" || isTextEditingTarget(document.activeElement)) return;
@@ -548,7 +454,7 @@ export function TerminalView({
   //
   // This reduces full-screen rewrites while preserving deterministic fallback.
   const writeToTerminal = useCallback(
-    (term: Terminal, data: string, cursor?: TerminalCursorState | null) => {
+    (term: Terminal, data: string, cursor?: WsTerminalCursor | null) => {
       pendingWriteRef.current = data;
       pendingCursorRef.current = cursor ?? lastCursorRef.current;
       if (writeRafRef.current !== null) {
@@ -557,11 +463,7 @@ export function TerminalView({
       writeRafRef.current = requestAnimationFrame(() => {
         if (pendingWriteRef.current !== null) {
           const content = pendingWriteRef.current;
-          const normalizedCursor = normalizeCursorState(
-            mapCursorToRenderedFrame(pendingCursorRef.current, content, term.rows),
-            term
-          );
-          const nextCursor = normalizedCursor;
+          const nextCursor = placeCursor(pendingCursorRef.current, content, term);
           const plan = buildTerminalRenderPlan(lastRenderStateRef.current, {
             content,
             rows: term.rows,
@@ -595,13 +497,12 @@ export function TerminalView({
   );
 
   useEffect(() => {
-    const normalizedTheme = withVisibleTerminalCursor(theme.terminal);
-    terminalThemeRef.current = normalizedTheme;
+    terminalThemeRef.current = theme.terminal;
 
     const term = terminalInstanceRef.current;
     if (!term) return;
 
-    term.options.theme = normalizedTheme;
+    term.options.theme = theme.terminal;
 
     const snapshot = lastWrittenRef.current?.content;
     if (snapshot) {
@@ -610,6 +511,31 @@ export function TerminalView({
       writeToTerminal(term, snapshot);
     }
   }, [theme, writeToTerminal]);
+
+  // Fetch output and write to terminal via writeToTerminal.
+  // For initial load we can drop stale responses if live WS output arrived first.
+  const fetchAndPaint = useCallback(
+    async (opts?: { dropIfLiveOutputAdvanced?: boolean; completeReconnectProbe?: boolean }) => {
+      const liveVersionAtFetchStart = liveWriteVersionRef.current;
+      try {
+        const { output } = await api.getSessionOutput(sessionId);
+        if (!(output && terminalInstanceRef.current)) return;
+        if (
+          opts?.dropIfLiveOutputAdvanced &&
+          liveWriteVersionRef.current !== liveVersionAtFetchStart
+        ) {
+          return;
+        }
+        latestOutputRef.current = output;
+        writeToTerminal(terminalInstanceRef.current, output);
+      } catch {
+        // Ignore fetch errors during transitions
+      } finally {
+        if (opts?.completeReconnectProbe) completeReconnectResyncProbe();
+      }
+    },
+    [sessionId, writeToTerminal, completeReconnectResyncProbe]
+  );
 
   // Terminal mode: dynamic cols and rows from container dimensions.
   // We measure the actual rendered cell width from xterm's DOM after opening,
@@ -657,7 +583,6 @@ export function TerminalView({
     transportTelemetryRef.current = createTransportTelemetry();
     pendingEchoProbeQueueRef.current = [];
     reconnectResyncStartAtRef.current = null;
-    wsConnectedRef.current = websocketManager.isConnected();
 
     // Defer DOM manipulation to next frame so xterm's render service is
     // fully initialized — avoids "Cannot read properties of undefined
@@ -703,31 +628,6 @@ export function TerminalView({
         if (w > 0) return w / term.cols;
       }
       return ESTIMATED_CELL_WIDTH;
-    };
-
-    // Fetch output and write to terminal via writeToTerminal.
-    // For initial load we can drop stale responses if live WS output arrived first.
-    const fetchAndPaint = async (opts?: {
-      dropIfLiveOutputAdvanced?: boolean;
-      completeReconnectProbe?: boolean;
-    }) => {
-      const liveVersionAtFetchStart = liveWriteVersionRef.current;
-      try {
-        const { output } = await api.getSessionOutput(sessionId);
-        if (!(output && terminalInstanceRef.current)) return;
-        if (
-          opts?.dropIfLiveOutputAdvanced &&
-          liveWriteVersionRef.current !== liveVersionAtFetchStart
-        ) {
-          return;
-        }
-        latestOutputRef.current = output;
-        writeToTerminal(terminalInstanceRef.current, output);
-      } catch {
-        // Ignore fetch errors during transitions
-      } finally {
-        if (opts?.completeReconnectProbe) completeReconnectResyncProbe();
-      }
     };
 
     // Calculate dynamic cols and rows from container dimensions.
@@ -782,38 +682,24 @@ export function TerminalView({
     };
     syncSizeRef.current = syncSize;
 
+    const scheduleSync = () => requestAnimationFrame(syncSize);
+
     // Initial sizing
-    requestAnimationFrame(() => syncSize());
-    const settleSyncTimer = setTimeout(() => {
-      requestAnimationFrame(() => syncSize());
-    }, 180);
+    scheduleSync();
+    const settleSyncTimer = setTimeout(scheduleSync, 180);
 
     // ResizeObserver: on container height change, resize tmux
-    const container = terminalRef.current;
-    const resizeObserver = new ResizeObserver(() => {
-      requestAnimationFrame(() => syncSize());
-    });
-    resizeObserver.observe(container);
-
-    const scheduleWindowSync = () => {
-      requestAnimationFrame(() => syncSize());
-    };
+    const resizeObserver = new ResizeObserver(scheduleSync);
+    resizeObserver.observe(terminalRef.current);
 
     const handleVisibilityOrFocus = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
-      scheduleWindowSync();
+      if (document.visibilityState !== "hidden") scheduleSync();
     };
 
-    if (typeof window !== "undefined") {
-      window.addEventListener("resize", scheduleWindowSync);
-      window.addEventListener("focus", handleVisibilityOrFocus);
-      window.addEventListener("pageshow", handleVisibilityOrFocus);
-    }
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-    }
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    window.addEventListener("pageshow", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
     // Initial output fetch
     setInitialLoaded(false);
@@ -840,8 +726,7 @@ export function TerminalView({
         // desktop view doesn't remain "phone-wrapped" until manual typing.
         if (!isEnded && isTerminalMode(info.mode) && info.mode !== "interactive" && dimsMismatch) {
           suppressScrollModeUntilRef.current = Date.now() + 250;
-          terminalModeRef.current = "interactive";
-          setTerminalMode((current) => (current === "interactive" ? current : "interactive"));
+          updateMode("interactive");
           void api
             .setTerminalMode(sessionId, "interactive")
             .catch(() => {
@@ -857,8 +742,7 @@ export function TerminalView({
         }
         if (isTerminalMode(info.mode)) {
           if (!(info.mode === "scroll" && Date.now() < suppressScrollModeUntilRef.current)) {
-            terminalModeRef.current = info.mode;
-            setTerminalMode((current) => (current === info.mode ? current : info.mode));
+            updateMode(info.mode);
           }
         }
         if (!isEnded && dimsMismatch) {
@@ -873,16 +757,15 @@ export function TerminalView({
 
     // Live WebSocket updates
     // IMPORTANT: Skip WS writes while in scroll/search mode — the only reliable
-    // content source in those modes is the explicit HTTP fetch after each scroll
-    // action (refreshTerminal). WS polling data may have been captured before
-    // the scroll completed, causing a race that overwrites scrolled content.
+    // content source in those modes is the HTTP answer to each scroll action
+    // (showScreen). WS polling data may have been captured before the scroll
+    // completed, causing a race that overwrites scrolled content.
     setConnected(websocketManager.isConnected());
     const unsubscribeConnection = websocketManager.onConnectionChange((isWsConnected) => {
       setConnected(isWsConnected);
-      if (wsConnectedRef.current && !isWsConnected) {
-        if (latencyProbesRef.current) reconnectResyncStartAtRef.current = performance.now();
+      if (!isWsConnected && latencyProbesRef.current) {
+        reconnectResyncStartAtRef.current = performance.now();
       }
-      wsConnectedRef.current = isWsConnected;
       if (isWsConnected && terminalModeRef.current === "interactive") {
         void fetchAndPaint({
           dropIfLiveOutputAdvanced: true,
@@ -943,24 +826,11 @@ export function TerminalView({
             return;
           }
 
-          if (priorSeq !== 0 && message.baseSeq !== priorSeq) {
-            transportTelemetryRef.current.seqGapEvents += 1;
-            triggerInteractiveResync();
-            return;
-          }
-
           const base = latestOutputRef.current;
-          if (base === null) {
-            transportTelemetryRef.current.seqGapEvents += 1;
-            triggerInteractiveResync();
-            return;
-          }
-
-          const patched = applyPtyPatch(base, {
-            start: message.start,
-            deleteCount: message.deleteCount,
-            data: message.data,
-          });
+          const patched =
+            base === null || (priorSeq !== 0 && message.baseSeq !== priorSeq)
+              ? null
+              : applyPtyPatch(base, message);
           if (patched === null) {
             transportTelemetryRef.current.seqGapEvents += 1;
             triggerInteractiveResync();
@@ -997,14 +867,10 @@ export function TerminalView({
       if (resizeTimerRef.current) {
         clearTimeout(resizeTimerRef.current);
       }
-      if (typeof window !== "undefined") {
-        window.removeEventListener("resize", scheduleWindowSync);
-        window.removeEventListener("focus", handleVisibilityOrFocus);
-        window.removeEventListener("pageshow", handleVisibilityOrFocus);
-      }
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-      }
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      window.removeEventListener("pageshow", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       syncSizeRef.current = null;
       unsubscribeConnection();
       unsubscribe();
@@ -1017,17 +883,13 @@ export function TerminalView({
     sessionId,
     viewMode,
     writeToTerminal,
+    fetchAndPaint,
+    updateMode,
     isEnded,
     noteScrollInfo,
     completeReconnectResyncProbe,
     completeInputEchoProbe,
   ]);
-
-  // Helper: update terminal mode state + ref together
-  const updateMode = useCallback((mode: TerminalMode) => {
-    setTerminalMode(mode);
-    terminalModeRef.current = mode;
-  }, []);
 
   const resetScrollInputPipeline = useCallback(() => {
     pendingScrollDeltaRef.current = 0;
@@ -1079,7 +941,7 @@ export function TerminalView({
         }
         if (dispatch.kind === "paste") {
           markInputDispatch("paste");
-          if (terminalFeatures.wsPtyPaste.enabled) {
+          if (terminalFeatures.wsPtyPaste) {
             const acknowledged = await new Promise<boolean>((resolve, reject) => {
               const unconfirmed = () => reject(new Error("Paste was not confirmed"));
               const accepted = websocketManager.sendPtyPaste(sessionId, text, {
@@ -1107,28 +969,9 @@ export function TerminalView({
       ensureInteractiveForLiveInput,
       markInputDispatch,
       sessionId,
-      terminalFeatures.wsPtyPaste.enabled,
+      terminalFeatures.wsPtyPaste,
     ]
   );
-
-  const handleShortcutKey = useCallback(
-    (key: string) => {
-      void sendLiveDispatch({ kind: "key", key });
-    },
-    [sendLiveDispatch]
-  );
-
-  const refreshTerminal = useCallback(async () => {
-    try {
-      const { output } = await api.getSessionOutput(sessionId);
-      if (output && terminalInstanceRef.current) {
-        latestOutputRef.current = output;
-        writeToTerminal(terminalInstanceRef.current, output);
-      }
-    } catch {
-      // ignore — WebSocket updates will catch up
-    }
-  }, [sessionId, writeToTerminal]);
 
   // Re-sync tmux dimensions on every terminal mode transition (both directions).
   // This ensures cross-device handoff can recover by simply entering/leaving
@@ -1155,10 +998,10 @@ export function TerminalView({
     }
 
     if (previousMode === "interactive" || terminalMode === "interactive") {
-      const settleTimer = setTimeout(refreshTerminal, 140);
+      const settleTimer = setTimeout(fetchAndPaint, 140);
       return () => clearTimeout(settleTimer);
     }
-  }, [terminalMode, sessionId, isEnded, viewMode, refreshTerminal, isOwnScreen]);
+  }, [terminalMode, sessionId, isEnded, viewMode, fetchAndPaint, isOwnScreen]);
 
   /** The answer to a scroll, search or mode request carries the screen that it leads to. */
   const showScreen = useCallback(
@@ -1281,11 +1124,6 @@ export function TerminalView({
   // Accumulate pixel deltas and flush them as batched line-scroll API calls
   // to avoid flooding the daemon with per-pixel requests.
 
-  const isScrollActive = useCallback(
-    () => !isEnded && viewMode === "terminal",
-    [isEnded, viewMode]
-  );
-
   const flushScrollDelta = useCallback(async () => {
     scrollThrottleRef.current = null;
     if (scrollInFlightRef.current) {
@@ -1296,9 +1134,7 @@ export function TerminalView({
     const delta = pendingScrollDeltaRef.current;
     if (delta === 0) return;
 
-    const container = terminalRef.current;
-    const rows = terminalInstanceRef.current?.rows || 30;
-    const lineHeight = Math.max(8, container ? container.clientHeight / rows : 18);
+    const { lineHeight } = measureLines(terminalRef.current, terminalInstanceRef.current);
     const pixelsPerLine = Math.max(6, lineHeight * 0.35);
     const lineDelta = delta / pixelsPerLine;
 
@@ -1309,22 +1145,14 @@ export function TerminalView({
       return;
     }
 
-    const wholeLines = lineDelta < 0 ? Math.ceil(lineDelta) : Math.floor(lineDelta);
-    if (wholeLines === 0) {
-      return;
-    }
-
     const maxBatchLines = 24;
-    const batchedLines =
-      wholeLines < 0 ? Math.max(wholeLines, -maxBatchLines) : Math.min(wholeLines, maxBatchLines);
-    pendingScrollDeltaRef.current -= batchedLines * pixelsPerLine;
-
-    const lines = Math.max(1, Math.abs(batchedLines));
-    const direction = batchedLines < 0 ? "up" : "down";
+    const lines = Math.max(-maxBatchLines, Math.min(maxBatchLines, Math.trunc(lineDelta)));
+    if (lines === 0) return;
+    pendingScrollDeltaRef.current -= lines * pixelsPerLine;
 
     scrollInFlightRef.current = true;
     try {
-      await handleScroll(direction, { lines });
+      await handleScroll(lines < 0 ? "up" : "down", { lines: Math.abs(lines) });
     } finally {
       scrollInFlightRef.current = false;
       if (pendingScrollDeltaRef.current !== 0) {
@@ -1343,67 +1171,40 @@ export function TerminalView({
     [flushScrollDelta]
   );
 
-  const queueWheelDelta = useCallback(
-    (deltaY: number, deltaMode: number, ctrlKey: boolean, preventDefault: () => void) => {
-      if (!isScrollActive()) return;
-      if (ctrlKey) return;
-      preventDefault();
-
-      const container = terminalRef.current;
-      const rows = terminalInstanceRef.current?.rows || 30;
-      const lineHeight = Math.max(8, container ? container.clientHeight / rows : 18);
-      const pageHeight = Math.max(lineHeight * rows, container?.clientHeight ?? lineHeight * rows);
-
-      let pixelDelta = deltaY;
-      if (deltaMode === 1) {
-        pixelDelta *= lineHeight;
-      } else if (deltaMode === 2) {
-        pixelDelta *= pageHeight;
-      }
-
-      if (terminalModeRef.current === "interactive" && pixelDelta > 0) {
-        return;
-      }
-
-      scheduleFlush(pixelDelta);
-    },
-    [isScrollActive, scheduleFlush]
-  );
-
   useEffect(() => {
-    if (viewMode !== "terminal") {
-      return;
-    }
     const container = terminalRef.current;
-    if (!container) {
-      return;
-    }
+    if (isEnded || viewMode !== "terminal" || !container) return;
 
     const onNativeWheel = (event: WheelEvent) => {
-      queueWheelDelta(event.deltaY, event.deltaMode, event.ctrlKey, () => {
-        event.preventDefault();
-      });
+      if (event.ctrlKey) return;
+      event.preventDefault();
+
+      const { rows, lineHeight } = measureLines(container, terminalInstanceRef.current);
+      let pixelDelta = event.deltaY;
+      if (event.deltaMode === 1) {
+        pixelDelta *= lineHeight;
+      } else if (event.deltaMode === 2) {
+        pixelDelta *= Math.max(lineHeight * rows, container.clientHeight);
+      }
+
+      if (terminalModeRef.current === "interactive" && pixelDelta > 0) return;
+      scheduleFlush(pixelDelta);
     };
 
     container.addEventListener("wheel", onNativeWheel, { capture: true, passive: false });
     return () => {
       container.removeEventListener("wheel", onNativeWheel, true);
     };
-  }, [queueWheelDelta, viewMode]);
+  }, [isEnded, viewMode, scheduleFlush]);
 
-  const handleTouchStart = useCallback(
-    (e: React.TouchEvent) => {
-      if (!isScrollActive()) return;
-      if (e.touches.length === 1) {
-        touchStartYRef.current = e.touches[0].clientY;
-      }
-    },
-    [isScrollActive]
-  );
+  const handleTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  }, []);
 
   const handleTouchMove = useCallback(
     (e: React.TouchEvent) => {
-      if (!isScrollActive()) return;
       if (touchStartYRef.current === null || e.touches.length !== 1) return;
 
       e.preventDefault();
@@ -1417,7 +1218,7 @@ export function TerminalView({
       }
       scheduleFlush(deltaY);
     },
-    [isScrollActive, scheduleFlush]
+    [scheduleFlush]
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -1449,6 +1250,20 @@ export function TerminalView({
   useEffect(() => {
     if (isEnded || viewMode !== "terminal") return;
 
+    const pageUp = () => handleScroll("up", { page: true });
+    const modeKeys: Record<TerminalMode, Record<string, (() => unknown) | undefined>> = {
+      interactive: { PageUp: pageUp },
+      scroll: {
+        PageUp: pageUp,
+        PageDown: () => handleScroll("down", { page: true }),
+        ArrowUp: () => handleScroll("up"),
+        ArrowDown: () => handleScroll("down"),
+        Escape: handleExitMode,
+        "/": startSearchMode,
+      },
+      search: { Escape: () => handleSearchAction("cancel") },
+    };
+
     // Capture runs before the focused control can handle Enter, Space or paste.
     const pageControl = (target: EventTarget | null) =>
       isTextEditingTarget(target) ||
@@ -1459,7 +1274,7 @@ export function TerminalView({
       if (pageControl(e.target)) return;
 
       if (
-        terminalFeatures.diagnosticsPanel.enabled &&
+        terminalFeatures.diagnosticsPanel &&
         e.key.toLowerCase() === "d" &&
         e.shiftKey &&
         (e.ctrlKey || e.metaKey)
@@ -1476,67 +1291,17 @@ export function TerminalView({
         return;
       }
 
-      if (terminalMode === "interactive") {
-        if (e.key === "PageUp") {
-          e.preventDefault();
-          handleScroll("up", { page: true });
-          return;
-        }
-        const dispatch = resolveKeyboardInput(e);
-        if (!dispatch) {
-          return;
-        }
-
+      const modeKey = modeKeys[terminalMode][e.key];
+      if (modeKey) {
         e.preventDefault();
-        void sendLiveDispatch(dispatch);
-      } else if (terminalMode === "scroll") {
-        switch (e.key) {
-          case "PageUp":
-            e.preventDefault();
-            handleScroll("up", { page: true });
-            return;
-          case "PageDown":
-            e.preventDefault();
-            handleScroll("down", { page: true });
-            return;
-          case "ArrowUp":
-            e.preventDefault();
-            handleScroll("up");
-            return;
-          case "ArrowDown":
-            e.preventDefault();
-            handleScroll("down");
-            return;
-          case "Escape":
-            e.preventDefault();
-            handleExitMode();
-            return;
-          case "/":
-            e.preventDefault();
-            void startSearchMode();
-            return;
-        }
-
-        const dispatch = resolveKeyboardInput(e);
-        if (!dispatch) {
-          return;
-        }
-        e.preventDefault();
-        void sendLiveDispatch(dispatch);
-      } else if (terminalMode === "search") {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          handleSearchAction("cancel");
-          return;
-        }
-
-        const dispatch = resolveKeyboardInput(e);
-        if (!dispatch) {
-          return;
-        }
-        e.preventDefault();
-        void sendLiveDispatch(dispatch);
+        modeKey();
+        return;
       }
+
+      const dispatch = resolveKeyboardInput(e);
+      if (!dispatch) return;
+      e.preventDefault();
+      sendLiveDispatch(dispatch);
     };
 
     const handlePaste = (e: ClipboardEvent) => {
@@ -1572,53 +1337,40 @@ export function TerminalView({
     handleExitMode,
     startSearchMode,
     handleSearchAction,
-    terminalFeatures.diagnosticsPanel.enabled,
+    terminalFeatures.diagnosticsPanel,
   ]);
+
+  const viewTab = (mode: ViewMode, Icon: LucideIcon, label: ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setViewMode(mode)}
+      className={`flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
+        viewMode === mode
+          ? "bg-background text-primary shadow-sm"
+          : "text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      <Icon className="h-3 w-3" />
+      {label}
+    </button>
+  );
 
   return (
     <div className="flex flex-col h-full">
       <div className="flex flex-wrap items-center justify-between border-b border-border px-2 md:px-3 py-1 md:py-1.5 bg-card/80 backdrop-blur-sm gap-y-1">
         <div className="flex flex-wrap items-center gap-1 md:gap-3 min-w-0">
           <div className="flex gap-0.5 bg-muted/40 rounded-lg p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode("terminal")}
-              className={`flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
-                viewMode === "terminal"
-                  ? "bg-background text-primary shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Monitor className="h-3 w-3" />
-              <span>Tmux</span>
-            </button>
-            {conversationViewEnabled && (
-              <button
-                type="button"
-                onClick={() => setViewMode("conversation")}
-                className={`flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
-                  viewMode === "conversation"
-                    ? "bg-background text-primary shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <MessageSquare className="h-3 w-3" />
-                <span className="hidden sm:inline">Conversation</span>
-                <span className="sm:hidden">Chat</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setViewMode("attach")}
-              className={`flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
-                viewMode === "attach"
-                  ? "bg-background text-primary shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <SquareTerminal className="h-3 w-3" />
-              <span>Attach</span>
-            </button>
+            {viewTab("terminal", Monitor, <span>Tmux</span>)}
+            {supportsConversationView &&
+              viewTab(
+                "conversation",
+                MessageSquare,
+                <>
+                  <span className="hidden sm:inline">Conversation</span>
+                  <span className="sm:hidden">Chat</span>
+                </>
+              )}
+            {viewTab("attach", SquareTerminal, <span>Attach</span>)}
           </div>
 
           {/* Connection status — hidden in attach mode */}
@@ -1735,7 +1487,7 @@ export function TerminalView({
             </button>
           )}
 
-          {viewMode === "conversation" && conversationViewEnabled && (
+          {viewMode === "conversation" && supportsConversationView && (
             <FindInConversation key={sessionId} sessionId={sessionId} />
           )}
 
@@ -1782,21 +1534,21 @@ export function TerminalView({
       {showActions && viewMode === "terminal" && !isEnded && (
         <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 md:px-3 py-1.5 bg-muted/20 overflow-x-auto scrollbar-none">
           <span className="text-[10px] text-muted-foreground/40 font-mono mr-1 shrink-0">Keys</span>
-          {shortcutKeys.map((btn) => (
+          {SHORTCUT_KEYS.map((key) => (
             <button
               type="button"
-              key={btn.key}
-              onClick={() => handleShortcutKey(btn.key)}
-              title={btn.label}
+              key={key}
+              onClick={() => sendLiveDispatch({ kind: "key", key })}
+              title={SHORTCUT_LABELS[key]}
               className="px-1.5 py-1 rounded text-[10px] font-mono text-muted-foreground/60 hover:text-foreground active:bg-accent/80 hover:bg-accent/60 transition-colors border border-transparent hover:border-border active:border-border shrink-0"
             >
-              {btn.label}
+              {SHORTCUT_LABELS[key]}
             </button>
           ))}
 
           <div className="w-px h-4 bg-border/40 mx-1 shrink-0" />
           <span className="text-[10px] text-muted-foreground/30 font-mono shrink-0 hidden sm:inline">
-            {conversationViewEnabled
+            {supportsConversationView
               ? "Live only — use Chat for history"
               : "Live terminal controls"}
           </span>
@@ -1814,14 +1566,14 @@ export function TerminalView({
               manualResume={manualResume}
               onResume={onResume}
               onRecover={onRecover}
-              canReviewConversation={conversationViewEnabled}
+              canReviewConversation={supportsConversationView}
             />
           ) : (
             <>
               {!initialLoaded && (
                 <div
                   className="absolute inset-0 z-10 flex items-center justify-center"
-                  style={{ background: theme.terminal.background || "hsl(var(--background))" }}
+                  style={{ background: theme.terminal.background }}
                 >
                   <div className="flex items-center gap-3 text-muted-foreground">
                     <div className="w-4 h-4 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
@@ -1849,10 +1601,7 @@ export function TerminalView({
                 }}
               >
                 <div className="h-full w-full overflow-hidden rounded-lg border border-border/70 shadow-[0_0_0_1px_rgba(0,0,0,0.32),0_18px_38px_rgba(0,0,0,0.2)]">
-                  <div
-                    className="h-full w-full"
-                    style={{ background: theme.terminal.background || "hsl(var(--background))" }}
-                  >
+                  <div className="h-full w-full" style={{ background: theme.terminal.background }}>
                     <div
                       ref={terminalRef}
                       className="h-full w-full"
@@ -1875,125 +1624,18 @@ export function TerminalView({
           )
         ) : viewMode === "attach" ? (
           <AttachView sessionId={sessionId} sessionStatus={sessionStatus} />
-        ) : conversationViewEnabled ? (
+        ) : supportsConversationView ? (
           <ConversationView key={sessionId} sessionId={sessionId} sessionStatus={sessionStatus} />
         ) : null}
 
-        {viewMode === "terminal" && showDiagnostics && terminalDiagnostics && (
-          <div className="absolute left-3 right-3 bottom-3 z-30 pointer-events-none md:left-auto md:right-3 md:w-[420px]">
-            <div className="pointer-events-auto rounded-lg border border-border/70 bg-card/90 shadow-xl shadow-black/30 backdrop-blur-sm">
-              <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
-                <div className="text-[11px] font-mono text-foreground/90">terminal diagnostics</div>
-                <button
-                  type="button"
-                  onClick={() => setShowDiagnostics(false)}
-                  className="text-[10px] font-mono text-muted-foreground/70 hover:text-foreground transition-colors"
-                  title="Hide diagnostics"
-                >
-                  close
-                </button>
-              </div>
-              <div className="max-h-[40vh] overflow-auto px-3 py-2 text-[10px] font-mono text-muted-foreground/80">
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                  <span>captured</span>
-                  <span className="text-right text-foreground/85">
-                    {new Date(terminalDiagnostics.capturedAt).toLocaleTimeString()}
-                  </span>
-                  <span>flags</span>
-                  <span className="text-right text-foreground/85">
-                    paste:{terminalFeatures.wsPtyPaste.enabled ? "on" : "off"} probes:
-                    {terminalFeatures.latencyProbes.enabled ? "on" : "off"}
-                  </span>
-                  <span>ws state</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.connected ? "connected" : "disconnected"}
-                  </span>
-                  <span>ws reconnect attempts</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.reconnectAttempts}
-                  </span>
-                  <span>ws parse errors</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.parseErrors}
-                  </span>
-                  <span>session queue</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.queueDepth.pendingInputRequests}
-                  </span>
-                  <span>paste queue active</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.queueDepth.hasPendingPasteQueue ? "yes" : "no"}
-                  </span>
-                </div>
-
-                <div className="my-2 h-px bg-border/60" />
-
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                  <span>dispatch key/text/paste</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.dispatches.key}/
-                    {terminalDiagnostics.terminal.dispatches.text}/
-                    {terminalDiagnostics.terminal.dispatches.paste}
-                  </span>
-                  <span>key→echo last/p95</span>
-                  <span className="text-right text-foreground/85">
-                    {lastAndP95(terminalDiagnostics.terminal.keyToEchoMs)}
-                  </span>
-                  <span>scroll→paint last/p95</span>
-                  <span className="text-right text-foreground/85">
-                    {lastAndP95(terminalDiagnostics.terminal.scrollToPaintMs)}
-                  </span>
-                  <span>reconnect→resync last/p95</span>
-                  <span className="text-right text-foreground/85">
-                    {lastAndP95(terminalDiagnostics.terminal.reconnectResyncMs)}
-                  </span>
-                  <span>ws frames</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.wsFramesReceived}
-                  </span>
-                  <span>repaints full/inc</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.fullFrameRepaints}/
-                    {terminalDiagnostics.terminal.incrementalRepaints}
-                  </span>
-                  <span>stale drops / seq gaps</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.terminal.staleFramesDropped}/
-                    {terminalDiagnostics.terminal.seqGapEvents}
-                  </span>
-                  <span>replay cursor</span>
-                  <span className="text-right text-foreground/85">{lastPtySeqRef.current}</span>
-                </div>
-
-                <div className="my-2 h-px bg-border/60" />
-
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                  <span>pty sent in/keys/paste</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.sent.pty_input}/{terminalDiagnostics.ws.sent.pty_key}/
-                    {terminalDiagnostics.ws.sent.pty_paste}
-                  </span>
-                  <span>pty ack in/keys/paste</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.acks.pty_input}/{terminalDiagnostics.ws.acks.pty_key}/
-                    {terminalDiagnostics.ws.acks.pty_paste}
-                  </span>
-                  <span>pty err in/keys/paste</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.errors.pty_input}/
-                    {terminalDiagnostics.ws.errors.pty_key}/
-                    {terminalDiagnostics.ws.errors.pty_paste}
-                  </span>
-                  <span>fallback in/keys/paste</span>
-                  <span className="text-right text-foreground/85">
-                    {terminalDiagnostics.ws.fallbacks.pty_input}/
-                    {terminalDiagnostics.ws.fallbacks.pty_key}/
-                    {terminalDiagnostics.ws.fallbacks.pty_paste}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
+        {viewMode === "terminal" && showDiagnostics && (
+          <TerminalDiagnostics
+            sessionId={sessionId}
+            features={terminalFeatures}
+            telemetryRef={transportTelemetryRef}
+            lastSeqRef={lastPtySeqRef}
+            onClose={() => setShowDiagnostics(false)}
+          />
         )}
       </div>
 

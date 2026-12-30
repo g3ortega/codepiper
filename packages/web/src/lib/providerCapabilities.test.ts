@@ -7,7 +7,6 @@ import {
   FALLBACK_PROVIDER_OPTIONS,
   getProviderCapabilityLabels,
   getProviderInfo,
-  getSessionDetailTabsByCapabilities,
   getSessionDetailTabsForProvider,
   supportsSessionHistoryViews,
 } from "./providerCapabilities";
@@ -99,7 +98,7 @@ describe("providerCapabilities", () => {
       throw new Error("Expected claude-code fallback provider");
     }
 
-    const tabs = getSessionDetailTabsByCapabilities(claude.capabilities);
+    const tabs = getSessionDetailTabsForProvider(claude.id);
     expect(tabs).toEqual(DEFAULT_SESSION_DETAIL_TABS);
   });
 
@@ -110,7 +109,7 @@ describe("providerCapabilities", () => {
       throw new Error("Expected codex fallback provider");
     }
 
-    const tabs = getSessionDetailTabsByCapabilities(codex.capabilities);
+    const tabs = getSessionDetailTabsForProvider(codex.id);
     expect(tabs).toEqual(["terminal", "git", "policies"]);
     expect(supportsSessionHistoryViews(codex.capabilities)).toBe(false);
   });
