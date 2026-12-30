@@ -6,7 +6,6 @@ import {
   cancelWorkflow,
   createWorkflow,
   getWorkflowStatus,
-  parseWorkflowCancelOptions,
   parseWorkflowCreateOptions,
   parseWorkflowListOptions,
   parseWorkflowLogsOptions,
@@ -150,28 +149,6 @@ describe("Workflow CLI Options Parsing", () => {
 
     test("throws error if execution ID is missing", () => {
       expect(() => parseWorkflowStatusOptions([])).toThrow("execution ID is required");
-    });
-  });
-
-  describe("parseWorkflowCancelOptions", () => {
-    test("parses valid cancel command", () => {
-      const args = ["exec-123"];
-      const options = parseWorkflowCancelOptions(args);
-
-      expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
-    });
-
-    test("parses cancel command with custom socket", () => {
-      const args = ["exec-123", "--socket", "/custom/path.sock"];
-      const options = parseWorkflowCancelOptions(args);
-
-      expect(options.executionId).toBe("exec-123");
-      expect(options.socket).toBe("/custom/path.sock");
-    });
-
-    test("throws error if execution ID is missing", () => {
-      expect(() => parseWorkflowCancelOptions([])).toThrow("execution ID is required");
     });
   });
 

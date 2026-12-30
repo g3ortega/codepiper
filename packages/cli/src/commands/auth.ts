@@ -1,5 +1,6 @@
 import { getSocketPath, readErrorJson, readJson, responseErrorMessage } from "../lib/api";
 import { commandValue } from "../lib/args";
+import { colors, success } from "../lib/format";
 
 interface AuthOptions {
   socket: string;
@@ -58,17 +59,16 @@ async function handleStatus(socket: string): Promise<void> {
   );
 
   console.log("Auth Configuration:");
-  if (status.setupRequired) {
-    console.log("  Password:  \x1b[33mNot set\x1b[0m (setup required)");
-  } else {
-    console.log("  Password:  \x1b[32mConfigured\x1b[0m");
-  }
-
-  if (status.mfaEnabled) {
-    console.log("  MFA:       \x1b[32mEnabled\x1b[0m");
-  } else {
-    console.log("  MFA:       \x1b[33mDisabled\x1b[0m");
-  }
+  console.log(
+    status.setupRequired
+      ? `  Password:  ${colors.yellow}Not set${colors.reset} (setup required)`
+      : `  Password:  ${colors.green}Configured${colors.reset}`
+  );
+  console.log(
+    status.mfaEnabled
+      ? `  MFA:       ${colors.green}Enabled${colors.reset}`
+      : `  MFA:       ${colors.yellow}Disabled${colors.reset}`
+  );
 }
 
 interface ResetPasswordFlags {
@@ -99,7 +99,7 @@ async function handleResetPassword(socket: string, args: string[]): Promise<void
       }
     );
 
-    console.log("\x1b[32m✓\x1b[0m Password rotated with a generated secure value");
+    success("Password rotated with a generated secure value");
     console.log(`  New password: ${result.password}`);
     console.log("  All existing sessions have been invalidated.");
     console.log("  Keep this password secure and complete MFA onboarding if prompted.");
@@ -127,24 +127,25 @@ async function handleResetPassword(socket: string, args: string[]): Promise<void
     body: JSON.stringify({ password }),
   });
 
-  console.log("\x1b[32m✓\x1b[0m Password reset successfully");
+  success("Password reset successfully");
   console.log("  All existing sessions have been invalidated.");
 }
 
-async function handleResetMfa(socket: string): Promise<void> {
-  process.stdout.write("Are you sure you want to disable MFA? (yes/no): ");
-  const answer = await readLineFromStdin();
+async function confirmed(question: string): Promise<boolean> {
+  process.stdout.write(`${question} (yes/no): `);
+  if ((await readLineFromStdin()).toLowerCase() === "yes") return true;
+  console.log("Cancelled.");
+  return false;
+}
 
-  if (answer.toLowerCase() !== "yes") {
-    console.log("Cancelled.");
-    return;
-  }
+async function handleResetMfa(socket: string): Promise<void> {
+  if (!(await confirmed("Are you sure you want to disable MFA?"))) return;
 
   await daemonRequest(socket, "/auth/cli/reset-mfa", {
     method: "POST",
   });
 
-  console.log("\x1b[32m✓\x1b[0m MFA has been disabled");
+  success("MFA has been disabled");
 }
 
 async function handleSessions(socket: string): Promise<void> {
@@ -178,19 +179,13 @@ async function handleSessions(socket: string): Promise<void> {
 }
 
 async function handleRevokeAll(socket: string): Promise<void> {
-  process.stdout.write("Revoke all active sessions? (yes/no): ");
-  const answer = await readLineFromStdin();
-
-  if (answer.toLowerCase() !== "yes") {
-    console.log("Cancelled.");
-    return;
-  }
+  if (!(await confirmed("Revoke all active sessions?"))) return;
 
   await daemonRequest(socket, "/auth/sessions/revoke-all", {
     method: "POST",
   });
 
-  console.log("\x1b[32m✓\x1b[0m All sessions have been revoked");
+  success("All sessions have been revoked");
 }
 
 function parseUserAgent(ua: string | null): string {
@@ -203,20 +198,13 @@ function parseUserAgent(ua: string | null): string {
   return "Browser";
 }
 
-async function readLineFromStdin(): Promise<string> {
-  const buf = Buffer.alloc(1024);
-  const n = await new Promise<number>((resolve) => {
+function readLineFromStdin(): Promise<string> {
+  return new Promise((resolve) => {
     process.stdin.once("readable", () => {
-      const chunk = process.stdin.read();
-      if (chunk) {
-        chunk.copy(buf);
-        resolve(chunk.length);
-      } else {
-        resolve(0);
-      }
+      const chunk: Buffer | null = process.stdin.read();
+      resolve(chunk?.toString("utf-8", 0, 1024).trim() ?? "");
     });
   });
-  return buf.subarray(0, n).toString("utf-8").trim();
 }
 
 async function readPasswordFromStdin(): Promise<string> {

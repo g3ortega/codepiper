@@ -1,7 +1,7 @@
 import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
 import { getFlag, getOption, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
-import { recordId } from "../lib/records";
+import { deleteRecord, recordId, updateRecord } from "../lib/records";
 
 interface PolicySet {
   id: string;
@@ -85,7 +85,6 @@ async function createPolicySet(args: string[]): Promise<void> {
 }
 
 async function updatePolicySet(args: string[]): Promise<void> {
-  const socket = getSocket(args);
   const id = await recordId("policy set", args);
 
   const body: Record<string, unknown> = {};
@@ -97,27 +96,13 @@ async function updatePolicySet(args: string[]): Promise<void> {
   if (description) body.description = description;
   if (isDefault) body.isDefault = true;
 
-  if (Object.keys(body).length === 0) {
-    throw new Error("at least one field to update is required (--name, --description, --default)");
-  }
-
-  await daemonFetch(`/policy-sets/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    socket,
-  });
-
-  success(`Policy set #${id} updated`);
-}
-
-async function deletePolicySet(args: string[]): Promise<void> {
-  const socket = getSocket(args);
-  const id = await recordId("policy set", args);
-
-  await daemonFetch(`/policy-sets/${id}`, { method: "DELETE", socket });
-
-  success(`Policy set #${id} deleted`);
+  await updateRecord(
+    "policy set",
+    id,
+    args,
+    body,
+    "at least one field to update is required (--name, --description, --default)"
+  );
 }
 
 async function addPolicyToSet(args: string[]): Promise<void> {
@@ -170,7 +155,7 @@ export async function runPolicySetCommand(args: string[]): Promise<void> {
       return updatePolicySet(subArgs);
     case "delete":
     case "rm":
-      return deletePolicySet(subArgs);
+      return deleteRecord("policy set", subArgs);
     case "add-policy":
       return addPolicyToSet(subArgs);
     case "remove-policy":

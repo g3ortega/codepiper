@@ -40,10 +40,12 @@ export function parseHistoryOptions(args: string[]) {
   if (values.socket !== undefined && !values.socket.trim())
     throw new Error("--socket requires a path.");
   const { events, search, role, source, socket = getSocketPath(), json } = values;
-  const query: Record<string, unknown> = { view: events ? "events" : "logs" };
-  if (search !== undefined) query.q = search;
-  if (role !== undefined) query.role = role;
-  if (source !== undefined) query.source = source;
+  const query: Record<string, unknown> = {
+    view: events ? "events" : "logs",
+    q: search,
+    role,
+    source,
+  };
   for (const key of numeric) {
     const value = values[key];
     if (value === undefined) continue;

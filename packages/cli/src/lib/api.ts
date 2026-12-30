@@ -58,21 +58,19 @@ export async function daemonJson<T>(
   return readJson<T>(response);
 }
 
+export function jsonRequest(method: string, body: unknown) {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
 export async function daemonPost<T>(
   path: string,
   body?: unknown,
   opts?: { socket?: string }
 ): Promise<T> {
-  const request: RequestInit & { socket?: string } = {
-    method: "POST",
-  };
-  if (body !== undefined) {
-    request.headers = { "Content-Type": "application/json" };
-    request.body = JSON.stringify(body);
-  }
-  if (opts?.socket !== undefined) {
-    request.socket = opts.socket;
-  }
-
-  return daemonJson<T>(path, request);
+  const request = body === undefined ? { method: "POST" } : jsonRequest("POST", body);
+  return daemonJson<T>(path, { ...request, ...opts });
 }

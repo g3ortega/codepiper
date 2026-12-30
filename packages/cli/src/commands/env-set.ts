@@ -1,8 +1,8 @@
 import type { EnvSetRecord, Json } from "../../../core";
-import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
+import { daemonJson, daemonPost } from "../lib/api";
 import { getAllOptions, getFlag, getOption, getRequiredValue, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
-import { recordId } from "../lib/records";
+import { deleteRecord, recordId, updateRecord } from "../lib/records";
 
 type EnvSet = Json<EnvSetRecord>;
 
@@ -90,7 +90,6 @@ async function createEnvSet(args: string[]): Promise<void> {
 }
 
 async function updateEnvSet(args: string[]): Promise<void> {
-  const socket = getSocket(args);
   const id = await recordId("env set", args);
 
   const body: Record<string, unknown> = {};
@@ -105,27 +104,13 @@ async function updateEnvSet(args: string[]): Promise<void> {
   else if (Object.keys(variables).length > 0) body.set = variables;
   if (unset.length > 0) body.unset = unset;
 
-  if (Object.keys(body).length === 0) {
-    throw new Error("Nothing to update. Use --name, --description, --var, --unset or --replace.");
-  }
-
-  await daemonFetch(`/env-sets/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    socket,
-  });
-
-  success(`Env set #${id} updated`);
-}
-
-async function deleteEnvSet(args: string[]): Promise<void> {
-  const socket = getSocket(args);
-  const id = await recordId("env set", args);
-
-  await daemonFetch(`/env-sets/${id}`, { method: "DELETE", socket });
-
-  success(`Env set #${id} deleted`);
+  await updateRecord(
+    "env set",
+    id,
+    args,
+    body,
+    "Nothing to update. Use --name, --description, --var, --unset or --replace."
+  );
 }
 
 export async function runEnvSetCommand(args: string[]): Promise<void> {
@@ -149,7 +134,7 @@ export async function runEnvSetCommand(args: string[]): Promise<void> {
       return updateEnvSet(subArgs);
     case "delete":
     case "rm":
-      return deleteEnvSet(subArgs);
+      return deleteRecord("env set", subArgs);
     default:
       throw new Error(`Unknown env-set subcommand: ${subcommand}`);
   }

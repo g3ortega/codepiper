@@ -2,6 +2,7 @@ import { StringDecoder } from "node:string_decoder";
 import {
   daemonFetch,
   getSocketPath,
+  jsonRequest,
   readErrorJson,
   readJson,
   responseErrorMessage,
@@ -84,13 +85,11 @@ async function attachWithTmux(sessionId: string, socket: string) {
   const statusRows = bar === "off" ? 0 : Number(bar) || 1;
   const resize = () =>
     daemonFetch(`/sessions/${sessionId}/resize`, {
-      socket,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      ...jsonRequest("POST", {
         cols: process.stdout.columns,
         rows: process.stdout.rows - statusRows,
       }),
+      socket,
     }).catch(() => undefined);
   await resize();
   console.error(`Attached to ${sessionId}. Press ${prefix}, then d, to detach.`);
@@ -144,11 +143,9 @@ export async function attachToSession({ sessionId, socket, follow }: AttachOptio
       .then(async () => {
         if (!text || signal.aborted) return;
         const response = await daemonFetch(`/sessions/${sessionId}/send`, {
+          ...jsonRequest("POST", { text, raw: true }),
           socket,
           signal,
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, raw: true }),
         });
         await response.body?.cancel();
       })

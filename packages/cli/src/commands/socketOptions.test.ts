@@ -13,7 +13,6 @@ import { parseSessionsOptions } from "./sessions";
 import { parseStartOptions } from "./start";
 import { runKillCommand, runStopCommand } from "./stop";
 import {
-  parseWorkflowCancelOptions,
   parseWorkflowCreateOptions,
   parseWorkflowListOptions,
   parseWorkflowLogsOptions,
@@ -39,7 +38,6 @@ const parsers: [string, (args: string[]) => { socket: string }, string[]][] = [
   ["workflow show", parseWorkflowShowOptions, ["abc"]],
   ["workflow run", parseWorkflowRunOptions, ["abc", "-v", "A=1"]],
   ["workflow status", parseWorkflowStatusOptions, ["abc"]],
-  ["workflow cancel", parseWorkflowCancelOptions, ["abc"]],
   ["workflow logs", parseWorkflowLogsOptions, ["abc", "--follow"]],
 ];
 

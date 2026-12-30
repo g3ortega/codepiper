@@ -41,100 +41,25 @@ async function showOverview(socket: string, range: string): Promise<void> {
   }
 }
 
-async function showTokens(socket: string, range: string): Promise<void> {
-  const data = await daemonJson<
-    Array<{
-      model: string;
-      tokens: number;
-      prompt_tokens: number;
-      completion_tokens: number;
-      cache_read: number;
-      cache_creation: number;
-      requests: number;
-      costEstimate: number | null;
-    }>
-  >(`/analytics/tokens-by-model?range=${range}`, { socket });
+async function showTable<T>(
+  socket: string,
+  range: string,
+  path: string,
+  title: string,
+  empty: string,
+  headers: string[],
+  row: (item: T) => string[]
+): Promise<void> {
+  const data = await daemonJson<T[]>(`/analytics/${path}?range=${range}`, { socket });
 
-  console.log(`${colors.bold}Tokens by Model${colors.reset} (range: ${range})\n`);
+  console.log(`${colors.bold}${title}${colors.reset} (range: ${range})\n`);
 
   if (!data || data.length === 0) {
-    console.log("No token data available.");
+    console.log(empty);
     return;
   }
 
-  const rows = data.map((m) => [
-    m.model || "unknown",
-    (m.tokens ?? 0).toLocaleString(),
-    (m.prompt_tokens ?? 0).toLocaleString(),
-    (m.completion_tokens ?? 0).toLocaleString(),
-    String(m.requests ?? 0),
-    displayCost(m.costEstimate ?? null),
-  ]);
-
-  console.log(table(["MODEL", "TOTAL", "PROMPT", "COMPLETION", "REQUESTS", "COST"], rows));
-}
-
-async function showTools(socket: string, range: string): Promise<void> {
-  const data = await daemonJson<Array<{ tool: string; count: number }>>(
-    `/analytics/tool-usage?range=${range}`,
-    { socket }
-  );
-
-  console.log(`${colors.bold}Tool Usage${colors.reset} (range: ${range})\n`);
-
-  if (!data || data.length === 0) {
-    console.log("No tool usage data available.");
-    return;
-  }
-
-  const rows = data.map((t) => [t.tool || "-", String(t.count ?? 0)]);
-
-  console.log(table(["TOOL", "USES"], rows));
-}
-
-async function showActivity(socket: string, range: string): Promise<void> {
-  const data = await daemonJson<
-    Array<{
-      date: string;
-      user_messages: number;
-      assistant_messages: number;
-      total: number;
-    }>
-  >(`/analytics/activity-timeline?range=${range}`, { socket });
-
-  console.log(`${colors.bold}Activity Timeline${colors.reset} (range: ${range})\n`);
-
-  if (!data || data.length === 0) {
-    console.log("No activity data available.");
-    return;
-  }
-
-  const rows = data.map((a) => [
-    a.date || "-",
-    String(a.user_messages ?? 0),
-    String(a.assistant_messages ?? 0),
-    String(a.total ?? 0),
-  ]);
-
-  console.log(table(["DATE", "USER", "ASSISTANT", "TOTAL"], rows));
-}
-
-async function showSessions(socket: string, range: string): Promise<void> {
-  const data = await daemonJson<Array<{ provider: string; count: number }>>(
-    `/analytics/sessions-by-provider?range=${range}`,
-    { socket }
-  );
-
-  console.log(`${colors.bold}Sessions by Provider${colors.reset} (range: ${range})\n`);
-
-  if (!data || data.length === 0) {
-    console.log("No session data available.");
-    return;
-  }
-
-  const rows = data.map((s) => [s.provider || "-", String(s.count ?? 0)]);
-
-  console.log(table(["PROVIDER", "SESSIONS"], rows));
+  console.log(table(headers, data.map(row)));
 }
 
 export async function runAnalyticsCommand(args: string[]): Promise<void> {
@@ -147,13 +72,69 @@ export async function runAnalyticsCommand(args: string[]): Promise<void> {
     case "overview":
       return showOverview(socket, range);
     case "tokens":
-      return showTokens(socket, range);
+      return showTable<{
+        model: string;
+        tokens: number;
+        prompt_tokens: number;
+        completion_tokens: number;
+        requests: number;
+        costEstimate: number | null;
+      }>(
+        socket,
+        range,
+        "tokens-by-model",
+        "Tokens by Model",
+        "No token data available.",
+        ["MODEL", "TOTAL", "PROMPT", "COMPLETION", "REQUESTS", "COST"],
+        (m) => [
+          m.model || "unknown",
+          (m.tokens ?? 0).toLocaleString(),
+          (m.prompt_tokens ?? 0).toLocaleString(),
+          (m.completion_tokens ?? 0).toLocaleString(),
+          String(m.requests ?? 0),
+          displayCost(m.costEstimate ?? null),
+        ]
+      );
     case "tools":
-      return showTools(socket, range);
+      return showTable<{ tool: string; count: number }>(
+        socket,
+        range,
+        "tool-usage",
+        "Tool Usage",
+        "No tool usage data available.",
+        ["TOOL", "USES"],
+        (t) => [t.tool || "-", String(t.count ?? 0)]
+      );
     case "activity":
-      return showActivity(socket, range);
+      return showTable<{
+        date: string;
+        user_messages: number;
+        assistant_messages: number;
+        total: number;
+      }>(
+        socket,
+        range,
+        "activity-timeline",
+        "Activity Timeline",
+        "No activity data available.",
+        ["DATE", "USER", "ASSISTANT", "TOTAL"],
+        (a) => [
+          a.date || "-",
+          String(a.user_messages ?? 0),
+          String(a.assistant_messages ?? 0),
+          String(a.total ?? 0),
+        ]
+      );
     case "sessions":
-      return showSessions(socket, range);
+      return showTable<{ provider: string; count: number }>(
+        socket,
+        range,
+        "sessions-by-provider",
+        "Sessions by Provider",
+        "No session data available.",
+        ["PROVIDER", "SESSIONS"],
+        (s) => [s.provider || "-", String(s.count ?? 0)]
+      );
     default:
       throw new Error(
         `Unknown analytics subcommand: ${subcommand}. Use: overview, tokens, tools, activity, sessions`

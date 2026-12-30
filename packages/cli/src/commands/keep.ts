@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { daemonJson, getSocketPath } from "../lib/api";
+import { daemonJson, getSocketPath, jsonRequest } from "../lib/api";
 import { resolveSessionId } from "../lib/sessionId";
 
 export async function runKeepCommand(args: string[]) {
@@ -23,11 +23,9 @@ export async function runKeepCommand(args: string[]) {
   const sessionId = await resolveSessionId(id, socket);
   const kept = !values.off;
   const saved = await daemonJson<{ kept: boolean }>(`/sessions/${sessionId}/keep`, {
-    method: "PUT",
+    ...jsonRequest("PUT", { kept }),
     socket,
     redirect: "error",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ kept }),
   });
   if (saved?.kept !== kept) throw new Error("The daemon did not confirm the retention setting.");
   console.log(

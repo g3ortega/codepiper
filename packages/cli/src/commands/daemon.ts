@@ -10,11 +10,17 @@ const PID_FILE = path.join(os.homedir(), ".codepiper", "daemon.pid");
 
 function readPid(): number | null {
   try {
-    if (!fs.existsSync(PID_FILE)) return null;
-    const pid = Number.parseInt(fs.readFileSync(PID_FILE, "utf-8").trim(), 10);
-    return Number.isNaN(pid) ? null : pid;
+    return Number.parseInt(fs.readFileSync(PID_FILE, "utf-8").trim(), 10) || null;
   } catch {
     return null;
+  }
+}
+
+function removePidFile(): void {
+  try {
+    fs.unlinkSync(PID_FILE);
+  } catch {
+    /* already removed */
   }
 }
 
@@ -34,15 +40,11 @@ async function startDaemon(args: string[]): Promise<void> {
   // A second .env lookup could select a different database or retention policy.
   const daemonArgs = [process.execPath, "--no-env-file", "--no-install", daemonScript, ...args];
 
-  if (detach) {
-    // In detach mode, the daemon main.ts handles backgrounding itself
-    console.log("Starting CodePiper daemon (detached)...");
-  } else {
-    console.log("Starting CodePiper daemon...");
-  }
+  console.log(`Starting CodePiper daemon${detach ? " (detached)" : ""}...`);
 
+  // In detach mode, the daemon main.ts handles backgrounding itself
   const proc = Bun.spawn(daemonArgs, {
-    stdio: detach ? ["ignore", "inherit", "inherit"] : ["inherit", "inherit", "inherit"],
+    stdio: [detach ? "ignore" : "inherit", "inherit", "inherit"],
     env: process.env,
   });
 
@@ -59,11 +61,7 @@ async function stopDaemon(): Promise<void> {
 
   if (!isProcessRunning(pid)) {
     // Process already dead, clean up PID file
-    try {
-      fs.unlinkSync(PID_FILE);
-    } catch {
-      /* ignore */
-    }
+    removePidFile();
     console.log(`Daemon (PID: ${pid}) is not running. Cleaned up stale PID file.`);
     return;
   }
@@ -76,11 +74,7 @@ async function stopDaemon(): Promise<void> {
   while (Date.now() < deadline) {
     if (!isProcessRunning(pid)) {
       // Clean up PID file if daemon didn't
-      try {
-        fs.unlinkSync(PID_FILE);
-      } catch {
-        /* ignore */
-      }
+      removePidFile();
       success("Daemon stopped");
       return;
     }
@@ -94,11 +88,7 @@ async function stopDaemon(): Promise<void> {
   } catch {
     // already dead
   }
-  try {
-    fs.unlinkSync(PID_FILE);
-  } catch {
-    /* ignore */
-  }
+  removePidFile();
   success("Daemon killed");
 }
 

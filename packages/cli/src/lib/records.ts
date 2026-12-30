@@ -1,5 +1,6 @@
-import { daemonJson } from "./api";
+import { daemonFetch, daemonJson, jsonRequest } from "./api";
 import { getPositional, getSocket } from "./args";
+import { success } from "./format";
 
 export interface Named {
   id: string;
@@ -45,4 +46,27 @@ export async function findRecord(kind: keyof typeof lists, ref: string, socket: 
   const [path, key] = lists[kind];
   const data = await daemonJson<Record<string, Named[]>>(path, { socket });
   return matchRecord(kind, ref, data[key] ?? []);
+}
+
+const label = (kind: string) => kind.charAt(0).toUpperCase() + kind.slice(1);
+
+export async function updateRecord(
+  kind: keyof typeof lists,
+  id: string,
+  args: string[],
+  body: Record<string, unknown>,
+  emptyMessage: string
+) {
+  if (Object.keys(body).length === 0) throw new Error(emptyMessage);
+  await daemonFetch(`${lists[kind][0]}/${id}`, {
+    ...jsonRequest("PUT", body),
+    socket: getSocket(args),
+  });
+  success(`${label(kind)} #${id} updated`);
+}
+
+export async function deleteRecord(kind: keyof typeof lists, args: string[]) {
+  const id = await recordId(kind, args);
+  await daemonFetch(`${lists[kind][0]}/${id}`, { method: "DELETE", socket: getSocket(args) });
+  success(`${label(kind)} #${id} deleted`);
 }
