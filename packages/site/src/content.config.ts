@@ -10,7 +10,6 @@ const docs = defineCollection({
     section: z.enum(["getting-started", "concepts", "guides", "api", "contributing"]),
     order: z.number(),
     draft: z.boolean().default(false),
-    lastUpdated: z.date().optional(),
   }),
 });
 

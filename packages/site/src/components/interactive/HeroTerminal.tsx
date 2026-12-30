@@ -24,7 +24,6 @@ function sleep(ms: number): Promise<void> {
 export default function HeroTerminal() {
   const [lines, setLines] = useState<{ type: string; text: string; typed: string }[]>([]);
   const [cursorVisible, setCursorVisible] = useState(true);
-  const [done, setDone] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -37,7 +36,6 @@ export default function HeroTerminal() {
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setLines(SEQUENCE.map(({ type, text }) => ({ type, text, typed: text })));
-      setDone(true);
       setCursorVisible(false);
       return;
     }
@@ -66,18 +64,14 @@ export default function HeroTerminal() {
             setLines([...displayedLines]);
             await sleep(1000 / TYPING_SPEED + Math.random() * 15);
           }
-        } else if (line.type === "blank") {
-          displayedLines.push({ type: "blank", text: "", typed: "" });
-          setLines([...displayedLines]);
         } else {
-          displayedLines.push({ type: "output", text: line.text, typed: line.text });
+          displayedLines.push({ type: line.type, text: line.text, typed: line.text });
           setLines([...displayedLines]);
         }
       }
 
       clearInterval(cursorInterval);
       setCursorVisible(false);
-      setDone(true);
     }
 
     typeSequence();
@@ -153,9 +147,8 @@ export default function HeroTerminal() {
             );
           }
 
-          const isSuccess = line.text.startsWith("\u2713");
           return (
-            <div key={i} style={{ color: isSuccess ? "#06b6d4" : "#9ca3af" }}>
+            <div key={i} style={{ color: "#9ca3af" }}>
               {line.typed}
             </div>
           );
@@ -169,7 +162,7 @@ export default function HeroTerminal() {
               <span
                 style={{
                   color: "#06b6d4",
-                  opacity: done ? (cursorVisible ? 0.6 : 0) : cursorVisible ? 1 : 0,
+                  opacity: cursorVisible ? 1 : 0,
                   transition: "opacity 0.1s",
                 }}
               >

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { providers } from "@/providers";
 
 interface NodeDef {
@@ -90,42 +90,42 @@ const EDGES: EdgeDef[] = [
   { from: "daemon", to: "sqlite", label: "persist", labelDx: 32 },
 ];
 
-const GROUP_COLORS: Record<string, { bg: string; border: string; text: string; glow: string }> = {
+const GROUP_COLORS: Record<string, { bg: string; border: string; text: string; rgb: string }> = {
   user: {
     bg: "rgba(243,244,246,0.06)",
     border: "rgba(243,244,246,0.18)",
     text: "#e5e7eb",
-    glow: "rgba(243,244,246,0.06)",
+    rgb: "243,244,246",
   },
   interface: {
     bg: "rgba(6,182,212,0.06)",
     border: "rgba(6,182,212,0.25)",
     text: "#22d3ee",
-    glow: "rgba(6,182,212,0.08)",
+    rgb: "6,182,212",
   },
   core: {
     bg: "rgba(6,182,212,0.10)",
     border: "rgba(6,182,212,0.4)",
     text: "#67e8f9",
-    glow: "rgba(6,182,212,0.15)",
+    rgb: "6,182,212",
   },
   runtime: {
     bg: "rgba(16,185,129,0.06)",
     border: "rgba(16,185,129,0.25)",
     text: "#34d399",
-    glow: "rgba(16,185,129,0.08)",
+    rgb: "16,185,129",
   },
   provider: {
     bg: "rgba(139,92,246,0.06)",
     border: "rgba(139,92,246,0.25)",
     text: "#a78bfa",
-    glow: "rgba(139,92,246,0.08)",
+    rgb: "139,92,246",
   },
   storage: {
     bg: "rgba(245,158,11,0.06)",
     border: "rgba(245,158,11,0.25)",
     text: "#fbbf24",
-    glow: "rgba(245,158,11,0.08)",
+    rgb: "245,158,11",
   },
 };
 
@@ -183,7 +183,6 @@ function edgeMidpoint(from: NodeDef, to: NodeDef): { x: number; y: number } {
 export default function ArchitectureDiagram() {
   const [visibleEdges, setVisibleEdges] = useState(0);
   const [flowingEdge, setFlowingEdge] = useState(-1);
-  const svgRef = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     let step = 0;
@@ -208,16 +207,9 @@ export default function ArchitectureDiagram() {
     return () => clearInterval(revealTimer);
   }, []);
 
-  const nodeW = NODE_W;
-  const nodeH = NODE_H;
-  const providerW = PROVIDER_W;
-  const daemonW = DAEMON_W;
-  const daemonH = DAEMON_H;
-
   return (
     <div style={{ width: "100%", maxWidth: 940, margin: "0 auto" }}>
       <svg
-        ref={svgRef}
         viewBox="0 0 940 475"
         width="100%"
         style={{ overflow: "visible" }}
@@ -225,73 +217,28 @@ export default function ArchitectureDiagram() {
         aria-label="CodePiper architecture diagram showing data flow from user through CLI/Web to Daemon, tmux, and AI providers"
       >
         <defs>
-          {/* Gradient for core connections */}
-          <linearGradient id="edge-grad-cyan" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="rgba(6,182,212,0.1)" />
-            <stop offset="50%" stopColor="rgba(6,182,212,0.35)" />
-            <stop offset="100%" stopColor="rgba(6,182,212,0.1)" />
-          </linearGradient>
-
-          {/* Glow filter for daemon */}
-          <filter id="daemon-glow" x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="12" result="blur" />
-            <feFlood floodColor="rgba(6,182,212,0.2)" result="color" />
-            <feComposite in="color" in2="blur" operator="in" result="glow" />
-            <feMerge>
-              <feMergeNode in="glow" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-
           {/* Particle glow filter */}
           <filter id="particle-glow">
             <feGaussianBlur stdDeviation="3" />
           </filter>
 
           {/* Arrow markers per group */}
-          <marker
-            id="arrow-interface"
-            markerWidth="8"
-            markerHeight="6"
-            refX="8"
-            refY="3"
-            orient="auto"
-          >
-            <polygon points="0 0, 8 3, 0 6" fill="rgba(6,182,212,0.5)" />
-          </marker>
-          <marker id="arrow-core" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="rgba(6,182,212,0.6)" />
-          </marker>
-          <marker
-            id="arrow-runtime"
-            markerWidth="8"
-            markerHeight="6"
-            refX="8"
-            refY="3"
-            orient="auto"
-          >
-            <polygon points="0 0, 8 3, 0 6" fill="rgba(16,185,129,0.5)" />
-          </marker>
-          <marker
-            id="arrow-provider"
-            markerWidth="8"
-            markerHeight="6"
-            refX="8"
-            refY="3"
-            orient="auto"
-          >
-            <polygon points="0 0, 8 3, 0 6" fill="rgba(139,92,246,0.5)" />
-          </marker>
-          <marker
-            id="arrow-storage"
-            markerWidth="8"
-            markerHeight="6"
-            refX="8"
-            refY="3"
-            orient="auto"
-          >
-            <polygon points="0 0, 8 3, 0 6" fill="rgba(245,158,11,0.5)" />
-          </marker>
+          {["interface", "core", "runtime", "provider", "storage"].map((group) => (
+            <marker
+              key={group}
+              id={`arrow-${group}`}
+              markerWidth="8"
+              markerHeight="6"
+              refX="8"
+              refY="3"
+              orient="auto"
+            >
+              <polygon
+                points="0 0, 8 3, 0 6"
+                fill={`rgba(${GROUP_COLORS[group].rgb},${group === "core" ? 0.6 : 0.5})`}
+              />
+            </marker>
+          ))}
         </defs>
 
         {/* Subtle dot grid */}
@@ -319,34 +266,8 @@ export default function ArchitectureDiagram() {
           const labelX = mid.x + (edge.labelDx || 0);
           const labelY = mid.y + (edge.labelDy || 0);
 
-          const arrowId =
-            toGroup === "storage"
-              ? "arrow-storage"
-              : toGroup === "provider"
-                ? "arrow-provider"
-                : toGroup === "runtime"
-                  ? "arrow-runtime"
-                  : toGroup === "core"
-                    ? "arrow-core"
-                    : "arrow-interface";
-
-          const edgeColor =
-            toGroup === "storage"
-              ? "rgba(245,158,11,0.2)"
-              : toGroup === "provider"
-                ? "rgba(139,92,246,0.2)"
-                : toGroup === "runtime"
-                  ? "rgba(16,185,129,0.2)"
-                  : "rgba(6,182,212,0.2)";
-
-          const particleColor =
-            toGroup === "storage"
-              ? "#fbbf24"
-              : toGroup === "provider"
-                ? "#a78bfa"
-                : toGroup === "runtime"
-                  ? "#34d399"
-                  : "#22d3ee";
+          const edgeColor = `rgba(${GROUP_COLORS[toGroup].rgb},0.2)`;
+          const particleColor = toGroup === "core" ? "#22d3ee" : GROUP_COLORS[toGroup].text;
 
           return (
             <g key={`edge-${i}`}>
@@ -368,7 +289,7 @@ export default function ArchitectureDiagram() {
                 strokeWidth="1.5"
                 strokeDasharray={visible ? "none" : "6 4"}
                 opacity={visible ? 1 : 0.2}
-                markerEnd={`url(#${arrowId})`}
+                markerEnd={`url(#arrow-${toGroup})`}
                 style={{ transition: "opacity 0.5s ease-out" }}
               />
 
@@ -431,9 +352,9 @@ export default function ArchitectureDiagram() {
         {Object.entries(NODES).map(([id, node]) => {
           const colors = GROUP_COLORS[node.group];
           const isDaemon = id === "daemon";
-          const isProvider = node.group === "provider";
-          const w = isDaemon ? daemonW : isProvider ? providerW : nodeW;
-          const h = isDaemon ? daemonH : nodeH;
+          const { hw, hh } = getNodeHalfSize(id);
+          const w = hw * 2;
+          const h = hh * 2;
 
           return (
             <g key={id}>
@@ -448,8 +369,8 @@ export default function ArchitectureDiagram() {
                     fill="rgba(6,182,212,0.04)"
                   />
                   <rect
-                    x={node.x - w / 2 - 6}
-                    y={node.y - h / 2 - 6}
+                    x={node.x - hw - 6}
+                    y={node.y - hh - 6}
                     width={w + 12}
                     height={h + 12}
                     rx={16}
@@ -463,8 +384,8 @@ export default function ArchitectureDiagram() {
 
               {/* Node background */}
               <rect
-                x={node.x - w / 2}
-                y={node.y - h / 2}
+                x={node.x - hw}
+                y={node.y - hh}
                 width={w}
                 height={h}
                 rx={isDaemon ? 14 : 12}
@@ -476,14 +397,14 @@ export default function ArchitectureDiagram() {
               {node.logo ? (
                 <image
                   href={node.logo}
-                  x={node.x - w / 2 + 10}
+                  x={node.x - hw + 10}
                   y={node.y - 9}
                   width={18}
                   height={18}
                 />
               ) : (
                 <g
-                  transform={`translate(${node.x - w / 2 + 12}, ${node.y - 7}) scale(0.58)`}
+                  transform={`translate(${node.x - hw + 12}, ${node.y - 7}) scale(0.58)`}
                   fill="none"
                   stroke={colors.text}
                   strokeWidth="2"
