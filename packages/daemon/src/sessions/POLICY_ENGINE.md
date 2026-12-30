@@ -41,5 +41,5 @@ Run the matching and input tests from the repository root.
 
 ```sh
 bun test packages/daemon/src/sessions/policyEngine.test.ts packages/daemon/src/sessions/policyMatcher.test.ts
-bun test packages/daemon/src/api/routes.inputPolicy.test.ts packages/daemon/src/db/policyDb.test.ts
+bun test packages/daemon/src/api/routes.inputPolicy.test.ts packages/daemon/src/db/db.test.ts
 ```

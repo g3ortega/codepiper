@@ -3,70 +3,42 @@
 import { version } from "../../../package.json";
 import { SUPPORTED_PROVIDERS } from "../../core";
 import { assertRuntime } from "../../core/src/runtime";
-import { runAnalyticsCommand } from "./commands/analytics";
-import { runAttachCommand } from "./commands/attach";
-import { runAuditCommand } from "./commands/audit";
-import { runAuthCommand } from "./commands/auth";
-import { runDaemonCommand } from "./commands/daemon";
-import { runDeleteCommand } from "./commands/delete";
-import { runDoctorCommand } from "./commands/doctor";
-import { runEnvSetCommand } from "./commands/env-set";
-import { runExportCommand } from "./commands/export";
-import { runHistoryCommand } from "./commands/history";
-import { runHookForwardCommand } from "./commands/hook-forward";
-import { runKeepCommand } from "./commands/keep";
-import { runKeysCommand } from "./commands/keys";
-import { runLogsCommand } from "./commands/logs";
-import { runModelCommand } from "./commands/model";
-import { parallelHelp, runParallelCommand } from "./commands/parallel";
-import { runPolicyCommand } from "./commands/policy";
-import { runPolicySetCommand } from "./commands/policy-set";
-import { runProvidersCommand } from "./commands/providers";
-import { runResizeCommand } from "./commands/resize";
-import { runRetentionCommand } from "./commands/retention";
-import { runSendCommand } from "./commands/send";
-import { runRenameCommand, runResumeCommand, runTagCommand } from "./commands/session";
-import { runSessionsCommand } from "./commands/sessions";
-import { runStartCommand } from "./commands/start";
-import { runKillCommand, runStopCommand } from "./commands/stop";
-import { runTailCommand } from "./commands/tail";
-import { runWorkflowCommand } from "./commands/workflow";
-import { runWorkspaceCommand } from "./commands/workspace";
+import { parallelHelp } from "./commands/parallelHelp";
 
 const COMMANDS = {
-  auth: runAuthCommand,
-  daemon: runDaemonCommand,
-  retention: runRetentionCommand,
-  start: runStartCommand,
-  parallel: runParallelCommand,
-  stop: runStopCommand,
-  kill: runKillCommand,
-  resume: runResumeCommand,
-  resize: runResizeCommand,
-  sessions: runSessionsCommand,
-  history: runHistoryCommand,
-  export: runExportCommand,
-  rename: runRenameCommand,
-  tag: runTagCommand,
-  keep: runKeepCommand,
-  delete: runDeleteCommand,
-  attach: runAttachCommand,
-  send: runSendCommand,
-  keys: runKeysCommand,
-  tail: runTailCommand,
-  model: runModelCommand,
-  providers: runProvidersCommand,
-  policy: runPolicyCommand,
-  "policy-set": runPolicySetCommand,
-  audit: runAuditCommand,
-  analytics: runAnalyticsCommand,
-  workspace: runWorkspaceCommand,
-  "env-set": runEnvSetCommand,
-  logs: runLogsCommand,
-  doctor: runDoctorCommand,
-  workflow: runWorkflowCommand,
-  "hook-forward": runHookForwardCommand,
-} as const;
+  auth: async (args) => (await import("./commands/auth")).runAuthCommand(args),
+  daemon: async (args) => (await import("./commands/daemon")).runDaemonCommand(args),
+  retention: async (args) => (await import("./commands/retention")).runRetentionCommand(args),
+  start: async (args) => (await import("./commands/start")).runStartCommand(args),
+  parallel: async (args) => (await import("./commands/parallel")).runParallelCommand(args),
+  stop: async (args) => (await import("./commands/stop")).runStopCommand(args),
+  kill: async (args) => (await import("./commands/stop")).runKillCommand(args),
+  resume: async (args) => (await import("./commands/session")).runResumeCommand(args),
+  resize: async (args) => (await import("./commands/resize")).runResizeCommand(args),
+  sessions: async (args) => (await import("./commands/sessions")).runSessionsCommand(args),
+  history: async (args) => (await import("./commands/history")).runHistoryCommand(args),
+  export: async (args) => (await import("./commands/export")).runExportCommand(args),
+  rename: async (args) => (await import("./commands/session")).runRenameCommand(args),
+  tag: async (args) => (await import("./commands/session")).runTagCommand(args),
+  keep: async (args) => (await import("./commands/keep")).runKeepCommand(args),
+  delete: async (args) => (await import("./commands/delete")).runDeleteCommand(args),
+  attach: async (args) => (await import("./commands/attach")).runAttachCommand(args),
+  send: async (args) => (await import("./commands/send")).runSendCommand(args),
+  keys: async (args) => (await import("./commands/keys")).runKeysCommand(args),
+  tail: async (args) => (await import("./commands/tail")).runTailCommand(args),
+  model: async (args) => (await import("./commands/model")).runModelCommand(args),
+  providers: async (args) => (await import("./commands/providers")).runProvidersCommand(args),
+  policy: async (args) => (await import("./commands/policy")).runPolicyCommand(args),
+  "policy-set": async (args) => (await import("./commands/policy-set")).runPolicySetCommand(args),
+  audit: async (args) => (await import("./commands/audit")).runAuditCommand(args),
+  analytics: async (args) => (await import("./commands/analytics")).runAnalyticsCommand(args),
+  workspace: async (args) => (await import("./commands/workspace")).runWorkspaceCommand(args),
+  "env-set": async (args) => (await import("./commands/env-set")).runEnvSetCommand(args),
+  logs: async (args) => (await import("./commands/logs")).runLogsCommand(args),
+  doctor: async (args) => (await import("./commands/doctor")).runDoctorCommand(args),
+  workflow: async (args) => (await import("./commands/workflow")).runWorkflowCommand(args),
+  "hook-forward": async () => (await import("./commands/hook-forward")).runHookForwardCommand(),
+} satisfies Record<string, (args: string[]) => unknown>;
 
 type CommandName = keyof typeof COMMANDS;
 

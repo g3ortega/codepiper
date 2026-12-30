@@ -5,6 +5,7 @@ import {
   SessionTagError,
 } from "../../../core/src/sessionLibrary";
 import type { RouteContext } from "./routes";
+import { parseJsonBody } from "./routeUtils";
 import type { WebSocketManager } from "./ws";
 
 export function parseSessionListQuery(req: Request): SessionListQuery | Response {
@@ -75,12 +76,8 @@ export async function handleUpdateSessionTags(
   sessionId: string,
   ws: Pick<WebSocketManager, "broadcastSessionChange">
 ): Promise<Response> {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
   if (!(body && typeof body === "object" && "tags" in body && Array.isArray(body.tags))) {
     return Response.json({ error: "Supply tags as an array of strings." }, { status: 400 });
   }

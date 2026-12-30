@@ -4,14 +4,13 @@ import { parseArgs } from "node:util";
 import { type KnownProviderId, SUPPORTED_PROVIDERS } from "../../../core";
 import { type LaunchModel, launchModelError, modelLabel } from "../../../core/src/launchModel";
 import {
-  isParallelLaunchId,
   isRecordedParallelFailure,
-  PARALLEL_LAUNCH_HEADER,
   type ParallelComparison,
   type ParallelGroup,
   type ParallelLaunch,
   type ParallelPatch,
 } from "../../../core/src/parallel";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import {
   daemonFetch,
   daemonJson,
@@ -21,27 +20,7 @@ import {
   responseErrorMessage,
 } from "../lib/api";
 import { checkLaunchModels } from "./model";
-
-export const parallelHelp = `Usage: codepiper parallel <command> [options]
-
-  start  -p codex -p opencode [-d <repo>] [--base <ref>] [--label <name>] [--launch-id <uuid-v4>]
-  list   [--launch-id <uuid-v4>]
-  show   <run-id>
-  diff   <run-id> --path <tracked-file> --right <number> [--left <number|base>]
-  report <run-id> --out <new.zip>
-
-Choose 2–4 providers, including repeats (${SUPPORTED_PROVIDERS.join(", ")}).
-Put --model <id> or --effort <level> after the -p it applies to. For example,
-  codepiper parallel start -p claude-code --model sonnet -p codex --effort high
-Only committed files are checked out. Worktrees stay on disk after stop.
-Attach to each terminal to confirm trust and enter a task.
-Show includes failed starts, retained checkouts and tracked changes since launch.
-Use a fresh lowercase UUID v4 for each new launch. After a lost reply, look it up
-with list --launch-id before retrying. Only updated daemons reject duplicate IDs,
-and only while they retain the run history.
-Diff accepts one-based candidate numbers. The left side defaults to the starting commit.
-The ZIP lists filenames and counts. It excludes source text and terminal output.
-All commands support --socket /path/to/socket and --json.`;
+import { parallelHelp } from "./parallelHelp";
 
 export function parseParallel(args: string[]) {
   const { values, positionals, tokens } = parseArgs({
@@ -82,7 +61,7 @@ export function parseParallel(args: string[]) {
   }
   if (tokens.filter((token) => token.kind === "option" && token.name === "launch-id").length > 1)
     throw new Error("Supply --launch-id only once.");
-  if (values["launch-id"] !== undefined && !isParallelLaunchId(values["launch-id"]))
+  if (values["launch-id"] !== undefined && !isLaunchId(values["launch-id"]))
     throw new Error("Supply a lowercase UUID v4 for --launch-id.");
   if (action === "list" || action === "start") {
     if (positionals.length > 1)
@@ -207,7 +186,7 @@ export async function runParallelCommand(args: string[]) {
       acceptedStatus: 500,
       headers: {
         "Content-Type": "application/json",
-        ...(launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : {}),
+        ...(launchId ? { [LAUNCH_HEADER]: launchId } : {}),
       },
       body: JSON.stringify({
         cwd: resolve(values.dir ?? "."),

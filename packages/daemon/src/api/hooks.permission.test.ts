@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
-import { AuditLogger } from "../sessions/auditLogger";
 import { PolicyEngine } from "../sessions/policyEngine";
 import type { PolicyRule } from "../sessions/policyTypes";
 import { SessionManager } from "../sessions/sessionManager";
@@ -38,7 +37,6 @@ describe("Claude permission requests", () => {
       eventBus,
       sessionManager,
       policyEngine: new PolicyEngine({ defaultAction: "ask" }),
-      auditLogger: new AuditLogger(db),
     };
   });
 
@@ -112,7 +110,7 @@ describe("Claude permission requests", () => {
   test("leaves the choice to the person when there is no policy to apply", async () => {
     expect(await ask()).toMatchObject({ decision: "ask" });
     expect(await ask({})).toMatchObject({ decision: "ask" });
-    const { policyEngine: _, auditLogger: __, ...bare } = ctx;
+    const { policyEngine: _, ...bare } = ctx;
     expect(await ask(request, bare)).toEqual({ decision: "ask", allow: false });
   });
 });

@@ -15,11 +15,8 @@ export async function handleListEnvSets(_req: Request, ctx: RouteContext): Promi
  * POST /env-sets - Create a new env set
  */
 export async function handleCreateEnvSet(req: Request, ctx: RouteContext): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body.name || typeof body.name !== "string") {
     return jsonError(400, "Missing required field: name");
@@ -43,7 +40,7 @@ export async function handleCreateEnvSet(req: Request, ctx: RouteContext): Promi
 
   // Validate all keys and values are strings
   for (const [key, value] of Object.entries(body.vars)) {
-    if (typeof key !== "string" || typeof value !== "string") {
+    if (typeof value !== "string") {
       return jsonError(400, `All env var keys and values must be strings. Invalid: ${key}`);
     }
   }
@@ -55,16 +52,15 @@ export async function handleCreateEnvSet(req: Request, ctx: RouteContext): Promi
       id,
       name: body.name,
       description: body.description,
-      vars: body.vars,
+      vars: body.vars as Record<string, string>,
     });
     const envSet = ctx.db.getEnvSet(id);
     return Response.json({ envSet }, { status: 201 });
   } catch (error) {
-    const msg = getErrorMessage(error);
     if (isSqliteUniqueConstraintError(error)) {
       return jsonError(409, `Env set name already exists: ${body.name}`);
     }
-    return jsonError(500, msg);
+    return jsonError(500, getErrorMessage(error));
   }
 }
 
@@ -91,11 +87,8 @@ export async function handleUpdateEnvSet(
   ctx: RouteContext,
   envSetId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   const existing = ctx.db.getEnvSet(envSetId);
   if (!existing) {
@@ -123,7 +116,7 @@ export async function handleUpdateEnvSet(
       return jsonError(400, "vars must be an object");
     }
     for (const [key, value] of Object.entries(body.vars)) {
-      if (typeof key !== "string" || typeof value !== "string") {
+      if (typeof value !== "string") {
         return jsonError(400, `All env var keys and values must be strings. Invalid: ${key}`);
       }
     }
@@ -153,11 +146,10 @@ export async function handleUpdateEnvSet(
     const envSet = ctx.db.getEnvSet(envSetId);
     return Response.json({ envSet });
   } catch (error) {
-    const msg = getErrorMessage(error);
     if (isSqliteUniqueConstraintError(error)) {
       return jsonError(409, `Env set name already exists: ${body.name}`);
     }
-    return jsonError(500, msg);
+    return jsonError(500, getErrorMessage(error));
   }
 }
 

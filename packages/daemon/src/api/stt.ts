@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { positiveIntEnv } from "../config/env";
 
 const DEFAULT_STT_TIMEOUT_MS = 45_000;
 const MAX_STDERR_SNIPPET_CHARS = 300;
@@ -39,18 +40,6 @@ function parseSttCommandTokens(): string[] | null {
 
   const tokens = command.split(/\s+/).filter(Boolean);
   return tokens.length > 0 ? tokens : null;
-}
-
-function parseSttTimeoutMs(): number {
-  const raw = process.env.CODEPIPER_STT_TIMEOUT_MS;
-  if (!raw) {
-    return DEFAULT_STT_TIMEOUT_MS;
-  }
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_STT_TIMEOUT_MS;
-  }
-  return parsed;
 }
 
 function resolveAudioFileExtension(mimeType: string): string {
@@ -100,7 +89,7 @@ export async function transcribeAudioFile(file: File): Promise<SttTranscriptionR
   try {
     await Bun.write(tempPath, await file.arrayBuffer());
     const { argv, backend } = materializeCommandTokens(commandTokens, tempPath, mimeType);
-    const timeoutMs = parseSttTimeoutMs();
+    const timeoutMs = positiveIntEnv("CODEPIPER_STT_TIMEOUT_MS", DEFAULT_STT_TIMEOUT_MS);
 
     const proc = Bun.spawn(argv, {
       stdout: "pipe",

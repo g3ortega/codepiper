@@ -2,13 +2,9 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
-import { dirname, extname, resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const ROOT_DIR = resolve(__dirname, "../..");
+import { ROOT_DIR } from "../utils/run.mjs";
 
 const MAX_FILE_SIZE_BYTES = 1_500_000;
 const SKIP_EXTENSIONS = new Set([
@@ -110,17 +106,10 @@ function main() {
     if (isSkippablePath(filePath)) continue;
     const absPath = resolve(ROOT_DIR, filePath);
 
-    let stats;
+    let content;
     try {
-      stats = statSync(absPath);
-    } catch {
-      continue;
-    }
-
-    if (!stats.isFile() || stats.size > MAX_FILE_SIZE_BYTES) continue;
-
-    let content = "";
-    try {
+      const stats = statSync(absPath);
+      if (!stats.isFile() || stats.size > MAX_FILE_SIZE_BYTES) continue;
       content = readFileSync(absPath, "utf8");
     } catch {
       continue;
@@ -131,7 +120,6 @@ function main() {
       if (!line.trim()) continue;
 
       for (const rule of RULES) {
-        rule.regex.lastIndex = 0;
         for (const match of line.matchAll(rule.regex)) {
           if (isLikelyPlaceholder(line)) continue;
           findings.push({

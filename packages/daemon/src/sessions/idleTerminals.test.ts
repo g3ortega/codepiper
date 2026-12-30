@@ -123,6 +123,12 @@ test("a watched terminal gets its screen at once and keeps its speed until the l
   first();
   screen = "typed";
   await eventually(() => frames.includes("a typed"), 700);
+  // A key after a short quiet moment shows just as fast.
+  for (const quiet of [300, 400, 500]) {
+    await Bun.sleep(quiet);
+    screen = `after ${quiet}`;
+    await eventually(() => frames.includes(`a after ${quiet}`), 400);
+  }
   second();
   await Bun.sleep(50);
   calls.length = 0;

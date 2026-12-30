@@ -185,10 +185,7 @@ test("editing a pending reference keeps a late reply from replacing the new matc
   const view = await openFinder(page);
   const previous = crypto.randomUUID();
   const oldLookup = `**/api/session-launches/${previous}`;
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: hold, resolve: release } = Promise.withResolvers<void>();
   await page.route(oldLookup, async (route) => {
     await hold;
     await route.fulfill({

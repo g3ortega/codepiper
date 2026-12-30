@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EventBus, type ProviderId } from "@codepiper/core";
+import { EventBus } from "@codepiper/core";
 import { handleHookEvent } from "../api/hooks";
 import { handleStopSession, type RouteContext } from "../api/routes";
 import { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
 import { getProviderDefinition } from "../providers/registry";
-import { SessionManager } from "./sessionManager";
+import { type CreateSessionOptions, SessionManager } from "./sessionManager";
 import { reconcileSessions } from "./sessionRecovery";
 
 describe("SessionManager", () => {
@@ -61,26 +61,33 @@ describe("SessionManager", () => {
     { timeout: 20_000 }
   );
 
+  const startSession = (options: Partial<CreateSessionOptions> = {}) =>
+    manager.createSession({ provider: "claude-code", cwd: tempDir, ...options });
+
   describe("Session creation", () => {
     test("should create a new session", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session = await startSession();
 
-      expect(session).toBeDefined();
       expect(session.id).toBeDefined();
       expect(session.provider).toBe("claude-code");
       expect(session.cwd).toBe(tempDir);
       expect(session.status).toBe("STARTING");
       expect(session.createdAt).toBeInstanceOf(Date);
       expect(session.updatedAt).toBeInstanceOf(Date);
+      expect(session.pid).toBeGreaterThan(0);
+      expect(manager.getSession(session.id)?.id).toBe(session.id);
+    });
+
+    test("starts with arguments of its own", async () => {
+      const { id, metadata } = await startSession({ args: ["--verbose"] });
+      expect(metadata?.launch).toMatchObject({ args: ["--verbose"] });
+      expect((manager as any).sessions.get(id).process.command).toContain("--verbose");
     });
 
     test("provider callbacks use the daemon's bound socket even when the environment differs", async () => {
       const bound = path.join(tempDir, "daemon path.sock");
       manager = new SessionManager(db, eventBus, bound);
-      const session = await manager.createSession({ provider: "claude-code", cwd: tempDir });
+      const session = await startSession();
       const file = path.join(
         manager.getSessionRuntimeDir(session.id),
         `${session.id}.hook-forward.sh`
@@ -97,8 +104,8 @@ describe("SessionManager", () => {
       db.db.exec(`CREATE TRIGGER fail_install BEFORE INSERT ON session_policy_sets
         BEGIN SELECT RAISE(ABORT, 'policy unavailable'); END`);
       const id = crypto.randomUUID();
-      const options = { cwd: tempDir, provider: "claude-code" as const, sessionIdOverride: id };
-      await expect(manager.createSession(options)).rejects.toThrow("policy unavailable");
+      const options = { sessionIdOverride: id };
+      await expect(startSession(options)).rejects.toThrow("policy unavailable");
       expect(manager.getSession(id)).toBeUndefined();
       expect(db.getSession(id)).toBeUndefined();
       expect(fs.existsSync(manager.getImageDir(id))).toBe(false);
@@ -110,120 +117,47 @@ describe("SessionManager", () => {
       expect(Bun.spawnSync(["tmux", "has-session", "-t", `=codepiper-${id}`]).exitCode).not.toBe(0);
 
       db.db.exec("DROP TRIGGER fail_install");
-      const retry = manager.createSession(options);
-      await expect(manager.createSession(options)).rejects.toThrow("already starting");
+      const retry = startSession(options);
+      await expect(startSession(options)).rejects.toThrow("already starting");
       expect((await retry).id).toBe(id);
       expect(db.getSessionPolicySets(id).map((p) => p.id)).toEqual(["default-set"]);
-      await expect(manager.createSession(options)).rejects.toThrow("already starting");
+      await expect(startSession(options)).rejects.toThrow("already starting");
       expect(manager.getSession(id)).toBeDefined();
     });
 
-    test("should generate unique session IDs", async () => {
-      const session1 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const session2 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      expect(session1.id).not.toBe(session2.id);
-    });
-
     test("should accept custom environment variables", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-        env: {
-          CUSTOM_VAR: "test-value",
-        },
-      });
+      const session = await startSession({ env: { CUSTOM_VAR: "test-value" } });
 
-      expect(session.id).toBeDefined();
       // It can be a secret.
       const shown = [session, manager.listSessions(), db.getSession(session.id)];
       expect(JSON.stringify(shown)).not.toContain("test-value");
     });
 
-    test("should accept custom args", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-        args: ["--verbose"],
-      });
-
-      expect(session).toBeDefined();
-      expect(session.id).toBeDefined();
-    });
-
-    test("should forward SSH agent env vars by default", async () => {
-      const previousSock = process.env.SSH_AUTH_SOCK;
-      const previousPid = process.env.SSH_AGENT_PID;
-      process.env.SSH_AUTH_SOCK = "/tmp/codepiper-test-agent.sock";
-      process.env.SSH_AGENT_PID = "424242";
+    test.each([
+      ["forwards the SSH agent by default", true],
+      ["does not forward the SSH agent when the settings turn it off", false],
+    ])("%s", async (_title, forward) => {
+      const agent = { SSH_AUTH_SOCK: "/tmp/codepiper-test-agent.sock", SSH_AGENT_PID: "424242" };
+      const previous = Object.keys(agent).map((key) => [key, process.env[key]] as const);
+      Object.assign(process.env, agent);
+      if (!forward) db.updateDaemonSettings({ forwardSshAuthSock: false });
 
       try {
-        const session = await manager.createSession({
-          provider: "claude-code" as ProviderId,
-          cwd: tempDir,
-        });
-
-        const managedSession = (manager as any).sessions.get(session.id);
-        expect(managedSession).toBeDefined();
-        expect(managedSession.process.env.SSH_AUTH_SOCK).toBe("/tmp/codepiper-test-agent.sock");
-        expect(managedSession.process.env.SSH_AGENT_PID).toBe("424242");
+        const { id } = await startSession();
+        const { env } = (manager as any).sessions.get(id).process;
+        expect(env.SSH_AUTH_SOCK).toBe(forward ? agent.SSH_AUTH_SOCK : undefined);
+        expect(env.SSH_AGENT_PID).toBe(forward ? agent.SSH_AGENT_PID : undefined);
       } finally {
-        if (previousSock === undefined) {
-          delete process.env.SSH_AUTH_SOCK;
-        } else {
-          process.env.SSH_AUTH_SOCK = previousSock;
-        }
-        if (previousPid === undefined) {
-          delete process.env.SSH_AGENT_PID;
-        } else {
-          process.env.SSH_AGENT_PID = previousPid;
-        }
-      }
-    });
-
-    test("should not forward SSH agent env vars when disabled in daemon settings", async () => {
-      const previousSock = process.env.SSH_AUTH_SOCK;
-      const previousPid = process.env.SSH_AGENT_PID;
-      process.env.SSH_AUTH_SOCK = "/tmp/codepiper-test-agent-disabled.sock";
-      process.env.SSH_AGENT_PID = "515151";
-      db.updateDaemonSettings({ forwardSshAuthSock: false });
-
-      try {
-        const session = await manager.createSession({
-          provider: "claude-code" as ProviderId,
-          cwd: tempDir,
-        });
-
-        const managedSession = (manager as any).sessions.get(session.id);
-        expect(managedSession).toBeDefined();
-        expect(managedSession.process.env.SSH_AUTH_SOCK).toBeUndefined();
-        expect(managedSession.process.env.SSH_AGENT_PID).toBeUndefined();
-      } finally {
-        if (previousSock === undefined) {
-          delete process.env.SSH_AUTH_SOCK;
-        } else {
-          process.env.SSH_AUTH_SOCK = previousSock;
-        }
-        if (previousPid === undefined) {
-          delete process.env.SSH_AGENT_PID;
-        } else {
-          process.env.SSH_AGENT_PID = previousPid;
+        for (const [key, value] of previous) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
         }
       }
     });
 
     test("rejects a Claude workflow without API billing before launching a provider", async () => {
       await expect(
-        manager.createSession({
-          provider: "claude-code",
-          cwd: tempDir,
+        startSession({
           billingMode: "api",
           requireApiKey: true,
           env: { ANTHROPIC_API_KEY: "   " },
@@ -233,9 +167,7 @@ describe("SessionManager", () => {
     });
 
     test("should scrub ANTHROPIC_API_KEY in subscription mode (default)", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
+      const session = await startSession({
         env: {
           ANTHROPIC_API_KEY: "should-be-removed",
           OTHER_VAR: "should-remain",
@@ -247,9 +179,7 @@ describe("SessionManager", () => {
     });
 
     test("should preserve ANTHROPIC_API_KEY in api billing mode", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
+      const session = await startSession({
         env: {
           ANTHROPIC_API_KEY: "should-be-kept",
           OTHER_VAR: "should-remain",
@@ -262,72 +192,28 @@ describe("SessionManager", () => {
     });
 
     test("should create runtime artifacts with owner-only permissions", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const runtimeDir = manager.getSessionRuntimeDir(session.id);
-      const sessionsRootDir = manager.getSessionsRootDir();
-      const imageDir = manager.getImageDir(session.id);
-      const outputLogPath = `${runtimeDir}/output.log`;
-
-      expect(fs.existsSync(sessionsRootDir)).toBe(true);
-      expect(fs.existsSync(runtimeDir)).toBe(true);
-      expect(fs.existsSync(imageDir)).toBe(true);
-      expect(fs.existsSync(outputLogPath)).toBe(true);
-
-      const sessionsRootMode = fs.statSync(sessionsRootDir).mode & 0o777;
-      const runtimeMode = fs.statSync(runtimeDir).mode & 0o777;
-      const imageMode = fs.statSync(imageDir).mode & 0o777;
-      const outputLogMode = fs.statSync(outputLogPath).mode & 0o777;
-
-      expect(sessionsRootMode & 0o077).toBe(0);
-      expect(runtimeMode & 0o077).toBe(0);
-      expect(imageMode & 0o077).toBe(0);
-      expect(outputLogMode & 0o077).toBe(0);
+      const { id } = await startSession();
+      const runtimeDir = manager.getSessionRuntimeDir(id);
+      for (const file of [
+        manager.getSessionsRootDir(),
+        runtimeDir,
+        manager.getImageDir(id),
+        `${runtimeDir}/output.log`,
+      ]) {
+        expect(fs.existsSync(file)).toBe(true);
+        expect(fs.statSync(file).mode & 0o077).toBe(0);
+      }
     });
 
     test("should throw for non-existent working directory", async () => {
-      await expect(
-        manager.createSession({
-          provider: "claude-code" as ProviderId,
-          cwd: "/non/existent/directory",
-        })
-      ).rejects.toThrow();
+      await expect(startSession({ cwd: "/non/existent/directory" })).rejects.toThrow();
     });
   });
 
   describe("Session retrieval", () => {
-    test("should get session by ID", async () => {
-      const created = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const retrieved = manager.getSession(created.id);
-      expect(retrieved).toBeDefined();
-      expect(retrieved?.id).toBe(created.id);
-    });
-
     test("should return undefined for non-existent session", () => {
       const session = manager.getSession("non-existent-id");
       expect(session).toBeUndefined();
-    });
-
-    test("should list all sessions", async () => {
-      await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const sessions = manager.listSessions();
-      expect(sessions).toHaveLength(2);
     });
 
     test("should return empty array when no sessions exist", () => {
@@ -338,10 +224,7 @@ describe("SessionManager", () => {
 
   describe("Session lifecycle", () => {
     test("should stop session gracefully", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session = await startSession();
 
       await manager.stopSession(session.id);
 
@@ -351,10 +234,7 @@ describe("SessionManager", () => {
     });
 
     test("should kill session forcefully", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session = await startSession();
 
       await manager.killSession(session.id);
 
@@ -372,15 +252,8 @@ describe("SessionManager", () => {
     });
 
     test("should stop all sessions", async () => {
-      await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      await startSession();
+      await startSession();
 
       await manager.stopAll();
 
@@ -432,7 +305,7 @@ describe("SessionManager", () => {
       const live = [];
       const missing = [];
       for (const status of waits) {
-        const session = await manager.createSession({ provider: "claude-code", cwd: tempDir });
+        const session = await startSession();
         live.push({ ...session, status });
         const id = crypto.randomUUID();
         missing.push(id);
@@ -494,11 +367,8 @@ describe("SessionManager", () => {
     }
 
     function createCheckout() {
-      return manager.createSession({
-        provider: "claude-code",
-        cwd: createRepository(),
-        worktree: { branch: "review", createBranch: true },
-      });
+      const worktree = { branch: "review", createBranch: true };
+      return startSession({ cwd: createRepository(), worktree });
     }
 
     test("a restart keeps the clean checkout that the session works in", async () => {
@@ -758,8 +628,7 @@ exec sleep 60
         Bun.sleepSync(5);
         insert(params);
       };
-      const session = await manager.createSession({
-        provider: "claude-code",
+      const session = await startSession({
         cwd: repo,
         worktree: { branch: "review", createBranch: true, keep: true },
       });
@@ -775,12 +644,7 @@ exec sleep 60
     test("starts an unused Claude conversation again instead of reopening nothing", async () => {
       const build = spyOn(getProviderDefinition("claude-code"), "buildCommand");
       try {
-        const { id } = await manager.createSession({
-          provider: "claude-code",
-          cwd: tempDir,
-          model: "opus",
-          fallbackModels: ["haiku"],
-        });
+        const { id } = await startSession({ model: "opus", fallbackModels: ["haiku"] });
         const file = path.join(tempDir, `${id}.jsonl`);
         db.updateSession(id, { transcriptPath: file });
         await manager.resumeSession(id, { model: "sonnet", restart: true });
@@ -888,9 +752,8 @@ exec sleep 60
         }
       });
       test(`${provider} restarts a live terminal only when nothing is lost`, async () => {
-        const session = await manager.createSession({
+        const session = await startSession({
           provider,
-          cwd: tempDir,
           model: "example",
           env: { EXAMPLE: "kept" },
           providerResume: { mode: "resume", providerSessionId: crypto.randomUUID() },
@@ -930,8 +793,7 @@ exec sleep 60
       });
       test(`${provider} forks never resume their parent or a guessed conversation`, async () => {
         const parent = crypto.randomUUID();
-        const created = await manager.createSession({
-          cwd: tempDir,
+        const created = await startSession({
           provider,
           providerResume: { mode: "fork", providerSessionId: parent },
         });
@@ -982,9 +844,7 @@ exec sleep 60
     test("a confirmed Claude fork reopens only its own conversation after restart", async () => {
       const parent = crypto.randomUUID();
       const child = crypto.randomUUID();
-      const { id } = await manager.createSession({
-        cwd: tempDir,
-        provider: "claude-code",
+      const { id } = await startSession({
         providerResume: { mode: "fork", providerSessionId: parent },
       });
       // Claude reports the real path. A person can open the folder through a link.
@@ -1001,9 +861,7 @@ exec sleep 60
     test("a Claude fork without a prompt is made again from its parent", async () => {
       const parent = crypto.randomUUID();
       const child = crypto.randomUUID();
-      const { id, metadata } = await manager.createSession({
-        cwd: tempDir,
-        provider: "claude-code",
+      const { id, metadata } = await startSession({
         providerResume: { mode: "fork", providerSessionId: parent },
       });
       manager.captureClaudeConversation(id, { source: "fork", session_id: child });
@@ -1024,8 +882,7 @@ exec sleep 60
         const request = new Request("http://localhost/hooks/claude", { method: "POST", body });
         return (await handleHookEvent(request, { db, eventBus, sessionManager: manager })).status;
       };
-      const options = { cwd: tempDir, provider: "claude-code" as const, sessionIdOverride: id };
-      const launch = manager.createSession(options);
+      const launch = startSession({ sessionIdOverride: id });
       expect(await start()).toBe(200);
       await launch;
       expect(manager.getSession(id)).toMatchObject({ status: "RUNNING" });
@@ -1039,7 +896,7 @@ exec sleep 60
     });
 
     test("Stop ends a terminal that is about to open again", async () => {
-      const { id } = await manager.createSession({ cwd: tempDir, provider: "claude-code" });
+      const { id } = await startSession();
       const context = { db, sessionManager: manager } as unknown as RouteContext;
       for (const restart of [true, false]) {
         const opened = manager.resumeSession(id, { restart });
@@ -1150,36 +1007,6 @@ exec sleep 60
   });
 
   describe("Session input", () => {
-    test("should send text to session", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      // Should not throw
-      await manager.sendText(session.id, "test input");
-      expect(true).toBe(true);
-    });
-
-    test("should send keys to session", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      // Claude command may exit immediately in test environments
-      // (no claude binary or auth), making the tmux pane unavailable.
-      // Wait briefly then check if session is still alive before sending keys.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      try {
-        await manager.sendKeys(session.id, ["ctrl+c", "enter"]);
-      } catch {
-        // Session exited before we could send keys — expected in CI/test
-      }
-      expect(true).toBe(true);
-    });
-
     test("should throw when sending text to non-existent session", async () => {
       await expect(manager.sendText("non-existent-id", "test")).rejects.toThrow();
     });
@@ -1191,39 +1018,15 @@ exec sleep 60
 
   describe("Multiple concurrent sessions", () => {
     test("should manage multiple sessions simultaneously", async () => {
-      const session1 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const started = [await startSession(), await startSession(), await startSession()];
 
-      const session2 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const session3 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const sessions = manager.listSessions();
-      expect(sessions).toHaveLength(3);
-
-      expect(session1.id).not.toBe(session2.id);
-      expect(session2.id).not.toBe(session3.id);
-      expect(session1.id).not.toBe(session3.id);
+      expect(manager.listSessions()).toHaveLength(3);
+      expect(new Set(started.map(({ id }) => id)).size).toBe(3);
     });
 
     test("should stop specific session without affecting others", async () => {
-      const session1 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const session2 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session1 = await startSession();
+      const session2 = await startSession();
 
       await manager.stopSession(session1.id);
 
@@ -1236,15 +1039,8 @@ exec sleep 60
     });
 
     test("should handle concurrent operations on different sessions", async () => {
-      const session1 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      const session2 = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session1 = await startSession();
+      const session2 = await startSession();
 
       await Promise.all([
         manager.sendText(session1.id, "text to session 1"),
@@ -1261,10 +1057,7 @@ exec sleep 60
 
   describe("Session state tracking", () => {
     test("should update session status", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session = await startSession();
 
       expect(session.status).toBe("STARTING");
 
@@ -1274,22 +1067,8 @@ exec sleep 60
       expect(updated?.status).toBe("RUNNING");
     });
 
-    test("should track PID", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
-
-      expect(session.pid).toBeDefined();
-      expect(typeof session.pid).toBe("number");
-      expect(session.pid).toBeGreaterThan(0);
-    });
-
     test("should track session update time", async () => {
-      const session = await manager.createSession({
-        provider: "claude-code" as ProviderId,
-        cwd: tempDir,
-      });
+      const session = await startSession();
 
       const initialUpdatedAt = session.updatedAt;
 

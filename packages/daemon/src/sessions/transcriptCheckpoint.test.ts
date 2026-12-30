@@ -33,7 +33,6 @@ test("all interruption points, including partial UTF-8 and CRLF, replay once", a
     appendFileSync(path, middle.subarray(0, cut));
     const reader = (initialOffset: number) =>
       new TranscriptTailer({
-        sessionId: "cuts",
         transcriptPath: path,
         initialOffset,
         onBatch: (lines, offset) => {
@@ -62,7 +61,6 @@ test("an old checkpoint inside a long record is repaired at the preceding LF", a
   const seen: string[] = [];
   const repaired: number[] = [];
   const reader = new TranscriptTailer({
-    sessionId: "legacy",
     transcriptPath: path,
     initialOffset: Buffer.byteLength(first) + 220_001,
     onBatch: (lines) => seen.push(...lines),
@@ -80,7 +78,6 @@ test("UTF-8 split across two writes survives a live read and a larger replacemen
   const seen: string[] = [];
   let accepted = 0;
   const reader = new TranscriptTailer({
-    sessionId: "rotation",
     transcriptPath: path,
     initialOffset: 0,
     onBatch: (lines, offset) => {
@@ -119,7 +116,6 @@ test("a rejected batch is retried from the last accepted line", async () => {
   const events: string[] = [];
   let attempts = 0;
   const reader = new TranscriptTailer({
-    sessionId: "batch",
     transcriptPath: path,
     initialOffset: 0,
     onBatch(lines) {
@@ -433,7 +429,6 @@ test("repeated commit failures back off, report once, and resume without droppin
   let unavailable = true;
   const events: string[] = [];
   const reader = new TranscriptTailer({
-    sessionId: "backoff",
     transcriptPath: path,
     initialOffset: 0,
     onBatch(lines) {
@@ -461,7 +456,6 @@ test("repeated commit failures back off, report once, and resume without droppin
 test("resuming the same tailer validates a file rewritten in place while stopped", async () => {
   const seen: string[] = [];
   const reader = new TranscriptTailer({
-    sessionId: "resumed",
     transcriptPath: path,
     initialOffset: 0,
     onBatch: (lines) => seen.push(...lines),

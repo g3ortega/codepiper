@@ -1,22 +1,21 @@
 import { basename } from "node:path";
 import { isRecord } from "../../../core";
 import { launchModelError } from "../../../core/src/launchModel";
-import {
-  isParallelLaunchId,
-  PARALLEL_LAUNCH_HEADER,
-  type ParallelGroup,
-  type ParallelLaunch,
-  type ParallelRequest,
-  type ParallelRun,
-  type ParallelRunSlot,
-  type ParallelSlot,
+import type {
+  ParallelGroup,
+  ParallelLaunch,
+  ParallelRequest,
+  ParallelRun,
+  ParallelRunSlot,
+  ParallelSlot,
 } from "../../../core/src/parallel";
+import { isLaunchId, LAUNCH_HEADER } from "../../../core/src/sessionLaunch";
 import { GitFileError, GitUtils, validateFilePath, validateGitRef } from "../git/gitUtils";
 import { compareGroup, compareText, reviewArchive } from "../git/parallelReview";
 import { bundledEffortError } from "../providers/codexCatalog";
 import { isProviderId, providerCommand } from "../providers/registry";
 import type { RouteContext } from "./routes";
-import { validateCwd } from "./validation";
+import { cwdError } from "./validation";
 
 type Context = Pick<RouteContext, "db" | "sessionManager">;
 const headers = { "Cache-Control": "no-store" };
@@ -100,8 +99,8 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
     );
   }
   if (typeof body.cwd !== "string") return error("Specify a repository directory.");
-  const location = validateCwd(body.cwd);
-  if (!location.valid) return error(location.error ?? "Invalid directory.");
+  const problem = cwdError(body.cwd);
+  if (problem) return error(problem);
   const { providers, models, label, base } = body;
   if (
     !Array.isArray(providers) ||
@@ -156,9 +155,9 @@ async function parseLaunch(req: Request): Promise<ParallelRequest | Response> {
 }
 
 export async function handleLaunch(req: Request, ctx: Context) {
-  const launchId = req.headers.get(PARALLEL_LAUNCH_HEADER) ?? undefined;
-  if (launchId !== undefined && !isParallelLaunchId(launchId))
-    return error(`Use a lowercase UUID v4 for ${PARALLEL_LAUNCH_HEADER}.`);
+  const launchId = req.headers.get(LAUNCH_HEADER) ?? undefined;
+  if (launchId !== undefined && !isLaunchId(launchId))
+    return error(`Use a lowercase UUID v4 for ${LAUNCH_HEADER}.`);
   const body = await parseLaunch(req);
   if (body instanceof Response) return body;
 

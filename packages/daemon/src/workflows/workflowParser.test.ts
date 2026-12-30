@@ -1,11 +1,13 @@
 /**
  * Workflow Parser Tests
  *
- * Tests for parsing YAML/JSON workflow definitions
+ * Tests for parsing YAML/JSON workflow definitions.
+ * workflowGolden.test.ts proves the other kinds of steps.
  */
 
 import { describe, expect, test } from "bun:test";
 import { parseWorkflow } from "./workflowParser";
+import type { WorkflowDefinition } from "./workflowTypes";
 
 describe("parseWorkflow", () => {
   test("should parse valid JSON workflow", () => {
@@ -34,23 +36,12 @@ describe("parseWorkflow", () => {
   });
 
   test("should parse workflow without description", () => {
-    const json = JSON.stringify({
+    const source = {
       name: "Simple Workflow",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-      ],
-    });
+      steps: [{ name: "step1", type: "session", provider: "claude-code", cwd: "/tmp" }],
+    };
 
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    expect(workflow?.name).toBe("Simple Workflow");
-    expect(workflow?.description).toBeUndefined();
+    expect(parseWorkflow(JSON.stringify(source))).toEqual(source as WorkflowDefinition);
   });
 
   test("should parse session step with all fields", () => {
@@ -103,144 +94,6 @@ describe("parseWorkflow", () => {
     }
   });
 
-  test("should parse conditional step", () => {
-    const json = JSON.stringify({
-      name: "Conditional Workflow",
-      steps: [
-        {
-          name: "check",
-          type: "if",
-          condition: "${steps.prev.status} == 'success'",
-          then: [
-            {
-              name: "success-step",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-            },
-          ],
-          else: [
-            {
-              name: "failure-step",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-            },
-          ],
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    const step = workflow?.steps[0];
-    expect(step?.type).toBe("if");
-
-    if (step?.type === "if") {
-      expect(step.condition).toBe("${steps.prev.status} == 'success'");
-      expect(step.then).toHaveLength(1);
-      expect(step.else).toHaveLength(1);
-      expect(step.then[0].name).toBe("success-step");
-      expect(step.else?.[0].name).toBe("failure-step");
-    }
-  });
-
-  test("should parse parallel step", () => {
-    const json = JSON.stringify({
-      name: "Parallel Workflow",
-      steps: [
-        {
-          name: "parallel-tasks",
-          type: "parallel",
-          waitFor: "all",
-          steps: [
-            {
-              name: "task1",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-            },
-            {
-              name: "task2",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-            },
-          ],
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    const step = workflow?.steps[0];
-    expect(step?.type).toBe("parallel");
-
-    if (step?.type === "parallel") {
-      expect(step.waitFor).toBe("all");
-      expect(step.steps).toHaveLength(2);
-      expect(step.steps[0].name).toBe("task1");
-      expect(step.steps[1].name).toBe("task2");
-    }
-  });
-
-  test("should parse foreach step", () => {
-    const json = JSON.stringify({
-      name: "Loop Workflow",
-      steps: [
-        {
-          name: "process-files",
-          type: "foreach",
-          items: "${files}",
-          step: {
-            name: "process-file",
-            type: "session",
-            provider: "claude-code",
-            cwd: "/tmp",
-            prompt: "Process ${item}",
-          },
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    const step = workflow?.steps[0];
-    expect(step?.type).toBe("foreach");
-
-    if (step?.type === "foreach") {
-      expect(step.items).toBe("${files}");
-      expect(step.step.name).toBe("process-file");
-      expect(step.step.type).toBe("session");
-    }
-  });
-
-  test("should parse log step", () => {
-    const json = JSON.stringify({
-      name: "Log Workflow",
-      steps: [
-        {
-          name: "log1",
-          type: "log",
-          message: "Processing complete",
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    const step = workflow?.steps[0];
-    expect(step?.type).toBe("log");
-
-    if (step?.type === "log") {
-      expect(step.message).toBe("Processing complete");
-    }
-  });
-
   test("should return null for invalid JSON", () => {
     const workflow = parseWorkflow("{ invalid json }");
     expect(workflow).toBeNull();
@@ -262,38 +115,5 @@ describe("parseWorkflow", () => {
 
     const workflow = parseWorkflow(json);
     expect(workflow).toBeNull();
-  });
-
-  test("should handle multiple steps", () => {
-    const json = JSON.stringify({
-      name: "Multi-Step",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-        {
-          name: "step2",
-          type: "log",
-          message: "Done",
-        },
-        {
-          name: "step3",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-      ],
-    });
-
-    const workflow = parseWorkflow(json);
-
-    expect(workflow).not.toBeNull();
-    expect(workflow?.steps).toHaveLength(3);
-    expect(workflow?.steps[0].name).toBe("step1");
-    expect(workflow?.steps[1].name).toBe("step2");
-    expect(workflow?.steps[2].name).toBe("step3");
   });
 });

@@ -22,34 +22,8 @@ function normalizeModifierToken(raw: string): string | null {
   if (raw === " ") {
     return "space";
   }
-  if (raw.length !== 1) {
-    return null;
-  }
-
   const token = raw.toLowerCase();
-  if (/^[a-z0-9]$/.test(token)) {
-    return token;
-  }
-
-  if (/[[\]\\/\-=`;',.]/.test(token)) {
-    return token;
-  }
-
-  if (token === "^") {
-    return "^";
-  }
-  if (token === "_") {
-    return "_";
-  }
-  if (token === "?") {
-    return "?";
-  }
-
-  return null;
-}
-
-function isFunctionKey(key: string): boolean {
-  return /^F([1-9]|1[0-2])$/.test(key);
+  return /^[a-z0-9[\]\\/\-=`;',.^_?]$/.test(token) ? token : null;
 }
 
 export function resolveKeyboardInput(
@@ -71,39 +45,23 @@ export function resolveKeyboardInput(
     return { kind: "key", key: special };
   }
 
-  if (isFunctionKey(event.key)) {
+  if (/^F([1-9]|1[0-2])$/.test(event.key)) {
     return { kind: "key", key: event.key.toLowerCase() };
   }
 
-  const isAltGraph =
-    typeof event.getModifierState === "function" && event.getModifierState("AltGraph");
-
-  // Printable characters (common path): send as direct text.
-  if (!(event.metaKey || event.ctrlKey || event.altKey)) {
-    if (event.key.length === 1) {
-      return { kind: "text", text: event.key };
-    }
+  if (event.metaKey || event.key.length !== 1) {
     return null;
   }
 
-  // AltGraph should still type printable characters.
-  if (!event.metaKey && event.ctrlKey && event.altKey && isAltGraph && event.key.length === 1) {
-    return { kind: "text", text: event.key };
+  // Ctrl and Alt together type a character only as AltGraph.
+  if (event.ctrlKey === event.altKey) {
+    return !event.ctrlKey || event.getModifierState?.("AltGraph")
+      ? { kind: "text", text: event.key }
+      : null;
   }
 
-  // Ctrl+<char> chord.
-  if (!event.metaKey && event.ctrlKey && !event.altKey && event.key.length === 1) {
-    const token = normalizeModifierToken(event.key);
-    return token ? { kind: "key", key: `ctrl+${token}` } : null;
-  }
-
-  // Alt+<char> chord.
-  if (!(event.metaKey || event.ctrlKey) && event.altKey && event.key.length === 1) {
-    const token = normalizeModifierToken(event.key);
-    return token ? { kind: "key", key: `alt+${token}` } : null;
-  }
-
-  return null;
+  const token = normalizeModifierToken(event.key);
+  return token ? { kind: "key", key: `${event.ctrlKey ? "ctrl" : "alt"}+${token}` } : null;
 }
 
 export function isTextEditingTarget(target: EventTarget | null): boolean {

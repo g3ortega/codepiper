@@ -1,5 +1,5 @@
 import { Bell, LogOut, Wifi, WifiOff, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ThemeMenuButton } from "@/components/layout/ThemePicker";
@@ -22,31 +22,8 @@ import { websocketManager } from "../../lib/websocket";
 import { useSessionNavigation } from "./SessionNavigation";
 import { SessionSwitcherButton, WaitingJump } from "./SessionSwitcher";
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function getActiveTerminalSessionId(pathname: string): string | null {
-  const match = pathname.match(/^\/sessions\/([^/]+)(?:\/([^/]+))?$/);
-  if (!match) {
-    return null;
-  }
-
-  const sessionId = match[1];
-  const tab = match[2];
-  if (tab && tab !== "terminal") {
-    return null;
-  }
-
-  return sessionId;
-}
-
 function canShowSystemNotifications(): boolean {
   return (
-    typeof window !== "undefined" &&
     window.isSecureContext &&
     typeof window.Notification !== "undefined" &&
     window.Notification.permission === "granted"
@@ -115,16 +92,13 @@ export function Header() {
   const [inAppToast, setInAppToast] = useState<InAppToastState | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const lastInteractionAtRef = useRef<number>(Date.now());
-  const activeTerminalSessionId = useMemo(
-    () => getActiveTerminalSessionId(location.pathname),
-    [location.pathname]
-  );
+  const activeTerminalSessionId = location.pathname.match(
+    /^\/sessions\/([^/]+)(?:\/terminal)?$/
+  )?.[1];
 
   useEffect(() => {
     setWsConnected(websocketManager.isConnected());
-    return websocketManager.onConnectionChange((connected) => {
-      setWsConnected(connected);
-    });
+    return websocketManager.onConnectionChange(setWsConnected);
   }, []);
 
   useEffect(() => {
@@ -212,40 +186,30 @@ export function Header() {
         return false;
       }
 
-      const body = getSystemNotificationBody(notification);
       const title = getNotificationTitle(notification, resolvedSessionLabel);
-      const tag = `codepiper:notification:${notification.id}`;
-      const data = {
-        url: targetPath,
-        sessionId: notification.sessionId,
-        notificationId: notification.id,
+      const options = {
+        body: getSystemNotificationBody(notification),
+        tag: `codepiper:notification:${notification.id}`,
+        icon: "/apple-touch-icon.png",
+        data: {
+          url: targetPath,
+          sessionId: notification.sessionId,
+          notificationId: notification.id,
+        },
       };
 
       try {
         if ("serviceWorker" in navigator) {
           const registration = await navigator.serviceWorker.getRegistration();
           if (registration) {
-            await registration.showNotification(title, {
-              body,
-              tag,
-              icon: "/apple-touch-icon.png",
-              badge: "/logo.svg",
-              data,
-            });
+            await registration.showNotification(title, { ...options, badge: "/logo.svg" });
             return true;
           }
         }
 
-        const browserNotification = new window.Notification(title, {
-          body,
-          tag,
-          icon: "/apple-touch-icon.png",
-          data,
-        });
+        const browserNotification = new window.Notification(title, options);
         browserNotification.onclick = () => {
-          if (typeof window.focus === "function") {
-            window.focus();
-          }
+          window.focus();
           void api.markNotificationRead(notification.id, "click").catch(() => undefined);
           navigate(targetPath);
           browserNotification.close();
@@ -287,8 +251,7 @@ export function Header() {
       return;
     }
 
-    const documentVisible =
-      typeof document !== "undefined" ? document.visibilityState === "visible" : false;
+    const documentVisible = document.visibilityState === "visible";
     const isSameActiveTerminalSession =
       activeTerminalSessionId === lastCreatedNotification.sessionId && documentVisible;
     const isUserInactive =
@@ -303,7 +266,6 @@ export function Header() {
 
     const targetPath = getNotificationTargetPath(lastCreatedNotification.sessionId);
     const resolvedSessionLabel = sessionDisplayNames.get(lastCreatedNotification.sessionId) ?? null;
-    const shouldRenderInAppToast = documentVisible;
     let cancelled = false;
 
     const dispatch = async () => {
@@ -312,12 +274,10 @@ export function Header() {
         return;
       }
 
-      if (shouldRenderInAppToast) {
-        if (!prefersReducedMotion()) {
+      if (documentVisible) {
+        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
           setBellAnimated(true);
-          if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-            navigator.vibrate?.(20);
-          }
+          navigator.vibrate?.(20);
         }
 
         setInAppToast({
@@ -357,21 +317,17 @@ export function Header() {
 
   const toastTone = inAppToast ? getInAppToastTone(inAppToast.eventType) : null;
 
-  const handleOpenToast = useCallback(() => {
+  const handleOpenToast = () => {
     if (!inAppToast) {
       return;
     }
     void api.markNotificationRead(inAppToast.id, "click").catch(() => undefined);
     navigate(inAppToast.targetPath);
     setInAppToast(null);
-  }, [inAppToast, navigate]);
-
-  const handleDismissToast = useCallback(() => {
-    setInAppToast(null);
-  }, []);
+  };
 
   const inAppToastPortal =
-    !inboxOpen && inAppToast && toastTone && typeof document !== "undefined"
+    !inboxOpen && inAppToast && toastTone
       ? createPortal(
           <div className="pointer-events-none fixed z-[500] right-[max(0.5rem,calc(env(safe-area-inset-right,0px)+0.35rem))] top-[max(0.5rem,calc(env(safe-area-inset-top,0px)+0.35rem))] w-[min(21.5rem,calc(100vw-1rem))]">
             <article
@@ -396,7 +352,7 @@ export function Header() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleDismissToast}
+                  onClick={() => setInAppToast(null)}
                   className="-mr-1.5 -mt-1.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                   aria-label="Dismiss notification"
                 >

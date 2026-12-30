@@ -13,7 +13,6 @@ import { parseSessionsOptions } from "./sessions";
 import { parseStartOptions } from "./start";
 import { runKillCommand, runStopCommand } from "./stop";
 import {
-  parseWorkflowCancelOptions,
   parseWorkflowCreateOptions,
   parseWorkflowListOptions,
   parseWorkflowLogsOptions,
@@ -39,7 +38,6 @@ const parsers: [string, (args: string[]) => { socket: string }, string[]][] = [
   ["workflow show", parseWorkflowShowOptions, ["abc"]],
   ["workflow run", parseWorkflowRunOptions, ["abc", "-v", "A=1"]],
   ["workflow status", parseWorkflowStatusOptions, ["abc"]],
-  ["workflow cancel", parseWorkflowCancelOptions, ["abc"]],
   ["workflow logs", parseWorkflowLogsOptions, ["abc", "--follow"]],
 ];
 
@@ -61,8 +59,9 @@ describe("selected daemon", () => {
   for (const [name, parse, args] of parsers) {
     test(`${name} prefers an explicit path to the selected daemon`, () => {
       expect(parse(args).socket).toBe(envSocket);
-      expect(parse(["-s", override, ...args]).socket).toBe(override);
-      expect(parse([...args, "--socket", override]).socket).toBe(override);
+      const selected = { ...parse(args), socket: override };
+      expect(parse(["-s", override, ...args])).toEqual(selected);
+      expect(parse([...args, "--socket", override])).toEqual(selected);
       for (const path of ["", "  ", "--follow", "-s", "--"]) {
         expect(() => parse([...args, "--socket", path])).toThrow("--socket requires");
       }

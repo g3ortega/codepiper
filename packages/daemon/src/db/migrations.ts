@@ -45,11 +45,8 @@ export function ensureColumns(db: BunDatabase, table: keyof typeof columns) {
       .all(table)
       .map(({ name }) => name)
   );
-  let changed = false;
   for (const [name, definition] of Object.entries(columns[table])) {
     if (existing.has(name)) continue;
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
-    changed = true;
   }
-  return changed;
 }

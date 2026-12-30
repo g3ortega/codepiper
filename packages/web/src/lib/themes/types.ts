@@ -32,5 +32,6 @@ export interface ThemeDefinition {
   themeColor: string;
   monacoTheme: "vs" | "vs-dark";
   ui: ThemeUiPalette;
-  terminal: ITheme;
+  terminal: ITheme &
+    Required<Pick<ITheme, "background" | "foreground" | "cursor" | "cursorAccent">>;
 }

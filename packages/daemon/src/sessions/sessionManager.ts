@@ -1,7 +1,3 @@
-/**
- * SessionManager - manages lifecycle of all sessions
- */
-
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -31,7 +27,7 @@ import { GitUtils } from "../git/gitUtils";
 import { prepareResumeCheckout, verifySessionWorktree } from "../git/worktreeIdentity";
 import { notifySession } from "../notifications/sessionNotification";
 import { getProviderDefinition, getProviderLaunchError } from "../providers/registry";
-import type { ProviderCapabilities, ProviderResumeTarget } from "../providers/types";
+import type { ProviderResumeTarget } from "../providers/types";
 import {
   type ClaudeEvent,
   type ClaudeTurn,
@@ -41,6 +37,8 @@ import {
 } from "./claudeTurn";
 import { ACTIVE_SESSION_STATUSES, listActiveDbSessions } from "./sessionRecovery";
 import {
+  ensurePrivateDirectory,
+  SAFE_FALLBACK_ENV_KEYS,
   type TerminalCursor,
   type TerminalInfo,
   type TerminalMode,
@@ -131,6 +129,7 @@ function sameDirectory(one: unknown, other: string): boolean {
 
 interface ManagedSession extends SessionHandle {
   process: TmuxSession;
+  metadata?: SessionMetadataShape;
   /** Variables given at the launch. They can be secret, so they are never saved or sent. */
   env?: CreateSessionOptions["env"];
   /** The current permission question has been on screen. */
@@ -194,43 +193,19 @@ const backgroundJob = (source?: string) => source?.split(BACKGROUND_JOB)[1];
  * Only basic system variables are included to prevent leaking secrets
  * (e.g. AWS keys, DB URLs) from the daemon process to Claude Code.
  */
-const SAFE_INHERITED_ENV_KEYS = new Set([
-  "PATH",
-  "HOME",
-  "USER",
-  "SHELL",
-  "TERM",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TMPDIR",
-  "TZ",
+const SAFE_INHERITED_ENV_KEYS = [
+  ...SAFE_FALLBACK_ENV_KEYS,
   "EDITOR",
   "VISUAL",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
   "XDG_RUNTIME_DIR",
   "XDG_CACHE_HOME",
-]);
+];
 
 const CODEX_SESSION_BANNER_REGEX =
   /(?:^|[\r\n])[ \t]*codex session[ \t]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*[\r\n]/i;
 const CODEX_SESSION_BANNER_BUFFER_BYTES = 512;
-
-function generateEphemeralHookSecret(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function ensurePrivateDirectory(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    fs.chmodSync(dir, 0o700);
-  } catch {
-    // best-effort on non-POSIX filesystems
-  }
-}
 
 function getHomeDir(): string {
   return process.env.HOME || os.homedir();
@@ -277,7 +252,6 @@ async function openTerminalReason(id: string) {
 }
 
 export class SessionManager {
-  private readonly socketPath: string;
   private sessions = new Map<string, ManagedSession>();
   private readonly pendingLaunches = new Map<string, { cwd: string; ended: Promise<void> }>();
   private readonly removingWorktrees = new Set<string>();
@@ -290,13 +264,8 @@ export class SessionManager {
   private idleTimer?: Timer;
   private checkingIdle = false;
   private idleUnreachable = false;
-  private db: Database;
-  private eventBus: EventBus;
   private wsManager?: WebSocketManager;
 
-  /**
-   * Root directory for per-session runtime files.
-   */
   getSessionsRootDir(): string {
     return `${getHomeDir()}/.codepiper/sessions`;
   }
@@ -314,27 +283,15 @@ export class SessionManager {
   }
 
   constructor(
-    db: Database,
-    eventBus: EventBus,
-    socketPath = process.env.CODEPIPER_UNIX_SOCK ||
+    private readonly db: Database,
+    private readonly eventBus: EventBus,
+    private readonly socketPath = process.env.CODEPIPER_UNIX_SOCK ||
       process.env.CODEPIPER_SOCKET ||
       "/tmp/codepiper.sock"
-  ) {
-    this.db = db;
-    this.eventBus = eventBus;
-    this.socketPath = socketPath;
-  }
+  ) {}
 
-  /**
-   * Set WebSocketManager for PTY output broadcasting.
-   * Called after daemon initialization to wire up WebSocket streaming.
-   */
   setWebSocketManager(wsManager: WebSocketManager): void {
     this.wsManager = wsManager;
-  }
-
-  getProviderCapabilities(providerId: ProviderId): ProviderCapabilities {
-    return getProviderDefinition(providerId).capabilities;
   }
 
   canStart(count: number): boolean {
@@ -398,11 +355,10 @@ export class SessionManager {
 
   /** Runs a command of Claude that ends by itself. Undefined when it fails. */
   private async askClaude(session: ManagedSession, ...args: string[]) {
-    const { launch }: SessionMetadataShape = session.metadata ?? {};
     try {
       const command = Bun.spawn(["claude", ...args], {
         cwd: session.cwd,
-        env: this.sessionEnvironment({ ...launch, env: session.env }),
+        env: this.sessionEnvironment({ ...session.metadata?.launch, env: session.env }),
         stdin: "ignore",
         stderr: "ignore",
         timeout: 10_000,
@@ -420,8 +376,7 @@ export class SessionManager {
   /** The jobs in Claude's own background. Undefined when it does not list them. */
   private async claudeJobs(session: ManagedSession) {
     // Without the variables of the launch, this can be the list of another home.
-    const { launch }: SessionMetadataShape = session.metadata ?? {};
-    if (launch?.ownEnv && !session.env) return;
+    if (session.metadata?.launch?.ownEnv && !session.env) return;
     try {
       const listed = JSON.parse((await this.askClaude(session, "agents", "--json")) ?? "");
       if (Array.isArray(listed)) return listed as { id: string; cwd: string }[];
@@ -487,7 +442,6 @@ export class SessionManager {
       throw new Error("OpenCode CLI was not found on the session PATH. Run codepiper doctor.");
     }
 
-    // Handle worktree creation if requested
     let effectiveCwd = cwd;
     let worktreeMetadata: Record<string, any> | undefined;
 
@@ -535,7 +489,6 @@ export class SessionManager {
     const live = this.sessions.get(sessionId);
     if (live) await this.stopForRestart(live);
 
-    // Create image upload directory for this session
     ensurePrivateDirectory(this.getSessionsRootDir());
     const runtimeDir = this.getSessionRuntimeDir(sessionId);
     const imageDir = this.getImageDir(sessionId);
@@ -548,7 +501,7 @@ export class SessionManager {
       if (providerDefinition.prepareSession) {
         let secret = process.env.CODEPIPER_SECRET;
         if (!secret) {
-          secret = generateEphemeralHookSecret();
+          secret = crypto.getRandomValues(new Uint8Array(32)).toHex();
           process.env.CODEPIPER_SECRET = secret;
           if (!(process.env.NODE_ENV === "test" || process.env.BUN_TEST === "1")) {
             console.warn(
@@ -557,13 +510,12 @@ export class SessionManager {
           }
         }
 
-        const preparation = await providerDefinition.prepareSession({
+        settingsPath = await providerDefinition.prepareSession({
           sessionId,
           runtimeDir,
           socketPath: this.socketPath,
           secret,
         });
-        settingsPath = preparation.settingsPath;
       }
 
       const command = providerDefinition.buildCommand({
@@ -590,13 +542,12 @@ export class SessionManager {
         rows: 30,
         outputLogPath: `${runtimeDir}/output.log`,
         onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
-        onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+        onExit: (exitCode) => this.handlePtyExit(sessionId, exitCode),
         onModeChange: (mode) => this.handleModeChange(sessionId, mode),
       });
       await sessionProcess.create();
     } catch (error) {
-      this.cleanupSessionSecretFiles(sessionId);
-      this.cleanupImageDir(sessionId);
+      this.cleanupRuntimeFiles(sessionId);
       throw error;
     }
 
@@ -646,25 +597,21 @@ export class SessionManager {
       metadata.security = { dangerousMode: true };
     }
     if (provider === "codex" && daemonSettings.codexHostAccessProfileEnabled) {
-      metadata.security = {
-        ...(metadata.security ?? {}),
-        codexHostAccessProfileEnabled: true,
-      };
+      metadata.security = { ...metadata.security, codexHostAccessProfileEnabled: true };
     }
-    const sessionMetadata = Object.keys(metadata).length > 0 ? metadata : undefined;
 
     const now = new Date();
     const session: ManagedSession = {
       id: sessionId,
       provider,
       cwd: effectiveCwd,
-      status: "STARTING" as SessionStatus,
+      status: "STARTING",
       createdAt: existingDbSession?.createdAt ?? now,
       updatedAt: now,
       pid: sessionProcess.pid,
       process: sessionProcess,
       env: options.env,
-      metadata: sessionMetadata,
+      metadata,
     };
 
     // A failed default policy write must never leave a runnable, unprotected session.
@@ -675,7 +622,7 @@ export class SessionManager {
           this.db.updateSession(sessionId, {
             status: "STARTING",
             pid: sessionProcess.pid,
-            metadata: sessionMetadata,
+            metadata,
           });
           return;
         }
@@ -686,7 +633,7 @@ export class SessionManager {
           status: "STARTING",
           createdAt: session.createdAt,
           pid: sessionProcess.pid,
-          metadata: sessionMetadata,
+          metadata,
         });
         const defaultSet = this.db.getDefaultPolicySet();
         if (defaultSet) this.db.applyPolicySetToSession(sessionId, defaultSet.id);
@@ -698,8 +645,7 @@ export class SessionManager {
         sessionProcess.detach();
         console.warn(`Failed to stop unregistered session ${sessionId}. Check tmux list-sessions.`);
       }
-      this.cleanupSessionSecretFiles(sessionId);
-      this.cleanupImageDir(sessionId);
+      this.cleanupRuntimeFiles(sessionId);
       throw error;
     }
     this.sessions.set(sessionId, session);
@@ -711,10 +657,7 @@ export class SessionManager {
 
   getSession(sessionId: string): SessionHandle | undefined {
     const session = this.sessions.get(sessionId);
-    if (!session) {
-      return undefined;
-    }
-    return this.toHandle(session);
+    return session && this.toHandle(session);
   }
 
   /**
@@ -875,13 +818,11 @@ export class SessionManager {
 
   private async attachSession(sessionId: string): Promise<SessionHandle> {
     if (this.pendingLaunches.has(sessionId)) throw new Error("This session is still starting.");
-    // Already managed — return existing handle
     const existing = this.sessions.get(sessionId);
     if (existing) {
       return this.toHandle(existing);
     }
 
-    // Load from DB
     const dbSession = this.db.getSession(sessionId);
     if (!dbSession) {
       throw new SessionNotFoundError(sessionId);
@@ -899,7 +840,6 @@ export class SessionManager {
     }
 
     const tmuxName = `codepiper-${sessionId}`;
-    // Create TmuxSession that attaches to the existing tmux
     const sessionProcess = new TmuxSession({
       sessionName: tmuxName,
       command: [], // Not needed — session already running
@@ -909,7 +849,7 @@ export class SessionManager {
       rows: dbSession.ptyRows || 30,
       outputLogPath: `${this.getSessionRuntimeDir(sessionId)}/output.log`,
       onData: (data, cursor) => this.handlePtyData(sessionId, data, cursor),
-      onExit: (exitCode, signal) => this.handlePtyExit(sessionId, exitCode, signal),
+      onExit: (exitCode) => this.handlePtyExit(sessionId, exitCode),
       onModeChange: (mode) => this.handleModeChange(sessionId, mode),
     });
 
@@ -957,7 +897,6 @@ export class SessionManager {
 
     this.broadcastSession(session);
 
-    // Resume transcript tailer if path is known
     if (session.transcriptPath) {
       try {
         await this.startTranscriptTailer(sessionId, session.transcriptPath);
@@ -1144,8 +1083,7 @@ export class SessionManager {
     // below can run until the runtime has confirmed termination.
     this.db.updateSession(id, { status: "STOPPED" });
     this.updateSessionStatus(id, "STOPPED");
-    const { providerSession }: SessionMetadataShape = session.metadata ?? {};
-    const job = backgroundJob(providerSession?.source);
+    const job = backgroundJob(session.metadata?.providerSession?.source);
     const ended = !job || (await this.endClaudeJob(session, job));
     if (ended) await this.releaseCleanWorktree(session);
     await this.cleanupExitedSession(id);
@@ -1199,15 +1137,8 @@ export class SessionManager {
   }
 
   async stopAll(): Promise<void> {
-    const stopPromises = Array.from(this.sessions.keys()).map(async (sessionId) => {
-      try {
-        await this.stopSession(sessionId);
-      } catch {
-        // Ignore errors, continue stopping others
-      }
-    });
-
-    await Promise.all(stopPromises);
+    // One that fails must not keep the others from stopping.
+    await Promise.allSettled([...this.sessions.keys()].map((id) => this.stopSession(id)));
   }
 
   /**
@@ -1217,22 +1148,14 @@ export class SessionManager {
    * Used for graceful daemon restart with session preservation.
    */
   async detachAll(): Promise<void> {
-    const detachPromises = Array.from(this.sessions.keys()).map(async (sessionId) => {
-      try {
-        await this.stopTranscriptTailer(sessionId);
-
-        this.sessions.get(sessionId)?.process.detach();
-      } catch {
-        // Ignore errors, continue detaching others
-      }
-    });
-
-    await Promise.all(detachPromises);
-    if (this.wsManager) {
-      for (const sessionId of this.sessions.keys()) {
-        this.wsManager.clearPtySequence(sessionId);
-      }
-    }
+    // One that fails must not keep the others from detaching.
+    await Promise.allSettled(
+      [...this.sessions.keys()].map(async (id) => {
+        await this.stopTranscriptTailer(id);
+        this.sessions.get(id)?.process.detach();
+      })
+    );
+    for (const id of this.sessions.keys()) this.wsManager?.clearPtySequence(id);
     this.inputQueueBySession.clear();
     this.sessions.clear();
   }
@@ -1292,7 +1215,7 @@ export class SessionManager {
     };
     await this.enqueueInputOperation(sessionId, async () => {
       check(false);
-      await this.autoExitScrollMode(target);
+      await terminal.exitScrollMode();
       check(false);
       if (prompt?.beforeWrite) await prompt.beforeWrite();
       await checkScreen(false);
@@ -1358,7 +1281,7 @@ export class SessionManager {
     await this.enqueueInputOperation(sessionId, async () => {
       if (target.process.closed || this.sessions.get(sessionId) !== target)
         throw new Error(`Session ${sessionId} is closed`);
-      await this.autoExitScrollMode(target);
+      await target.process.exitScrollMode();
       await this.writeKeys(target, keys);
     });
   }
@@ -1391,51 +1314,14 @@ export class SessionManager {
 
   private mapToTmuxKey(key: string): string {
     const special = TMUX_SPECIAL_KEY_MAP[key];
-    if (special) {
-      return special;
-    }
+    if (special) return special;
 
-    if (key.startsWith("ctrl+")) {
-      return this.mapModifierToTmuxKey("C", key.slice(5));
-    }
-    if (key.startsWith("alt+")) {
-      return this.mapModifierToTmuxKey("M", key.slice(4));
-    }
-
-    return key;
-  }
-
-  private mapModifierToTmuxKey(prefix: "C" | "M", rawToken: string): string {
-    const token = rawToken.trim().toLowerCase();
-    if (!token) {
-      return `${prefix}-${rawToken}`;
-    }
-
-    if (token === "space") {
-      return `${prefix}-Space`;
-    }
-    if (token.length === 1) {
-      return `${prefix}-${token}`;
-    }
-
-    const named = TMUX_SPECIAL_KEY_MAP[token];
-    if (named) {
-      return `${prefix}-${named}`;
-    }
-
-    return `${prefix}-${rawToken}`;
-  }
-
-  // --- Terminal mode methods (delegated to TmuxSession) ---
-
-  private async autoExitScrollMode(session: ManagedSession): Promise<void> {
-    if (session.process.mode !== "interactive") {
-      await session.process.exitScrollMode();
-    }
-  }
-
-  getTerminalMode(sessionId: string): TerminalMode {
-    return this.requireSession(sessionId).process.mode;
+    const prefix = key.startsWith("ctrl+") ? "C" : key.startsWith("alt+") ? "M" : undefined;
+    if (!prefix) return key;
+    const rest = key.slice(key.indexOf("+") + 1);
+    const token = rest.trim();
+    if (token.length === 1) return `${prefix}-${token}`;
+    return `${prefix}-${token === "space" ? "Space" : (TMUX_SPECIAL_KEY_MAP[token] ?? rest)}`;
   }
 
   async getTerminalInfo(sessionId: string): Promise<TerminalInfo> {
@@ -1534,8 +1420,7 @@ export class SessionManager {
       this.recordBackgroundJob(session, id, continues ? current : undefined);
     else if (moved) {
       // A job keeps the name of its first conversation.
-      const { providerSession }: SessionMetadataShape = session.metadata ?? {};
-      const saved = providerSession?.source;
+      const saved = session.metadata?.providerSession?.source;
       this.recordProviderSession(session, {
         id,
         ...(parentId && { parentId }),
@@ -1595,8 +1480,6 @@ export class SessionManager {
     session.updatedAt = new Date();
   }
 
-  // --- Private helpers ---
-
   private requireSession(sessionId: string): ManagedSession {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -1649,7 +1532,6 @@ export class SessionManager {
     });
 
     const tailer = new TranscriptTailer({
-      sessionId,
       transcriptPath,
       initialOffset: byteOffset,
       initialHash: lastLineHash,
@@ -1702,42 +1584,30 @@ export class SessionManager {
     return { id, ...record };
   }
 
-  private cleanupImageDir(sessionId: string): void {
-    const imageDir = this.getImageDir(sessionId);
-    try {
-      if (fs.existsSync(imageDir)) {
-        fs.rmSync(imageDir, { recursive: true, force: true });
-      }
-    } catch (err) {
-      console.warn(`Image dir cleanup failed for session ${sessionId}:`, err);
-    }
-  }
-
-  private cleanupSessionSecretFiles(sessionId: string): void {
-    const runtimeDir = this.getSessionRuntimeDir(sessionId);
-    const filesToRemove = [
-      `${sessionId}.json`,
-      `${sessionId}.hook-forward.sh`,
-      `${sessionId}.statusline-forward.sh`,
-    ];
-
-    for (const fileName of filesToRemove) {
-      const filePath = path.join(runtimeDir, fileName);
+  private cleanupRuntimeFiles(id: string): void {
+    // Older versions also wrote the secret into a statusline script.
+    const secrets = [`${id}.json`, `${id}.hook-forward.sh`, `${id}.statusline-forward.sh`];
+    for (const name of [...secrets, "images"]) {
       try {
-        if (fs.existsSync(filePath)) {
-          fs.rmSync(filePath, { force: true });
-        }
-      } catch (err) {
-        console.warn(`Overlay cleanup failed for session ${sessionId} (${fileName}):`, err);
+        const file = path.join(this.getSessionRuntimeDir(id), name);
+        fs.rmSync(file, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`Cleanup failed for session ${id} (${name}):`, error);
       }
     }
   }
 
-  private isExpectedClosedDbError(error: unknown): boolean {
-    if (!(error instanceof Error)) {
+  /** A terminal can still report something while the daemon closes its database. */
+  private saveLate(what: string, save: () => void): boolean {
+    try {
+      save();
+      return true;
+    } catch (error) {
+      if (!/closed database/i.test(String(error))) {
+        console.warn(`Failed to persist ${what}:`, error);
+      }
       return false;
     }
-    return error.message.toLowerCase().includes("closed database");
   }
 
   private handlePtyData(sessionId: string, data: string, cursor?: TerminalCursor): void {
@@ -1745,26 +1615,15 @@ export class SessionManager {
     if (session?.status === "NEEDS_PERMISSION")
       void this.checkPermissionAnswered(session).catch(() => undefined);
 
-    // Update session status on first output
-    if (session && session.status === "STARTING") {
-      session.status = "RUNNING";
-      session.updatedAt = new Date();
-      try {
-        this.db.updateSession(sessionId, { status: "RUNNING" });
-      } catch (error) {
-        // Session callbacks may race with daemon shutdown/db close.
-        if (!this.isExpectedClosedDbError(error)) {
-          console.warn(`Failed to persist RUNNING status for session ${sessionId}:`, error);
-        }
-      }
-
-      this.setPace(session);
-      this.broadcastSession(session);
+    if (session?.status === "STARTING") {
+      this.saveLate(`RUNNING status for session ${sessionId}`, () =>
+        this.db.updateSession(sessionId, { status: "RUNNING" })
+      );
+      this.updateSessionStatus(sessionId, "RUNNING");
     }
 
     this.maybeCaptureCodexProviderSessionIdFromOutput(sessionId, data);
 
-    // Broadcast PTY/Tmux output to WebSocket subscribers
     if (this.wsManager) {
       if (cursor) {
         this.wsManager.broadcastPtyData(sessionId, data, cursor);
@@ -1775,17 +1634,15 @@ export class SessionManager {
   }
 
   private handleModeChange(sessionId: string, mode: TerminalMode): void {
-    if (this.wsManager) {
-      this.wsManager.broadcastSessionEvent(sessionId, {
-        type: "terminal_mode_change",
-        sessionId,
-        mode,
-        timestamp: new Date().toISOString(),
-      });
-    }
+    this.wsManager?.broadcastSessionEvent(sessionId, {
+      type: "terminal_mode_change",
+      sessionId,
+      mode,
+      timestamp: new Date().toISOString(),
+    });
   }
 
-  private handlePtyExit(sessionId: string, exitCode: number, _signal: string | null): void {
+  private handlePtyExit(sessionId: string, exitCode: number): void {
     if (this.terminations.has(sessionId)) return;
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -1795,14 +1652,10 @@ export class SessionManager {
     const newStatus = exitCode === 0 ? "STOPPED" : "CRASHED";
     session.status = newStatus;
     session.updatedAt = new Date();
-    try {
+    this.saveLate(`exit status for session ${sessionId}`, () => {
       this.db.updateSession(sessionId, { status: newStatus });
       if (newStatus === "CRASHED") this.notifyCrash(session, exitCode);
-    } catch (error) {
-      if (!this.isExpectedClosedDbError(error)) {
-        console.warn(`Failed to persist exit status for session ${sessionId}:`, error);
-      }
-    }
+    });
 
     this.broadcastSession(session);
 
@@ -1830,8 +1683,7 @@ export class SessionManager {
     }
 
     await this.stopTranscriptTailer(sessionId);
-    this.cleanupSessionSecretFiles(sessionId);
-    this.cleanupImageDir(sessionId);
+    this.cleanupRuntimeFiles(sessionId);
     this.wsManager?.clearPtySequence(sessionId);
     this.inputQueueBySession.delete(sessionId);
     this.codexBannerBufferBySession.delete(sessionId);
@@ -1844,8 +1696,7 @@ export class SessionManager {
       return;
     }
 
-    const currentMetadata = (session.metadata ?? {}) as SessionMetadataShape;
-    if (currentMetadata.providerSession?.mode === "fork" || resumeTarget(session)) {
+    if (session.metadata?.providerSession?.mode === "fork" || resumeTarget(session)) {
       this.codexBannerBufferBySession.delete(sessionId);
       return;
     }
@@ -1872,14 +1723,10 @@ export class SessionManager {
 
   private recordProviderSession(session: ManagedSession, providerSession: ProviderSession) {
     const metadata = { ...session.metadata, providerSession };
-    try {
-      this.db.updateSession(session.id, { metadata });
-    } catch (error) {
-      if (!this.isExpectedClosedDbError(error)) {
-        console.warn(`Failed to persist provider session id for ${session.id}:`, error);
-      }
-      return;
-    }
+    const saved = this.saveLate(`provider session id for ${session.id}`, () =>
+      this.db.updateSession(session.id, { metadata })
+    );
+    if (!saved) return;
     session.metadata = metadata;
     session.updatedAt = new Date();
     this.broadcastSession(session);

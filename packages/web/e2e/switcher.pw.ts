@@ -597,10 +597,7 @@ test("live search recovers from errors, empty states, status changes, deletion a
 
 test("a late HTTP snapshot cannot erase a newer WebSocket event", async ({ page }) => {
   const view = await fixture(page, [target]);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   await page.route("**/api/sessions", async (route) => {
     await held;
     await route.fallback();

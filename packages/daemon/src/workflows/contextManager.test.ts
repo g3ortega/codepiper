@@ -1,10 +1,19 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { ContextManager } from "./contextManager.ts";
 
 describe("ContextManager", () => {
+  let manager: ContextManager;
+
+  beforeEach(() => {
+    manager = new ContextManager();
+  });
+
+  const fill = (values: object) => {
+    for (const [key, value] of Object.entries(values)) manager.set(key, value);
+  };
+
   describe("set and get", () => {
     test("should store and retrieve simple values", () => {
-      const manager = new ContextManager();
       manager.set("key1", "value1");
       manager.set("key2", 42);
 
@@ -12,13 +21,7 @@ describe("ContextManager", () => {
       expect(manager.get("key2")).toBe(42);
     });
 
-    test("should return undefined for non-existent keys", () => {
-      const manager = new ContextManager();
-      expect(manager.get("nonexistent")).toBeUndefined();
-    });
-
     test("should overwrite existing values", () => {
-      const manager = new ContextManager();
       manager.set("key", "old");
       manager.set("key", "new");
 
@@ -26,204 +29,95 @@ describe("ContextManager", () => {
     });
 
     test("should store complex objects", () => {
-      const manager = new ContextManager();
       const obj = { nested: { value: [1, 2, 3] } };
       manager.set("complex", obj);
 
       expect(manager.get("complex")).toEqual(obj);
     });
-  });
 
-  describe("nested paths", () => {
-    test("should get nested values using dot notation", () => {
-      const manager = new ContextManager();
-      manager.set("user", { name: "Alice", age: 30 });
-
-      expect(manager.get("user.name")).toBe("Alice");
-      expect(manager.get("user.age")).toBe(30);
-    });
-
-    test("should get deeply nested values", () => {
-      const manager = new ContextManager();
-      manager.set("data", {
-        level1: {
-          level2: {
-            level3: "deep value",
-          },
-        },
-      });
-
-      expect(manager.get("data.level1.level2.level3")).toBe("deep value");
-    });
-
-    test("should return undefined for invalid nested paths", () => {
-      const manager = new ContextManager();
-      manager.set("user", { name: "Alice" });
-
-      expect(manager.get("user.nonexistent")).toBeUndefined();
-      expect(manager.get("user.name.invalid")).toBeUndefined();
-    });
-
-    test("should handle array access in nested paths", () => {
-      const manager = new ContextManager();
-      manager.set("items", { list: ["a", "b", "c"] });
-
-      expect(manager.get("items.list.0")).toBe("a");
-      expect(manager.get("items.list.1")).toBe("b");
-      expect(manager.get("items.list.2")).toBe("c");
+    test.each<[title: string, values: object, path: string, expected: unknown]>([
+      ["undefined for a key without a value", {}, "nonexistent", undefined],
+      ["a nested text", { user: { name: "Alice", age: 30 } }, "user.name", "Alice"],
+      ["a nested number", { user: { name: "Alice", age: 30 } }, "user.age", 30],
+      [
+        "a deeply nested value",
+        { data: { level1: { level2: { level3: "deep value" } } } },
+        "data.level1.level2.level3",
+        "deep value",
+      ],
+      ["undefined for a missing field", { user: { name: "Alice" } }, "user.nonexistent", undefined],
+      [
+        "undefined for a field of a text",
+        { user: { name: "Alice" } },
+        "user.name.invalid",
+        undefined,
+      ],
+      ["the first item of a list", { items: { list: ["a", "b", "c"] } }, "items.list.0", "a"],
+      ["the second item of a list", { items: { list: ["a", "b", "c"] } }, "items.list.1", "b"],
+      ["the third item of a list", { items: { list: ["a", "b", "c"] } }, "items.list.2", "c"],
+      ["null", { key: null }, "key", null],
+      ["undefined for an undefined value", { key: undefined }, "key", undefined],
+      ["the value of a numeric key", { "123": "numeric key" }, "123", "numeric key"],
+      ["the value of a key with a dash", { "key-with-dash": "value1" }, "key-with-dash", "value1"],
+      [
+        "the value of a key with an underscore",
+        { key_with_underscore: "value2" },
+        "key_with_underscore",
+        "value2",
+      ],
+    ])("should get %s", (_title, values, path, expected) => {
+      fill(values);
+      expect(manager.get(path)).toBe(expected);
     });
   });
 
   describe("variable substitution", () => {
-    test("should substitute simple variables", () => {
-      const manager = new ContextManager();
-      manager.set("name", "World");
-
-      const result = manager.substitute("Hello ${name}!");
-      expect(result).toBe("Hello World!");
-    });
-
-    test("should substitute multiple variables", () => {
-      const manager = new ContextManager();
-      manager.set("first", "John");
-      manager.set("last", "Doe");
-
-      const result = manager.substitute("Name: ${first} ${last}");
-      expect(result).toBe("Name: John Doe");
-    });
-
-    test("should substitute nested variables", () => {
-      const manager = new ContextManager();
-      manager.set("steps", {
-        step1: { result: "success" },
-        step2: { result: "pending" },
-      });
-
-      const result = manager.substitute(
-        "Step 1: ${steps.step1.result}, Step 2: ${steps.step2.result}"
-      );
-      expect(result).toBe("Step 1: success, Step 2: pending");
-    });
-
-    test("should leave unresolved variables as-is", () => {
-      const manager = new ContextManager();
-      manager.set("known", "value");
-
-      const result = manager.substitute("Known: ${known}, Unknown: ${unknown}");
-      expect(result).toBe("Known: value, Unknown: ${unknown}");
+    test.each<[title: string, values: object, text: string, expected: string]>([
+      ["a simple variable", { name: "World" }, "Hello ${name}!", "Hello World!"],
+      [
+        "several variables",
+        { first: "John", last: "Doe" },
+        "Name: ${first} ${last}",
+        "Name: John Doe",
+      ],
+      [
+        "nested variables",
+        { steps: { step1: { result: "success" }, step2: { result: "pending" } } },
+        "Step 1: ${steps.step1.result}, Step 2: ${steps.step2.result}",
+        "Step 1: success, Step 2: pending",
+      ],
+      [
+        "only variables that have a value",
+        { known: "value" },
+        "Known: ${known}, Unknown: ${unknown}",
+        "Known: value, Unknown: ${unknown}",
+      ],
+      ["nothing in a text without variables", {}, "No variables here", "No variables here"],
+      ["nothing in an empty text", {}, "", ""],
+      ["an object as JSON", { data: { key: "value" } }, "Data: ${data}", 'Data: {"key":"value"}'],
+      ["a list as JSON", { items: ["a", "b", "c"] }, "Items: ${items}", 'Items: ["a","b","c"]'],
+      [
+        "a value with special regex characters",
+        { special: "$^.*+?[]{}()" },
+        "Value: ${special}",
+        "Value: $^.*+?[]{}()",
+      ],
+      [
+        "each use of the same variable",
+        { word: "hello" },
+        "${word} ${word} ${word}",
+        "hello hello hello",
+      ],
+    ])("should substitute %s", (_title, values, text, expected) => {
+      fill(values);
+      expect(manager.substitute(text)).toBe(expected);
     });
 
     test("reports names without a value and keeps escaped ones as text", () => {
-      const context = new ContextManager();
-      context.set("known", null);
+      manager.set("known", null);
       const text = "${known} ${ a.b } ${a.b} \\${known} \\${other}";
-      expect(context.missing(text)).toEqual(["a.b"]);
-      expect(context.substitute(text)).toBe("null ${ a.b } ${a.b} ${known} ${other}");
-    });
-
-    test("should handle text without variables", () => {
-      const manager = new ContextManager();
-      const result = manager.substitute("No variables here");
-      expect(result).toBe("No variables here");
-    });
-
-    test("should handle empty string", () => {
-      const manager = new ContextManager();
-      const result = manager.substitute("");
-      expect(result).toBe("");
-    });
-
-    test("should substitute object values as JSON", () => {
-      const manager = new ContextManager();
-      manager.set("data", { key: "value" });
-
-      const result = manager.substitute("Data: ${data}");
-      expect(result).toBe('Data: {"key":"value"}');
-    });
-
-    test("should substitute array values as JSON", () => {
-      const manager = new ContextManager();
-      manager.set("items", ["a", "b", "c"]);
-
-      const result = manager.substitute("Items: ${items}");
-      expect(result).toBe('Items: ["a","b","c"]');
-    });
-  });
-
-  describe("getAllContext", () => {
-    test("should return all stored context", () => {
-      const manager = new ContextManager();
-      manager.set("key1", "value1");
-      manager.set("key2", 42);
-
-      const context = manager.getAllContext();
-      expect(context).toEqual({
-        key1: "value1",
-        key2: 42,
-      });
-    });
-
-    test("should return empty object for empty context", () => {
-      const manager = new ContextManager();
-      expect(manager.getAllContext()).toEqual({});
-    });
-
-    test("should return copy of context (not reference)", () => {
-      const manager = new ContextManager();
-      manager.set("key", "value");
-
-      const context = manager.getAllContext();
-      context.key = "modified";
-
-      expect(manager.get("key")).toBe("value");
-    });
-  });
-
-  describe("edge cases", () => {
-    test("should handle null values", () => {
-      const manager = new ContextManager();
-      manager.set("key", null);
-
-      expect(manager.get("key")).toBeNull();
-    });
-
-    test("should handle undefined values", () => {
-      const manager = new ContextManager();
-      manager.set("key", undefined);
-
-      expect(manager.get("key")).toBeUndefined();
-    });
-
-    test("should handle numeric keys", () => {
-      const manager = new ContextManager();
-      manager.set("123", "numeric key");
-
-      expect(manager.get("123")).toBe("numeric key");
-    });
-
-    test("should handle special characters in keys", () => {
-      const manager = new ContextManager();
-      manager.set("key-with-dash", "value1");
-      manager.set("key_with_underscore", "value2");
-
-      expect(manager.get("key-with-dash")).toBe("value1");
-      expect(manager.get("key_with_underscore")).toBe("value2");
-    });
-
-    test("should handle variable substitution with special regex characters", () => {
-      const manager = new ContextManager();
-      manager.set("special", "$^.*+?[]{}()");
-
-      const result = manager.substitute("Value: ${special}");
-      expect(result).toBe("Value: $^.*+?[]{}()");
-    });
-
-    test("should handle multiple occurrences of same variable", () => {
-      const manager = new ContextManager();
-      manager.set("word", "hello");
-
-      const result = manager.substitute("${word} ${word} ${word}");
-      expect(result).toBe("hello hello hello");
+      expect(manager.missing(text)).toEqual(["a.b"]);
+      expect(manager.substitute(text)).toBe("null ${ a.b } ${a.b} ${known} ${other}");
     });
   });
 });

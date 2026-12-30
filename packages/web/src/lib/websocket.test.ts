@@ -61,10 +61,21 @@ describe("WebSocketManager input request lifecycle", () => {
       .pendingInputRequests.size;
   }
 
-  test("clears pending request on matched pty_input_ack", () => {
+  /** Hands the manager a message as if its socket had received it. */
+  function receive(manager: unknown, message: object): void {
+    (manager as { handleMessage(message: object): void }).handleMessage(message);
+  }
+
+  /** A manager on an open socket that has not sent anything yet, not even its hello. */
+  function openManager() {
     const manager = new WebSocketManager("ws://localhost:3000/ws");
     const ws = new MockWebSocket("ws://localhost:3000/ws");
     (manager as unknown as { ws: unknown }).ws = ws;
+    return { manager, ws };
+  }
+
+  test("clears pending request on matched pty_input_ack", () => {
+    const { manager, ws } = openManager();
 
     const fallback = mock(() => {});
     const sent = manager.sendPtyInput("session-1", "echo hi\n", { onDispatchError: fallback });
@@ -72,7 +83,7 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(pendingRequestCount(manager)).toBe(1);
 
     const outbound = JSON.parse(String(ws.sentMessages[0])) as { requestId: string };
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_input_ack",
       sessionId: "session-1",
       requestId: outbound.requestId,
@@ -84,16 +95,14 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("invokes fallback and clears pending request on matched pty_key_error", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
+    const { manager, ws } = openManager();
 
     const fallback = mock(async () => {});
     const sent = manager.sendPtyKey("session-2", "enter", { onDispatchError: fallback });
     expect(sent).toBe(true);
 
     const outbound = JSON.parse(String(ws.sentMessages[0])) as { requestId: string };
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_key_error",
       sessionId: "session-2",
       requestId: outbound.requestId,
@@ -109,9 +118,7 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("matches compatibility error path without requestId using op+session", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
+    const { manager } = openManager();
 
     const fallback = mock(async () => {});
     const sent = manager.sendPtyInput("session-compat", "echo compat\n", {
@@ -120,7 +127,7 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(sent).toBe(true);
     expect(pendingRequestCount(manager)).toBe(1);
 
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_input_error",
       sessionId: "session-compat",
       error: "Failed to deliver PTY input",
@@ -132,9 +139,7 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("streams pty_paste chunks and clears pending request on pty_paste_ack", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
+    const { manager, ws } = openManager();
 
     const fallback = mock(async () => {});
     const payload = "x".repeat(10_000);
@@ -161,7 +166,7 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(last.chunkIndex).toBe(last.chunkCount - 1);
     expect(first.requestId).toBe(last.requestId);
 
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_paste_ack",
       sessionId: "session-paste",
       requestId: first.requestId,
@@ -172,9 +177,7 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("invokes fallback on pty_paste_error", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
+    const { manager, ws } = openManager();
 
     const fallback = mock(async () => {});
     const sent = manager.sendPtyPaste("session-paste-error", "hello world", {
@@ -184,7 +187,7 @@ describe("WebSocketManager input request lifecycle", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     const outbound = JSON.parse(String(ws.sentMessages[0])) as { requestId: string };
-    (manager as unknown as { handleMessage: (message: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_paste_error",
       sessionId: "session-paste-error",
       requestId: outbound.requestId,
@@ -285,7 +288,7 @@ describe("WebSocketManager input request lifecycle", () => {
     expect(sent.requestId).toBeTruthy();
     first.onclose();
     expect(pendingRequestCount(manager)).toBe(1);
-    (manager as unknown as { handleMessage: (msg: unknown) => void }).handleMessage({
+    receive(manager, {
       op: "pty_key_ack",
       requestId: sent.requestId,
       sessionId: "s",
@@ -295,40 +298,33 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("a stale error cannot consume the next operation in the same session", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
-    const handler = manager as unknown as { handleMessage: (message: unknown) => void };
+    const { manager, ws } = openManager();
     const failed = mock(() => {});
     const ack = mock(() => {});
     expect(
       manager.sendPtyInput("s", "x", {
-        requestId: "current",
         onDispatchError: failed,
         onAcknowledged: ack,
       })
     ).toBe(true);
-    handler.handleMessage({ op: "pty_input_error", sessionId: "s", requestId: "expired" });
+    const { requestId } = JSON.parse(String(ws.sentMessages[0]));
+    receive(manager, { op: "pty_input_error", sessionId: "s", requestId: "expired" });
     await Bun.sleep(0);
     expect(failed).not.toHaveBeenCalled();
     expect(pendingRequestCount(manager)).toBe(1);
-    handler.handleMessage({ op: "pty_input_ack", sessionId: "s", requestId: "current" });
+    receive(manager, { op: "pty_input_ack", sessionId: "s", requestId });
     expect(ack).toHaveBeenCalledTimes(1);
     expect(pendingRequestCount(manager)).toBe(0);
     manager.close();
   });
 
   test("a paste preserves Unicode at the chunk boundary and waits for a matching receipt", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (manager as unknown as { ws: unknown }).ws = ws;
-    const handler = manager as unknown as { handleMessage: (message: unknown) => void };
+    const { manager, ws } = openManager();
     const data = `${"a".repeat(8191)}🫒tail`;
     const ack = mock(() => {});
     const unknown = mock(() => {});
     expect(
       manager.sendPtyPaste("s", data, {
-        requestId: "paste",
         onAcknowledged: ack,
         onUnknown: unknown,
       })
@@ -342,19 +338,18 @@ describe("WebSocketManager input request lifecycle", () => {
         .join("")
     ).toBe(data);
     expect(ack).not.toHaveBeenCalled();
-    handler.handleMessage({ op: "pty_paste_ack", sessionId: "other", requestId: "paste" });
+    const { requestId } = JSON.parse(String(ws.sentMessages[0]));
+    receive(manager, { op: "pty_paste_ack", sessionId: "other", requestId });
     expect(ack).not.toHaveBeenCalled();
-    handler.handleMessage({ op: "pty_paste_ack", sessionId: "s", requestId: "paste" });
+    receive(manager, { op: "pty_paste_ack", sessionId: "s", requestId });
     expect(ack).toHaveBeenCalledTimes(1);
     manager.close();
     expect(unknown).not.toHaveBeenCalled();
   });
 
   test("closing during backpressure cancels pending paste without replay on a new socket", async () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
+    const { manager, ws } = openManager();
     Object.assign(ws, { bufferedAmount: 512 * 1024 });
-    (manager as unknown as { ws: unknown }).ws = ws;
     const fallback = mock(() => {});
     const unknown = mock(() => {});
     expect(
@@ -377,29 +372,12 @@ describe("WebSocketManager input request lifecycle", () => {
   });
 
   test("disables pty_paste send when server does not negotiate support", () => {
-    const manager = new WebSocketManager("ws://localhost:3000/ws");
-    const ws = new MockWebSocket("ws://localhost:3000/ws");
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).ws = ws;
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).serverHelloAcknowledged = true;
-    (
-      manager as unknown as {
-        ws: unknown;
-        serverHelloAcknowledged: boolean;
-        serverNegotiatedPtyPaste: boolean;
-      }
-    ).serverNegotiatedPtyPaste = false;
+    const { manager, ws } = openManager();
+    receive(manager, {
+      op: "hello_ack",
+      version: 1,
+      negotiated: { ptyPaste: false },
+    });
 
     const sent = manager.sendPtyPaste("session-unsupported", "hello");
     expect(sent).toBe(false);

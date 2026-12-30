@@ -1,10 +1,10 @@
-import { isRecord } from "../../../core";
+import { type DaemonTerminalFeatureSettings, isRecord } from "../../../core";
 import type { RouteContext } from "./routes";
+import { jsonError, parseJsonBody } from "./routeUtils";
+import { hasControlCharacters } from "./validation";
 
-const MAX_NOTIFICATION_EVENT_DEFAULT_ENTRIES = 128;
-const MAX_NOTIFICATION_EVENT_KEY_LENGTH = 128;
-const MAX_NOTIFICATION_SOUND_MAP_ENTRIES = 128;
-const MAX_NOTIFICATION_SOUND_KEY_LENGTH = 128;
+const MAX_NOTIFICATION_MAP_ENTRIES = 128;
+const MAX_NOTIFICATION_MAP_KEY_LENGTH = 128;
 const MAX_NOTIFICATION_SOUND_VALUE_BYTES = 700_000;
 const MAX_NOTIFICATION_SOUND_MAP_TOTAL_BYTES = 900_000;
 const utf8Encoder = new TextEncoder();
@@ -13,126 +13,52 @@ function utf8ByteLength(value: string): number {
   return utf8Encoder.encode(value).byteLength;
 }
 
-function validateRecordKey(key: string, field: string, maxLength: number): string | null {
-  if (key.length === 0) {
-    return `${field} keys must not be empty`;
+function mapKeyError(field: string, key: string): string | undefined {
+  if (key.length === 0) return `${field} keys must not be empty`;
+  if (key.length > MAX_NOTIFICATION_MAP_KEY_LENGTH) {
+    return `${field} keys must be at most ${MAX_NOTIFICATION_MAP_KEY_LENGTH} characters`;
   }
-  if (key.length > maxLength) {
-    return `${field} keys must be at most ${maxLength} characters`;
-  }
-  if (key.trim() !== key) {
-    return `${field} keys must not have leading or trailing whitespace`;
-  }
-  for (let i = 0; i < key.length; i += 1) {
-    const codePoint = key.charCodeAt(i);
-    if (codePoint <= 0x1f || codePoint === 0x7f) {
-      return `${field} keys must not contain control characters`;
-    }
-  }
-  return null;
+  if (key.trim() !== key) return `${field} keys must not have leading or trailing whitespace`;
+  if (hasControlCharacters(key)) return `${field} keys must not contain control characters`;
 }
 
-function validateNotificationEventDefaults(
-  value: unknown
-): { ok: true; value: Record<string, boolean> } | { ok: false; error: string } {
-  if (!isRecord(value)) {
-    return {
-      ok: false,
-      error: "notificationEventDefaults must be an object with boolean values",
-    };
-  }
-
+/** Copies a map after checking it, or returns what is wrong with it. */
+function readMap<T extends boolean | string>(
+  field: string,
+  type: "boolean" | "string",
+  value: Record<string, unknown>,
+  valueError?: (entry: T) => string | undefined
+): Record<string, T> | string {
   const entries = Object.entries(value);
-  if (entries.length > MAX_NOTIFICATION_EVENT_DEFAULT_ENTRIES) {
-    return {
-      ok: false,
-      error: `notificationEventDefaults must contain at most ${MAX_NOTIFICATION_EVENT_DEFAULT_ENTRIES} entries`,
-    };
+  if (entries.length > MAX_NOTIFICATION_MAP_ENTRIES) {
+    return `${field} must contain at most ${MAX_NOTIFICATION_MAP_ENTRIES} entries`;
   }
 
-  const normalized: Record<string, boolean> = {};
+  const normalized: Record<string, T> = {};
   for (const [key, entry] of entries) {
-    const keyError = validateRecordKey(
-      key,
-      "notificationEventDefaults",
-      MAX_NOTIFICATION_EVENT_KEY_LENGTH
-    );
-    if (keyError) {
-      return { ok: false, error: keyError };
-    }
-    if (typeof entry !== "boolean") {
-      return {
-        ok: false,
-        error: "notificationEventDefaults must be an object with boolean values",
-      };
-    }
-    normalized[key] = entry;
+    const keyError = mapKeyError(field, key);
+    if (keyError) return keyError;
+    if (typeof entry !== type) return `${field} must be an object with ${type} values`;
+    const error = valueError?.(entry as T);
+    if (error) return error;
+    normalized[key] = entry as T;
   }
-
-  return { ok: true, value: normalized };
+  return normalized;
 }
 
-function validateNotificationSoundMap(
-  value: unknown
-): { ok: true; value: Record<string, string> } | { ok: false; error: string } {
-  if (!isRecord(value)) {
-    return {
-      ok: false,
-      error: "notificationSoundMap must be an object with string values",
-    };
-  }
-
-  const entries = Object.entries(value);
-  if (entries.length > MAX_NOTIFICATION_SOUND_MAP_ENTRIES) {
-    return {
-      ok: false,
-      error: `notificationSoundMap must contain at most ${MAX_NOTIFICATION_SOUND_MAP_ENTRIES} entries`,
-    };
-  }
-
-  const normalized: Record<string, string> = {};
+function readNotificationSoundMap(value: Record<string, unknown>) {
   let totalBytes = 0;
-  for (const [key, entry] of entries) {
-    const keyError = validateRecordKey(
-      key,
-      "notificationSoundMap",
-      MAX_NOTIFICATION_SOUND_KEY_LENGTH
-    );
-    if (keyError) {
-      return { ok: false, error: keyError };
+  return readMap<string>("notificationSoundMap", "string", value, (entry) => {
+    const bytes = utf8ByteLength(entry);
+    if (bytes === 0) return "notificationSoundMap values must not be empty";
+    if (bytes > MAX_NOTIFICATION_SOUND_VALUE_BYTES) {
+      return `notificationSoundMap values must be at most ${MAX_NOTIFICATION_SOUND_VALUE_BYTES} bytes`;
     }
-
-    if (typeof entry !== "string") {
-      return {
-        ok: false,
-        error: "notificationSoundMap must be an object with string values",
-      };
-    }
-
-    const valueBytes = utf8ByteLength(entry);
-    if (valueBytes === 0) {
-      return {
-        ok: false,
-        error: "notificationSoundMap values must not be empty",
-      };
-    }
-    if (valueBytes > MAX_NOTIFICATION_SOUND_VALUE_BYTES) {
-      return {
-        ok: false,
-        error: `notificationSoundMap values must be at most ${MAX_NOTIFICATION_SOUND_VALUE_BYTES} bytes`,
-      };
-    }
-    totalBytes += valueBytes;
+    totalBytes += bytes;
     if (totalBytes > MAX_NOTIFICATION_SOUND_MAP_TOTAL_BYTES) {
-      return {
-        ok: false,
-        error: `notificationSoundMap total payload must be at most ${MAX_NOTIFICATION_SOUND_MAP_TOTAL_BYTES} bytes`,
-      };
+      return `notificationSoundMap total payload must be at most ${MAX_NOTIFICATION_SOUND_MAP_TOTAL_BYTES} bytes`;
     }
-    normalized[key] = entry;
-  }
-
-  return { ok: true, value: normalized };
+  });
 }
 
 function parseCanaryPercent(
@@ -165,12 +91,8 @@ export async function handleUpdateDaemonSettings(
   req: Request,
   ctx: RouteContext
 ): Promise<Response> {
-  let body: any;
-  try {
-    body = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON in request body" }, { status: 400 });
-  }
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (body.preserveSessions !== undefined && typeof body.preserveSessions !== "boolean") {
     return Response.json({ error: "preserveSessions must be a boolean" }, { status: 400 });
@@ -184,39 +106,16 @@ export async function handleUpdateDaemonSettings(
     return Response.json({ error: 'defaultPolicyAction must be "ask" or "deny"' }, { status: 400 });
   }
 
-  if (body.forwardSshAuthSock !== undefined && typeof body.forwardSshAuthSock !== "boolean") {
-    return Response.json({ error: "forwardSshAuthSock must be a boolean" }, { status: 400 });
-  }
-
-  if (
-    body.codexHostAccessProfileEnabled !== undefined &&
-    typeof body.codexHostAccessProfileEnabled !== "boolean"
-  ) {
-    return Response.json(
-      { error: "codexHostAccessProfileEnabled must be a boolean" },
-      { status: 400 }
-    );
-  }
-
-  if (body.notificationsEnabled !== undefined && typeof body.notificationsEnabled !== "boolean") {
-    return Response.json({ error: "notificationsEnabled must be a boolean" }, { status: 400 });
-  }
-
-  if (
-    body.systemNotificationsEnabled !== undefined &&
-    typeof body.systemNotificationsEnabled !== "boolean"
-  ) {
-    return Response.json(
-      { error: "systemNotificationsEnabled must be a boolean" },
-      { status: 400 }
-    );
-  }
-
-  if (
-    body.notificationSoundsEnabled !== undefined &&
-    typeof body.notificationSoundsEnabled !== "boolean"
-  ) {
-    return Response.json({ error: "notificationSoundsEnabled must be a boolean" }, { status: 400 });
+  for (const key of [
+    "forwardSshAuthSock",
+    "codexHostAccessProfileEnabled",
+    "notificationsEnabled",
+    "systemNotificationsEnabled",
+    "notificationSoundsEnabled",
+  ]) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      return jsonError(400, `${key} must be a boolean`);
+    }
   }
 
   if (body.notificationEventDefaults !== undefined && !isRecord(body.notificationEventDefaults)) {
@@ -233,23 +132,16 @@ export async function handleUpdateDaemonSettings(
     );
   }
 
-  let notificationEventDefaults: Record<string, boolean> | undefined;
-  if (body.notificationEventDefaults !== undefined) {
-    const validated = validateNotificationEventDefaults(body.notificationEventDefaults);
-    if (!validated.ok) {
-      return Response.json({ error: validated.error }, { status: 400 });
-    }
-    notificationEventDefaults = validated.value;
+  const notificationEventDefaults =
+    body.notificationEventDefaults &&
+    readMap<boolean>("notificationEventDefaults", "boolean", body.notificationEventDefaults);
+  if (typeof notificationEventDefaults === "string") {
+    return jsonError(400, notificationEventDefaults);
   }
 
-  let notificationSoundMap: Record<string, string> | undefined;
-  if (body.notificationSoundMap !== undefined) {
-    const validated = validateNotificationSoundMap(body.notificationSoundMap);
-    if (!validated.ok) {
-      return Response.json({ error: validated.error }, { status: 400 });
-    }
-    notificationSoundMap = validated.value;
-  }
+  const notificationSoundMap =
+    body.notificationSoundMap && readNotificationSoundMap(body.notificationSoundMap);
+  if (typeof notificationSoundMap === "string") return jsonError(400, notificationSoundMap);
 
   const terminalFeaturesPatch: Record<string, unknown> = {};
   if (body.terminalFeatures !== undefined) {
@@ -299,17 +191,7 @@ export async function handleUpdateDaemonSettings(
     notificationSoundsEnabled: body.notificationSoundsEnabled,
     notificationEventDefaults,
     notificationSoundMap,
-    terminalFeatures:
-      Object.keys(terminalFeaturesPatch).length > 0
-        ? (terminalFeaturesPatch as {
-            wsPtyPasteEnabled?: boolean;
-            latencyProbesEnabled?: boolean;
-            diagnosticsPanelEnabled?: boolean;
-            wsPtyPasteCanaryPercent?: number;
-            latencyProbesCanaryPercent?: number;
-            diagnosticsPanelCanaryPercent?: number;
-          })
-        : undefined,
+    terminalFeatures: terminalFeaturesPatch as Partial<DaemonTerminalFeatureSettings>,
   });
 
   // Update live policy engine if default action changed

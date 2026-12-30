@@ -1,4 +1,4 @@
-import { Minus, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -13,20 +13,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
+import { EnvVarRows, newRow } from "./EnvVarRows";
 
 interface CreateEnvSetDialogProps {
   onCreated: () => void;
-}
-
-interface EnvVarRow {
-  id: string;
-  key: string;
-  value: string;
-}
-
-let rowIdCounter = 0;
-function newRow(): EnvVarRow {
-  return { id: `row-${++rowIdCounter}`, key: "", value: "" };
 }
 
 export function CreateEnvSetDialog({ onCreated }: CreateEnvSetDialogProps) {
@@ -34,18 +24,7 @@ export function CreateEnvSetDialog({ onCreated }: CreateEnvSetDialogProps) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [rows, setRows] = useState<EnvVarRow[]>([newRow()]);
-
-  const addRow = () => setRows([...rows, newRow()]);
-
-  const removeRow = (index: number) => {
-    if (rows.length <= 1) return;
-    setRows(rows.filter((_, i) => i !== index));
-  };
-
-  const updateRow = (index: number, field: "key" | "value", val: string) => {
-    setRows(rows.map((row, i) => (i === index ? { ...row, [field]: val } : row)));
-  };
+  const [rows, setRows] = useState([newRow()]);
 
   const handleCreate = async () => {
     if (!name.trim()) {
@@ -129,47 +108,7 @@ export function CreateEnvSetDialog({ onCreated }: CreateEnvSetDialogProps) {
             />
           </div>
 
-          <div>
-            <span className="text-xs font-medium text-muted-foreground mb-2 block">Variables</span>
-            <div className="space-y-2">
-              {rows.map((row, i) => (
-                <div key={row.id} className="flex items-center gap-2">
-                  <Input
-                    placeholder="KEY"
-                    value={row.key}
-                    onChange={(e) => updateRow(i, "key", e.target.value)}
-                    className="bg-background border-border font-mono text-xs flex-[2]"
-                  />
-                  <span className="text-muted-foreground/40 text-xs">=</span>
-                  <Input
-                    type="password"
-                    placeholder="value"
-                    value={row.value}
-                    onChange={(e) => updateRow(i, "value", e.target.value)}
-                    className="bg-background border-border font-mono text-xs flex-[3]"
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 w-8 p-0 shrink-0 text-muted-foreground hover:text-red-400"
-                    onClick={() => removeRow(i)}
-                    disabled={rows.length <= 1}
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={addRow}
-              className="mt-2 text-xs h-8 border-dashed"
-            >
-              <Plus className="h-3 w-3 mr-1" />
-              Add Variable
-            </Button>
-          </div>
+          <EnvVarRows rows={rows} onChange={setRows} />
         </div>
 
         <DialogFooter>

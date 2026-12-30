@@ -12,11 +12,16 @@ import {
   getClientIp,
   shouldUseSecureCookies,
 } from "../auth/authMiddleware";
-import { AuthError } from "../auth/authService";
+import {
+  AuthError,
+  type AuthService,
+  ONBOARDING_TOKEN_EXPIRY_MS,
+  SESSION_EXPIRY_MS,
+} from "../auth/authService";
 import type { RouteContext } from "./routes";
 
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
-const ONBOARDING_MAX_AGE_SECONDS = 24 * 60 * 60; // 24 hours
+const SESSION_MAX_AGE_SECONDS = SESSION_EXPIRY_MS / 1000;
+const ONBOARDING_MAX_AGE_SECONDS = ONBOARDING_TOKEN_EXPIRY_MS / 1000;
 
 function getStringField(body: Record<string, unknown>, field: string): string | undefined {
   const value = body[field];
@@ -37,6 +42,25 @@ function jsonWithCookies(
   return new Response(JSON.stringify(payload), { status, headers });
 }
 
+/** Answers when sign-in is off, and turns an AuthError into a 400 reply. */
+function withAuth(
+  handler: (req: Request, auth: AuthService, ctx: RouteContext) => Promise<Response>
+) {
+  return async (req: Request, ctx: RouteContext): Promise<Response> => {
+    if (!ctx.authService) {
+      return Response.json({ error: "Auth not configured" }, { status: 500 });
+    }
+    try {
+      return await handler(req, ctx.authService, ctx);
+    } catch (error) {
+      if (error instanceof AuthError) {
+        return Response.json({ error: error.message, code: error.code }, { status: 400 });
+      }
+      throw error;
+    }
+  };
+}
+
 // ─── Public Routes ──────────────────────────────────────────────────
 
 export async function handleAuthStatus(req: Request, ctx: RouteContext): Promise<Response> {
@@ -53,7 +77,7 @@ export async function handleAuthStatus(req: Request, ctx: RouteContext): Promise
   }
 
   const setupRequired = authService.isSetupRequired();
-  const onboardingPending = !setupRequired && authService.isMfaSetupPending();
+  const onboardingPending = authService.isMfaSetupPending();
   let mfaSetupRequired = false;
   if (onboardingPending) {
     const onboardingTokenHash = extractAndHashOnboardingToken(req);
@@ -63,62 +87,37 @@ export async function handleAuthStatus(req: Request, ctx: RouteContext): Promise
   const tokenHash = extractAndHashToken(req);
   const authenticated = tokenHash ? authService.validateSession(tokenHash) : false;
 
-  let mfaEnabled = false;
-  if (!setupRequired) {
-    const config = ctx.db.getAuthConfig();
-    mfaEnabled = config?.totpEnabled ?? false;
-  }
-
   return Response.json({
     setupRequired,
-    mfaEnabled,
+    mfaEnabled: ctx.db.getAuthConfig()?.totpEnabled ?? false,
     mfaSetupRequired,
     onboardingPending,
     authenticated,
   });
 }
 
-export async function handleAuthSetup(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
-  }
-
+export const handleAuthSetup = withAuth(async (req, authService) => {
   if (!authService.isSetupRequired()) {
     return Response.json({ error: "Password is already configured" }, { status: 400 });
   }
 
-  try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const password = getStringField(body, "password");
-    if (!password) {
-      return Response.json({ error: "Password is required" }, { status: 400 });
-    }
-
-    const ip = getClientIp(req);
-    const ua = req.headers.get("User-Agent");
-    const result = await authService.setupPassword(password, ip, ua);
-    const secureCookie = shouldUseSecureCookies(req);
-
-    return jsonWithCookies({ ok: true, mfaSetupRequired: true }, 200, [
-      buildOnboardingCookie(result.onboardingToken, ONBOARDING_MAX_AGE_SECONDS, secureCookie),
-      buildClearSessionCookie(secureCookie),
-    ]);
-  } catch (error) {
-    if (error instanceof AuthError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
-    }
-    throw error;
-  }
-}
-
-export async function handleAuthLogin(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  const rateLimiter = ctx.rateLimiter;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
+  const body = (await req.json()) as Record<string, unknown>;
+  const password = getStringField(body, "password");
+  if (!password) {
+    return Response.json({ error: "Password is required" }, { status: 400 });
   }
 
+  const result = await authService.setupPassword(password);
+  const secureCookie = shouldUseSecureCookies(req);
+
+  return jsonWithCookies({ ok: true, mfaSetupRequired: true }, 200, [
+    buildOnboardingCookie(result.onboardingToken, ONBOARDING_MAX_AGE_SECONDS, secureCookie),
+    buildClearSessionCookie(secureCookie),
+  ]);
+});
+
+export const handleAuthLogin = withAuth(async (req, authService, ctx) => {
+  const { rateLimiter } = ctx;
   const ip = getClientIp(req);
   const secureCookie = shouldUseSecureCookies(req);
 
@@ -163,13 +162,9 @@ export async function handleAuthLogin(req: Request, ctx: RouteContext): Promise<
     // Success — reset rate limiter
     rateLimiter?.recordSuccess(ip);
 
-    return new Response(JSON.stringify({ ok: true, token: result.token }), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "Set-Cookie": buildSessionCookie(result.token, SESSION_MAX_AGE_SECONDS, secureCookie),
-      },
-    });
+    return jsonWithCookies({ ok: true, token: result.token }, 200, [
+      buildSessionCookie(result.token, SESSION_MAX_AGE_SECONDS, secureCookie),
+    ]);
   } catch (error) {
     if (error instanceof AuthError) {
       rateLimiter?.recordFailure(ip);
@@ -184,16 +179,11 @@ export async function handleAuthLogin(req: Request, ctx: RouteContext): Promise<
     }
     throw error;
   }
-}
+});
 
 // ─── Authenticated Routes ───────────────────────────────────────────
 
-export async function handleAuthLogout(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
-  }
-
+export const handleAuthLogout = withAuth(async (req, authService) => {
   const tokenHash = extractAndHashToken(req);
   if (tokenHash) {
     authService.revokeSession(tokenHash);
@@ -204,105 +194,69 @@ export async function handleAuthLogout(req: Request, ctx: RouteContext): Promise
     buildClearSessionCookie(secureCookie),
     buildClearOnboardingCookie(secureCookie),
   ]);
-}
+});
 
-export async function handleAuthChangePassword(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
+export const handleAuthChangePassword = withAuth(async (req, authService) => {
+  const body = (await req.json()) as Record<string, unknown>;
+  const currentPassword = getStringField(body, "currentPassword");
+  const newPassword = getStringField(body, "newPassword");
+  if (!(currentPassword && newPassword)) {
+    return Response.json(
+      { error: "Both currentPassword and newPassword are required" },
+      { status: 400 }
+    );
   }
 
-  try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const currentPassword = getStringField(body, "currentPassword");
-    const newPassword = getStringField(body, "newPassword");
-    if (!(currentPassword && newPassword)) {
-      return Response.json(
-        { error: "Both currentPassword and newPassword are required" },
-        { status: 400 }
-      );
-    }
+  await authService.changePassword(currentPassword, newPassword);
+  const secureCookie = shouldUseSecureCookies(req);
 
-    await authService.changePassword(currentPassword, newPassword);
-    const secureCookie = shouldUseSecureCookies(req);
-
-    return jsonWithCookies({ ok: true }, 200, [
-      buildClearSessionCookie(secureCookie),
-      buildClearOnboardingCookie(secureCookie),
-    ]);
-  } catch (error) {
-    if (error instanceof AuthError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
-    }
-    throw error;
-  }
-}
+  return jsonWithCookies({ ok: true }, 200, [
+    buildClearSessionCookie(secureCookie),
+    buildClearOnboardingCookie(secureCookie),
+  ]);
+});
 
 // ─── MFA Routes ─────────────────────────────────────────────────────
 
-export async function handleMfaSetup(_req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
-  }
-
+export const handleMfaSetup = withAuth(async (_req, authService) => {
   try {
     const result = await authService.generateTotpSetup();
     return Response.json(result);
   } catch (error) {
-    if (error instanceof AuthError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
-    }
+    if (error instanceof AuthError) throw error;
     return Response.json({ error: "Failed to generate MFA setup data" }, { status: 500 });
   }
-}
+});
 
-export async function handleMfaVerify(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
+export const handleMfaVerify = withAuth(async (req, authService) => {
+  const body = (await req.json()) as Record<string, unknown>;
+  const totpCode = getStringField(body, "totpCode");
+  if (!totpCode) {
+    return Response.json({ error: "TOTP code is required" }, { status: 400 });
   }
 
-  try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const totpCode = getStringField(body, "totpCode");
-    if (!totpCode) {
-      return Response.json({ error: "TOTP code is required" }, { status: 400 });
-    }
+  const onboardingTokenHash = extractAndHashOnboardingToken(req);
+  const isOnboardingRequest =
+    onboardingTokenHash !== null && authService.validateOnboardingToken(onboardingTokenHash);
 
-    const onboardingTokenHash = extractAndHashOnboardingToken(req);
-    const isOnboardingRequest =
-      onboardingTokenHash !== null && authService.validateOnboardingToken(onboardingTokenHash);
-
-    if (isOnboardingRequest) {
-      const ip = getClientIp(req);
-      const ua = req.headers.get("User-Agent");
-      const result = await authService.completeOnboardingMfa(totpCode, ip, ua);
-      const secureCookie = shouldUseSecureCookies(req);
-      return jsonWithCookies({ recoveryCodes: result.recoveryCodes, token: result.token }, 200, [
-        buildSessionCookie(result.token, SESSION_MAX_AGE_SECONDS, secureCookie),
-        buildClearOnboardingCookie(secureCookie),
-      ]);
-    }
-
-    const result = await authService.verifyAndEnableTotp(totpCode);
-    return Response.json(result);
-  } catch (error) {
-    if (error instanceof AuthError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
-    }
-    throw error;
+  if (isOnboardingRequest) {
+    const ip = getClientIp(req);
+    const ua = req.headers.get("User-Agent");
+    const result = await authService.completeOnboardingMfa(totpCode, ip, ua);
+    const secureCookie = shouldUseSecureCookies(req);
+    return jsonWithCookies({ recoveryCodes: result.recoveryCodes, token: result.token }, 200, [
+      buildSessionCookie(result.token, SESSION_MAX_AGE_SECONDS, secureCookie),
+      buildClearOnboardingCookie(secureCookie),
+    ]);
   }
-}
+
+  const result = await authService.verifyAndEnableTotp(totpCode);
+  return Response.json(result);
+});
 
 // ─── Session Management Routes ──────────────────────────────────────
 
-export async function handleAuthSessions(_req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
-  }
-
+export const handleAuthSessions = withAuth(async (_req, authService) => {
   const sessions = authService.listSessions();
   // Redact token hashes — only show metadata
   const redacted = sessions.map((s) => ({
@@ -314,69 +268,47 @@ export async function handleAuthSessions(_req: Request, ctx: RouteContext): Prom
   }));
 
   return Response.json({ sessions: redacted });
-}
+});
 
-export async function handleAuthRevokeAll(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
-  }
-
+export const handleAuthRevokeAll = withAuth(async (req, authService) => {
   const currentTokenHash = extractAndHashToken(req);
   authService.revokeAllSessions(currentTokenHash ?? undefined);
 
   return Response.json({ ok: true });
-}
+});
 
 // ─── CLI-Only Routes (Unix socket access only) ──────────────────────
 
-export async function handleCliResetPassword(req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
+export const handleCliResetPassword = withAuth(async (req, authService, ctx) => {
+  const body = (await req.json()) as Record<string, unknown>;
+  const shouldGenerate = body.generate === true;
+
+  let password: string;
+  if (shouldGenerate) {
+    password = authService.generateSecurePassword();
+  } else {
+    const provided = getStringField(body, "password");
+    if (!provided) {
+      return Response.json({ error: "Password is required" }, { status: 400 });
+    }
+    password = provided;
   }
 
-  try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const shouldGenerate = body.generate === true;
+  await authService.resetPassword(password);
 
-    let password: string;
-    if (shouldGenerate) {
-      password = authService.generateSecurePassword();
-    } else {
-      const provided = getStringField(body, "password");
-      if (!provided) {
-        return Response.json({ error: "Password is required" }, { status: 400 });
-      }
-      password = provided;
-    }
-
-    await authService.resetPassword(password);
-
-    // Re-enter MFA onboarding when MFA is not currently enabled
-    const config = ctx.db.getAuthConfig();
-    if (config && !config.totpEnabled) {
-      ctx.db.updateAuthOnboardingState(true, null, null);
-    }
-
-    if (shouldGenerate) {
-      return Response.json({ ok: true, generated: true, password });
-    }
-    return Response.json({ ok: true });
-  } catch (error) {
-    if (error instanceof AuthError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
-    }
-    throw error;
-  }
-}
-
-export async function handleCliResetMfa(_req: Request, ctx: RouteContext): Promise<Response> {
-  const authService = ctx.authService;
-  if (!authService) {
-    return Response.json({ error: "Auth not configured" }, { status: 500 });
+  // Re-enter MFA onboarding when MFA is not currently enabled
+  const config = ctx.db.getAuthConfig();
+  if (config && !config.totpEnabled) {
+    ctx.db.updateAuthOnboardingState(true, null, null);
   }
 
+  if (shouldGenerate) {
+    return Response.json({ ok: true, generated: true, password });
+  }
+  return Response.json({ ok: true });
+});
+
+export const handleCliResetMfa = withAuth(async (_req, authService) => {
   authService.resetMfa();
   return Response.json({ ok: true });
-}
+});

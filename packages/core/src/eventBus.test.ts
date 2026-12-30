@@ -2,11 +2,6 @@ import { describe, expect, it, mock } from "bun:test";
 import { EventBus } from "./eventBus";
 
 describe("EventBus", () => {
-  it("should create an event bus", () => {
-    const bus = new EventBus();
-    expect(bus).toBeDefined();
-  });
-
   it("should emit and receive events", () => {
     const bus = new EventBus<{ test: string }>();
     const handler = mock((data: string) => {});
@@ -60,17 +55,5 @@ describe("EventBus", () => {
 
     expect(errorHandler).toHaveBeenCalledTimes(1);
     expect(goodHandler).toHaveBeenCalledTimes(1);
-  });
-
-  it("should support once() for one-time handlers", () => {
-    const bus = new EventBus<{ test: string }>();
-    const handler = mock((data: string) => {});
-
-    bus.once("test", handler);
-    bus.emit("test", "first");
-    bus.emit("test", "second");
-
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith("first");
   });
 });

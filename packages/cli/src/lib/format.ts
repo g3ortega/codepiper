@@ -55,38 +55,24 @@ export function table(headers: string[], rows: string[][]): string {
     rows.reduce((n, row) => Math.max(n, Bun.stringWidth(row[i] ?? "")), Bun.stringWidth(h))
   );
 
-  const lines: string[] = [];
-
-  const headerLine = headers.map((h, i) => h.padEnd(widths[i] ?? h.length)).join("  ");
-  lines.push(`${colors.bold}${headerLine}${colors.reset}`);
-  lines.push(
-    colors.dim +
-      "─".repeat(widths.reduce((a, b) => a + b, 0) + (widths.length - 1) * 2) +
-      colors.reset
-  );
-
-  for (const row of rows) {
-    const line = row
+  const line = (cells: string[]) =>
+    cells
       .map((cell, i) => {
         const value = cell ?? "";
-        const visible = Bun.stringWidth(value);
-        const width = widths[i] ?? visible;
-        const padding = width - visible;
-        return value + " ".repeat(Math.max(0, padding));
+        return value + " ".repeat(Math.max(0, (widths[i] ?? 0) - Bun.stringWidth(value)));
       })
       .join("  ");
-    lines.push(line);
-  }
+  const rule = "─".repeat(widths.reduce((a, b) => a + b, 0) + (widths.length - 1) * 2);
 
-  return lines.join("\n");
+  return [
+    `${colors.bold}${line(headers)}${colors.reset}`,
+    `${colors.dim}${rule}${colors.reset}`,
+    ...rows.map(line),
+  ].join("\n");
 }
 
 export function success(msg: string): void {
   console.log(`${colors.green}✓${colors.reset} ${msg}`);
-}
-
-export function error(msg: string): void {
-  console.error(`${colors.red}✗${colors.reset} ${msg}`);
 }
 
 export function info(label: string, value: string): void {

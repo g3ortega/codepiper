@@ -5,7 +5,7 @@ import {
   THEME_STORAGE_KEY,
   THEMES,
 } from "./themePresets";
-import type { ThemeDefinition, ThemeMode, ThemeUiPalette } from "./types";
+import type { ThemeDefinition, ThemeMode } from "./types";
 
 function normalizeHex(hex: string): string {
   const trimmed = hex.trim().toLowerCase();
@@ -60,55 +60,24 @@ function hexToHslChannels(hex: string): string {
   return rgbToHslChannels(hexToRgb(hex));
 }
 
-const UI_VAR_MAP: Record<keyof ThemeUiPalette, `--${string}`> = {
-  background: "--background",
-  foreground: "--foreground",
-  card: "--card",
-  cardForeground: "--card-foreground",
-  popover: "--popover",
-  popoverForeground: "--popover-foreground",
-  primary: "--primary",
-  primaryForeground: "--primary-foreground",
-  secondary: "--secondary",
-  secondaryForeground: "--secondary-foreground",
-  muted: "--muted",
-  mutedForeground: "--muted-foreground",
-  accent: "--accent",
-  accentForeground: "--accent-foreground",
-  destructive: "--destructive",
-  destructiveForeground: "--destructive-foreground",
-  border: "--border",
-  input: "--input",
-  ring: "--ring",
-};
-
-function setColorScheme(mode: ThemeMode): void {
-  document.documentElement.style.colorScheme = mode;
-}
-
-function setMetaThemeColor(color: string): void {
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta instanceof HTMLMetaElement) {
-    meta.content = color;
-  }
-}
-
 export function applyThemeToDocument(theme: ThemeDefinition): void {
   const root = document.documentElement;
   root.dataset.theme = theme.id;
   root.classList.toggle("dark", theme.mode === "dark");
 
-  for (const [paletteKey, cssVarName] of Object.entries(UI_VAR_MAP)) {
-    const key = paletteKey as keyof ThemeUiPalette;
-    root.style.setProperty(cssVarName, hexToHslChannels(theme.ui[key]));
+  for (const [key, hex] of Object.entries(theme.ui)) {
+    const cssName = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+    root.style.setProperty(`--${cssName}`, hexToHslChannels(hex));
   }
 
-  setColorScheme(theme.mode);
-  setMetaThemeColor(theme.themeColor);
+  root.style.colorScheme = theme.mode;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta instanceof HTMLMetaElement) {
+    meta.content = theme.themeColor;
+  }
 }
 
 function preferredThemeMode(): ThemeMode {
-  if (typeof window === "undefined") return "dark";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 

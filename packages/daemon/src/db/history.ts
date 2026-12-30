@@ -9,7 +9,7 @@ import {
   messageText,
   readMessage,
 } from "../../../core/src/history";
-import { isRecord } from "../../../core/src/isRecord";
+import { isRecord, parseJson } from "../../../core/src/isRecord";
 import { transcriptTime, transcriptUsage } from "../sessions/transcriptUsage";
 import type { EventRecord, GetEventsOptions } from "./db";
 
@@ -26,14 +26,6 @@ interface Row {
   payload_json: string;
 }
 
-function parsePayload(row: Row): unknown {
-  try {
-    return JSON.parse(row.payload_json);
-  } catch {
-    return;
-  }
-}
-
 /** When it was said. Older builds stored the time at which they read the line. */
 function saidAt(row: Row, payload: unknown) {
   const said =
@@ -44,7 +36,7 @@ function saidAt(row: Row, payload: unknown) {
 function transcript(row: Row) {
   // Attachments are many and large. Only this kind holds something that a person typed.
   if (row.type === "attachment" && !row.payload_json.includes('"queued_command"')) return;
-  const payload = parsePayload(row);
+  const payload = parseJson(row.payload_json);
   const message = readMessage(row.type, payload);
   const text = message && messageText(message);
   if (text) return { ...message, text, payload };
@@ -95,7 +87,7 @@ function asEntry(
     message?.role === "assistant" ? usageOf(db, sessionId, row, message.payload) : undefined;
   return {
     id: row.id,
-    timestamp: saidAt(row, message?.payload ?? parsePayload(row)).toISOString(),
+    timestamp: saidAt(row, message?.payload ?? parseJson(row.payload_json)).toISOString(),
     type: row.type,
     source: row.source,
     ...(message && { role: message.role }),
@@ -206,7 +198,7 @@ export function readEvents(
     bytes += Buffer.byteLength(row.payload_json);
     const { id, source, type } = row;
     // An unreadable payload stays in the list, so that its ID can be a cursor.
-    const payload = parsePayload(row) ?? {};
+    const payload = parseJson(row.payload_json) ?? {};
     events.push({ id, sessionId, timestamp: saidAt(row, payload), source, type, payload });
   }
   return { events, hasMore };

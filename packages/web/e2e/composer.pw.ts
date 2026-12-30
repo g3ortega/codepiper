@@ -1,5 +1,5 @@
-import { mkdir } from "node:fs/promises";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { capture } from "./launchFixture";
 
 const time = "2026-01-02T03:04:05Z";
 const session = {
@@ -138,10 +138,7 @@ async function fixture(page: Page, project?: { cwd: string; metadata: Record<str
 
 /** Requests to `url` wait until the test lets them go. */
 async function hold(page: Page, url: string) {
-  let release!: () => void;
-  const stalled = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: stalled, resolve: release } = Promise.withResolvers<void>();
   await page.route(url, async (route) => {
     await stalled;
     await route.fallback();
@@ -215,14 +212,6 @@ async function projectPaths(page: Page, git = true) {
     search: dialog.getByRole("combobox", { name: "Find a file or folder" }),
     option: (name: string) => dialog.getByRole("option", { name, exact: true }),
   };
-}
-
-async function capture(page: Page, name: string) {
-  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
-  if (!directory) return;
-  await mkdir(directory, { recursive: true });
-  await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
 }
 
 test("session folder distinguishes the worktree from its repository and keeps a draft on a phone", async ({

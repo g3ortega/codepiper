@@ -10,6 +10,9 @@ import { EventBus } from "../../core";
 import { daemonDatabasePath, parseDaemonStart } from "../../core/src/daemonOptions";
 import { assertRuntime } from "../../core/src/runtime";
 import { createServer, type DaemonServer } from "./api/server";
+import { AuthError, AuthService } from "./auth/authService";
+import { RateLimiter } from "./auth/rateLimiter";
+import { getOrCreateEncryptionKey, getOrCreateHookSecret } from "./crypto/encryption";
 import { Database } from "./db/db";
 import { sessionRetention } from "./db/retention";
 import { reconcileStartupHistory, startSessionCleanup } from "./maintenance";
@@ -23,60 +26,38 @@ const DETACHED_STARTUP_GRACE_MS = 1500;
 
 const PID_FILE = path.join(os.homedir(), ".codepiper", "daemon.pid");
 
-function cleanupPidFile(expectedPid?: number) {
+function cleanupPidFile() {
   try {
-    if (!fs.existsSync(PID_FILE)) {
-      return;
-    }
-
-    if (expectedPid !== undefined) {
-      const filePid = Number.parseInt(fs.readFileSync(PID_FILE, "utf-8").trim(), 10);
-      if (!Number.isFinite(filePid) || filePid !== expectedPid) {
-        return;
-      }
-    }
-
-    fs.unlinkSync(PID_FILE);
+    const pid = Number.parseInt(fs.readFileSync(PID_FILE, "utf-8"), 10);
+    if (pid === process.pid) fs.unlinkSync(PID_FILE);
   } catch {
     // ignore cleanup errors
   }
 }
 
-function writePidFile(pid: number) {
-  const dir = path.dirname(PID_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
+function writePidFile() {
+  fs.mkdirSync(path.dirname(PID_FILE), { recursive: true, mode: 0o700 });
   // Write PID file with restrictive permissions (owner-only)
-  const fd = fs.openSync(PID_FILE, "w", 0o600);
-  fs.writeSync(fd, String(pid));
-  fs.closeSync(fd);
+  fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 });
 }
 
-async function isSocketActive(socketPath: string): Promise<boolean> {
-  return await new Promise((resolve) => {
-    let settled = false;
-    const finalize = (isActive: boolean) => {
-      if (settled) return;
-      settled = true;
-      resolve(isActive);
-    };
-
+function isSocketActive(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
     const client = net.createConnection(socketPath);
     const timeout = setTimeout(() => {
       client.destroy();
-      finalize(false);
+      resolve(false);
     }, 250);
 
     client.once("connect", () => {
       clearTimeout(timeout);
       client.end();
-      finalize(true);
+      resolve(true);
     });
 
     client.once("error", () => {
       clearTimeout(timeout);
-      finalize(false);
+      resolve(false);
     });
   });
 }
@@ -106,13 +87,17 @@ async function ensureSocketPathAvailable(socketPath: string): Promise<void> {
   fs.unlinkSync(socketPath);
 }
 
-async function waitForDetachedStartup(child: ReturnType<typeof Bun.spawn>): Promise<number | null> {
-  return await Promise.race([
-    child.exited,
-    new Promise<null>((resolve) => {
-      setTimeout(() => resolve(null), DETACHED_STARTUP_GRACE_MS);
-    }),
-  ]);
+/** Runs this program again in the background, with the same options. */
+function spawnDaemon() {
+  const [runtimeBin, entryScript, ...args] = process.argv;
+  if (!(runtimeBin && entryScript)) {
+    throw new Error("Unable to determine daemon runtime entrypoint");
+  }
+  const options = args.filter((arg) => arg !== "--detach");
+  return Bun.spawn([runtimeBin, "--no-env-file", "--no-install", entryScript, ...options], {
+    stdio: ["ignore", "ignore", "ignore"],
+    env: process.env,
+  });
 }
 
 async function reconcileOrphanedSessions(
@@ -141,21 +126,11 @@ async function main() {
 
   // Handle --detach: re-spawn self in background without --detach flag
   if (cliArgs.detach) {
-    const runtimeBin = process.argv[0];
-    const entryScript = process.argv[1];
-    if (!(runtimeBin && entryScript)) {
-      throw new Error("Unable to determine daemon runtime entrypoint");
-    }
-
-    const filteredArgs = process.argv.slice(2).filter((a) => a !== "--detach");
-    const child = Bun.spawn(
-      [runtimeBin, "--no-env-file", "--no-install", entryScript, ...filteredArgs],
-      {
-        stdio: ["ignore", "ignore", "ignore"],
-        env: process.env,
-      }
-    );
-    const earlyExitCode = await waitForDetachedStartup(child);
+    const child = spawnDaemon();
+    const earlyExitCode = await Promise.race([
+      child.exited,
+      Bun.sleep(DETACHED_STARTUP_GRACE_MS).then(() => null),
+    ]);
     if (earlyExitCode !== null) {
       console.error(`Failed to start daemon in background (exit code: ${earlyExitCode})`);
       process.exit(earlyExitCode === 0 ? 1 : earlyExitCode);
@@ -240,10 +215,6 @@ async function main() {
   }
 
   // Initialize authentication
-  const { AuthError, AuthService } = await import("./auth/authService");
-  const { RateLimiter } = await import("./auth/rateLimiter");
-  const { getOrCreateEncryptionKey, getOrCreateHookSecret } = await import("./crypto/encryption");
-
   const encryptionKey = getOrCreateEncryptionKey();
   const hookSecret = process.env.CODEPIPER_SECRET || getOrCreateHookSecret();
   process.env.CODEPIPER_SECRET = hookSecret;
@@ -291,19 +262,8 @@ async function main() {
   let stopSessionCleanup: (() => void) | undefined;
 
   const spawnReplacementDaemon = (): boolean => {
-    const runtimeBin = process.argv[0];
-    const entryScript = process.argv[1];
-    if (!(runtimeBin && entryScript)) {
-      console.error("[daemon] Unable to determine runtime entrypoint for restart");
-      return false;
-    }
-
-    const args = process.argv.slice(2).filter((arg) => arg !== "--detach");
     try {
-      const child = Bun.spawn([runtimeBin, "--no-env-file", "--no-install", entryScript, ...args], {
-        stdio: ["ignore", "ignore", "ignore"],
-        env: process.env,
-      });
+      const child = spawnDaemon();
       child.unref();
       console.log(`[daemon] Spawned replacement process (PID: ${child.pid})`);
       return true;
@@ -336,7 +296,7 @@ async function main() {
       if (server) {
         await server.stop();
       }
-      cleanupPidFile(process.pid);
+      cleanupPidFile();
 
       if (mode === "restart") {
         restartSpawned = spawnReplacementDaemon();
@@ -378,7 +338,7 @@ async function main() {
 
   // A busy port or failed PID write must leave the user's saved history intact.
   try {
-    writePidFile(process.pid);
+    writePidFile();
     const managed = sessionManager.listSessions().map((session) => session.id);
     const { cleaned, backfilled } = reconcileStartupHistory(db, retentionMs, managed);
     if (cleaned.length > 0) {
@@ -430,7 +390,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  cleanupPidFile(process.pid);
+  cleanupPidFile();
   const message = error instanceof Error ? error.message : String(error);
   console.error(`\nFailed to start daemon: ${message}`);
   process.exit(1);

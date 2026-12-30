@@ -1,34 +1,26 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { authApi } from "@/lib/auth";
-
-type SetupPhase = "password" | "mfa" | "recovery";
+import { authApi, type TotpSetupResponse } from "@/lib/auth";
 
 export function SetupPage() {
   const { setup, mfaSetupRequired, checkAuth } = useAuth();
-  const [phase, setPhase] = useState<SetupPhase>(mfaSetupRequired ? "mfa" : "password");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
-  const [qrData, setQrData] = useState<{ qrDataUrl: string | null; secret: string } | null>(null);
-  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [qrData, setQrData] = useState<TotpSetupResponse | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>();
   const [error, setError] = useState("");
   const [mfaError, setMfaError] = useState("");
   const [loading, setLoading] = useState(false);
   const [mfaLoading, setMfaLoading] = useState(false);
   const [mfaSetupAttempt, setMfaSetupAttempt] = useState(0);
+  const phase = recoveryCodes ? "recovery" : mfaSetupRequired ? "mfa" : "password";
 
   const retryMfaSetup = () => {
     setMfaError("");
     setQrData(null);
     setMfaSetupAttempt((attempt) => attempt + 1);
   };
-
-  useEffect(() => {
-    if (mfaSetupRequired && phase === "password") {
-      setPhase("mfa");
-    }
-  }, [mfaSetupRequired, phase]);
 
   useEffect(() => {
     if (phase !== "mfa" || qrData) {
@@ -43,7 +35,7 @@ export function SetupPage() {
       try {
         const result = await authApi.mfaSetup();
         if (!cancelled) {
-          setQrData({ qrDataUrl: result.qrDataUrl, secret: result.secret });
+          setQrData(result);
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -78,11 +70,7 @@ export function SetupPage() {
 
     setLoading(true);
     try {
-      const result = await setup(password);
-      if (result.mfaSetupRequired) {
-        setPhase("mfa");
-        return;
-      }
+      await setup(password);
     } catch (err: any) {
       setError(err.message || "Setup failed");
     } finally {
@@ -96,7 +84,6 @@ export function SetupPage() {
     try {
       const result = await authApi.mfaVerify(totpCode);
       setRecoveryCodes(result.recoveryCodes);
-      setPhase("recovery");
     } catch (err: any) {
       setMfaError(err.message || "Failed to verify MFA code");
     } finally {
@@ -268,7 +255,7 @@ export function SetupPage() {
           </div>
         )}
 
-        {phase === "recovery" && (
+        {recoveryCodes && (
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
               Save these recovery codes in a secure place. Each code can be used once if you lose

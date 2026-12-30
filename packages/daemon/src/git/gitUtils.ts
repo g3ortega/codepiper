@@ -12,36 +12,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import * as path from "node:path";
-
-export interface GitStatusEntry {
-  path: string;
-  indexStatus: string;
-  workTreeStatus: string;
-  isUntracked: boolean;
-  isRenamed: boolean;
-  origPath?: string;
-  /** Blob IDs in the last commit and in the index, with "+x" for an executable file. */
-  headHash?: string;
-  indexHash?: string;
-  /** Moves when the file on disk is written, or the submodule is on another commit. */
-  stamp?: string;
-  /** Null when nothing is on disk. Only for the paths that the caller asked for. */
-  workTreeHash?: string | null;
-}
+import type { GitLogEntry, GitStatusEntry } from "../../../core";
 
 export interface GitFile {
   bytes: Uint8Array;
   hash: string;
   link: boolean;
-}
-
-export interface GitLogEntry {
-  hash: string;
-  shortHash: string;
-  author: string;
-  email: string;
-  date: string;
-  message: string;
 }
 
 export interface GitDiffStatEntry {
@@ -614,13 +590,12 @@ export const GitUtils = {
     }
   },
 
-  async removeWorktree(repoPath: string, worktreePath: string, force = false): Promise<void> {
-    const args = ["worktree", "remove"];
-    if (force) {
-      args.push("--force");
-    }
-    args.push(worktreePath);
-    await runGitOrThrow(args, repoPath, "Failed to remove worktree");
+  async removeWorktree(repoPath: string, worktreePath: string): Promise<void> {
+    await runGitOrThrow(
+      ["worktree", "remove", worktreePath],
+      repoPath,
+      "Failed to remove worktree"
+    );
   },
 
   /**
@@ -659,17 +634,8 @@ export const GitUtils = {
     return entries;
   },
 
-  async getLog(dirPath: string, opts?: { limit?: number; since?: string }): Promise<GitLogEntry[]> {
-    const args = ["log", "--format=%H%x00%h%x00%an%x00%ae%x00%aI%x00%s"];
-    if (opts?.limit) {
-      args.push(`-n`, String(opts.limit));
-    } else {
-      args.push("-n", "50");
-    }
-    if (opts?.since) {
-      args.push(`--since=${opts.since}`);
-    }
-
+  async getLog(dirPath: string, limit: number): Promise<GitLogEntry[]> {
+    const args = ["log", "--format=%H%x00%h%x00%an%x00%ae%x00%aI%x00%s", "-n", String(limit)];
     if (!(await GitUtils.getHead(dirPath))) return [];
     const output = await line(args, dirPath, "Failed to get log");
     if (!output) return [];

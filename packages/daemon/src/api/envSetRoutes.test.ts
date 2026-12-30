@@ -3,6 +3,9 @@ import { Database } from "../db/db";
 import { handleCreateEnvSet, handleUpdateEnvSet } from "./envSetRoutes";
 import type { RouteContext } from "./routes";
 
+const request = (method: string, body: object) =>
+  new Request("http://localhost/env-sets", { method, body: JSON.stringify(body) });
+
 describe("Env Set API Routes", () => {
   let db: Database;
   let ctx: RouteContext;
@@ -16,7 +19,6 @@ describe("Env Set API Routes", () => {
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 
@@ -25,59 +27,27 @@ describe("Env Set API Routes", () => {
   });
 
   test("POST /env-sets returns 409 for duplicate env set name", async () => {
-    const reqA = new Request("http://localhost/env-sets", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "shared-env-set",
-        vars: { API_KEY: "abc123" },
-      }),
-    });
-    const resA = await handleCreateEnvSet(reqA, ctx);
-    expect(resA.status).toBe(201);
+    const create = (vars: object) =>
+      handleCreateEnvSet(request("POST", { name: "shared-env-set", vars }), ctx);
+    expect((await create({ API_KEY: "abc123" })).status).toBe(201);
 
-    const reqB = new Request("http://localhost/env-sets", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "shared-env-set",
-        vars: { TOKEN: "def456" },
-      }),
-    });
-    const resB = await handleCreateEnvSet(reqB, ctx);
-    expect(resB.status).toBe(409);
-
-    const body = await resB.json();
-    expect(body.error).toContain("already exists");
+    const res = await create({ TOKEN: "def456" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("already exists");
   });
 
   test("PUT /env-sets/:id returns 422 when no updatable fields are provided", async () => {
-    const createReq = new Request("http://localhost/env-sets", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "update-target",
-        vars: { API_KEY: "abc123" },
-      }),
-    });
-    const createRes = await handleCreateEnvSet(createReq, ctx);
-    expect(createRes.status).toBe(201);
+    const body = { name: "update-target", vars: { API_KEY: "abc123" } };
+    const created = await handleCreateEnvSet(request("POST", body), ctx);
+    expect(created.status).toBe(201);
 
-    const { envSet } = await createRes.json();
-
-    const req = new Request(`http://localhost/env-sets/${envSet.id}`, {
-      method: "PUT",
-      body: JSON.stringify({}),
-    });
-    const res = await handleUpdateEnvSet(req, ctx, envSet.id);
-    expect(res.status).toBe(422);
+    const { envSet } = await created.json();
+    expect((await handleUpdateEnvSet(request("PUT", {}), ctx, envSet.id)).status).toBe(422);
   });
 
   test("changes some variables and keeps the others", async () => {
     db.createEnvSet({ id: "api", name: "api", vars: { KEEP: "1", CHANGE: "2", DROP: "3" } });
-    const update = (body: object) =>
-      handleUpdateEnvSet(
-        new Request("http://localhost/env-sets/api", { method: "PUT", body: JSON.stringify(body) }),
-        ctx,
-        "api"
-      );
+    const update = (body: object) => handleUpdateEnvSet(request("PUT", body), ctx, "api");
     expect((await update({ name: "renamed" })).status).toBe(200);
     expect((await update({ set: { CHANGE: "4", ADD: "5" }, unset: ["DROP"] })).status).toBe(200);
     expect(db.decryptEnvSetVars("api")).toEqual({ KEEP: "1", CHANGE: "4", ADD: "5" });

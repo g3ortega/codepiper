@@ -111,6 +111,9 @@ describe("POST /workspaces/browse", () => {
   });
 });
 
+const request = (method: string, body: object) =>
+  new Request("http://localhost/workspaces", { method, body: JSON.stringify(body) });
+
 describe("Workspace API Routes", () => {
   let db: Database;
   let ctx: RouteContext;
@@ -124,7 +127,6 @@ describe("Workspace API Routes", () => {
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 
@@ -134,60 +136,30 @@ describe("Workspace API Routes", () => {
 
   test("neither creating nor editing a workspace accepts a file as a folder", async () => {
     db.createWorkspace({ id: "ws", name: "Original", path: process.cwd() });
-    const request = (method: string, path: string) =>
-      new Request("http://localhost/workspaces", {
-        method,
-        body: JSON.stringify({ name: "Other", path }),
-      });
     for (const path of [import.meta.path, "relative", "/tmp/../tmp", "/tmp\n"]) {
-      expect((await handleCreateWorkspace(request("POST", path), ctx)).status).toBe(400);
-      expect((await handleUpdateWorkspace(request("PUT", path), ctx, "ws")).status).toBe(400);
+      const body = { name: "Other", path };
+      expect((await handleCreateWorkspace(request("POST", body), ctx)).status).toBe(400);
+      expect((await handleUpdateWorkspace(request("PUT", body), ctx, "ws")).status).toBe(400);
     }
     expect(db.listWorkspaces()).toHaveLength(1);
     expect(db.getWorkspace("ws")?.path).toBe(process.cwd());
   });
 
   test("POST /workspaces returns 409 for duplicate workspace name", async () => {
-    const reqA = new Request("http://localhost/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "shared-name",
-        path: process.cwd(),
-      }),
-    });
-    const resA = await handleCreateWorkspace(reqA, ctx);
-    expect(resA.status).toBe(201);
+    const create = (path: string) =>
+      handleCreateWorkspace(request("POST", { name: "shared-name", path }), ctx);
+    expect((await create(process.cwd())).status).toBe(201);
 
-    const reqB = new Request("http://localhost/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "shared-name",
-        path: "/tmp",
-      }),
-    });
-    const resB = await handleCreateWorkspace(reqB, ctx);
-    expect(resB.status).toBe(409);
-
-    const body = await resB.json();
-    expect(body.error).toContain("already exists");
+    const res = await create("/tmp");
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("already exists");
   });
 
   test("PUT /workspaces/:id returns 422 when no updatable fields are provided", async () => {
-    db.createWorkspace({
-      id: "ws-empty-update",
-      name: "Workspace 1",
-      path: process.cwd(),
-    });
+    db.createWorkspace({ id: "ws-empty-update", name: "Workspace 1", path: process.cwd() });
 
-    const req = new Request("http://localhost/workspaces/ws-empty-update", {
-      method: "PUT",
-      body: JSON.stringify({}),
-    });
-
-    const res = await handleUpdateWorkspace(req, ctx, "ws-empty-update");
+    const res = await handleUpdateWorkspace(request("PUT", {}), ctx, "ws-empty-update");
     expect(res.status).toBe(422);
-
-    const body = await res.json();
-    expect(body.error).toContain("At least one field");
+    expect((await res.json()).error).toContain("At least one field");
   });
 });

@@ -4,10 +4,8 @@ import {
   canResumeProviderSession,
   DEFAULT_SESSION_DETAIL_TABS,
   describeProvider,
-  FALLBACK_PROVIDER_OPTIONS,
   getProviderCapabilityLabels,
   getProviderInfo,
-  getSessionDetailTabsByCapabilities,
   getSessionDetailTabsForProvider,
   supportsSessionHistoryViews,
 } from "./providerCapabilities";
@@ -93,26 +91,12 @@ describe("providerCapabilities", () => {
   });
 
   test("returns full session-detail tabs when hooks/transcript capabilities are available", () => {
-    const claude = FALLBACK_PROVIDER_OPTIONS.find((provider) => provider.id === "claude-code");
-    expect(claude).toBeDefined();
-    if (!claude) {
-      throw new Error("Expected claude-code fallback provider");
-    }
-
-    const tabs = getSessionDetailTabsByCapabilities(claude.capabilities);
-    expect(tabs).toEqual(DEFAULT_SESSION_DETAIL_TABS);
+    expect(getSessionDetailTabsForProvider("claude-code")).toEqual(DEFAULT_SESSION_DETAIL_TABS);
   });
 
   test("hides logs/events tabs for providers without hooks/transcript channels", () => {
-    const codex = FALLBACK_PROVIDER_OPTIONS.find((provider) => provider.id === "codex");
-    expect(codex).toBeDefined();
-    if (!codex) {
-      throw new Error("Expected codex fallback provider");
-    }
-
-    const tabs = getSessionDetailTabsByCapabilities(codex.capabilities);
-    expect(tabs).toEqual(["terminal", "git", "policies"]);
-    expect(supportsSessionHistoryViews(codex.capabilities)).toBe(false);
+    expect(getSessionDetailTabsForProvider("codex")).toEqual(["terminal", "git", "policies"]);
+    expect(supportsSessionHistoryViews(getProviderInfo("codex").capabilities)).toBe(false);
   });
 
   test("prefers server-reported capabilities over fallback assumptions", () => {

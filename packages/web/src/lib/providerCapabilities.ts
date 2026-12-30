@@ -1,4 +1,5 @@
 import { resumeTarget } from "@codepiper/core/src/providerSession.ts";
+import { PROVIDER_INFO, SUPPORTED_PROVIDERS } from "@codepiper/core/src/types.ts";
 import type { ProviderCapabilities, ProviderInfo, Session } from "../types/api";
 
 export type SessionDetailTab = "terminal" | "git" | "policies" | "logs" | "events";
@@ -26,62 +27,9 @@ const UNKNOWN_PROVIDER_CAPABILITIES: ProviderCapabilities = {
   metricsChannel: "none",
 };
 
-export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = [
-  {
-    id: "claude-code",
-    label: "Claude Code",
-    runtime: "tmux",
-    capabilities: {
-      nativeHooks: true,
-      supportsDangerousMode: true,
-      supportsTranscriptTailing: true,
-      supportsTmuxAdoption: true,
-      policyChannel: "native-hooks",
-      metricsChannel: "transcript",
-    },
-    launchHints: {
-      dangerousModeFlags: ["--dangerously-skip-permissions"],
-      resumeCommands: {
-        resume: "claude --resume {id}",
-        fork: "claude --resume {id} --fork-session",
-        idPlaceholder: "claude session id",
-      },
-    },
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    runtime: "tmux",
-    capabilities: {
-      nativeHooks: false,
-      supportsDangerousMode: true,
-      supportsTranscriptTailing: false,
-      supportsTmuxAdoption: true,
-      policyChannel: "input-preflight",
-      metricsChannel: "pty",
-    },
-    launchHints: {
-      dangerousModeFlags: ["--dangerously-bypass-approvals-and-sandbox"],
-      resumeCommands: {
-        resume: "codex resume {id}",
-        fork: "codex fork {id}",
-        idPlaceholder: "019c7285-ba64-7462-bbfc-4227f3e24e88",
-      },
-    },
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    runtime: "tmux",
-    capabilities: {
-      ...UNKNOWN_PROVIDER_CAPABILITIES,
-      interactiveOnly: true,
-      supportsTmuxAdoption: true,
-      policyChannel: "input-preflight",
-    },
-    launchHints: { dangerousModeFlags: [] },
-  },
-] as const;
+export const FALLBACK_PROVIDER_OPTIONS: readonly ProviderInfo[] = SUPPORTED_PROVIDERS.map(
+  (id) => PROVIDER_INFO[id]
+);
 
 const FALLBACK_PROVIDER_MAP: Map<string, ProviderInfo> = new Map(
   FALLBACK_PROVIDER_OPTIONS.map((provider) => [provider.id, provider])
@@ -167,18 +115,11 @@ export function supportsSessionHistoryViews(capabilities: ProviderCapabilities):
   return capabilities.nativeHooks || capabilities.supportsTranscriptTailing;
 }
 
-export function getSessionDetailTabsByCapabilities(
-  capabilities: ProviderCapabilities
-): readonly SessionDetailTab[] {
-  if (supportsSessionHistoryViews(capabilities)) {
-    return DEFAULT_SESSION_DETAIL_TABS;
-  }
-  return CORE_SESSION_DETAIL_TABS;
-}
-
 export function getSessionDetailTabsForProvider(
   providerId: string,
   providers?: readonly ProviderInfo[]
 ): readonly SessionDetailTab[] {
-  return getSessionDetailTabsByCapabilities(getProviderInfo(providerId, providers).capabilities);
+  return supportsSessionHistoryViews(getProviderInfo(providerId, providers).capabilities)
+    ? DEFAULT_SESSION_DETAIL_TABS
+    : CORE_SESSION_DETAIL_TABS;
 }

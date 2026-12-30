@@ -8,40 +8,11 @@ export function getFlag(args: string[], flag: string): boolean {
 }
 
 export function getOption(args: string[], flag: string): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === `--${flag}` && i + 1 < args.length) {
-      const value = args[i + 1];
-      if (value !== undefined) {
-        return value;
-      }
-    }
-  }
-  return undefined;
-}
-
-export function getOptionShort(args: string[], long: string, short?: string): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    if ((args[i] === `--${long}` || (short && args[i] === `-${short}`)) && i + 1 < args.length) {
-      const value = args[i + 1];
-      if (value !== undefined) {
-        return value;
-      }
-    }
-  }
-  return undefined;
+  return getAllOptions(args, flag)[0];
 }
 
 export function getAllOptions(args: string[], flag: string): string[] {
-  const values: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === `--${flag}` && i + 1 < args.length) {
-      const value = args[i + 1];
-      if (value !== undefined) {
-        values.push(value);
-      }
-    }
-  }
-  return values;
+  return args.filter((_, i) => args[i - 1] === `--${flag}`);
 }
 
 export function getPositional(args: string[], index: number): string | undefined {

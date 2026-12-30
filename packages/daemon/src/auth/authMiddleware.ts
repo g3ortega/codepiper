@@ -8,6 +8,9 @@
 import { isIP } from "node:net";
 import { hashToken } from "./authService";
 
+const SESSION_COOKIE = "codepiper_session";
+const ONBOARDING_COOKIE = "codepiper_onboarding";
+
 /** Routes that do not require authentication */
 const PUBLIC_ROUTES: Array<{ method: string; pattern: RegExp }> = [
   { method: "GET", pattern: /^\/health$/ },
@@ -36,14 +39,12 @@ export function extractToken(req: Request): string | null {
     }
   }
 
-  const cookieHeader = req.headers.get("Cookie");
-  if (cookieHeader) {
-    const match = cookieHeader.match(/codepiper_session=([a-f0-9]{64})/);
-    const cookieToken = match?.[1];
-    if (cookieToken) return cookieToken;
-  }
+  return readCookieToken(req, SESSION_COOKIE);
+}
 
-  return null;
+function readCookieToken(req: Request, name: string): string | null {
+  const match = req.headers.get("Cookie")?.match(new RegExp(`${name}=([a-f0-9]{64})`));
+  return match?.[1] ?? null;
 }
 
 /**
@@ -56,17 +57,7 @@ export function extractAndHashToken(req: Request): string | null {
 }
 
 export function extractOnboardingToken(req: Request): string | null {
-  const cookieHeader = req.headers.get("Cookie");
-  if (!cookieHeader) {
-    return null;
-  }
-
-  const match = cookieHeader.match(/codepiper_onboarding=([a-f0-9]{64})/);
-  const token = match?.[1];
-  if (!token) {
-    return null;
-  }
-  return token;
+  return readCookieToken(req, ONBOARDING_COOKIE);
 }
 
 export function extractAndHashOnboardingToken(req: Request): string | null {
@@ -78,58 +69,37 @@ export function extractAndHashOnboardingToken(req: Request): string | null {
 }
 
 /**
- * Build Set-Cookie header for session token.
+ * Build a Set-Cookie header value.
  * Includes Secure flag when served over HTTPS to prevent cookie leakage.
  */
-export function buildSessionCookie(token: string, maxAgeSeconds: number, isSecure = false): string {
-  const flags = [
-    `codepiper_session=${token}`,
-    "HttpOnly",
-    "SameSite=Strict",
-    "Path=/",
-    `Max-Age=${maxAgeSeconds}`,
-  ];
-  if (isSecure) {
-    flags.push("Secure");
-  }
-  return flags.join("; ");
+function buildCookie(
+  name: string,
+  value: string,
+  maxAgeSeconds: number,
+  isSecure: boolean
+): string {
+  const flags = `HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}`;
+  return `${name}=${value}; ${flags}${isSecure ? "; Secure" : ""}`;
 }
 
-/**
- * Build Set-Cookie header for temporary onboarding token.
- */
+export function buildSessionCookie(token: string, maxAgeSeconds: number, isSecure = false): string {
+  return buildCookie(SESSION_COOKIE, token, maxAgeSeconds, isSecure);
+}
+
 export function buildOnboardingCookie(
   token: string,
   maxAgeSeconds: number,
   isSecure = false
 ): string {
-  const flags = [
-    `codepiper_onboarding=${token}`,
-    "HttpOnly",
-    "SameSite=Strict",
-    "Path=/",
-    `Max-Age=${maxAgeSeconds}`,
-  ];
-  if (isSecure) {
-    flags.push("Secure");
-  }
-  return flags.join("; ");
+  return buildCookie(ONBOARDING_COOKIE, token, maxAgeSeconds, isSecure);
 }
 
 export function buildClearSessionCookie(isSecure = false): string {
-  const flags = ["codepiper_session=", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=0"];
-  if (isSecure) {
-    flags.push("Secure");
-  }
-  return flags.join("; ");
+  return buildCookie(SESSION_COOKIE, "", 0, isSecure);
 }
 
 export function buildClearOnboardingCookie(isSecure = false): string {
-  const flags = ["codepiper_onboarding=", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=0"];
-  if (isSecure) {
-    flags.push("Secure");
-  }
-  return flags.join("; ");
+  return buildCookie(ONBOARDING_COOKIE, "", 0, isSecure);
 }
 
 /**
@@ -250,17 +220,9 @@ function normalizeProxyIpCandidate(raw: string | null): string | null {
 /**
  * Check if request body is too large.
  */
-export function isBodyTooLarge(req: Request): boolean {
+export function isBodyTooLarge(req: Request, limit = MAX_BODY_SIZE): boolean {
   const contentLength = Number(req.headers.get("content-length") || 0);
-  return contentLength > MAX_BODY_SIZE;
-}
-
-/**
- * Check if image upload body is too large (higher limit for multipart image data).
- */
-export function isImageBodyTooLarge(req: Request): boolean {
-  const contentLength = Number(req.headers.get("content-length") || 0);
-  return contentLength > MAX_IMAGE_BODY_SIZE;
+  return contentLength > limit;
 }
 
 /**

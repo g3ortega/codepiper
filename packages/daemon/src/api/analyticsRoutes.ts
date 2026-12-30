@@ -1,4 +1,4 @@
-import { isRecord } from "../../../core";
+import { isRecord, parseJson } from "../../../core";
 import { readMessage } from "../../../core/src/history";
 import {
   calculateCost,
@@ -18,8 +18,8 @@ interface TimeRange {
   end: number;
 }
 
-function parseTimeRange(url: URL): TimeRange {
-  const range = url.searchParams.get("range") || "7d";
+function parseTimeRange(req: Request): TimeRange {
+  const range = new URL(req.url).searchParams.get("range");
   const now = Date.now();
 
   switch (range) {
@@ -28,12 +28,11 @@ function parseTimeRange(url: URL): TimeRange {
         start: new Date(new Date().setHours(0, 0, 0, 0)).getTime(),
         end: now,
       };
-    case "7d":
-      return { start: now - 7 * 24 * 60 * 60 * 1000, end: now };
     case "30d":
       return { start: now - 30 * 24 * 60 * 60 * 1000, end: now };
     case "all":
       return { start: 0, end: now };
+    // "7d", and also a missing or unknown range.
     default:
       return { start: now - 7 * 24 * 60 * 60 * 1000, end: now };
   }
@@ -120,12 +119,8 @@ const repliesInRange = `source='transcript' AND type='assistant' AND ts BETWEEN 
 const SLICE_MS = 15;
 
 function parseRecord(json: string) {
-  try {
-    const value: unknown = JSON.parse(json);
-    return isRecord(value) ? value : undefined;
-  } catch {
-    return;
-  }
+  const value = parseJson(json);
+  return isRecord(value) ? value : undefined;
 }
 
 /** Visits transcript rows in short slices, so that a long report never holds up the daemon. */
@@ -179,7 +174,7 @@ async function promptTimes(ctx: Context, range: TimeRange) {
 }
 
 export async function handleAnalyticsOverview(req: Request, ctx: Context): Promise<Response> {
-  const range = parseTimeRange(new URL(req.url));
+  const range = parseTimeRange(req);
   const { start, end } = range;
   const sessions = ctx.db.db
     .query<{ sessionsCount: number; activeSessions: number }, [number, number]>(
@@ -239,7 +234,7 @@ export async function handleAnalyticsOverview(req: Request, ctx: Context): Promi
 }
 
 export async function handleActivityTimeline(req: Request, ctx: Context): Promise<Response> {
-  const range = parseTimeRange(new URL(req.url));
+  const range = parseTimeRange(req);
   const days = new Map<string, { user: number; assistant: number }>();
   const day = (date: string) => {
     const counts = days.get(date) ?? { user: 0, assistant: 0 };
@@ -267,7 +262,7 @@ export async function handleActivityTimeline(req: Request, ctx: Context): Promis
 }
 
 export async function handleTokensByModel(req: Request, ctx: Context): Promise<Response> {
-  const models = byModel(ctx, parseTimeRange(new URL(req.url)));
+  const models = byModel(ctx, parseTimeRange(req));
   models.sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
   return Response.json(
     models.map((row) => ({
@@ -278,8 +273,7 @@ export async function handleTokensByModel(req: Request, ctx: Context): Promise<R
 }
 
 export async function handleTokenUsage(req: Request, ctx: Context): Promise<Response> {
-  const url = new URL(req.url);
-  const { start, end } = parseTimeRange(url);
+  const { start, end } = parseTimeRange(req);
 
   const data = ctx.db.db
     .prepare(
@@ -300,8 +294,7 @@ export async function handleTokenUsage(req: Request, ctx: Context): Promise<Resp
 }
 
 export async function handleSessionsByProvider(req: Request, ctx: Context): Promise<Response> {
-  const url = new URL(req.url);
-  const { start, end } = parseTimeRange(url);
+  const { start, end } = parseTimeRange(req);
 
   const data = ctx.db.db
     .prepare(
@@ -323,7 +316,7 @@ export async function handleToolUsage(req: Request, ctx: Context): Promise<Respo
   // of the same call in a second session does not.
   await visitRows(
     ctx,
-    parseTimeRange(new URL(req.url)),
+    parseTimeRange(req),
     "assistant",
     `instr(payload_json,'"tool_use"')>0`,
     ({ message }) => {
@@ -346,8 +339,7 @@ export async function handleToolUsage(req: Request, ctx: Context): Promise<Respo
 }
 
 export async function handlePolicyDecisions(req: Request, ctx: Context): Promise<Response> {
-  const url = new URL(req.url);
-  const { start, end } = parseTimeRange(url);
+  const { start, end } = parseTimeRange(req);
 
   const data = ctx.db.db
     .prepare(

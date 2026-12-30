@@ -1,4 +1,9 @@
-import { type KnownProviderId, type ProviderId, SUPPORTED_PROVIDERS } from "../../../core";
+import {
+  type KnownProviderId,
+  PROVIDER_INFO,
+  type ProviderId,
+  SUPPORTED_PROVIDERS,
+} from "../../../core";
 import {
   CLAUDE_EFFORTS,
   CODEX_EFFORTS,
@@ -12,43 +17,13 @@ import type { ProviderDefinition, ProviderResumeTarget } from "./types";
 
 const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
   "claude-code": {
-    id: "claude-code",
-    label: "Claude Code",
-    runtime: "tmux",
-    capabilities: {
-      nativeHooks: true,
-      supportsDangerousMode: true,
-      supportsTranscriptTailing: true,
-      supportsTmuxAdoption: true,
-      policyChannel: "native-hooks",
-      metricsChannel: "transcript",
-    },
+    ...PROVIDER_INFO["claude-code"],
     launchHints: {
       model: { efforts: CLAUDE_EFFORTS, fallbacks: true },
-      dangerousModeFlags: ["--dangerously-skip-permissions"],
-      resumeCommands: {
-        resume: "claude --resume {id}",
-        fork: "claude --resume {id} --fork-session",
-        idPlaceholder: "claude session id",
-      },
+      ...PROVIDER_INFO["claude-code"].launchHints,
     },
-    async prepareSession(args) {
-      const settingsPath = await generateOverlaySettings({
-        sessionId: args.sessionId,
-        socketPath: args.socketPath,
-        secret: args.secret,
-        outputDir: args.runtimeDir,
-      });
-
-      return {
-        settingsPath,
-        cleanupArtifacts: [
-          `${args.sessionId}.json`,
-          `${args.sessionId}.hook-forward.sh`,
-          `${args.sessionId}.statusline-forward.sh`,
-        ],
-      };
-    },
+    prepareSession: ({ runtimeDir, ...options }) =>
+      generateOverlaySettings({ ...options, outputDir: runtimeDir }),
     buildCommand(args) {
       const command = ["claude"];
       const resume = args.providerResume;
@@ -74,44 +49,15 @@ const PROVIDERS: Record<KnownProviderId, ProviderDefinition> = {
     },
   },
   codex: {
-    id: "codex",
-    label: "Codex",
-    runtime: "tmux",
-    capabilities: {
-      nativeHooks: false,
-      supportsDangerousMode: true,
-      supportsTranscriptTailing: false,
-      supportsTmuxAdoption: true,
-      policyChannel: "input-preflight",
-      metricsChannel: "pty",
-    },
+    ...PROVIDER_INFO.codex,
     launchHints: {
       model: { efforts: CODEX_EFFORTS, bundled: true },
-      dangerousModeFlags: ["--dangerously-bypass-approvals-and-sandbox"],
-      resumeCommands: {
-        resume: "codex resume {id}",
-        fork: "codex fork {id}",
-        idPlaceholder: "019c7285-ba64-7462-bbfc-4227f3e24e88",
-      },
+      ...PROVIDER_INFO.codex.launchHints,
     },
-    buildCommand(args) {
-      return buildCodexCommand(args);
-    },
+    buildCommand: buildCodexCommand,
   },
   opencode: {
-    id: "opencode",
-    label: "OpenCode",
-    runtime: "tmux",
-    capabilities: {
-      interactiveOnly: true,
-      nativeHooks: false,
-      supportsDangerousMode: false,
-      supportsTranscriptTailing: false,
-      supportsTmuxAdoption: true,
-      policyChannel: "input-preflight",
-      metricsChannel: "none",
-    },
-    launchHints: { dangerousModeFlags: [] },
+    ...PROVIDER_INFO.opencode,
     buildCommand() {
       // Keep the server local to this terminal instead of joining a shared service.
       return ["opencode", "--standalone"];
@@ -145,12 +91,8 @@ export function providerCommand(id: ProviderId): string {
   return id === "claude-code" ? "claude" : id;
 }
 
-export function listSupportedProviders(): KnownProviderId[] {
-  return [...SUPPORTED_PROVIDERS];
-}
-
 export function isProviderId(value: string): value is KnownProviderId {
-  return listSupportedProviders().includes(value as KnownProviderId);
+  return SUPPORTED_PROVIDERS.includes(value as KnownProviderId);
 }
 
 export function getProviderDefinition(providerId: ProviderId): ProviderDefinition {
@@ -162,5 +104,5 @@ export function getProviderDefinition(providerId: ProviderId): ProviderDefinitio
 }
 
 export function listProviderDefinitions(): ProviderDefinition[] {
-  return listSupportedProviders().map((providerId) => getProviderDefinition(providerId));
+  return Object.values(PROVIDERS);
 }

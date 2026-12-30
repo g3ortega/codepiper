@@ -1,13 +1,10 @@
 {
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true
+    "composite": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true
   },
   "include": ["src/**/*.ts", "../../core/src/**/*.ts"],
-  "exclude": [
-    "src/**/*.test.ts",
-    "src/**/*.spec.ts",
-    "../../core/src/**/*.test.ts",
-    "../../core/src/**/*.spec.ts"
-  ]
+  "exclude": ["src/**/*.test.ts", "../../core/src/**/*.test.ts"]
 }

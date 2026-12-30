@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 import { getProviderInfo } from "../src/lib/providerCapabilities";
 import type { CreateSessionRequest, Session } from "../src/types/api";
@@ -19,11 +20,17 @@ export function provider(id: string, onPath = true, tmuxOnPath = true) {
 const defaults = [provider("claude-code", false), provider("codex"), provider("opencode")];
 
 export function releaseGate() {
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   return { held, release };
+}
+
+/** Saves a screenshot when CODEPIPER_SMOKE_SCREENSHOTS names a folder. */
+export async function capture(page: Page, name: string) {
+  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
 }
 
 export async function fixture(page: Page, setup = false) {

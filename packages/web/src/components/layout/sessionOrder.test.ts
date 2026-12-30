@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionActivity } from "@codepiper/core";
-import { filterSessions, libraryOrder } from "@codepiper/core/src/sessionLibrary";
-import { buildSessionDisplayNameMap } from "../../lib/sessionPresentation";
+import {
+  buildSessionDisplayNameMap,
+  filterSessions,
+  libraryOrder,
+} from "@codepiper/core/src/sessionLibrary";
 import type { Session } from "../../types/api";
 import {
   matchSessionTerms,

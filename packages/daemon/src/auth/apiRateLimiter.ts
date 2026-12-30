@@ -8,7 +8,6 @@
 export interface ApiRateLimiterOptions {
   maxRequests: number;
   windowMs: number;
-  cleanupIntervalMs?: number;
 }
 
 export interface ApiRateLimitResult {
@@ -23,15 +22,11 @@ interface ApiWindow {
 
 export class ApiRateLimiter {
   private windows = new Map<string, ApiWindow>();
-  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly cleanupIntervalMs: number;
+  private readonly cleanupTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly options: ApiRateLimiterOptions) {
-    this.cleanupIntervalMs = options.cleanupIntervalMs ?? Math.max(5000, options.windowMs);
-    this.cleanupTimer = setInterval(() => this.cleanup(), this.cleanupIntervalMs);
-    if (this.cleanupTimer.unref) {
-      this.cleanupTimer.unref();
-    }
+    this.cleanupTimer = setInterval(() => this.cleanup(), Math.max(5000, options.windowMs));
+    this.cleanupTimer.unref();
   }
 
   consume(key: string): ApiRateLimitResult {
@@ -64,10 +59,7 @@ export class ApiRateLimiter {
   }
 
   destroy(): void {
-    if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer);
-      this.cleanupTimer = null;
-    }
+    clearInterval(this.cleanupTimer);
     this.windows.clear();
   }
 }

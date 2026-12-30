@@ -40,32 +40,24 @@ const howToData = isQuickStart
       name: "Get started with CodePiper",
       description: "Set up CodePiper and create your first coding session.",
       step: [
-        {
-          "@type": "HowToStep",
-          name: "Install CodePiper",
-          text: `Install the published CLI with ${installCommand}.`,
-        },
-        {
-          "@type": "HowToStep",
-          name: "Start the daemon",
-          text: "Run codepiper daemon --web to start the daemon with the web dashboard.",
-        },
-        {
-          "@type": "HowToStep",
-          name: "Complete onboarding",
-          text: "Open localhost:3000, sign in with the bootstrap password, and verify your authenticator code.",
-        },
-        {
-          "@type": "HowToStep",
-          name: "Create your first session",
-          text: "Run codepiper start -p claude-code -d ~/projects/my-app to create a session.",
-        },
-        {
-          "@type": "HowToStep",
-          name: "Interact with your session",
-          text: "Use the web terminal, CLI attach, or send prompts to interact with your running session.",
-        },
-      ],
+        ["Install CodePiper", `Install the published CLI with ${installCommand}.`],
+        [
+          "Start the daemon",
+          "Run codepiper daemon --web to start the daemon with the web dashboard.",
+        ],
+        [
+          "Complete onboarding",
+          "Open localhost:3000, sign in with the bootstrap password, and verify your authenticator code.",
+        ],
+        [
+          "Create your first session",
+          "Run codepiper start -p claude-code -d ~/projects/my-app to create a session.",
+        ],
+        [
+          "Interact with your session",
+          "Use the web terminal, CLI attach, or send prompts to interact with your running session.",
+        ],
+      ].map(([name, text]) => ({ "@type": "HowToStep", name, text })),
     }
   : null;
 
@@ -93,9 +85,8 @@ const sidebar = groups
   .filter(({ links }) => links.length);
 const activePages = sidebar.flatMap(({ links }) => links);
 const currentIndex = activePages.findIndex((link) => currentPath === link.href);
-const prevPage = currentIndex > 0 ? activePages[currentIndex - 1] : null;
-const nextPage =
-  currentIndex >= 0 && currentIndex < activePages.length - 1 ? activePages[currentIndex + 1] : null;
+const prevPage = activePages[currentIndex - 1];
+const nextPage = currentIndex >= 0 ? activePages[currentIndex + 1] : undefined;
 ---
 
 <BaseLayout title={title} description={description}>
@@ -195,7 +186,7 @@ const nextPage =
           )}
         </div>
 
-        <article class="docs-prose prose prose-invert prose-headings:text-foreground prose-p:text-muted prose-li:text-muted prose-strong:text-foreground prose-a:text-primary hover:prose-a:underline prose-a:no-underline max-w-none">
+        <article class="prose prose-invert prose-headings:text-foreground prose-p:text-muted prose-li:text-muted prose-strong:text-foreground prose-a:text-primary hover:prose-a:underline prose-a:no-underline max-w-none">
           <slot />
         </article>
 
@@ -277,99 +268,5 @@ const nextPage =
 <style>
   :global(body:has(#docs-sidebar-overlay[open])) {
     overflow: hidden;
-  }
-
-  /* Headings */
-  .docs-prose :where(h2) {
-    font-size: var(--text-h2);
-    font-weight: 700;
-    margin-top: 2.5rem;
-    margin-bottom: 1rem;
-    padding-bottom: 0.5rem;
-    border-bottom: 1px solid var(--color-border);
-    scroll-margin-top: 5rem;
-  }
-
-  .docs-prose :where(h3) {
-    font-size: var(--text-h3);
-    font-weight: 600;
-    margin-top: 2rem;
-    margin-bottom: 0.75rem;
-    scroll-margin-top: 5rem;
-    color: var(--color-foreground);
-  }
-
-  /* Inline code */
-  .docs-prose :where(code):not(:where(pre *)) {
-    background: rgba(255, 255, 255, 0.06);
-    padding: 0.15em 0.4em;
-    border-radius: 0.3rem;
-    font-size: 0.85em;
-    color: var(--color-foreground);
-    font-weight: 400;
-    overflow-wrap: anywhere;
-  }
-  .docs-prose :where(code):not(:where(pre *))::before,
-  .docs-prose :where(code):not(:where(pre *))::after {
-    content: none;
-  }
-
-  /* Lists */
-  .docs-prose :where(ul) {
-    list-style-type: disc;
-    padding-left: 1.5rem;
-  }
-  .docs-prose :where(ol) {
-    list-style-type: decimal;
-    padding-left: 1.5rem;
-  }
-  .docs-prose :where(li) {
-    margin-top: 0.35rem;
-    margin-bottom: 0.35rem;
-  }
-  .docs-prose :where(li)::marker {
-    color: var(--color-muted-foreground);
-  }
-
-  /* Paragraphs */
-  .docs-prose :where(p) {
-    margin-top: 0.75rem;
-    margin-bottom: 0.75rem;
-    line-height: 1.75;
-  }
-
-  /* Tables */
-  .docs-prose :where(table) {
-    display: block;
-    max-width: 100%;
-    overflow-x: auto;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-  }
-  .docs-prose :where(th) {
-    text-align: left;
-    padding: 0.5rem 0.75rem;
-    border-bottom: 2px solid var(--color-border);
-    font-weight: 600;
-    color: var(--color-foreground);
-  }
-  .docs-prose :where(td) {
-    padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid var(--color-border);
-  }
-
-  /* Blockquotes */
-  .docs-prose :where(blockquote) {
-    border-left: 3px solid var(--color-primary);
-    padding-left: 1rem;
-    color: var(--color-muted);
-    font-style: normal;
-  }
-
-  /* Horizontal rules */
-  .docs-prose :where(hr) {
-    border-color: var(--color-border);
-    margin-top: 2rem;
-    margin-bottom: 2rem;
   }
 </style>

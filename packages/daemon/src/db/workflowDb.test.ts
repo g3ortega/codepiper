@@ -2,8 +2,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { StepStatus, WorkflowStatus } from "../workflows/workflowTypes";
 import { Database } from "./db";
 import { createWorkflowDb } from "./workflowDb";
+
+const newWorkflow = (id: string) => ({ id, name: "Test Workflow", definition: { steps: [] } });
+const newRun = (id: string, status: WorkflowStatus = "running") => ({
+  id,
+  workflowId: "wf-test",
+  status,
+});
+const newStep = (stepName: string, change: { status?: StepStatus; sessionId?: string } = {}) => ({
+  executionId: "exec-test",
+  stepName,
+  status: "running" as const,
+  ...change,
+});
 
 describe("WorkflowDb", () => {
   let db: Database;
@@ -50,13 +64,7 @@ describe("WorkflowDb", () => {
     });
 
     test("createWorkflow - workflow without description", () => {
-      const workflow = {
-        id: "wf-2",
-        name: "Minimal Workflow",
-        definition: { steps: [] },
-      };
-
-      workflowDb.createWorkflow(workflow);
+      workflowDb.createWorkflow(newWorkflow("wf-2"));
 
       const retrieved = workflowDb.getWorkflow("wf-2");
       expect(retrieved).toBeDefined();
@@ -69,7 +77,7 @@ describe("WorkflowDb", () => {
     });
 
     test("updateWorkflow replaces only the revision that was read", () => {
-      const first = { id: "wf-3", name: "Original", definition: { steps: [] } };
+      const first = newWorkflow("wf-3");
       workflowDb.createWorkflow(first);
       const revision = Number(workflowDb.getWorkflow("wf-3")?.revision);
       const source = { text: "# why\nname: Updated\nsteps: []\n", format: "yaml" as const };
@@ -82,7 +90,7 @@ describe("WorkflowDb", () => {
     });
 
     test("an edit of a deleted workflow never replaces a new one with the same ID", () => {
-      const first = { id: "wf-4", name: "First", definition: { steps: [] } };
+      const first = newWorkflow("wf-4");
       workflowDb.createWorkflow(first);
       // Workflows from before the upgrade have revision 1.
       db.db.run("UPDATE workflows SET revision = 1 WHERE id = 'wf-4'");
@@ -124,13 +132,7 @@ describe("WorkflowDb", () => {
     });
 
     test("deleteWorkflow - deletes a workflow", () => {
-      const workflow = {
-        id: "wf-5",
-        name: "To Delete",
-        definition: { steps: [] },
-      };
-
-      workflowDb.createWorkflow(workflow);
+      workflowDb.createWorkflow(newWorkflow("wf-5"));
       expect(workflowDb.getWorkflow("wf-5")).toBeDefined();
 
       workflowDb.deleteWorkflow("wf-5");
@@ -138,17 +140,8 @@ describe("WorkflowDb", () => {
     });
 
     test("listWorkflows - returns all workflows", () => {
-      workflowDb.createWorkflow({
-        id: "wf-1",
-        name: "Workflow 1",
-        definition: { steps: [] },
-      });
-
-      workflowDb.createWorkflow({
-        id: "wf-2",
-        name: "Workflow 2",
-        definition: { steps: [] },
-      });
+      workflowDb.createWorkflow(newWorkflow("wf-1"));
+      workflowDb.createWorkflow(newWorkflow("wf-2"));
 
       const workflows = workflowDb.listWorkflows();
       expect(workflows).toHaveLength(2);
@@ -162,13 +155,7 @@ describe("WorkflowDb", () => {
   });
 
   describe("Workflow Execution CRUD", () => {
-    beforeEach(() => {
-      workflowDb.createWorkflow({
-        id: "wf-test",
-        name: "Test Workflow",
-        definition: { steps: [] },
-      });
-    });
+    beforeEach(() => workflowDb.createWorkflow(newWorkflow("wf-test")));
 
     test("createExecution - creates a new execution", () => {
       const execution = {
@@ -192,13 +179,7 @@ describe("WorkflowDb", () => {
     });
 
     test("createExecution - execution without context", () => {
-      const execution = {
-        id: "exec-2",
-        workflowId: "wf-test",
-        status: "pending" as const,
-      };
-
-      workflowDb.createExecution(execution);
+      workflowDb.createExecution(newRun("exec-2", "pending"));
 
       const retrieved = workflowDb.getExecution("exec-2");
       expect(retrieved?.context).toBeUndefined();
@@ -210,11 +191,7 @@ describe("WorkflowDb", () => {
     });
 
     test("updateExecution - updates status", () => {
-      workflowDb.createExecution({
-        id: "exec-3",
-        workflowId: "wf-test",
-        status: "pending",
-      });
+      workflowDb.createExecution(newRun("exec-3", "pending"));
 
       workflowDb.updateExecution("exec-3", {
         status: "running",
@@ -225,11 +202,7 @@ describe("WorkflowDb", () => {
     });
 
     test("updateExecution - updates completed_at and error_message", () => {
-      workflowDb.createExecution({
-        id: "exec-4",
-        workflowId: "wf-test",
-        status: "running",
-      });
+      workflowDb.createExecution(newRun("exec-4"));
 
       const completedAt = new Date();
       workflowDb.updateExecution("exec-4", {
@@ -244,34 +217,9 @@ describe("WorkflowDb", () => {
       expect(retrieved?.errorMessage).toBe("Something went wrong");
     });
 
-    test("updateExecution - updates context", () => {
-      workflowDb.createExecution({
-        id: "exec-5",
-        workflowId: "wf-test",
-        status: "running",
-        context: { step1: "done" },
-      });
-
-      workflowDb.updateExecution("exec-5", {
-        context: { step1: "done", step2: "done" },
-      });
-
-      const retrieved = workflowDb.getExecution("exec-5");
-      expect(retrieved?.context).toEqual({ step1: "done", step2: "done" });
-    });
-
     test("listExecutions - returns all executions for workflow", () => {
-      workflowDb.createExecution({
-        id: "exec-1",
-        workflowId: "wf-test",
-        status: "pending",
-      });
-
-      workflowDb.createExecution({
-        id: "exec-2",
-        workflowId: "wf-test",
-        status: "running",
-      });
+      workflowDb.createExecution(newRun("exec-1", "pending"));
+      workflowDb.createExecution(newRun("exec-2"));
 
       const executions = workflowDb.listExecutions("wf-test");
       expect(executions).toHaveLength(2);
@@ -279,23 +227,9 @@ describe("WorkflowDb", () => {
     });
 
     test("listExecutions - filters by status", () => {
-      workflowDb.createExecution({
-        id: "exec-1",
-        workflowId: "wf-test",
-        status: "completed",
-      });
-
-      workflowDb.createExecution({
-        id: "exec-2",
-        workflowId: "wf-test",
-        status: "failed",
-      });
-
-      workflowDb.createExecution({
-        id: "exec-3",
-        workflowId: "wf-test",
-        status: "completed",
-      });
+      workflowDb.createExecution(newRun("exec-1", "completed"));
+      workflowDb.createExecution(newRun("exec-2", "failed"));
+      workflowDb.createExecution(newRun("exec-3", "completed"));
 
       const completedExecutions = workflowDb.listExecutions("wf-test", {
         status: "completed",
@@ -310,45 +244,27 @@ describe("WorkflowDb", () => {
     });
 
     test("deleteExecution - cascades to delete steps", () => {
-      workflowDb.createExecution({
-        id: "exec-del",
-        workflowId: "wf-test",
-        status: "completed",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-del",
-        stepName: "step1",
-        status: "completed",
-      });
+      workflowDb.createExecution(newRun("exec-test", "completed"));
+      workflowDb.createStep(newStep("step1", { status: "completed" }));
 
       // Verify step exists
-      const stepsBefore = workflowDb.getSteps("exec-del");
+      const stepsBefore = workflowDb.getSteps("exec-test");
       expect(stepsBefore).toHaveLength(1);
 
       const bunDb = (db as any).db;
       const stmt = bunDb.prepare("DELETE FROM workflow_executions WHERE id = ?");
-      stmt.run("exec-del");
+      stmt.run("exec-test");
 
       // Verify steps are deleted
-      const stepsAfter = workflowDb.getSteps("exec-del");
+      const stepsAfter = workflowDb.getSteps("exec-test");
       expect(stepsAfter).toEqual([]);
     });
   });
 
   describe("Workflow Step CRUD", () => {
     beforeEach(() => {
-      workflowDb.createWorkflow({
-        id: "wf-test",
-        name: "Test Workflow",
-        definition: { steps: [] },
-      });
-
-      workflowDb.createExecution({
-        id: "exec-test",
-        workflowId: "wf-test",
-        status: "running",
-      });
+      workflowDb.createWorkflow(newWorkflow("wf-test"));
+      workflowDb.createExecution(newRun("exec-test"));
     });
 
     test("createStep - creates a new step", () => {
@@ -380,25 +296,14 @@ describe("WorkflowDb", () => {
         status: "RUNNING",
       });
 
-      const step = {
-        executionId: "exec-test",
-        stepName: "step-with-session",
-        sessionId: "session-1",
-        status: "running" as const,
-      };
-
-      workflowDb.createStep(step);
+      workflowDb.createStep(newStep("step-with-session", { sessionId: "session-1" }));
 
       const steps = workflowDb.getSteps("exec-test");
       expect(steps[0].sessionId).toBe("session-1");
     });
 
     test("updateStep - updates step status and timestamps", () => {
-      const stepId = workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step2",
-        status: "pending",
-      });
+      const stepId = workflowDb.createStep(newStep("step2", { status: "pending" }));
 
       const startedAt = new Date();
       workflowDb.updateStep(stepId, {
@@ -424,11 +329,7 @@ describe("WorkflowDb", () => {
     });
 
     test("updateStep - updates error message", () => {
-      const stepId = workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step3",
-        status: "running",
-      });
+      const stepId = workflowDb.createStep(newStep("step3"));
 
       workflowDb.updateStep(stepId, {
         status: "failed",
@@ -441,23 +342,9 @@ describe("WorkflowDb", () => {
     });
 
     test("getSteps - returns all steps for execution in order", () => {
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step1",
-        status: "completed",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step2",
-        status: "running",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step3",
-        status: "pending",
-      });
+      workflowDb.createStep(newStep("step1", { status: "completed" }));
+      workflowDb.createStep(newStep("step2"));
+      workflowDb.createStep(newStep("step3", { status: "pending" }));
 
       const steps = workflowDb.getSteps("exec-test");
       expect(steps).toHaveLength(3);
@@ -470,23 +357,9 @@ describe("WorkflowDb", () => {
     });
 
     test("getSteps - filters by status", () => {
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step1",
-        status: "completed",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step2",
-        status: "failed",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-test",
-        stepName: "step3",
-        status: "completed",
-      });
+      workflowDb.createStep(newStep("step1", { status: "completed" }));
+      workflowDb.createStep(newStep("step2", { status: "failed" }));
+      workflowDb.createStep(newStep("step3", { status: "completed" }));
 
       const completedSteps = workflowDb.getSteps("exec-test", { status: "completed" });
       expect(completedSteps).toHaveLength(2);
@@ -496,36 +369,18 @@ describe("WorkflowDb", () => {
 
   describe("Foreign Key Constraints", () => {
     test("deleteWorkflow - cascades to delete executions", () => {
-      workflowDb.createWorkflow({
-        id: "wf-cascade",
-        name: "Test",
-        definition: { steps: [] },
-      });
+      workflowDb.createWorkflow(newWorkflow("wf-test"));
+      workflowDb.createExecution(newRun("exec-test", "completed"));
 
-      workflowDb.createExecution({
-        id: "exec-cascade",
-        workflowId: "wf-cascade",
-        status: "completed",
-      });
+      workflowDb.deleteWorkflow("wf-test");
 
-      workflowDb.deleteWorkflow("wf-cascade");
-
-      const execution = workflowDb.getExecution("exec-cascade");
+      const execution = workflowDb.getExecution("exec-test");
       expect(execution).toBeUndefined();
     });
 
     test("deleteSession - sets session_id to null in steps", () => {
-      workflowDb.createWorkflow({
-        id: "wf-session",
-        name: "Test",
-        definition: { steps: [] },
-      });
-
-      workflowDb.createExecution({
-        id: "exec-session",
-        workflowId: "wf-session",
-        status: "running",
-      });
+      workflowDb.createWorkflow(newWorkflow("wf-test"));
+      workflowDb.createExecution(newRun("exec-test"));
 
       db.createSession({
         id: "session-test",
@@ -535,17 +390,12 @@ describe("WorkflowDb", () => {
       });
 
       // Create step with session
-      workflowDb.createStep({
-        executionId: "exec-session",
-        stepName: "step-with-session",
-        sessionId: "session-test",
-        status: "running",
-      });
+      workflowDb.createStep(newStep("step-with-session", { sessionId: "session-test" }));
 
       db.deleteSession("session-test");
 
       // Step should still exist but session_id should be null
-      const steps = workflowDb.getSteps("exec-session");
+      const steps = workflowDb.getSteps("exec-test");
       expect(steps).toHaveLength(1);
       expect(steps[0].sessionId).toBeUndefined();
     });

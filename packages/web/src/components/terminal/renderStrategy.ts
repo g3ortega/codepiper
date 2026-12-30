@@ -12,14 +12,9 @@ export type TerminalRenderPlan =
 const FULL_FRAME_PREFIX = "\x1b[0m\x1b[H\x1b[2J";
 const MAX_INCREMENTAL_LINE_PATCHES = 8;
 const ESC = String.fromCharCode(27);
-const BEL = String.fromCharCode(7);
 const CSI_COMMAND_PATTERN = new RegExp(`${ESC}\\[[0-9;?]*([A-Za-z])`, "g");
-const ANSI_CURSOR_WIDTH_STRIP_PATTERN = new RegExp(
-  `${ESC}(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))`,
-  "g"
-);
 
-function normalizeContentLines(content: string): string[] {
+export function normalizeContentLines(content: string): string[] {
   const trimmed = content.endsWith("\n") ? content.slice(0, -1) : content;
   return trimmed.split("\n");
 }
@@ -51,10 +46,6 @@ function hasUnsafeControlSequence(line: string): boolean {
   }
 
   return false;
-}
-
-function stripAnsiForCursorWidth(line: string): string {
-  return line.replace(ANSI_CURSOR_WIDTH_STRIP_PATTERN, "").replace(/\r/g, "");
 }
 
 function tryBuildIncrementalBuffer(
@@ -101,27 +92,17 @@ export function buildTerminalRenderPlan(
 ): TerminalRenderPlan {
   const lines = normalizeContentLines(nextInput.content);
   const renderedLines = composeRenderedLines(lines, nextInput.rows);
-  const nextState: TerminalRenderState = {
-    content: nextInput.content,
-    rows: nextInput.rows,
-    cols: nextInput.cols,
-    renderedLines,
-  };
-
-  if (
-    previousState &&
-    previousState.content === nextState.content &&
-    previousState.rows === nextState.rows &&
-    previousState.cols === nextState.cols
-  ) {
-    return { kind: "noop", nextState };
-  }
+  const nextState: TerminalRenderState = { ...nextInput, renderedLines };
 
   if (
     previousState &&
     previousState.rows === nextState.rows &&
     previousState.cols === nextState.cols
   ) {
+    if (previousState.content === nextState.content) {
+      return { kind: "noop", nextState };
+    }
+
     const incremental = tryBuildIncrementalBuffer(
       previousState.renderedLines,
       nextState.renderedLines,
@@ -140,23 +121,4 @@ export function buildTerminalRenderPlan(
     buffer: `${FULL_FRAME_PREFIX}${nextState.renderedLines.join("\r\n")}`,
     nextState,
   };
-}
-
-/**
- * The tmux snapshot stream does not include an explicit cursor position.
- * Re-anchor xterm's cursor to the bottom input row after each repaint to
- * avoid stale/ghost cursor positions after incremental updates.
- */
-export function buildCursorRestoreSequence(input: {
-  content: string;
-  rows: number;
-  cols: number;
-}): string {
-  const rows = Math.max(1, input.rows);
-  const cols = Math.max(1, input.cols);
-  const lines = normalizeContentLines(input.content);
-  const lastLine = lines[lines.length - 1] ?? "";
-  const visibleLength = Array.from(stripAnsiForCursorWidth(lastLine)).length;
-  const col = Math.max(1, Math.min(cols, visibleLength + 1));
-  return `\x1b[?25h\x1b[${rows};${col}H`;
 }

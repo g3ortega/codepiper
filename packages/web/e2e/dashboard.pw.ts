@@ -50,10 +50,7 @@ async function selectRange(page: Page, name: string) {
 test("exports only the selected dashboard snapshot and recovers from a failed chart", async ({
   page,
 }) => {
-  let releaseOverview!: () => void;
-  const pendingOverview = new Promise<void>((resolve) => {
-    releaseOverview = resolve;
-  });
+  const { promise: pendingOverview, resolve: releaseOverview } = Promise.withResolvers<void>();
   let failOnce = true;
   await page.route("**/api/analytics/**", async (route) => {
     const url = new URL(route.request().url());
@@ -340,10 +337,7 @@ test("keeps the selected run when a previous request finishes late or history re
   const base = { workflowId: workflow.id, startedAt: workflow.createdAt };
   const active = { ...base, id: "newest", status: "running" };
   const previous = { ...base, id: "previous", status: "failed", errorMessage: "Timed out" };
-  let complete!: () => void;
-  const delayed = new Promise<void>((resolve) => {
-    complete = resolve;
-  });
+  const { promise: delayed, resolve: complete } = Promise.withResolvers<void>();
   await page.route("**/api/workflows/review/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/executions")) {

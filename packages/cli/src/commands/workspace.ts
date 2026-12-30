@@ -1,15 +1,10 @@
-import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
+import type { Json, WorkspaceRecord } from "../../../core";
+import { daemonJson, daemonPost } from "../lib/api";
 import { getOption, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
-import { recordId } from "../lib/records";
+import { deleteRecord, recordId, updateRecord } from "../lib/records";
 
-interface Workspace {
-  id: string;
-  name: string;
-  path: string;
-  createdAt: string;
-  updatedAt: string;
-}
+type Workspace = Json<WorkspaceRecord>;
 
 async function listWorkspaces(args: string[]): Promise<void> {
   const socket = getSocket(args);
@@ -64,7 +59,6 @@ async function createWorkspace(args: string[]): Promise<void> {
 }
 
 async function updateWorkspace(args: string[]): Promise<void> {
-  const socket = getSocket(args);
   const id = await recordId("workspace", args);
 
   const body: Record<string, unknown> = {};
@@ -74,27 +68,13 @@ async function updateWorkspace(args: string[]): Promise<void> {
   if (name) body.name = name;
   if (wsPath) body.path = wsPath;
 
-  if (Object.keys(body).length === 0) {
-    throw new Error("at least one field to update is required (--name, --path)");
-  }
-
-  await daemonFetch(`/workspaces/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    socket,
-  });
-
-  success(`Workspace #${id} updated`);
-}
-
-async function deleteWorkspace(args: string[]): Promise<void> {
-  const socket = getSocket(args);
-  const id = await recordId("workspace", args);
-
-  await daemonFetch(`/workspaces/${id}`, { method: "DELETE", socket });
-
-  success(`Workspace #${id} deleted`);
+  await updateRecord(
+    "workspace",
+    id,
+    args,
+    body,
+    "at least one field to update is required (--name, --path)"
+  );
 }
 
 export async function runWorkspaceCommand(args: string[]): Promise<void> {
@@ -118,7 +98,7 @@ export async function runWorkspaceCommand(args: string[]): Promise<void> {
       return updateWorkspace(subArgs);
     case "delete":
     case "rm":
-      return deleteWorkspace(subArgs);
+      return deleteRecord("workspace", subArgs);
     default:
       throw new Error(`Unknown workspace subcommand: ${subcommand}`);
   }

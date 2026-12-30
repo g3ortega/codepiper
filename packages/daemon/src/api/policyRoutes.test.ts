@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
-import { createPolicyDb } from "../db/policyDb";
 import { SessionManager } from "../sessions/sessionManager";
 import {
   handleCreatePolicy,
@@ -11,6 +10,9 @@ import {
   handleUpdatePolicy,
 } from "./policyRoutes";
 import type { RouteContext } from "./routes";
+
+const request = (method: string, body?: unknown) =>
+  new Request("http://localhost/policies", { method, body: JSON.stringify(body) });
 
 describe("Policy API Routes", () => {
   let db: Database;
@@ -34,30 +36,26 @@ describe("Policy API Routes", () => {
     db.close();
   });
 
+  const addPolicy = (id: string, change = {}) =>
+    db.createPolicy({
+      id,
+      name: id,
+      enabled: true,
+      priority: 0,
+      sessionId: null,
+      rules: [{ id: "rule-1", action: "allow", tool: "*" }],
+      ...change,
+    });
+
   describe("GET /policies", () => {
+    const list = (query = "") =>
+      handleListPolicies(new Request(`http://localhost/policies${query}`), ctx);
+
     it("should list all policies", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("policy-1", { priority: 10 });
+      addPolicy("policy-2", { priority: 20 });
 
-      policyDb.createPolicy({
-        id: "policy-1",
-        name: "Policy 1",
-        enabled: true,
-        priority: 10,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "Read" }],
-      });
-      policyDb.createPolicy({
-        id: "policy-2",
-        name: "Policy 2",
-        enabled: true,
-        priority: 20,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "deny", tool: "Write" }],
-      });
-
-      const req = new Request("http://localhost/policies");
-      const res = await handleListPolicies(req, ctx);
-
+      const res = await list();
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policies).toHaveLength(2);
@@ -66,28 +64,10 @@ describe("Policy API Routes", () => {
     });
 
     it("should filter policies by enabled status", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("enabled-policy");
+      addPolicy("disabled-policy", { enabled: false });
 
-      policyDb.createPolicy({
-        id: "enabled-policy",
-        name: "Enabled",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-      policyDb.createPolicy({
-        id: "disabled-policy",
-        name: "Disabled",
-        enabled: false,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "deny" }],
-      });
-
-      const req = new Request("http://localhost/policies?enabled=true");
-      const res = await handleListPolicies(req, ctx);
-
+      const res = await list("?enabled=true");
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policies).toHaveLength(1);
@@ -95,35 +75,16 @@ describe("Policy API Routes", () => {
     });
 
     it("should filter policies by session id", async () => {
-      const policyDb = createPolicyDb(db);
-
       db.createSession({
         id: "test-session",
         provider: "claude-code",
         cwd: "/test",
         status: "RUNNING",
       });
+      addPolicy("global-policy");
+      addPolicy("session-policy", { priority: 50, sessionId: "test-session" });
 
-      policyDb.createPolicy({
-        id: "global-policy",
-        name: "Global",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-      policyDb.createPolicy({
-        id: "session-policy",
-        name: "Session",
-        enabled: true,
-        priority: 50,
-        sessionId: "test-session",
-        rules: [{ id: "rule-1", action: "deny" }],
-      });
-
-      const req = new Request("http://localhost/policies?sessionId=test-session");
-      const res = await handleListPolicies(req, ctx);
-
+      const res = await list("?sessionId=test-session");
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policies).toHaveLength(1);
@@ -131,33 +92,29 @@ describe("Policy API Routes", () => {
     });
 
     it("should handle global policies with sessionId=null", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("global-policy");
 
-      policyDb.createPolicy({
-        id: "global-policy",
-        name: "Global",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-
-      const req = new Request("http://localhost/policies?sessionId=null");
-      const res = await handleListPolicies(req, ctx);
-
+      const res = await list("?sessionId=null");
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policies).toHaveLength(1);
       expect(body.policies[0].id).toBe("global-policy");
     });
 
-    it("should return empty array when no policies exist", async () => {
-      const req = new Request("http://localhost/policies");
-      const res = await handleListPolicies(req, ctx);
+    it("replies null as the session of a global policy and lists the older of two equal priorities first", async () => {
+      const old = { id: "old", name: "Old", rules: [] };
+      db.createPolicy(old);
+      await Bun.sleep(2);
+      db.createPolicy({ ...old, id: "new" });
+      await Bun.sleep(2);
+      db.createPolicy({ ...old, id: "first", priority: 1 });
 
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.policies).toEqual([]);
+      const { policies } = await (await list()).json();
+      expect(policies.map((policy: { id: string }) => policy.id)).toEqual(["first", "old", "new"]);
+      expect(policies[0].sessionId).toBeNull();
+
+      const one = await handleGetPolicy(request("GET"), ctx, "old");
+      expect((await one.json()).policy.sessionId).toBeNull();
     });
   });
 
@@ -171,59 +128,27 @@ describe("Policy API Routes", () => {
         priority: 50,
         sessionId: null,
         rules: [
-          {
-            id: "rule-1",
-            action: "allow",
-            tool: ["Read", "Glob"],
-            reason: "Safe operations",
-          },
+          { id: "rule-1", action: "allow", tool: ["Read", "Glob"], reason: "Safe operations" },
         ],
       };
-
-      const req = new Request("http://localhost/policies", {
-        method: "POST",
-        body: JSON.stringify(policyData),
-      });
-
-      const res = await handleCreatePolicy(req, ctx);
-
+      const res = await handleCreatePolicy(request("POST", policyData), ctx);
       expect(res.status).toBe(201);
       const body = await res.json();
       expect(body.policy.id).toBe("new-policy");
       expect(body.policy.name).toBe("New Policy");
       expect(body.policy.rules).toEqual(policyData.rules);
-
-      // Verify it was created in database
-      const policyDb = createPolicyDb(db);
-      const policy = policyDb.getPolicy("new-policy");
-      expect(policy).toBeDefined();
+      expect(db.getPolicy("new-policy")).toBeDefined();
     });
 
     it("should validate required fields", async () => {
-      const invalidData = {
-        name: "Missing Fields",
-      };
-
-      const req = new Request("http://localhost/policies", {
-        method: "POST",
-        body: JSON.stringify(invalidData),
-      });
-
-      const res = await handleCreatePolicy(req, ctx);
-
+      const res = await handleCreatePolicy(request("POST", { name: "Missing Fields" }), ctx);
       expect(res.status).toBe(400);
-      const body = await res.json();
-      expect(body.error).toContain("Missing required field");
+      expect((await res.json()).error).toContain("Missing required field");
     });
 
     it("saves a global policy from only a name and rules", async () => {
       const rules = [{ id: "r", action: "allow", tool: "Read" }];
-      const post = (body: object) =>
-        handleCreatePolicy(
-          new Request("http://localhost/policies", { method: "POST", body: JSON.stringify(body) }),
-          ctx
-        );
-      const res = await post({ name: "Reads", rules });
+      const res = await handleCreatePolicy(request("POST", { name: "Reads", rules }), ctx);
       expect(res.status).toBe(201);
       const { policy } = await res.json();
       expect(policy).toMatchObject({ name: "Reads", enabled: true, priority: 0, rules });
@@ -232,10 +157,8 @@ describe("Policy API Routes", () => {
     });
 
     it("refuses rules the engine would misread, on create and on update", async () => {
-      const send = (rules: unknown) => {
-        const init = { method: "POST", body: JSON.stringify({ name: "x", rules }) };
-        return handleCreatePolicy(new Request("http://localhost/policies", init), ctx);
-      };
+      const send = (rules: unknown) =>
+        handleCreatePolicy(request("POST", { name: "x", rules }), ctx);
       for (const [rule, message] of [
         [{ pattern: "Read", action: "allow" }, "unknown fields: pattern"],
         [{ tool: "Read", action: "approve" }, "action must be"],
@@ -251,12 +174,9 @@ describe("Policy API Routes", () => {
       }
       expect((await send([{ action: "deny" }])).status).toBe(201);
 
-      const [saved] = createPolicyDb(db).getPolicies();
+      const [saved] = db.listPolicies();
       const update = await handleUpdatePolicy(
-        new Request("http://localhost", {
-          method: "PUT",
-          body: JSON.stringify({ rules: [{ action: "allow" }] }),
-        }),
+        request("PUT", { rules: [{ action: "allow" }] }),
         ctx,
         saved?.id ?? ""
       );
@@ -264,25 +184,19 @@ describe("Policy API Routes", () => {
     });
 
     it("should validate rules is an array", async () => {
-      const invalidData = {
-        id: "bad-policy",
-        name: "Bad Policy",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: "not-an-array",
-      };
-
-      const req = new Request("http://localhost/policies", {
-        method: "POST",
-        body: JSON.stringify(invalidData),
-      });
-
-      const res = await handleCreatePolicy(req, ctx);
-
+      const res = await handleCreatePolicy(
+        request("POST", {
+          id: "bad-policy",
+          name: "Bad Policy",
+          enabled: true,
+          priority: 0,
+          sessionId: null,
+          rules: "not-an-array",
+        }),
+        ctx
+      );
       expect(res.status).toBe(400);
-      const body = await res.json();
-      expect(body.error).toContain("Field 'rules' must be an array");
+      expect((await res.json()).error).toContain("Field 'rules' must be an array");
     });
 
     it("should handle invalid JSON", async () => {
@@ -290,31 +204,16 @@ describe("Policy API Routes", () => {
         method: "POST",
         body: "invalid-json",
       });
-
       const res = await handleCreatePolicy(req, ctx);
-
       expect(res.status).toBe(400);
-      const body = await res.json();
-      expect(body.error).toContain("Invalid JSON");
+      expect((await res.json()).error).toContain("Invalid JSON");
     });
 
     it("should reject duplicate policy id", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("duplicate-id");
 
-      // Create first policy
-      policyDb.createPolicy({
-        id: "duplicate-id",
-        name: "First",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-
-      // Try to create second with same id
-      const req = new Request("http://localhost/policies", {
-        method: "POST",
-        body: JSON.stringify({
+      const res = await handleCreatePolicy(
+        request("POST", {
           id: "duplicate-id",
           name: "Second",
           enabled: true,
@@ -322,33 +221,22 @@ describe("Policy API Routes", () => {
           sessionId: null,
           rules: [{ id: "rule-1", action: "deny" }],
         }),
-      });
-
-      const res = await handleCreatePolicy(req, ctx);
-
+        ctx
+      );
       expect(res.status).toBe(409);
-      const body = await res.json();
-      expect(body.error).toContain("already exists");
+      expect((await res.json()).error).toContain("already exists");
     });
   });
 
   describe("GET /policies/:id", () => {
     it("should get policy by id", async () => {
-      const policyDb = createPolicyDb(db);
-
-      policyDb.createPolicy({
-        id: "get-policy",
+      addPolicy("get-policy", {
         name: "Get Policy",
         description: "Test description",
-        enabled: true,
         priority: 25,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "Read" }],
       });
 
-      const req = new Request("http://localhost/policies/get-policy");
-      const res = await handleGetPolicy(req, ctx, "get-policy");
-
+      const res = await handleGetPolicy(request("GET"), ctx, "get-policy");
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policy.id).toBe("get-policy");
@@ -358,27 +246,18 @@ describe("Policy API Routes", () => {
     });
 
     it("should return 404 for non-existent policy", async () => {
-      const req = new Request("http://localhost/policies/non-existent");
-      const res = await handleGetPolicy(req, ctx, "non-existent");
-
+      const res = await handleGetPolicy(request("GET"), ctx, "non-existent");
       expect(res.status).toBe(404);
-      const body = await res.json();
-      expect(body.error).toContain("not found");
+      expect((await res.json()).error).toContain("not found");
     });
   });
 
   describe("PUT /policies/:id", () => {
     it("should update policy fields", async () => {
-      const policyDb = createPolicyDb(db);
-
-      policyDb.createPolicy({
-        id: "update-policy",
+      addPolicy("update-policy", {
         name: "Original Name",
         description: "Original Description",
-        enabled: true,
         priority: 10,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
       });
 
       const updates = {
@@ -387,14 +266,7 @@ describe("Policy API Routes", () => {
         enabled: false,
         priority: 50,
       };
-
-      const req = new Request("http://localhost/policies/update-policy", {
-        method: "PUT",
-        body: JSON.stringify(updates),
-      });
-
-      const res = await handleUpdatePolicy(req, ctx, "update-policy");
-
+      const res = await handleUpdatePolicy(request("PUT", updates), ctx, "update-policy");
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.policy.name).toBe("Updated Name");
@@ -404,135 +276,67 @@ describe("Policy API Routes", () => {
     });
 
     it("should update policy rules", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("update-rules");
 
-      policyDb.createPolicy({
-        id: "update-rules",
-        name: "Update Rules",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-
-      const newRules = [
-        { id: "rule-1", action: "deny" as const, tool: "Write" },
-        { id: "rule-2", action: "allow" as const, tool: "Read" },
+      const rules = [
+        { id: "rule-1", action: "deny", tool: "Write" },
+        { id: "rule-2", action: "allow", tool: "Read" },
       ];
-
-      const req = new Request("http://localhost/policies/update-rules", {
-        method: "PUT",
-        body: JSON.stringify({ rules: newRules }),
-      });
-
-      const res = await handleUpdatePolicy(req, ctx, "update-rules");
-
+      const res = await handleUpdatePolicy(request("PUT", { rules }), ctx, "update-rules");
       expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.policy.rules).toEqual(newRules);
+      expect((await res.json()).policy.rules).toEqual(rules);
     });
 
     it("should return 404 for non-existent policy", async () => {
-      const req = new Request("http://localhost/policies/non-existent", {
-        method: "PUT",
-        body: JSON.stringify({ name: "Updated" }),
-      });
-
-      const res = await handleUpdatePolicy(req, ctx, "non-existent");
-
+      const res = await handleUpdatePolicy(
+        request("PUT", { name: "Updated" }),
+        ctx,
+        "non-existent"
+      );
       expect(res.status).toBe(404);
-      const body = await res.json();
-      expect(body.error).toContain("not found");
+      expect((await res.json()).error).toContain("not found");
     });
 
     it("should handle invalid JSON", async () => {
-      const policyDb = createPolicyDb(db);
-
-      policyDb.createPolicy({
-        id: "test-policy",
-        name: "Test",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
+      addPolicy("test-policy");
 
       const req = new Request("http://localhost/policies/test-policy", {
         method: "PUT",
         body: "invalid-json",
       });
-
       const res = await handleUpdatePolicy(req, ctx, "test-policy");
-
       expect(res.status).toBe(400);
-      const body = await res.json();
-      expect(body.error).toContain("Invalid JSON");
+      expect((await res.json()).error).toContain("Invalid JSON");
     });
 
     it("should validate rules array when updating", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("test-policy");
 
-      policyDb.createPolicy({
-        id: "test-policy",
-        name: "Test",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-
-      const req = new Request("http://localhost/policies/test-policy", {
-        method: "PUT",
-        body: JSON.stringify({ rules: "not-an-array" }),
-      });
-
-      const res = await handleUpdatePolicy(req, ctx, "test-policy");
-
+      const res = await handleUpdatePolicy(
+        request("PUT", { rules: "not-an-array" }),
+        ctx,
+        "test-policy"
+      );
       expect(res.status).toBe(400);
-      const body = await res.json();
-      expect(body.error).toContain("Field 'rules' must be an array");
+      expect((await res.json()).error).toContain("Field 'rules' must be an array");
     });
   });
 
   describe("DELETE /policies/:id", () => {
     it("should delete policy", async () => {
-      const policyDb = createPolicyDb(db);
+      addPolicy("delete-policy");
+      expect(db.getPolicy("delete-policy")).toBeDefined();
 
-      policyDb.createPolicy({
-        id: "delete-policy",
-        name: "Delete Me",
-        enabled: true,
-        priority: 0,
-        sessionId: null,
-        rules: [{ id: "rule-1", action: "allow", tool: "*" }],
-      });
-
-      expect(policyDb.getPolicy("delete-policy")).toBeDefined();
-
-      const req = new Request("http://localhost/policies/delete-policy", {
-        method: "DELETE",
-      });
-
-      const res = await handleDeletePolicy(req, ctx, "delete-policy");
-
+      const res = await handleDeletePolicy(request("DELETE"), ctx, "delete-policy");
       expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.success).toBe(true);
-
-      // Verify deletion
-      expect(policyDb.getPolicy("delete-policy")).toBeUndefined();
+      expect((await res.json()).success).toBe(true);
+      expect(db.getPolicy("delete-policy")).toBeUndefined();
     });
 
     it("should return 404 for non-existent policy", async () => {
-      const req = new Request("http://localhost/policies/non-existent", {
-        method: "DELETE",
-      });
-
-      const res = await handleDeletePolicy(req, ctx, "non-existent");
-
+      const res = await handleDeletePolicy(request("DELETE"), ctx, "non-existent");
       expect(res.status).toBe(404);
-      const body = await res.json();
-      expect(body.error).toContain("not found");
+      expect((await res.json()).error).toContain("not found");
     });
   });
 });

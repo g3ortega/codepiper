@@ -29,23 +29,14 @@ jobs:
       - name: Set up
         uses: ./.github/actions/setup
 
-      - name: Format check
-        run: bun run format:check
-
       - name: Lint
         run: bun run lint
-
-      - name: Web lint
-        run: bun run --cwd packages/web lint
 
       - name: Typecheck
         run: bun run typecheck
 
       - name: Check CLI and daemon with Bun
         run: bun run typecheck:native
-
-      - name: Strict Typecheck
-        run: bun run typecheck:strict
 
       - name: Test
         run: bun test

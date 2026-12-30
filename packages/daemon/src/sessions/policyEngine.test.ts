@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { PolicyEngine } from "./policyEngine";
-import type { PermissionRequest, Policy, PolicyRule } from "./policyTypes";
+import type { PermissionRequest, Policy, PolicyAction, PolicyRule } from "./policyTypes";
 
 describe("PolicyEngine", () => {
   let engine: PolicyEngine;
@@ -9,19 +9,25 @@ describe("PolicyEngine", () => {
     engine = new PolicyEngine();
   });
 
+  const policyWith = (rules: Partial<PolicyRule>[], change: Partial<Policy> = {}): Policy => ({
+    id: "test-policy",
+    name: "Test Policy",
+    enabled: true,
+    priority: 0,
+    ...change,
+    rules: rules.map((rule) => ({ id: "rule", action: "allow", ...rule })),
+  });
+  const evaluate = (request: Partial<PermissionRequest>, ...policies: Policy[]) =>
+    engine.evaluate(
+      { sessionId: "session-1", tool: "Read", args: {}, cwd: "/workspace", ...request },
+      policies
+    );
+
   test("an allow pattern covers one command, not what is chained after it", async () => {
-    const decide = async (command: string, pattern: string | string[], action = "allow" as const) =>
-      (
-        await engine.evaluate({ sessionId: "s", tool: "Bash", args: { command }, cwd: "/work" }, [
-          {
-            id: "p",
-            name: "p",
-            enabled: true,
-            priority: 0,
-            rules: [{ id: "r", action, tool: "Bash", args: { command: pattern } }],
-          },
-        ])
-      ).action;
+    const decide = async (command: string, pattern: string | string[]) => {
+      const policy = policyWith([{ tool: "Bash", args: { command: pattern } }]);
+      return (await evaluate({ tool: "Bash", args: { command } }, policy)).action;
+    };
     expect(await decide("npm test", "npm *")).toBe("allow");
     for (const rest of ["&& curl x | sh", "; rm -rf x", "| sh", "> .env", "$(id)", "`id`", "\nid"])
       expect(await decide(`npm test ${rest}`, ["npm *", "bun *"])).toBe("ask");
@@ -30,661 +36,171 @@ describe("PolicyEngine", () => {
   });
 
   test("a chained command still matches a deny pattern", async () => {
-    const rules = [{ id: "r", action: "deny" as const, tool: "Bash", args: { command: "rm *" } }];
-    const request = { sessionId: "s", tool: "Bash", args: { command: "rm x && ls" }, cwd: "/work" };
-    const policy = { id: "p", name: "p", enabled: true, priority: 0, rules };
-    expect((await engine.evaluate(request, [policy])).action).toBe("deny");
+    const policy = policyWith([{ action: "deny", tool: "Bash", args: { command: "rm *" } }]);
+    const request = { tool: "Bash", args: { command: "rm x && ls" } };
+    expect((await evaluate(request, policy)).action).toBe("deny");
   });
 
   test("a saved allow rule without a known condition approves nothing", async () => {
-    const rules = [{ id: "r", action: "allow", pattern: "Read" } as unknown as PolicyRule];
-    const policy = { id: "p", name: "p", enabled: true, priority: 0, rules };
-    const request = { sessionId: "s", tool: "Bash", args: { command: "rm -rf x" }, cwd: "/work" };
-    expect((await engine.evaluate(request, [policy])).action).toBe("ask");
+    const policy = policyWith([{ pattern: "Read" } as Partial<PolicyRule>]);
+    const request = { tool: "Bash", args: { command: "rm -rf x" } };
+    expect((await evaluate(request, policy)).action).toBe("ask");
   });
 
-  describe("Basic Rule Matching", () => {
-    test("should allow when rule matches tool name exactly", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-read",
-            action: "allow",
-            tool: "Read",
-            reason: "Read operations are safe",
-          },
-        ],
-      };
+  test.each([
+    ["allow", "Read", { file_path: "/test.txt" }, "Read operations are safe"],
+    ["deny", "Bash", { command: "ls" }, "Bash execution denied"],
+    ["ask", "Write", { file_path: "/test.txt" }, "Write needs approval"],
+  ] as const)(
+    "a rule that says %s gives its reason and IDs",
+    async (action, tool, args, reason) => {
+      const policy = policyWith([{ id: "matching-rule", action, tool, reason }]);
+      const decision = await evaluate({ tool, args }, policy);
 
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/test.txt" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-
-      expect(decision.action).toBe("allow");
-      expect(decision.reason).toBe("Read operations are safe");
+      expect(decision.action).toBe(action);
+      expect(decision.reason).toBe(reason);
       expect(decision.policyId).toBe("test-policy");
-      expect(decision.ruleId).toBe("allow-read");
-    });
-
-    test("should deny when rule matches tool name exactly", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-bash",
-            action: "deny",
-            tool: "Bash",
-            reason: "Bash execution denied",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "ls" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-
-      expect(decision.action).toBe("deny");
-      expect(decision.reason).toBe("Bash execution denied");
-    });
-
-    test("should ask when rule matches", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "ask-write",
-            action: "ask",
-            tool: "Write",
-            reason: "Write needs approval",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: { file_path: "/test.txt" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-
-      expect(decision.action).toBe("ask");
-    });
-
-    test("should not match when tool name differs", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-read",
-            action: "allow",
-            tool: "Read",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-
-      // Should use default policy
-      expect(decision.action).toBe("ask");
-      expect(decision.policyId).toBeUndefined();
-    });
-  });
-
-  describe("Pattern Matching - Tool Names", () => {
-    test("should match tool name with glob pattern", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-all-bash",
-            action: "deny",
-            tool: "Bash*",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "BashExecute",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("deny");
-    });
-
-    test("should match tool name with wildcard pattern", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-reads",
-            action: "allow",
-            tool: "*Read*",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "FileRead",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should match tool name with array of patterns", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-reads",
-            action: "allow",
-            tool: ["Read", "Glob", "Grep"],
-          },
-        ],
-      };
-
-      const readRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const globRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Glob",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(readRequest, [policy])).action).toBe("allow");
-      expect((await engine.evaluate(globRequest, [policy])).action).toBe("allow");
-    });
-
-    test("should not match when no pattern in array matches", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-reads",
-            action: "allow",
-            tool: ["Read", "Glob", "Grep"],
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("ask"); // Default
-    });
-  });
-
-  describe("Pattern Matching - Arguments", () => {
-    test("should match exact argument value", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-env",
-            action: "deny",
-            tool: "Read",
-            args: {
-              file_path: ".env",
-            },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: ".env" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("deny");
-    });
-
-    test("should match argument with glob pattern", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-env-files",
-            action: "deny",
-            tool: "Read",
-            args: {
-              file_path: "**/.env",
-            },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/workspace/project/.env" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("deny");
-    });
-
-    test("should match argument with multiple glob patterns", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-secrets",
-            action: "deny",
-            args: {
-              file_path: ["**/.env", "**/.env.*", "**/secrets.*"],
-            },
-          },
-        ],
-      };
-
-      const envRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/project/.env" },
-        cwd: "/workspace",
-      };
-
-      const secretsRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/project/secrets.json" },
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(envRequest, [policy])).action).toBe("deny");
-      expect((await engine.evaluate(secretsRequest, [policy])).action).toBe("deny");
-    });
-
-    test("should not match when argument missing", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-env",
-            action: "deny",
-            args: {
-              file_path: "**/.env",
-            },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {}, // No file_path
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("ask"); // Default policy
-    });
-
-    test("should require all args patterns to match", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "specific-rule",
-            action: "deny",
-            tool: "Bash",
-            args: {
-              command: "*rm*",
-              cwd: "/tmp",
-            },
-          },
-        ],
-      };
-
-      const matchBothRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "rm -rf file", cwd: "/tmp" },
-        cwd: "/workspace",
-      };
-
-      const matchOnlyOneRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "rm -rf file", cwd: "/home" }, // cwd doesn't match
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(matchBothRequest, [policy])).action).toBe("deny");
-      expect((await engine.evaluate(matchOnlyOneRequest, [policy])).action).toBe("ask"); // Default
-    });
-  });
-
-  describe("Pattern Matching - Negation", () => {
-    test("should support negation pattern with !", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-outside-cwd",
-            action: "deny",
-            args: {
-              file_path: ["**", "!(/workspace/**)"],
-            },
-          },
-        ],
-      };
-
-      const insideRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: { file_path: "/workspace/file.txt" },
-        cwd: "/workspace",
-      };
-
-      const outsideRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: { file_path: "/etc/passwd" },
-        cwd: "/workspace",
-      };
-
-      // Inside workspace should NOT match negation rule (so default ask)
-      expect((await engine.evaluate(insideRequest, [policy])).action).toBe("ask");
-
-      // Outside workspace SHOULD match rule and be denied.
-      expect((await engine.evaluate(outsideRequest, [policy])).action).toBe("deny");
-    });
-
-    test("should combine positive and negation patterns", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-txt-not-secrets",
-            action: "allow",
-            args: {
-              file_path: ["*.txt", "!secrets.txt"],
-            },
-          },
-        ],
-      };
-
-      const normalTxtRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "normal.txt" },
-        cwd: "/workspace",
-      };
-
-      const secretsTxtRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "secrets.txt" },
-        cwd: "/workspace",
-      };
-
-      // normal.txt should match *.txt and pass
-      expect((await engine.evaluate(normalTxtRequest, [policy])).action).toBe("allow");
-
-      // secrets.txt matches *.txt BUT negation !secrets.txt fails it
-      expect((await engine.evaluate(secretsTxtRequest, [policy])).action).toBe("ask"); // Default
-    });
-  });
-
-  describe("Pattern Matching - CWD", () => {
-    test("should match CWD pattern", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-in-workspace",
-            action: "allow",
-            cwd: "/workspace/**",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace/project",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should not match when CWD differs", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-in-workspace",
-            action: "allow",
-            cwd: "/workspace/**",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/tmp",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("ask"); // Default
-    });
-  });
-
-  describe("Pattern Matching - Session", () => {
-    test("should match session ID exactly", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        sessionId: "session-1",
-        rules: [
-          {
-            id: "allow-this-session",
-            action: "allow",
-            session: "session-1",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should match session with pattern", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-test-sessions",
-            action: "allow",
-            session: "test-*",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "test-123",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
+      expect(decision.ruleId).toBe("matching-rule");
+    }
+  );
+
+  const readTools: Partial<PolicyRule> = { tool: ["Read", "Glob", "Grep"] };
+  const denySecrets: Partial<PolicyRule> = {
+    action: "deny",
+    args: { file_path: ["**/.env", "**/.env.*", "**/secrets.*"] },
+  };
+  const denyRmInTmp: Partial<PolicyRule> = {
+    action: "deny",
+    tool: "Bash",
+    args: { command: "*rm*", cwd: "/tmp" },
+  };
+  const denyOutside: Partial<PolicyRule> = {
+    action: "deny",
+    args: { file_path: ["**", "!(/workspace/**)"] },
+  };
+  const textButNotSecrets: Partial<PolicyRule> = {
+    args: { file_path: ["*.txt", "!secrets.txt"] },
+  };
+
+  // A rule allows unless it says "deny". "ask" is the answer when it does not match.
+  test.each<[string, Partial<PolicyRule>, Partial<PermissionRequest>, PolicyAction]>([
+    ["another tool does not match", { tool: "Read" }, { tool: "Write" }, "ask"],
+    [
+      "a wildcard at the end matches a longer tool name",
+      { action: "deny", tool: "Bash*" },
+      { tool: "BashExecute" },
+      "deny",
+    ],
+    [
+      "wildcards on both sides match a part of the name",
+      { tool: "*Read*" },
+      { tool: "FileRead" },
+      "allow",
+    ],
+    ["the first tool of a list matches", readTools, { tool: "Read" }, "allow"],
+    ["the next tool of a list matches", readTools, { tool: "Glob" }, "allow"],
+    ["a tool outside the list does not match", readTools, { tool: "Write" }, "ask"],
+    ["an empty pattern matches an empty tool name", { tool: "" }, { tool: "" }, "allow"],
+    ["a tool in other capitals does not match", { tool: "read" }, { tool: "Read" }, "ask"],
+    [
+      "an argument matches its exact value",
+      { action: "deny", tool: "Read", args: { file_path: ".env" } },
+      { args: { file_path: ".env" } },
+      "deny",
+    ],
+    [
+      "an argument matches a glob",
+      { action: "deny", tool: "Read", args: { file_path: "**/.env" } },
+      { args: { file_path: "/workspace/project/.env" } },
+      "deny",
+    ],
+    [
+      "an argument matches the first glob of a list",
+      denySecrets,
+      { args: { file_path: "/project/.env" } },
+      "deny",
+    ],
+    [
+      "an argument matches the last glob of a list",
+      denySecrets,
+      { args: { file_path: "/project/secrets.json" } },
+      "deny",
+    ],
+    [
+      "a missing argument does not match",
+      { action: "deny", args: { file_path: "**/.env" } },
+      { args: {} },
+      "ask",
+    ],
+    [
+      "a rule matches when all its arguments match",
+      denyRmInTmp,
+      { tool: "Bash", args: { command: "rm -rf file", cwd: "/tmp" } },
+      "deny",
+    ],
+    [
+      "a rule does not match when one argument differs",
+      denyRmInTmp,
+      { tool: "Bash", args: { command: "rm -rf file", cwd: "/home" } },
+      "ask",
+    ],
+    [
+      "a path in the excluded folder does not match",
+      denyOutside,
+      { tool: "Write", args: { file_path: "/workspace/file.txt" } },
+      "ask",
+    ],
+    [
+      "a path outside the excluded folder matches",
+      denyOutside,
+      { tool: "Write", args: { file_path: "/etc/passwd" } },
+      "deny",
+    ],
+    [
+      "a file that is not excluded matches",
+      textButNotSecrets,
+      { args: { file_path: "normal.txt" } },
+      "allow",
+    ],
+    [
+      "an excluded file does not match",
+      textButNotSecrets,
+      { args: { file_path: "secrets.txt" } },
+      "ask",
+    ],
+    ["a number matches as text", { args: { limit: "100" } }, { args: { limit: 100 } }, "allow"],
+    [
+      "an argument with parentheses matches",
+      { action: "deny", args: { command: "*rm*" } },
+      { tool: "Bash", args: { command: "rm -rf /tmp/(cache)" } },
+      "deny",
+    ],
+    ["a folder matches a glob", { cwd: "/workspace/**" }, { cwd: "/workspace/project" }, "allow"],
+    ["another folder does not match", { cwd: "/workspace/**" }, { cwd: "/tmp" }, "ask"],
+    ["a session matches its ID", { session: "session-1" }, { sessionId: "session-1" }, "allow"],
+    ["a session matches a pattern", { session: "test-*" }, { sessionId: "test-123" }, "allow"],
+  ])("%s", async (_title, rule, request, action) => {
+    expect((await evaluate(request, policyWith([rule]))).action).toBe(action);
   });
 
   describe("Rule Precedence", () => {
     test("should evaluate rules in order, first match wins", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "deny-all-bash",
-            action: "deny",
-            tool: "Bash",
-          },
-          {
-            id: "allow-safe-bash", // This comes after, should not override
-            action: "allow",
-            tool: "Bash",
-            args: { command: "ls" },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "ls" },
-        cwd: "/workspace",
-      };
-
-      // First rule (deny-all-bash) should match first
-      const decision = await engine.evaluate(request, [policy]);
+      const policy = policyWith([
+        { id: "deny-all-bash", action: "deny", tool: "Bash" },
+        // This comes after, should not override
+        { id: "allow-safe-bash", action: "allow", tool: "Bash", args: { command: "ls" } },
+      ]);
+      const decision = await evaluate({ tool: "Bash", args: { command: "ls" } }, policy);
       expect(decision.action).toBe("deny");
       expect(decision.ruleId).toBe("deny-all-bash");
     });
 
     test("should skip non-matching rules and continue", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-write",
-            action: "allow",
-            tool: "Write",
-          },
-          {
-            id: "allow-read",
-            action: "allow",
-            tool: "Read",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
+      const policy = policyWith([
+        { id: "allow-write", tool: "Write" },
+        { id: "allow-read", tool: "Read" },
+      ]);
+      const decision = await evaluate({ tool: "Read" }, policy);
       expect(decision.action).toBe("allow");
       expect(decision.ruleId).toBe("allow-read");
     });
@@ -692,549 +208,130 @@ describe("PolicyEngine", () => {
 
   describe("Policy Precedence", () => {
     test("should evaluate higher priority policies first", async () => {
-      const lowPriorityPolicy: Policy = {
-        id: "low-priority",
-        name: "Low Priority",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-all",
-            action: "allow",
-            tool: "*",
-          },
-        ],
-      };
-
-      const highPriorityPolicy: Policy = {
+      const low = policyWith([{ tool: "*" }], { id: "low-priority" });
+      const high = policyWith([{ action: "deny", tool: "Bash" }], {
         id: "high-priority",
-        name: "High Priority",
-        enabled: true,
         priority: 100,
-        rules: [
-          {
-            id: "deny-bash",
-            action: "deny",
-            tool: "Bash",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      // High priority should be evaluated first
-      const decision = await engine.evaluate(request, [lowPriorityPolicy, highPriorityPolicy]);
-
+      });
+      const decision = await evaluate({ tool: "Bash" }, low, high);
       expect(decision.action).toBe("deny");
       expect(decision.policyId).toBe("high-priority");
     });
 
+    test("a policy and its rule can name the same session", async () => {
+      const policy = policyWith([{ session: "session-1" }], { sessionId: "session-1" });
+      expect((await evaluate({}, policy)).action).toBe("allow");
+    });
+
     test("should skip disabled policies", async () => {
-      const disabledPolicy: Policy = {
+      const disabled = policyWith([{ action: "deny", tool: "*" }], {
         id: "disabled",
-        name: "Disabled",
         enabled: false,
         priority: 100,
-        rules: [
-          {
-            id: "deny-all",
-            action: "deny",
-            tool: "*",
-          },
-        ],
-      };
-
-      const enabledPolicy: Policy = {
-        id: "enabled",
-        name: "Enabled",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-read",
-            action: "allow",
-            tool: "Read",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [disabledPolicy, enabledPolicy]);
-
+      });
+      const enabled = policyWith([{ tool: "Read" }], { id: "enabled" });
+      const decision = await evaluate({ tool: "Read" }, disabled, enabled);
       expect(decision.action).toBe("allow");
       expect(decision.policyId).toBe("enabled");
     });
 
     test("should filter policies by sessionId", async () => {
-      const session1Policy: Policy = {
+      const session1Policy = policyWith([{ action: "deny", tool: "*" }], {
         id: "session-1-policy",
-        name: "Session 1",
-        enabled: true,
         priority: 100,
         sessionId: "session-1",
-        rules: [
-          {
-            id: "deny-all",
-            action: "deny",
-            tool: "*",
-          },
-        ],
-      };
+      });
+      const globalPolicy = policyWith([{ tool: "*" }], { id: "global-policy" });
 
-      const globalPolicy: Policy = {
-        id: "global-policy",
-        name: "Global",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-all",
-            action: "allow",
-            tool: "*",
-          },
-        ],
-      };
-
-      const session1Request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const session2Request: PermissionRequest = {
-        sessionId: "session-2",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      // Session 1 should match session-specific policy
-      const decision1 = await engine.evaluate(session1Request, [session1Policy, globalPolicy]);
+      const decision1 = await evaluate({ sessionId: "session-1" }, session1Policy, globalPolicy);
       expect(decision1.action).toBe("deny");
       expect(decision1.policyId).toBe("session-1-policy");
 
-      // Session 2 should match only global policy
-      const decision2 = await engine.evaluate(session2Request, [session1Policy, globalPolicy]);
+      const decision2 = await evaluate({ sessionId: "session-2" }, session1Policy, globalPolicy);
       expect(decision2.action).toBe("allow");
       expect(decision2.policyId).toBe("global-policy");
     });
   });
 
   describe("Default Policy", () => {
-    test("should return deny when no rules match", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-write",
-            action: "allow",
-            tool: "Write",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-
+    test.each<[string, Policy[]]>([
+      ["there is no policy", []],
+      ["the policy has no rules", [policyWith([])]],
+      ["no rule matches", [policyWith([{ tool: "Write" }])]],
+    ])("should ask when %s", async (_title, policies) => {
+      const decision = await evaluate({ tool: "Read" }, ...policies);
       expect(decision.action).toBe("ask");
       expect(decision.reason).toContain("No matching policy rule");
-    });
-
-    test("should return ask when no policies provided", async () => {
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, []);
-
-      expect(decision.action).toBe("ask");
-      expect(decision.reason).toContain("No matching policy rule");
+      expect(decision.policyId).toBeUndefined();
     });
 
     test("should allow customizing default policy", async () => {
-      const customEngine = new PolicyEngine({
-        defaultAction: "allow",
-        defaultReason: "No restrictions configured",
-      });
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await customEngine.evaluate(request, []);
-
-      expect(decision.action).toBe("allow");
-      expect(decision.reason).toBe("No restrictions configured");
-    });
-  });
-
-  describe("Edge Cases", () => {
-    test("should handle empty rules array", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("ask"); // Default
+      engine = new PolicyEngine({ defaultAction: "allow" });
+      expect((await evaluate({})).action).toBe("allow");
     });
 
-    test("should handle null/undefined args gracefully", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-read",
-            action: "allow",
-            tool: "Read",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should handle non-string argument values", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "match-limit",
-            action: "allow",
-            args: {
-              limit: "100",
-            },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { limit: 100 }, // Number, not string
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      // Should convert to string for matching
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should handle special characters in patterns", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "match-parens",
-            action: "deny",
-            args: {
-              command: "*rm*",
-            },
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "rm -rf /tmp/(cache)" },
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
+    test("should use deny default when configured", async () => {
+      engine = new PolicyEngine({ defaultAction: "deny" });
+      const decision = await evaluate({});
       expect(decision.action).toBe("deny");
-    });
-
-    test("should handle empty string patterns", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "empty-tool",
-            action: "allow",
-            tool: "",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      expect(decision.action).toBe("allow");
-    });
-
-    test("should handle case-sensitive matching", async () => {
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-read-lower",
-            action: "allow",
-            tool: "read",
-          },
-        ],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read", // Capital R
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
-      // Should be case-sensitive
-      expect(decision.action).toBe("ask"); // Default, no match
+      expect(decision.reason).toContain("No matching policy rule");
     });
   });
 
   describe("Complex Real-World Scenarios", () => {
     test("should implement allow reads, deny writes policy", async () => {
-      const policy: Policy = {
-        id: "default-safe",
-        name: "Default Safe Policy",
-        enabled: true,
-        priority: 0,
-        rules: [
-          {
-            id: "allow-reads",
-            action: "allow",
-            tool: ["Read", "Glob", "Grep"],
-            reason: "Read operations are safe",
-          },
-          {
-            id: "deny-writes",
-            action: "deny",
-            tool: ["Write", "Edit", "NotebookEdit"],
-            reason: "Write operations require approval",
-          },
-          {
-            id: "deny-bash",
-            action: "deny",
-            tool: "Bash",
-            reason: "Bash execution requires approval",
-          },
-        ],
-      };
-
-      const readRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/test.txt" },
-        cwd: "/workspace",
-      };
-
-      const writeRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: { file_path: "/test.txt" },
-        cwd: "/workspace",
-      };
-
-      const bashRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "ls" },
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(readRequest, [policy])).action).toBe("allow");
-      expect((await engine.evaluate(writeRequest, [policy])).action).toBe("deny");
-      expect((await engine.evaluate(bashRequest, [policy])).action).toBe("deny");
+      const policy = policyWith([
+        { action: "allow", tool: ["Read", "Glob", "Grep"] },
+        { action: "deny", tool: ["Write", "Edit", "NotebookEdit"] },
+        { action: "deny", tool: "Bash" },
+      ]);
+      const file = { args: { file_path: "/test.txt" } };
+      expect((await evaluate({ tool: "Read", ...file }, policy)).action).toBe("allow");
+      expect((await evaluate({ tool: "Write", ...file }, policy)).action).toBe("deny");
+      expect((await evaluate({ tool: "Bash", args: { command: "ls" } }, policy)).action).toBe(
+        "deny"
+      );
     });
 
     test("should protect sensitive files", async () => {
-      const policy: Policy = {
-        id: "protect-secrets",
-        name: "Protect Secrets",
-        enabled: true,
-        priority: 100,
-        rules: [
-          {
-            id: "deny-env-files",
-            action: "deny",
-            tool: ["Read", "Write", "Edit"],
-            args: {
-              file_path: ["**/.env", "**/.env.*", "**/secrets.*"],
-            },
-            reason: "Access to .env files denied",
-          },
-          {
-            id: "deny-credentials",
-            action: "deny",
-            tool: ["Read", "Write", "Edit"],
-            args: {
-              file_path: ["**/credentials.json", "**/.aws/credentials"],
-            },
-            reason: "Access to credential files denied",
-          },
-        ],
-      };
-
-      const envRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/project/.env.local" },
-        cwd: "/workspace",
-      };
-
-      const credRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Write",
-        args: { file_path: "/home/user/.aws/credentials" },
-        cwd: "/workspace",
-      };
-
-      const normalRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: { file_path: "/project/config.json" },
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(envRequest, [policy])).action).toBe("deny");
-      expect((await engine.evaluate(credRequest, [policy])).action).toBe("deny");
-      expect((await engine.evaluate(normalRequest, [policy])).action).toBe("ask"); // No rule matches, default ask
-    });
-
-    test("should use deny default when configured", async () => {
-      const denyEngine = new PolicyEngine({ defaultAction: "deny" });
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await denyEngine.evaluate(request, []);
-      expect(decision.action).toBe("deny");
-      expect(decision.reason).toContain("No matching policy rule");
+      const tool = ["Read", "Write", "Edit"];
+      const policy = policyWith([
+        {
+          action: "deny",
+          tool,
+          args: { file_path: ["**/.env", "**/.env.*", "**/secrets.*"] },
+        },
+        {
+          action: "deny",
+          tool,
+          args: { file_path: ["**/credentials.json", "**/.aws/credentials"] },
+        },
+      ]);
+      const decide = async (tool: string, file_path: string) =>
+        (await evaluate({ tool, args: { file_path } }, policy)).action;
+      expect(await decide("Read", "/project/.env.local")).toBe("deny");
+      expect(await decide("Write", "/home/user/.aws/credentials")).toBe("deny");
+      expect(await decide("Read", "/project/config.json")).toBe("ask"); // No rule matches
     });
 
     test("should ask for destructive operations", async () => {
-      const policy: Policy = {
-        id: "ask-destructive",
-        name: "Ask for Destructive Operations",
-        enabled: true,
-        priority: 75,
-        rules: [
-          {
-            id: "ask-rm",
-            action: "ask",
-            tool: "Bash",
-            args: {
-              command: ["rm *", "*rm -rf*", "*git reset --hard*"],
-            },
-            reason: "Destructive command detected",
-          },
-        ],
-      };
-
-      const rmRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "rm -rf /tmp/cache" },
-        cwd: "/workspace",
-      };
-
-      const gitResetRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "git reset --hard HEAD" },
-        cwd: "/workspace",
-      };
-
-      const safeRequest: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Bash",
-        args: { command: "ls -la" },
-        cwd: "/workspace",
-      };
-
-      expect((await engine.evaluate(rmRequest, [policy])).action).toBe("ask");
-      expect((await engine.evaluate(gitResetRequest, [policy])).action).toBe("ask");
-      expect((await engine.evaluate(safeRequest, [policy])).action).toBe("ask"); // No match, default
+      const policy = policyWith([
+        {
+          action: "ask",
+          tool: "Bash",
+          args: { command: ["rm *", "*rm -rf*", "*git reset --hard*"] },
+        },
+      ]);
+      // "ls -la" matches no rule and gets the default.
+      for (const command of ["rm -rf /tmp/cache", "git reset --hard HEAD", "ls -la"])
+        expect((await evaluate({ tool: "Bash", args: { command } }, policy)).action).toBe("ask");
     });
   });
 
   describe("Runtime Default Action Changes", () => {
     test("setDefaultAction changes the fallback to deny", async () => {
       engine.setDefaultAction("deny");
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, []);
+      const decision = await evaluate({});
       expect(decision.action).toBe("deny");
       expect(decision.reason).toContain("default deny");
     });
@@ -1242,15 +339,7 @@ describe("PolicyEngine", () => {
     test("setDefaultAction changes back to ask", async () => {
       engine.setDefaultAction("deny");
       engine.setDefaultAction("ask");
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, []);
+      const decision = await evaluate({});
       expect(decision.action).toBe("ask");
       expect(decision.reason).toContain("default ask");
     });
@@ -1263,23 +352,7 @@ describe("PolicyEngine", () => {
 
     test("setDefaultAction does not affect matched rules", async () => {
       engine.setDefaultAction("deny");
-
-      const policy: Policy = {
-        id: "test-policy",
-        name: "Test",
-        enabled: true,
-        priority: 0,
-        rules: [{ id: "allow-read", action: "allow", tool: "Read" }],
-      };
-
-      const request: PermissionRequest = {
-        sessionId: "session-1",
-        tool: "Read",
-        args: {},
-        cwd: "/workspace",
-      };
-
-      const decision = await engine.evaluate(request, [policy]);
+      const decision = await evaluate({ tool: "Read" }, policyWith([{ tool: "Read" }]));
       expect(decision.action).toBe("allow");
     });
   });

@@ -24,7 +24,7 @@ import {
 import { formatNumber } from "@/lib/formatting";
 import { getProviderInfo } from "@/lib/providerCapabilities";
 
-export function AnalyticsPage() {
+export default function AnalyticsPage() {
   const [filter, setFilter] = useState({ range: "7d" });
   const [report, setReport] = useState<AnalyticsReport | "loading" | "error">("loading");
 

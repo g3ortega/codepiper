@@ -132,11 +132,6 @@ export function libraryOrder(a: Dated, b: Dated) {
     : Number(new Date(b.createdAt)) - Number(new Date(a.createdAt)) || a.id.localeCompare(b.id);
 }
 
-function normalizeLabel(value: string): string | null {
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 export function getSessionCustomName(session: Pick<Session, "metadata">): string | null {
   if (!isRecord(session.metadata)) {
     return null;
@@ -147,7 +142,7 @@ export function getSessionCustomName(session: Pick<Session, "metadata">): string
     return null;
   }
 
-  return normalizeLabel(ui.customName);
+  return ui.customName.trim() || null;
 }
 
 /** Metadata with the name set, or removed when it is null. */

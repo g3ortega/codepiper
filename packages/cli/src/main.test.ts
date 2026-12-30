@@ -40,27 +40,15 @@ describe("CLI entry point", () => {
     }
   });
 
-  test("shows help when no arguments provided", async () => {
-    const { stdout, exitCode } = await runCLI([]);
+  for (const args of [[], ["--help"], ["-h"]]) {
+    test(`shows help with ${args[0] ?? "no arguments"}`, async () => {
+      const { stdout, exitCode } = await runCLI(args);
 
-    expect(stdout).toContain("Usage: codepiper <command>");
-    expect(stdout).toContain("Commands:");
-    expect(exitCode).toBe(0);
-  });
-
-  test("shows help with --help flag", async () => {
-    const { stdout, exitCode } = await runCLI(["--help"]);
-
-    expect(stdout).toContain("Usage: codepiper <command>");
-    expect(exitCode).toBe(0);
-  });
-
-  test("shows help with -h flag", async () => {
-    const { stdout, exitCode } = await runCLI(["-h"]);
-
-    expect(stdout).toContain("Usage: codepiper <command>");
-    expect(exitCode).toBe(0);
-  });
+      expect(stdout).toContain("Usage: codepiper <command>");
+      expect(stdout).toContain("Commands:");
+      expect(exitCode).toBe(0);
+    });
+  }
 
   test("shows command help", async () => {
     const { stdout, exitCode } = await runCLI(["start", "--help"]);

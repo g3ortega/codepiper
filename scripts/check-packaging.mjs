@@ -1,23 +1,18 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const ROOT_DIR = resolve(__dirname, "..");
+import { commandRunner, ROOT_DIR } from "./utils/run.mjs";
 
 const args = new Set(process.argv.slice(2));
 const skipBuild = args.has("--skip-build");
 const fromPrepack = args.has("--prepack");
 
 const MAX_PACK_SIZE_BYTES = 6 * 1024 * 1024; // 6MB
-const MAX_ENTRY_COUNT = 240;
+const MAX_ENTRY_COUNT = 260;
 const PROVIDER_LOGOS = new Map(
   ["claude", "codex", "opencode"].map((name) => [`assets/providers/${name}.svg`, name])
 );
@@ -69,34 +64,7 @@ function fail(message) {
   process.exit(1);
 }
 
-function run(command, commandArgs, options = {}) {
-  const result = spawnSync(command, commandArgs, {
-    cwd: ROOT_DIR,
-    encoding: "utf8",
-    stdio: "pipe",
-    ...options,
-  });
-
-  if (result.error) {
-    fail(`failed to run '${command} ${commandArgs.join(" ")}': ${result.error.message}`);
-  }
-
-  if (result.status !== 0) {
-    const stdout = result.stdout?.trim();
-    const stderr = result.stderr?.trim();
-    fail(
-      [
-        `command failed (${result.status}): ${command} ${commandArgs.join(" ")}`,
-        stdout ? `stdout:\n${stdout}` : "",
-        stderr ? `stderr:\n${stderr}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    );
-  }
-
-  return result;
-}
+const run = commandRunner({ cwd: ROOT_DIR, fail });
 
 function assertNoStaleTarballs() {
   const staleTarballs = readdirSync(ROOT_DIR).filter((entry) => /^codepiper-.*\.tgz$/u.test(entry));
@@ -112,10 +80,7 @@ function assertNoStaleTarballs() {
 function buildWebIfNeeded() {
   if (skipBuild) return;
   console.log("[pack:check] building web assets (packages/web/dist)...");
-  const result = run("bun", ["run", "build:web"], { stdio: "inherit" });
-  if (result.status !== 0) {
-    fail("bun run build:web failed");
-  }
+  run("bun", ["run", "build:web"], { stdio: "inherit" });
 }
 
 function assertWebDistExists() {

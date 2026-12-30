@@ -20,7 +20,7 @@ if (!workflow) throw new Error("Invalid workflow definition");
 console.log(validateWorkflow(workflow));
 ```
 
-A valid definition produces an empty error list. Check [provider capabilities](../providers/registry.ts) before adding waits or extraction. Automated Claude Code steps use API billing and require a key. Interactive-only providers cannot run workflow sessions.
+A valid definition produces an empty error list. Check [provider capabilities](../../../../docs/features/provider-capability-matrix.md) before adding waits or extraction. Automated Claude Code steps use API billing and require a key. Interactive-only providers cannot run workflow sessions.
 
 ## Follow a step
 

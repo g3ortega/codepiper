@@ -1,8 +1,3 @@
-/**
- * PolicyMatcher - Pattern matching utilities for policy rules
- * Supports glob patterns, negation, and arrays
- */
-
 import micromatch from "micromatch";
 
 /**
@@ -14,85 +9,22 @@ import micromatch from "micromatch";
  * - Wildcards: "*Read*" matches "FileRead"
  * - Negation: ["*", "!*.env"] matches anything except *.env. An exclusion alone matches nothing.
  * - Arrays: ["Read", "Write"] matches either
- *
- * @param value The value to match
- * @param pattern The pattern(s) to match against
- * @returns true if the value matches the pattern
  */
 export function matchPattern(value: string, pattern: string | string[]): boolean {
-  const patterns = Array.isArray(pattern) ? pattern : [pattern];
-
-  // Track if we have any negative patterns
-  const negativePatterns: string[] = [];
-  const positivePatterns: string[] = [];
-
-  for (const p of patterns) {
-    // Skip empty patterns
-    if (p === "") {
-      // Empty pattern matches empty value
-      if (value === "") {
-        return true;
-      }
-      continue;
-    }
-
-    if (p.startsWith("!")) {
-      const negPattern = p.slice(1);
-      if (negPattern !== "") {
-        negativePatterns.push(negPattern);
-      }
-    } else {
-      positivePatterns.push(p);
-    }
+  const excluded: string[] = [];
+  const wanted: string[] = [];
+  for (const item of [pattern].flat()) {
+    if (item === "" && value === "") return true;
+    if (item.startsWith("!")) excluded.push(item.slice(1));
+    else wanted.push(item);
   }
-
-  // Micromatch options for better pattern matching
-  // bash: true treats patterns as bash globs (not file paths)
-  const options = { bash: true };
-
-  // If value matches any negative pattern, fail immediately
-  if (negativePatterns.length > 0) {
-    if (micromatch.isMatch(value, negativePatterns, options)) {
-      return false;
-    }
-  }
-
-  // If we have positive patterns, check if any match
-  if (positivePatterns.length > 0) {
-    return micromatch.isMatch(value, positivePatterns, options);
-  }
-
-  // If we only had negative patterns and they didn't match, still fail
-  // because we have no positive pattern to indicate what SHOULD match
-  // Negative patterns alone mean "deny these" but don't specify what to allow
-  if (negativePatterns.length > 0) {
-    return false;
-  }
-
-  // No patterns at all
-  return false;
+  // "bash" treats a pattern as a shell glob, not as a file path.
+  const fits = (list: string[]) => micromatch.isMatch(value, list.filter(Boolean), { bash: true });
+  return !fits(excluded) && fits(wanted);
 }
 
-/**
- * Convert a value to string for pattern matching
- * Handles non-string values gracefully
- */
+/** Text for pattern matching. */
 export function valueToString(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "";
-  }
-
-  if (typeof value === "string") {
-    return value;
-  }
-
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-
-  if (typeof value === "object") {
-    return JSON.stringify(value);
-  }
-
-  return String(value);
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
 }

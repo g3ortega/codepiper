@@ -1,3 +1,4 @@
+import { parseJson } from "../../core";
 import type { Database } from "./db/db";
 import type { SessionManager } from "./sessions/sessionManager";
 import { transcriptUsage } from "./sessions/transcriptUsage";
@@ -46,13 +47,7 @@ export function reconcileStartupHistory(db: Database, retentionMs: number, manag
     let backfilled = 0;
     // Stream old payloads and attribute usage to the event, even after a long absence.
     for (const row of missing.iterate()) {
-      let payload: unknown;
-      try {
-        payload = JSON.parse(row.payload_json);
-      } catch {
-        continue;
-      }
-      const usage = transcriptUsage(payload);
+      const usage = transcriptUsage(parseJson(row.payload_json));
       const timestamp = new Date(row.ts);
       if (!(usage && Number.isFinite(timestamp.getTime()))) continue;
       db.insertTokenUsage({ sessionId: row.session_id, eventId: row.id, timestamp, ...usage });

@@ -1,4 +1,7 @@
-import type { Session, SessionNotificationCounts, SessionNotificationRecord } from "./api";
+import type { TerminalCursor as WsTerminalCursor } from "@codepiper/core/src/records";
+import type { Session } from "./api";
+
+export type { WsTerminalCursor };
 
 export type WsSessionEventsTopic = `session:${string}:events`;
 export type WsSessionPtyTopic = `session:${string}:pty`;
@@ -10,12 +13,6 @@ export type WsTopic =
 
 export interface WsSessionEventsPayload {
   data?: Record<string, unknown>;
-}
-
-export interface WsTerminalCursor {
-  x: number;
-  y: number;
-  visible: boolean;
 }
 
 export interface WsPtyOutputPayload {
@@ -45,20 +42,10 @@ export type WsSessionsPayload =
   | { type: "session_deleted"; sessionId: string }
   | ({ type?: string; session?: unknown; sessionId?: string } & Record<string, unknown>);
 
-export interface WsNotificationReadData {
-  id: number | null;
-  readAt: string;
-  readSource: string;
-  sessionId?: string | null;
-  bulk?: true;
-  updated?: number;
+export interface WsNotificationsPayload {
+  type?: string;
+  data?: unknown;
 }
-
-export type WsNotificationsPayload =
-  | { type: "notification_created"; data: SessionNotificationRecord }
-  | { type: "notification_read"; data: WsNotificationReadData }
-  | { type: "notification_counts_updated"; data: SessionNotificationCounts }
-  | ({ type?: string; data?: unknown } & Record<string, unknown>);
 
 export type WsPayloadForTopic<TTopic extends WsTopic> = TTopic extends WsSessionPtyTopic
   ? WsPtyFramePayload
@@ -74,8 +61,4 @@ export function isWsTopic(topic: string): topic is WsTopic {
     topic === "notifications" ||
     /^session:[a-zA-Z0-9-]+:(events|pty)$/.test(topic)
   );
-}
-
-export function isWsSessionPtyTopic(topic: WsTopic): topic is WsSessionPtyTopic {
-  return /^session:[a-zA-Z0-9-]+:pty$/.test(topic);
 }

@@ -58,8 +58,6 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
         workTreeHash: hash(`WORKING_TREE/${change.path}`) ?? null,
       }),
     }));
-  const errors: Error[] = [];
-  page.on("pageerror", (error) => errors.push(error));
   await page.addInitScript(() => {
     const copies: string[] = [];
     Object.defineProperty(navigator, "clipboard", {
@@ -173,11 +171,14 @@ async function fixture(page: Page, live = false, auth = { signedIn: true }) {
     comparisons,
     changes,
     checks,
-    errors,
     sessions,
     send: (event: object) => socket.send(JSON.stringify({ topic: "sessions", ...event })),
   };
 }
+
+test.afterEach(async ({ page }) => {
+  expect(await page.pageErrors({ filter: "all" })).toEqual([]);
+});
 
 function button(page: Page, name: string | RegExp) {
   return page.getByRole("button", { name, exact: typeof name === "string" });
@@ -252,17 +253,13 @@ test("reviews both versions of one file, batches notes and copies exactly the pr
   expect(JSON.stringify(await page.evaluate(() => [localStorage, sessionStorage]))).not.toMatch(
     /rounding rule|negative amount|draftValue|helper/
   );
-  expect(data.errors).toEqual([]);
 });
 
 test("a late file response and a missing side never become a different file's diff", async ({
   page,
 }) => {
   const data = await fixture(page);
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: pending, resolve: release } = Promise.withResolvers<void>();
   let delayed = false;
   await page.route("**/git/file?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("ref") === head) {
@@ -294,7 +291,6 @@ test("a late file response and a missing side never become a different file's di
   data.files.set(`WORKING_TREE/${path}`, "const restoredValue = 0;\n");
   await button(page, "Retry").click();
   await expect(modified).toContainText("restoredValue");
-  expect(data.errors).toEqual([]);
 });
 
 test("rechecks content before copying, excludes stale and removed notes, and offers manual copy", async ({
@@ -352,7 +348,6 @@ test("rechecks content before copying, excludes stale and removed notes, and off
   await expect(page.getByText("An obsolete request.")).toHaveCount(0);
   await button(page, "Close").click();
   await expect(button(page, "Notes (1)")).toBeVisible();
-  expect(data.errors).toEqual([]);
   expect(data.writes).toEqual([]);
 });
 
@@ -385,7 +380,6 @@ test("a parallel session link compares its merge base to the exact head, then re
   expect(prompt).toContain(`"${oldPath}" → "${nextPath}"`);
   expect(prompt).toContain(`Branch from "${base}" · cccccccccc → aaaaaaaaaa`);
   expect(prompt).toContain("Commit · Absent → cccccccccc");
-  expect(data.errors).toEqual([]);
   await page.goto("/sessions/fixture/git?base=main");
   await expect(button(page, `Staged ${path}`)).toBeVisible();
   expect(data.comparisons.some(([, value]) => value === "main")).toBe(false);
@@ -397,7 +391,7 @@ test.describe("phone review", () => {
   test("switches files, protects a draft, and clears private notes on another session", async ({
     page,
   }) => {
-    const data = await fixture(page);
+    await fixture(page);
     await page.goto("/sessions/fixture/git");
     const review = page.getByRole("region", { name: "Git review" });
     const fits = () => review.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
@@ -423,6 +417,8 @@ test.describe("phone review", () => {
     );
     await button(page, "Save note").tap();
     await button(page, "Back to files").tap();
+    // The focus returns to the file one frame later, and would take the key that clears the filter.
+    await expect(button(page, `Untracked ${nextPath}, 1 note`)).toBeFocused();
     await page.getByLabel("Filter changed files").fill("");
     await button(page, "Staged removed.ts").tap();
     await button(page, "Add note").tap();
@@ -439,7 +435,6 @@ test.describe("phone review", () => {
     await expect(button(page, "Notes (0)")).toBeVisible();
     await expect(page.getByText(/Private fixture feedback/)).toHaveCount(0);
     await expect(page.getByText("0 of 4 reviewed")).toBeVisible();
-    expect(data.errors).toEqual([]);
   });
 });
 
@@ -464,11 +459,10 @@ test("long reviews keep the file list scrollable and release the editor between 
   await button(page, "Unstaged parts/file-59.ts").scrollIntoViewIfNeeded();
   await expect(button(page, "Refresh changes")).toBeInViewport();
   expect(await review.evaluate((el) => el.clientHeight <= window.innerHeight)).toBe(true);
-  expect(data.errors).toEqual([]);
 });
 
 test("a magnified small phone can scroll to the review and reach the editor", async ({ page }) => {
-  const data = await fixture(page);
+  await fixture(page);
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto("/sessions/fixture/git");
   await button(page, `Staged ${path}`).click();
@@ -487,17 +481,13 @@ test("a magnified small phone can scroll to the review and reach the editor", as
   await button(page, "Preview prompt").click();
   await button(page, "Copy prompt").click();
   await expect(page.getByText("Prompt copied.")).toBeVisible();
-  expect(data.errors).toEqual([]);
 });
 
 test("rapid comparison switches keep the latest commit and a keyboard selection's side", async ({
   page,
 }) => {
-  const data = await fixture(page);
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  await fixture(page);
+  const { promise: pending, resolve: release } = Promise.withResolvers<void>();
   let delayed = false;
   await page.route("**/git/diff-stat?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("ref") === head) {
@@ -526,7 +516,6 @@ test("rapid comparison switches keep the latest commit and a keyboard selection'
   await expect(page.getByLabel("From", { exact: true })).toHaveValue("1");
   await button(page, "Cancel").click();
   await expect(button(page, "Notes (0)")).toBeVisible();
-  expect(data.errors).toEqual([]);
 });
 
 test("a failed recheck never copies unverified text and recovers without losing the review", async ({
@@ -562,7 +551,6 @@ test("a failed recheck never copies unverified text and recovers without losing 
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
     "Double-check this calculation."
   );
-  expect(data.errors).toEqual([]);
 });
 
 async function switchReview(page: Page, session: string) {
@@ -630,7 +618,6 @@ test("pauses an unfinished range, switches sessions, and resumes without mixing 
   ).not.toMatch(/Private to other|Check the stage|Keep the example|stagedValue|currentValue/);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
   expect(data.writes).toEqual([]);
-  expect(data.errors).toEqual([]);
 });
 
 test("an interrupted edit keeps invalid fields and rechecks both versions of a partially staged file", async ({
@@ -652,10 +639,7 @@ test("an interrupted edit keeps invalid fields and rechecks both versions of a p
   await interruptReview(page);
   data.files.set(`WORKING_TREE/${path}`, "const value = 3;\nconst label = 'changed';\n");
   const count = data.checks.count;
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: hold, resolve: release } = Promise.withResolvers<void>();
   await page.route("**/git/versions", async (route) => {
     await hold;
     return route.fallback();
@@ -679,11 +663,10 @@ test("an interrupted edit keeps invalid fields and rechecks both versions of a p
   await expect(page.getByText("An interrupted edit.")).toBeVisible();
   await expect(page.getByText(/Outdated\./)).toBeVisible();
   await expect(button(page, "Preview prompt")).toBeDisabled();
-  expect(data.errors).toEqual([]);
 });
 
 test("clear, reload and sign-out erase private notes, drafts and progress", async ({ page }) => {
-  const data = await fixture(page, true);
+  await fixture(page, true);
   await page.goto("/sessions/fixture/git");
   async function prepare() {
     await button(page, `Staged ${path}`).click();
@@ -731,7 +714,6 @@ test("clear, reload and sign-out erase private notes, drafts and progress", asyn
   await button(page, "Sign in").click();
   await switchReview(page, "fixture");
   await expectEmpty();
-  expect(data.errors).toEqual([]);
 });
 
 test("signing out in another tab closes the review even when an older auth check finishes late", async ({
@@ -739,9 +721,9 @@ test("signing out in another tab closes the review even when an older auth check
   context,
 }) => {
   const auth = { signedIn: true };
-  const data = await fixture(page, true, auth);
+  await fixture(page, true, auth);
   const sibling = await context.newPage();
-  const other = await fixture(sibling, true, auth);
+  await fixture(sibling, true, auth);
   await sibling.goto("/");
   await page.goto("/sessions/fixture/git");
   await button(page, `Staged ${path}`).click();
@@ -754,10 +736,7 @@ test("signing out in another tab closes the review even when an older auth check
     sessionStorage.setItem("codepiper:input:other", "Other terminal input");
     sessionStorage.setItem("unrelated", "preserve");
   });
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   await page.route(
     "**/api/auth/status",
     async (route) => {
@@ -784,14 +763,14 @@ test("signing out in another tab closes the review even when an older auth check
   await button(page, "Sign in").click();
   await expect(button(page, "Notes (0)")).toBeVisible();
   await expect(button(page, "Resume draft")).toHaveCount(0);
-  expect([...data.errors, ...other.errors]).toEqual([]);
+  expect(await sibling.pageErrors({ filter: "all" })).toEqual([]);
 });
 
 test("an unavailable auth check preserves the draft until a return confirms sign-out", async ({
   page,
 }) => {
   const auth = { signedIn: true };
-  const data = await fixture(page, true, auth);
+  await fixture(page, true, auth);
   await page.addInitScript(() => {
     Object.defineProperty(window, "BroadcastChannel", {
       value: class {
@@ -817,13 +796,12 @@ test("an unavailable auth check preserves the draft until a return confirms sign
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(draft).toHaveCount(0);
-  expect(data.errors).toEqual([]);
 });
 
 test("a failed logout keeps local input and a blocked broadcast cannot undo a confirmed logout", async ({
   page,
 }) => {
-  const data = await fixture(page);
+  await fixture(page);
   const launch = "4c9a2dcb-d6ac-41c4-a6f8-2117daa58ee2";
   await page.addInitScript(() => {
     BroadcastChannel.prototype.postMessage = () => {
@@ -844,7 +822,6 @@ test("a failed logout keeps local input and a blocked broadcast cannot undo a co
   await expect(page.getByLabel("Authenticator Code")).toBeVisible();
   expect(await page.evaluate((key) => sessionStorage.getItem(key), key)).toBeNull();
   expect(new URL(page.url()).searchParams.get("launch")).toBe(launch);
-  expect(data.errors).toEqual([]);
 });
 
 test("a session expiring without a removal event closes its commit preview and keeps other reviews", async ({
@@ -889,7 +866,6 @@ test("a session expiring without a removal event closes its commit preview and k
   await switchReview(page, "other");
   await button(page, "Notes (1)").click();
   await expect(page.getByRole("dialog")).toContainText("Keep this unrelated note.");
-  expect(data.errors).toEqual([]);
 });
 
 test("a session removal clears its paused review even if the old ID reappears", async ({
@@ -908,13 +884,12 @@ test("a session removal clears its paused review even if the old ID reappears", 
   data.send({ type: "session_created", session: data.sessions[0] });
   await entry.click();
   await expect(button(page, "Notes (0)")).toBeVisible();
-  expect(data.errors).toEqual([]);
 });
 
 test("leaving during a copy check drops the preview and cancels the clipboard write", async ({
   page,
 }) => {
-  const data = await fixture(page);
+  await fixture(page);
   await page.goto("/sessions/fixture/git");
   await button(page, `Untracked ${nextPath}`).click();
   await addNote(page, "Retain the note only.");
@@ -922,10 +897,7 @@ test("leaving during a copy check drops the preview and cancels the clipboard wr
   await button(page, "Preview prompt").click();
   const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
   await expect(prompt).toHaveValue(/Retain the note only/);
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: pending, resolve: release } = Promise.withResolvers<void>();
   await page.route(
     "**/git/versions",
     async (route) => {
@@ -946,7 +918,6 @@ test("leaving during a copy check drops the preview and cancels the clipboard wr
   await expect(button(page, "Notes (1)")).toBeVisible();
   await expect(prompt).toHaveCount(0);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("");
-  expect(data.errors).toEqual([]);
 });
 
 test("an unavailable file hides review progress on return and retry recovers the same marks", async ({
@@ -983,7 +954,6 @@ test("an unavailable file hides review progress on return and retry recovers the
   const prompt = page.getByRole("textbox", { name: "Feedback prompt" });
   await expect(prompt).toHaveValue(/Read this again/);
   await expect(prompt).not.toHaveValue(/private thought/);
-  expect(data.errors).toEqual([]);
 });
 
 test("an open file that changes stays on screen, cannot be staged unread, and loads on request", async ({
@@ -1022,13 +992,12 @@ test("an open file that changes stays on screen, cannot be staged unread, and lo
   await button(page, `Stage ${path}`).click();
   await expect(page.getByText("Changes staged", { exact: true })).toBeVisible();
   expect(bodies.map((body) => body.paths)).toEqual([[path], [path]]);
-  expect(data.errors).toEqual([]);
 });
 
 test("sends the notes once, and asks before a second copy when the answer is lost", async ({
   page,
 }) => {
-  const data = await fixture(page, true);
+  await fixture(page, true);
   const sent: { text: string; newline: boolean }[] = [];
   let answer: "refuse" | "lose" | "accept" = "refuse";
   await page.route("**/api/sessions/fixture/send", (route) => {
@@ -1062,11 +1031,10 @@ test("sends the notes once, and asks before a second copy when the answer is los
   expect(sent[2].text).toContain("Round to two digits.");
   await button(page, "Include again").click();
   await expect(button(page, "Preview prompt")).toBeEnabled();
-  expect(data.errors).toEqual([]);
 });
 
 test("a failed editor download is tried again without losing the draft", async ({ page }) => {
-  const data = await fixture(page);
+  await fixture(page);
   await page.route("**/assets/ReviewEditor-*.js", (route) => route.abort());
   await page.goto("/sessions/fixture/git");
   await button(page, `Unstaged ${path}`).click();
@@ -1078,11 +1046,10 @@ test("a failed editor download is tried again without losing the draft", async (
     "currentValue"
   );
   await expect(button(page, "Notes (1)")).toBeVisible();
-  expect(data.errors).toEqual([]);
 });
 
 test("a file over the limit says so and offers its patch instead of a retry", async ({ page }) => {
-  const data = await fixture(page);
+  await fixture(page);
   await page.route("**/git/file?**", (route) =>
     route.fulfill({
       status: 413,
@@ -1097,5 +1064,4 @@ test("a file over the limit says so and offers its patch instead of a retry", as
   await expect(page.getByText(/after staged=false/)).toBeVisible();
   await button(page, `Untracked ${nextPath}`).click();
   await expect(button(page, "Show patch")).toHaveCount(0);
-  expect(data.errors).toEqual([]);
 });

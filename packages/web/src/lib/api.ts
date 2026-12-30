@@ -11,23 +11,23 @@ import type {
   ParallelPatch,
   ParallelRequest,
 } from "@codepiper/core/src/parallel";
-import { isRecordedParallelFailure, PARALLEL_LAUNCH_HEADER } from "@codepiper/core/src/parallel";
+import { isRecordedParallelFailure } from "@codepiper/core/src/parallel";
 import type { RetainedWorktrees } from "@codepiper/core/src/retainedWorktrees";
 import { isLaunchId, LAUNCH_HEADER, type SessionLaunch } from "@codepiper/core/src/sessionLaunch";
 import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
 import type {
   CreateSessionRequest,
   DaemonSettings,
-  DaemonTerminalFeaturesSettings,
+  DaemonSettingsUpdate,
   EnvSet,
   Event,
   EventsQuery,
   GitDiffStatEntry,
   GitLogEntry,
   GitStatusEntry,
-  HealthStatus,
   NotificationListQuery,
   Policy,
+  PolicyAction,
   PolicyDecision,
   PolicySet,
   PolicySetSummary,
@@ -80,6 +80,12 @@ export class LaunchOutcomeUnknown extends Error {
   }
 }
 
+/** Leaves out what is undefined or empty. */
+function queryString(params: object = {}): string {
+  const given = Object.entries(params).filter(([, value]) => value !== undefined && value !== "");
+  return given.length ? `?${new URLSearchParams(given)}` : "";
+}
+
 export class ApiClient {
   private baseUrl: string;
 
@@ -98,10 +104,11 @@ export class ApiClient {
       const response = await fetch(url, {
         ...init,
         cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          ...init?.headers,
-        },
+        // For a form the browser sets the type itself, with the boundary.
+        headers:
+          init?.body instanceof FormData
+            ? init.headers
+            : { "Content-Type": "application/json", ...init?.headers },
       });
 
       if (!response.ok) {
@@ -129,15 +136,6 @@ export class ApiClient {
     }
   }
 
-  // Health
-  async getHealth(): Promise<HealthStatus> {
-    return this.request("/health");
-  }
-
-  async getVersion(): Promise<{ version: string }> {
-    return this.request("/version");
-  }
-
   async getProviders(signal?: AbortSignal): Promise<{ providers: ProviderInfo[] }> {
     return this.request("/providers", { signal });
   }
@@ -162,7 +160,7 @@ export class ApiClient {
     try {
       const result = await this.request<ParallelLaunch>("/parallel", {
         method: "POST",
-        headers: launchId ? { [PARALLEL_LAUNCH_HEADER]: launchId } : undefined,
+        headers: launchId ? { [LAUNCH_HEADER]: launchId } : undefined,
         signal,
         body: JSON.stringify(body),
       });
@@ -373,30 +371,14 @@ export class ApiClient {
     filename = "voice.webm",
     signal?: AbortSignal
   ): Promise<{ transcript: string; backend: string; durationMs: number }> {
-    const url = `${this.baseUrl}/sessions/${sessionId}/terminal/transcribe`;
     const formData = new FormData();
     formData.append("audio", new File([audioBlob], filename, { type: audioBlob.type }));
 
-    const response = await fetch(url, {
+    return this.request(`/sessions/${sessionId}/terminal/transcribe`, {
       method: "POST",
       body: formData,
       signal,
     });
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData?.error) {
-          errorMessage = String(errorData.error);
-        }
-      } catch {
-        // Ignore JSON parse errors
-      }
-      throw new ApiError(errorMessage, response.status);
-    }
-
-    return await response.json();
   }
 
   async sendKeys(id: string, req: SendKeysRequest): Promise<void> {
@@ -445,27 +427,12 @@ export class ApiClient {
     query?: EventsQuery,
     signal?: AbortSignal
   ): Promise<{ events: Event[]; hasMore: boolean }> {
-    const params = new URLSearchParams();
-    if (query?.since !== undefined) params.append("since", String(query.since));
-    if (query?.before) params.append("before", String(query.before));
-    if (query?.limit) params.append("limit", String(query.limit));
-    if (query?.source) params.append("source", query.source);
-    if (query?.type) params.append("type", query.type);
-    if (query?.order) params.append("order", query.order);
-
-    const queryString = params.toString();
-    const url = `/sessions/${id}/events${queryString ? `?${queryString}` : ""}`;
-
-    return this.request(url, { signal });
+    return this.request(`/sessions/${id}/events${queryString(query)}`, { signal });
   }
 
   // Policies
   async getPolicies(): Promise<{ policies: Policy[] }> {
     return this.request("/policies");
-  }
-
-  async getPolicy(id: string): Promise<{ policy: Policy }> {
-    return this.request(`/policies/${id}`);
   }
 
   async createPolicy(
@@ -564,15 +531,10 @@ export class ApiClient {
   // Policy Decisions (Audit Log)
   async getPolicyDecisions(params?: {
     sessionId?: string;
-    decision?: "allow" | "deny" | "ask";
+    decision?: PolicyAction;
     limit?: number;
   }): Promise<{ decisions: PolicyDecision[] }> {
-    const searchParams = new URLSearchParams();
-    if (params?.sessionId) searchParams.append("sessionId", params.sessionId);
-    if (params?.decision) searchParams.append("decision", params.decision);
-    if (params?.limit) searchParams.append("limit", String(params.limit));
-    const qs = searchParams.toString();
-    return this.request(`/policy-decisions${qs ? `?${qs}` : ""}`);
+    return this.request(`/policy-decisions${queryString(params)}`);
   }
 
   // Workflows
@@ -629,7 +591,10 @@ export class ApiClient {
     return this.request(`/workflows/${workflowId}/executions/${execId}`);
   }
 
-  async cancelExecution(workflowId: string, execId: string): Promise<{ success: boolean }> {
+  async cancelExecution(
+    workflowId: string,
+    execId: string
+  ): Promise<{ success: boolean; cancelMode?: "runner" | "fallback" }> {
     return this.request(`/workflows/${workflowId}/executions/${execId}/cancel`, {
       method: "POST",
     });
@@ -732,18 +697,7 @@ export class ApiClient {
     return this.request("/settings/daemon");
   }
 
-  async updateDaemonSettings(params: {
-    preserveSessions?: boolean;
-    defaultPolicyAction?: "ask" | "deny";
-    forwardSshAuthSock?: boolean;
-    codexHostAccessProfileEnabled?: boolean;
-    terminalFeatures?: Partial<DaemonTerminalFeaturesSettings>;
-    notificationsEnabled?: boolean;
-    systemNotificationsEnabled?: boolean;
-    notificationSoundsEnabled?: boolean;
-    notificationEventDefaults?: Record<string, boolean>;
-    notificationSoundMap?: Record<string, string>;
-  }): Promise<{ settings: DaemonSettings }> {
+  async updateDaemonSettings(params: DaemonSettingsUpdate): Promise<{ settings: DaemonSettings }> {
     return this.request("/settings/daemon", {
       method: "PUT",
       body: JSON.stringify(params),
@@ -765,16 +719,7 @@ export class ApiClient {
     query?: NotificationListQuery,
     signal?: AbortSignal
   ): Promise<{ notifications: SessionNotificationRecord[] }> {
-    const params = new URLSearchParams();
-    if (query?.sessionId) params.append("sessionId", query.sessionId);
-    if (query?.eventType) params.append("eventType", query.eventType);
-    if (typeof query?.unreadOnly === "boolean") {
-      params.append("unreadOnly", query.unreadOnly ? "true" : "false");
-    }
-    if (typeof query?.before === "number") params.append("before", String(query.before));
-    if (typeof query?.limit === "number") params.append("limit", String(query.limit));
-    const qs = params.toString();
-    return this.request(`/notifications${qs ? `?${qs}` : ""}`, { signal });
+    return this.request(`/notifications${queryString(query)}`, { signal });
   }
 
   async getNotificationCounts(): Promise<{ counts: SessionNotificationCounts }> {

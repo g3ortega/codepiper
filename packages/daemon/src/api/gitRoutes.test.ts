@@ -29,6 +29,11 @@ function runGit(cwd: string, args: string[]) {
   return result.stdout.toString().trim();
 }
 
+const request = (route: string, params: Record<string, string> = {}) =>
+  new Request(`http://localhost/sessions/repo-session/git/${route}?${new URLSearchParams(params)}`);
+const send = (body: object) =>
+  new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+
 describe("Git API Routes", () => {
   let db: Database;
   let ctx: RouteContext;
@@ -71,7 +76,6 @@ describe("Git API Routes", () => {
       sessionManager: { getSession: mock(() => undefined) } as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 
@@ -81,45 +85,19 @@ describe("Git API Routes", () => {
   });
 
   test("GET /sessions/:id/git/status returns 404 for missing session", async () => {
-    const response = await handleGitStatus(
-      new Request("http://localhost/git/status"),
-      ctx,
-      "missing"
-    );
+    const response = await handleGitStatus(request("status"), ctx, "missing");
     expect(response.status).toBe(404);
-    const body = await response.json();
-    expect(body.error).toContain("Session not found");
+    expect((await response.json()).error).toContain("Session not found");
   });
 
   test("GET /sessions/:id/git/status returns 400 for non-git session cwd", async () => {
-    const response = await handleGitStatus(
-      new Request("http://localhost/sessions/plain-session/git/status"),
-      ctx,
-      "plain-session"
-    );
+    const response = await handleGitStatus(request("status"), ctx, "plain-session");
     expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toContain("not a git repository");
-  });
-
-  test("GET /sessions/:id/git/status returns branch and status for git repository", async () => {
-    const response = await handleGitStatus(
-      new Request("http://localhost/sessions/repo-session/git/status"),
-      ctx,
-      "repo-session"
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(typeof body.branch).toBe("string");
-    expect(body.status).toBeDefined();
+    expect((await response.json()).error).toContain("not a git repository");
   });
 
   test("GET /sessions/:id/git/log returns log entries", async () => {
-    const response = await handleGitLog(
-      new Request("http://localhost/sessions/repo-session/git/log?limit=5"),
-      ctx,
-      "repo-session"
-    );
+    const response = await handleGitLog(request("log", { limit: "5" }), ctx, "repo-session");
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(Array.isArray(body.log)).toBe(true);
@@ -128,99 +106,60 @@ describe("Git API Routes", () => {
 
   test("GET /sessions/:id/git/diff rejects invalid commit ref", async () => {
     const response = await handleGitDiff(
-      new Request("http://localhost/sessions/repo-session/git/diff?commit=HEAD;rm+-rf+/"),
+      request("diff", { commit: "HEAD;rm -rf /" }),
       ctx,
       "repo-session"
     );
     expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toContain("Invalid git ref");
+    expect((await response.json()).error).toContain("Invalid git ref");
   });
 
   test("GET /sessions/:id/git/file rejects missing required query params", async () => {
-    const response = await handleGitFile(
-      new Request("http://localhost/sessions/repo-session/git/file"),
-      ctx,
-      "repo-session"
-    );
+    const response = await handleGitFile(request("file"), ctx, "repo-session");
     expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toContain("Missing required query params");
+    expect((await response.json()).error).toContain("Missing required query params");
   });
 
   test("GET /sessions/:id/git/file-raw returns raw bytes for valid path", async () => {
     const response = await handleGitFileRaw(
-      new Request("http://localhost/sessions/repo-session/git/file-raw?ref=HEAD&path=README.md"),
+      request("file-raw", { ref: "HEAD", path: "README.md" }),
       ctx,
       "repo-session"
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-cache");
     expect(response.headers.get("Content-Type")).toBe("application/octet-stream");
-    const text = await response.text();
-    expect(text).toContain("# Test");
+    expect(await response.text()).toContain("# Test");
   });
 
   test("GET /sessions/:id/git/diff-stat requires ref when base is not provided", async () => {
-    const response = await handleGitDiffStat(
-      new Request("http://localhost/sessions/repo-session/git/diff-stat"),
-      ctx,
-      "repo-session"
-    );
+    const response = await handleGitDiffStat(request("diff-stat"), ctx, "repo-session");
     expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toContain("Missing required query param: ref");
+    expect((await response.json()).error).toContain("Missing required query param: ref");
   });
 
   test("POST /sessions/:id/git/stage validates JSON body", async () => {
     const response = await handleGitStage(
-      new Request("http://localhost/sessions/repo-session/git/stage", {
-        method: "POST",
-        body: "{invalid-json",
-      }),
+      new Request("http://localhost/", { method: "POST", body: "{invalid-json" }),
       ctx,
       "repo-session"
     );
     expect(response.status).toBe(400);
-    const body = await response.json();
-    expect(body.error).toContain("Invalid JSON");
+    expect((await response.json()).error).toContain("Invalid JSON");
   });
 
   test("POST /sessions/:id/git/stage and /git/unstage stage and unstage tracked file paths", async () => {
     fs.writeFileSync(path.join(repoDir, "feature.ts"), "export const x = 1;\n");
+    const paths = ["feature.ts"];
 
-    const stageResponse = await handleGitStage(
-      new Request("http://localhost/sessions/repo-session/git/stage", {
-        method: "POST",
-        body: JSON.stringify({ paths: ["feature.ts"] }),
-      }),
-      ctx,
-      "repo-session"
-    );
-    expect(stageResponse.status).toBe(200);
-
+    expect((await handleGitStage(send({ paths }), ctx, "repo-session")).status).toBe(200);
     const stagedStatus = Bun.spawnSync(["git", "status", "--short"], { cwd: repoDir });
     expect(stagedStatus.stdout.toString()).toContain("A  feature.ts");
 
-    const unstageResponse = await handleGitUnstage(
-      new Request("http://localhost/sessions/repo-session/git/unstage", {
-        method: "POST",
-        body: JSON.stringify({ paths: ["feature.ts"] }),
-      }),
-      ctx,
-      "repo-session"
-    );
-    expect(unstageResponse.status).toBe(200);
-
+    expect((await handleGitUnstage(send({ paths }), ctx, "repo-session")).status).toBe(200);
     const unstagedStatus = Bun.spawnSync(["git", "status", "--short"], { cwd: repoDir });
     expect(unstagedStatus.stdout.toString()).toContain("?? feature.ts");
   });
-
-  function request(route: string, params: Record<string, string> = {}) {
-    return new Request(
-      `http://localhost/sessions/repo-session/git/${route}?${new URLSearchParams(params)}`
-    );
-  }
 
   test("uses the exact root and merge base for committed review across diverged branches", async () => {
     const initial = await (
@@ -236,7 +175,9 @@ describe("Git API Routes", () => {
     runGit(repoDir, ["checkout", "topic"]);
     const renamed = "å → [work]\tnew\nfile.md ";
     runGit(repoDir, ["mv", "README.md", renamed]);
-    const status = await (await handleGitStatus(request("status"), ctx, "repo-session")).json();
+    const statusReply = await handleGitStatus(request("status"), ctx, "repo-session");
+    expect(statusReply.status).toBe(200);
+    const status = await statusReply.json();
     expect(status.head).toBe(initial.modifiedRef);
     expect(status.status[0]).toMatchObject({
       path: renamed,
@@ -349,12 +290,8 @@ describe("Git API Routes", () => {
     runGit(nonRepoDir, ["init", "-b", "new-branch"]);
     for (const name of ["[one].ts", "o.ts"])
       fs.writeFileSync(path.join(nonRepoDir, name), "value\n");
-    const post = () =>
-      new Request("http://localhost/", {
-        method: "POST",
-        body: JSON.stringify({ paths: ["[one].ts"] }),
-      });
-    expect((await handleGitStage(post(), ctx, "plain-session")).status).toBe(200);
+    const paths = ["[one].ts"];
+    expect((await handleGitStage(send({ paths }), ctx, "plain-session")).status).toBe(200);
     const body = await (await handleGitStatus(request("status"), ctx, "plain-session")).json();
     expect(body.branch).toBe("new-branch");
     expect(body.head).toBeUndefined();
@@ -363,13 +300,11 @@ describe("Git API Routes", () => {
     expect(await (await handleGitLog(request("log"), ctx, "plain-session")).json()).toEqual({
       log: [],
     });
-    expect((await handleGitUnstage(post(), ctx, "plain-session")).status).toBe(200);
+    expect((await handleGitUnstage(send({ paths }), ctx, "plain-session")).status).toBe(200);
     const after = await (await handleGitStatus(request("status"), ctx, "plain-session")).json();
     expect(after.status.every((row: { isUntracked: boolean }) => row.isUntracked)).toBe(true);
   });
 
-  const send = (body: object) =>
-    new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
   const staged = () =>
     Bun.spawnSync(["git", "diff", "--cached", "--name-only"], { cwd: repoDir }).stdout.toString();
   const read = async (ref: string, file: string) =>

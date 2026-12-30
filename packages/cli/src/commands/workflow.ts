@@ -5,12 +5,13 @@ import {
   daemonJson,
   daemonPost,
   getSocketPath,
+  jsonRequest,
   readErrorJson,
   readJson,
   responseErrorMessage,
 } from "../lib/api";
 import { commandValue, socketPositionals } from "../lib/args";
-import { terminalText } from "../lib/format";
+import { formatDate, terminalText } from "../lib/format";
 import { findRecord } from "../lib/records";
 
 export interface WorkflowCreateOptions {
@@ -39,11 +40,6 @@ export interface WorkflowStatusOptions {
   socket: string;
 }
 
-export interface WorkflowCancelOptions {
-  executionId: string;
-  socket: string;
-}
-
 export interface WorkflowLogsOptions {
   executionId: string;
   follow: boolean;
@@ -53,11 +49,16 @@ export interface WorkflowLogsOptions {
 interface WorkflowExecutionView {
   execution: {
     id: string;
+    workflowId: string;
     status: string;
+    startedAt: string;
+    completedAt?: string;
+    errorMessage?: string;
   };
   steps?: Array<{
     stepName: string;
     status: string;
+    sessionId?: string;
     startedAt?: string;
     completedAt?: string;
     result?: unknown;
@@ -86,34 +87,9 @@ interface WorkflowShowResponse {
   workflow: WorkflowSummary;
 }
 
-interface WorkflowCreateResponse {
-  workflow: {
-    id: string;
-    name: string;
-    description?: string;
-  };
-}
-
 interface WorkflowRunResponse {
   executionId: string;
   status: string;
-}
-
-interface WorkflowStatusResponse {
-  execution: {
-    id: string;
-    workflowId: string;
-    status: string;
-    startedAt: string;
-    completedAt?: string;
-    errorMessage?: string;
-  };
-  steps?: Array<{
-    stepName: string;
-    status: string;
-    sessionId?: string;
-    errorMessage?: string;
-  }>;
 }
 
 interface WorkflowValidationError {
@@ -152,15 +128,7 @@ export function parseWorkflowCreateOptions(args: string[]): WorkflowCreateOption
     throw new Error("file path is required");
   }
 
-  const options: WorkflowCreateOptions = {
-    file,
-    socket,
-  };
-  if (id !== undefined) {
-    options.id = id;
-  }
-
-  return options;
+  return { file, socket, ...(id !== undefined && { id }) };
 }
 
 export function parseWorkflowListOptions(args: string[]): WorkflowListOptions {
@@ -194,12 +162,7 @@ export function parseWorkflowRunOptions(args: string[]): WorkflowRunOptions {
     } else if (arg === "--var" || arg === "-v") {
       const varArg = commandValue(args, i, arg);
       i++;
-      const match = varArg.match(/^([^=]+)=(.*)$/);
-      if (!match) {
-        throw new Error("Invalid variable format. Expected KEY=VALUE");
-      }
-      const key = match[1];
-      const value = match[2];
+      const [, key, value] = varArg.match(/^([^=]+)=(.*)$/) ?? [];
       if (key === undefined || value === undefined) {
         throw new Error("Invalid variable format. Expected KEY=VALUE");
       }
@@ -226,10 +189,6 @@ export function parseWorkflowStatusOptions(args: string[]): WorkflowStatusOption
   if (!executionId) throw new Error("execution ID is required");
   if (positionals.length > 1) throw new Error("Expected a single execution ID.");
   return { socket, executionId };
-}
-
-export function parseWorkflowCancelOptions(args: string[]): WorkflowCancelOptions {
-  return parseWorkflowStatusOptions(args);
 }
 
 export function parseWorkflowLogsOptions(args: string[]): WorkflowLogsOptions {
@@ -275,10 +234,8 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
   const id = options.id ?? crypto.randomUUID();
 
   const response = await daemonFetch("/workflows", {
+    ...jsonRequest("POST", { id, name: "Unnamed Workflow", source: { text, format } }),
     socket: options.socket,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, name: "Unnamed Workflow", source: { text, format } }),
     acceptedStatus: 422,
   }).catch((error) => {
     if (!error.code) throw error;
@@ -306,7 +263,7 @@ export async function createWorkflow(options: WorkflowCreateOptions): Promise<vo
     throw new Error(responseErrorMessage(response, errorData));
   }
 
-  const data = await readJson<WorkflowCreateResponse>(response);
+  const data = await readJson<WorkflowShowResponse>(response);
   console.log(`Workflow created: ${data.workflow.id}`);
   console.log(`Name: ${data.workflow.name}`);
   if (data.workflow.description) {
@@ -330,7 +287,7 @@ export async function listWorkflows(options: WorkflowListOptions): Promise<void>
     if (workflow.description) {
       console.log(`Description: ${workflow.description}`);
     }
-    console.log(`Created: ${new Date(workflow.createdAt).toLocaleString()}`);
+    console.log(`Created: ${formatDate(workflow.createdAt)}`);
     console.log(`Steps: ${workflow.definition.steps?.length ?? 0}`);
     console.log("");
   }
@@ -347,8 +304,8 @@ export async function showWorkflow(options: WorkflowShowOptions): Promise<void> 
   if (data.workflow.description) {
     console.log(`Description: ${data.workflow.description}`);
   }
-  console.log(`Created: ${new Date(data.workflow.createdAt).toLocaleString()}`);
-  console.log(`Updated: ${new Date(data.workflow.updatedAt).toLocaleString()}`);
+  console.log(`Created: ${formatDate(data.workflow.createdAt)}`);
+  console.log(`Updated: ${formatDate(data.workflow.updatedAt)}`);
   console.log("\nDefinition:");
   console.log(data.workflow.source?.text ?? JSON.stringify(data.workflow.definition, null, 2));
 }
@@ -367,18 +324,15 @@ export async function runWorkflow(options: WorkflowRunOptions): Promise<void> {
 }
 
 export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise<void> {
-  const data = await daemonJson<WorkflowStatusResponse>(
-    `/workflows/executions/${options.executionId}`,
-    { socket: options.socket }
-  );
+  const data = await fetchWorkflowExecution(options.executionId, options.socket);
 
   console.log(`Execution ID: ${data.execution.id}`);
   console.log(`Workflow ID: ${data.execution.workflowId}`);
   console.log(`Status: ${data.execution.status}`);
-  console.log(`Started: ${new Date(data.execution.startedAt).toLocaleString()}`);
+  console.log(`Started: ${formatDate(data.execution.startedAt)}`);
 
   if (data.execution.completedAt) {
-    console.log(`Completed: ${new Date(data.execution.completedAt).toLocaleString()}`);
+    console.log(`Completed: ${formatDate(data.execution.completedAt)}`);
   }
 
   if (data.execution.errorMessage) {
@@ -399,7 +353,7 @@ export async function getWorkflowStatus(options: WorkflowStatusOptions): Promise
   }
 }
 
-export async function cancelWorkflow(options: WorkflowCancelOptions): Promise<void> {
+export async function cancelWorkflow(options: WorkflowStatusOptions): Promise<void> {
   await daemonPost(`/workflows/executions/${options.executionId}/cancel`, undefined, {
     socket: options.socket,
   });
@@ -430,10 +384,10 @@ function printWorkflowExecution(data: WorkflowExecutionView): void {
     for (const step of data.steps) {
       console.log(`[${step.stepName}] ${step.status}`);
       if (step.startedAt) {
-        console.log(`  Started: ${new Date(step.startedAt).toLocaleString()}`);
+        console.log(`  Started: ${formatDate(step.startedAt)}`);
       }
       if (step.completedAt) {
-        console.log(`  Completed: ${new Date(step.completedAt).toLocaleString()}`);
+        console.log(`  Completed: ${formatDate(step.completedAt)}`);
       }
       if (step.result !== undefined) {
         console.log(`  Result: ${terminalJson(step.result)}`);
@@ -534,7 +488,7 @@ export async function runWorkflowCommand(args: string[]): Promise<void> {
     case "status":
       return getWorkflowStatus(parseWorkflowStatusOptions(subArgs));
     case "cancel":
-      return cancelWorkflow(parseWorkflowCancelOptions(subArgs));
+      return cancelWorkflow(parseWorkflowStatusOptions(subArgs));
     case "logs":
       return showWorkflowLogs(parseWorkflowLogsOptions(subArgs));
     default:

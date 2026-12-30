@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ProviderId, SessionHandle, SessionStatus } from "../../../core";
+import type { Json, ProviderId, SessionHandle, SessionStatus } from "../../../core";
 import { modelLabel, requestedModel } from "../../../core/src/launchModel";
 import { isLaunchId, type SessionLaunch } from "../../../core/src/sessionLaunch";
 import {
@@ -104,30 +104,21 @@ export function parseSessionsOptions(args: string[]): SessionsOptions {
   if (lookup && (!launchId || provider !== undefined || status !== undefined))
     throw new Error("Use --launch-id without provider or status filters.");
   if (json && format === "table") throw new Error("Choose --json or --format table.");
-  const options: SessionsOptions = {
+  return {
     socket,
     format: json ? "json" : (format ?? "table"),
+    ...(launchId && { launchId }),
+    ...(kept && { kept }),
+    ...(waiting && { waiting }),
+    ...(q && { q }),
+    ...(project && { project }),
+    ...(tag && { tag }),
+    ...(provider !== undefined && { provider }),
+    ...(status !== undefined && { status }),
   };
-  if (launchId) options.launchId = launchId;
-  if (kept) options.kept = true;
-  if (waiting) options.waiting = true;
-  if (q) options.q = q;
-  if (project) options.project = project;
-  if (tag) options.tag = tag;
-  if (provider !== undefined) {
-    options.provider = provider;
-  }
-  if (status !== undefined) {
-    options.status = status;
-  }
-
-  return options;
 }
 
-type SessionRow = Omit<SessionHandle, "createdAt" | "updatedAt"> & {
-  createdAt: string;
-  updatedAt: string;
-};
+type SessionRow = Json<SessionHandle>;
 
 async function readLibrary(options: SessionsOptions) {
   const params = new URLSearchParams();

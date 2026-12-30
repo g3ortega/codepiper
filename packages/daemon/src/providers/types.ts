@@ -1,14 +1,6 @@
 import type { ProviderInfo } from "../../../core";
 import type { LaunchModel } from "../../../core/src/launchModel";
 
-export type {
-  ProviderCapabilities,
-  ProviderLaunchHints,
-  ProviderMetricsChannel,
-  ProviderPolicyChannel,
-  ProviderResumeCommandHints,
-} from "../../../core";
-
 export interface ProviderPrepareSessionArgs {
   sessionId: string;
   runtimeDir: string;
@@ -16,16 +8,9 @@ export interface ProviderPrepareSessionArgs {
   secret: string;
 }
 
-export interface ProviderPrepareSessionResult {
-  settingsPath?: string;
-  cleanupArtifacts?: string[];
-}
-
-export type ProviderResumeMode = "resume" | "fork";
-
 export interface ProviderResumeTarget {
   providerSessionId: string;
-  mode?: ProviderResumeMode;
+  mode?: "resume" | "fork";
   /** The CLI reserved this ID but saved nothing under it. */
   unused?: boolean;
   /** Claude's own background job that still runs the conversation. */
@@ -42,6 +27,7 @@ export interface ProviderBuildCommandArgs extends LaunchModel {
 }
 
 export interface ProviderDefinition extends ProviderInfo {
-  prepareSession?: (args: ProviderPrepareSessionArgs) => Promise<ProviderPrepareSessionResult>;
+  /** Writes the files that the CLI needs and returns the path of its settings. */
+  prepareSession?: (args: ProviderPrepareSessionArgs) => Promise<string>;
   buildCommand: (args: ProviderBuildCommandArgs) => string[];
 }

@@ -1,5 +1,9 @@
 import { isRecord } from "../../../core";
-import type { ListSessionNotificationsOptions, UpsertPushSubscriptionParams } from "../db/db";
+import type {
+  ListSessionNotificationsOptions,
+  PushSubscriptionRecord,
+  UpsertPushSubscriptionParams,
+} from "../db/db";
 import type { PushRuntimeStatus } from "../notifications/pushNotifier";
 import type { RouteContext } from "./routes";
 import { jsonError, parseJsonBody } from "./routeUtils";
@@ -14,40 +18,68 @@ const MAX_NOTIFICATION_READ_SOURCE_LENGTH = 64;
 
 const LOOPBACK_PUSH_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
-function parseBooleanQuery(
-  raw: string | null,
-  fieldName: string
-): { ok: true; value: boolean | undefined } | { ok: false; response: Response } {
-  if (raw === null) {
-    return { ok: true, value: undefined };
-  }
-  if (raw === "true") {
-    return { ok: true, value: true };
-  }
-  if (raw === "false") {
-    return { ok: true, value: false };
-  }
-  return { ok: false, response: jsonError(400, `${fieldName} must be "true" or "false"`) };
+function parseBooleanQuery(raw: string | null, fieldName: string): boolean | undefined | Response {
+  if (raw === null) return;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return jsonError(400, `${fieldName} must be "true" or "false"`);
 }
 
 function parsePositiveIntegerQuery(
   raw: string | null,
   fieldName: string,
   max?: number
-): { ok: true; value: number | undefined } | { ok: false; response: Response } {
-  if (raw === null) {
-    return { ok: true, value: undefined };
-  }
+): number | undefined | Response {
+  if (raw === null) return;
 
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed <= 0) {
-    return { ok: false, response: jsonError(400, `${fieldName} must be a positive integer`) };
+    return jsonError(400, `${fieldName} must be a positive integer`);
   }
   if (max !== undefined && parsed > max) {
-    return { ok: false, response: jsonError(400, `${fieldName} must be <= ${max}`) };
+    return jsonError(400, `${fieldName} must be <= ${max}`);
   }
+  return parsed;
+}
 
-  return { ok: true, value: parsed };
+/** Clients can leave the body out. */
+async function parseOptionalBody(req: Request): Promise<Record<string, unknown> | Response> {
+  return req.headers.get("content-length") || req.headers.get("content-type")
+    ? parseJsonBody<Record<string, unknown>>(req)
+    : {};
+}
+
+function parseOptionalText(value: unknown, field: string, max: number) {
+  if (value === undefined) return;
+  if (typeof value !== "string") return jsonError(400, `${field} must be a string`);
+  const text = value.trim();
+  if (text.length > max) return jsonError(400, `${field} must be <= ${max} characters`);
+  return text || undefined;
+}
+
+function parseReadSource(value: unknown, fallback: string) {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || value.trim() === "") {
+    return jsonError(400, "readSource must be a non-empty string");
+  }
+  const source = value.trim();
+  if (source.length > MAX_NOTIFICATION_READ_SOURCE_LENGTH) {
+    return jsonError(
+      400,
+      `readSource must be <= ${MAX_NOTIFICATION_READ_SOURCE_LENGTH} characters`
+    );
+  }
+  return source;
+}
+
+/** Leaves out the keys of the browser. */
+function publicSubscription({
+  endpoint,
+  expirationTime,
+  createdAt,
+  updatedAt,
+}: PushSubscriptionRecord) {
+  return { endpoint, expirationTime, createdAt, updatedAt };
 }
 
 function validateSessionExists(ctx: RouteContext, sessionId: string): Response | null {
@@ -58,34 +90,26 @@ function validateSessionExists(ctx: RouteContext, sessionId: string): Response |
   return null;
 }
 
-function normalizePushEndpoint(
-  endpoint: string
-): { ok: true; value: string } | { ok: false; response: Response } {
+function normalizePushEndpoint(endpoint: string): string | Response {
   let parsed: URL;
   try {
     parsed = new URL(endpoint);
   } catch {
-    return { ok: false, response: jsonError(400, "endpoint must be a valid URL") };
+    return jsonError(400, "endpoint must be a valid URL");
   }
 
   if (parsed.username || parsed.password) {
-    return {
-      ok: false,
-      response: jsonError(400, "endpoint must not include username or password"),
-    };
+    return jsonError(400, "endpoint must not include username or password");
   }
 
   const protocol = parsed.protocol.toLowerCase();
   const hostname = parsed.hostname.toLowerCase();
   const isLoopbackHttp = protocol === "http:" && LOOPBACK_PUSH_HOSTS.has(hostname);
   if (!(protocol === "https:" || isLoopbackHttp)) {
-    return {
-      ok: false,
-      response: jsonError(400, "endpoint must use https (http is allowed only for localhost)"),
-    };
+    return jsonError(400, "endpoint must use https (http is allowed only for localhost)");
   }
 
-  return { ok: true, value: parsed.toString() };
+  return parsed.toString();
 }
 
 function getFallbackPushStatus(): PushRuntimeStatus {
@@ -97,73 +121,53 @@ function getFallbackPushStatus(): PushRuntimeStatus {
   };
 }
 
-function parsePushSubscriptionInput(
-  value: unknown
-): { ok: true; value: UpsertPushSubscriptionParams } | { ok: false; response: Response } {
+function parsePushSubscriptionInput(value: unknown): UpsertPushSubscriptionParams | Response {
   if (!isRecord(value)) {
-    return { ok: false, response: jsonError(400, "Push subscription payload must be an object") };
+    return jsonError(400, "Push subscription payload must be an object");
   }
 
   const endpointRaw = value.endpoint;
   if (typeof endpointRaw !== "string" || endpointRaw.trim() === "") {
-    return { ok: false, response: jsonError(400, "endpoint must be a non-empty string") };
+    return jsonError(400, "endpoint must be a non-empty string");
   }
-  const endpoint = endpointRaw.trim();
-  if (endpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
-    return {
-      ok: false,
-      response: jsonError(400, `endpoint must be at most ${MAX_PUSH_ENDPOINT_LENGTH} characters`),
-    };
+  const trimmed = endpointRaw.trim();
+  if (trimmed.length > MAX_PUSH_ENDPOINT_LENGTH) {
+    return jsonError(400, `endpoint must be at most ${MAX_PUSH_ENDPOINT_LENGTH} characters`);
   }
-  const normalizedEndpoint = normalizePushEndpoint(endpoint);
-  if (!normalizedEndpoint.ok) {
-    return normalizedEndpoint;
-  }
+  const endpoint = normalizePushEndpoint(trimmed);
+  if (endpoint instanceof Response) return endpoint;
 
   const keysRaw = value.keys;
   if (!isRecord(keysRaw)) {
-    return { ok: false, response: jsonError(400, "keys must be an object") };
+    return jsonError(400, "keys must be an object");
   }
 
   const p256dhRaw = keysRaw.p256dh;
   const authRaw = keysRaw.auth;
   if (typeof p256dhRaw !== "string" || p256dhRaw.trim() === "") {
-    return { ok: false, response: jsonError(400, "keys.p256dh must be a non-empty string") };
+    return jsonError(400, "keys.p256dh must be a non-empty string");
   }
   if (typeof authRaw !== "string" || authRaw.trim() === "") {
-    return { ok: false, response: jsonError(400, "keys.auth must be a non-empty string") };
+    return jsonError(400, "keys.auth must be a non-empty string");
   }
   const p256dh = p256dhRaw.trim();
   const auth = authRaw.trim();
   if (p256dh.length > MAX_PUSH_KEY_LENGTH || auth.length > MAX_PUSH_KEY_LENGTH) {
-    return {
-      ok: false,
-      response: jsonError(400, `push keys must be at most ${MAX_PUSH_KEY_LENGTH} characters`),
-    };
+    return jsonError(400, `push keys must be at most ${MAX_PUSH_KEY_LENGTH} characters`);
   }
 
   let expirationTime: number | null = null;
   if (value.expirationTime !== undefined && value.expirationTime !== null) {
     if (!(typeof value.expirationTime === "number" && Number.isFinite(value.expirationTime))) {
-      return { ok: false, response: jsonError(400, "expirationTime must be a number or null") };
+      return jsonError(400, "expirationTime must be a number or null");
     }
     if (value.expirationTime < 0) {
-      return {
-        ok: false,
-        response: jsonError(400, "expirationTime must be greater than or equal to 0"),
-      };
+      return jsonError(400, "expirationTime must be greater than or equal to 0");
     }
     expirationTime = Math.floor(value.expirationTime);
   }
 
-  return {
-    ok: true,
-    value: {
-      endpoint: normalizedEndpoint.value,
-      keys: { p256dh, auth },
-      expirationTime,
-    },
-  };
+  return { endpoint, keys: { p256dh, auth }, expirationTime };
 }
 
 /**
@@ -174,24 +178,18 @@ export async function handleListNotifications(req: Request, ctx: RouteContext): 
   const sessionId = url.searchParams.get("sessionId");
   const eventType = url.searchParams.get("eventType");
 
-  const unreadOnlyResult = parseBooleanQuery(url.searchParams.get("unreadOnly"), "unreadOnly");
-  if (!unreadOnlyResult.ok) {
-    return unreadOnlyResult.response;
-  }
+  const unreadOnly = parseBooleanQuery(url.searchParams.get("unreadOnly"), "unreadOnly");
+  if (unreadOnly instanceof Response) return unreadOnly;
 
-  const beforeResult = parsePositiveIntegerQuery(url.searchParams.get("before"), "before");
-  if (!beforeResult.ok) {
-    return beforeResult.response;
-  }
+  const before = parsePositiveIntegerQuery(url.searchParams.get("before"), "before");
+  if (before instanceof Response) return before;
 
-  const limitResult = parsePositiveIntegerQuery(
+  const limit = parsePositiveIntegerQuery(
     url.searchParams.get("limit"),
     "limit",
     MAX_NOTIFICATION_LIMIT
   );
-  if (!limitResult.ok) {
-    return limitResult.response;
-  }
+  if (limit instanceof Response) return limit;
 
   if (sessionId) {
     const sessionValidation = validateSessionExists(ctx, sessionId);
@@ -203,9 +201,9 @@ export async function handleListNotifications(req: Request, ctx: RouteContext): 
   const options: ListSessionNotificationsOptions = {
     sessionId: sessionId ?? undefined,
     eventType: eventType ?? undefined,
-    unreadOnly: unreadOnlyResult.value,
-    before: beforeResult.value,
-    limit: limitResult.value,
+    unreadOnly,
+    before,
+    limit,
   };
 
   const notifications = ctx.db.listSessionNotifications(options);
@@ -242,60 +240,21 @@ export async function handleSendTestPushNotification(
     return jsonError(503, "Push notifier is unavailable");
   }
 
-  let body: { title?: unknown; body?: unknown; sessionId?: unknown } = {};
-  if (req.headers.get("content-length") || req.headers.get("content-type")) {
-    const parsed = await parseJsonBody<{ title?: unknown; body?: unknown; sessionId?: unknown }>(
-      req
-    );
-    if (!parsed.ok) {
-      return parsed.response;
-    }
-    body = parsed.body;
-  }
+  const input = await parseOptionalBody(req);
+  if (input instanceof Response) return input;
 
-  let title: string | undefined;
-  if (body.title !== undefined) {
-    if (typeof body.title !== "string") {
-      return jsonError(400, "title must be a string");
-    }
-    const normalized = body.title.trim();
-    if (normalized.length > MAX_PUSH_TEST_TITLE_LENGTH) {
-      return jsonError(400, `title must be <= ${MAX_PUSH_TEST_TITLE_LENGTH} characters`);
-    }
-    if (normalized.length > 0) {
-      title = normalized;
-    }
-  }
+  const title = parseOptionalText(input.title, "title", MAX_PUSH_TEST_TITLE_LENGTH);
+  if (title instanceof Response) return title;
+  const body = parseOptionalText(input.body, "body", MAX_PUSH_TEST_BODY_LENGTH);
+  if (body instanceof Response) return body;
+  const sessionId = parseOptionalText(
+    input.sessionId,
+    "sessionId",
+    MAX_PUSH_TEST_SESSION_ID_LENGTH
+  );
+  if (sessionId instanceof Response) return sessionId;
 
-  let pushBody: string | undefined;
-  if (body.body !== undefined) {
-    if (typeof body.body !== "string") {
-      return jsonError(400, "body must be a string");
-    }
-    const normalized = body.body.trim();
-    if (normalized.length > MAX_PUSH_TEST_BODY_LENGTH) {
-      return jsonError(400, `body must be <= ${MAX_PUSH_TEST_BODY_LENGTH} characters`);
-    }
-    if (normalized.length > 0) {
-      pushBody = normalized;
-    }
-  }
-
-  let sessionId: string | undefined;
-  if (body.sessionId !== undefined) {
-    if (typeof body.sessionId !== "string") {
-      return jsonError(400, "sessionId must be a string");
-    }
-    const normalized = body.sessionId.trim();
-    if (normalized.length > MAX_PUSH_TEST_SESSION_ID_LENGTH) {
-      return jsonError(400, `sessionId must be <= ${MAX_PUSH_TEST_SESSION_ID_LENGTH} characters`);
-    }
-    if (normalized.length > 0) {
-      sessionId = normalized;
-    }
-  }
-
-  const result = await ctx.pushNotifier.sendTestNotification({ title, body: pushBody, sessionId });
+  const result = await ctx.pushNotifier.sendTestNotification({ title, body, sessionId });
   return Response.json({ result });
 }
 
@@ -312,36 +271,18 @@ export async function handleMarkNotificationRead(
     return jsonError(400, "notificationId must be a positive integer");
   }
 
-  let readSource: string | undefined;
-  if (req.headers.get("content-length") || req.headers.get("content-type")) {
-    const parsed = await parseJsonBody<{ readSource?: unknown }>(req);
-    if (!parsed.ok) {
-      return parsed.response;
-    }
-
-    if (parsed.body.readSource !== undefined) {
-      if (typeof parsed.body.readSource !== "string" || parsed.body.readSource.trim() === "") {
-        return jsonError(400, "readSource must be a non-empty string");
-      }
-      const normalized = parsed.body.readSource.trim();
-      if (normalized.length > MAX_NOTIFICATION_READ_SOURCE_LENGTH) {
-        return jsonError(
-          400,
-          `readSource must be <= ${MAX_NOTIFICATION_READ_SOURCE_LENGTH} characters`
-        );
-      }
-      readSource = normalized;
-    }
-  }
+  const body = await parseOptionalBody(req);
+  if (body instanceof Response) return body;
+  const readSource = parseReadSource(body.readSource, "click");
+  if (readSource instanceof Response) return readSource;
 
   const readAt = new Date();
-  const normalizedReadSource = readSource ?? "click";
-  const changed = ctx.db.markSessionNotificationRead(notificationId, normalizedReadSource, readAt);
+  const changed = ctx.db.markSessionNotificationRead(notificationId, readSource, readAt);
   if (changed) {
     ctx.eventBus.emit("notification:read", {
       id: notificationId,
       readAt,
-      readSource: normalizedReadSource,
+      readSource,
     });
     ctx.eventBus.emit("notification:counts_updated", ctx.db.getSessionNotificationCounts());
   }
@@ -356,14 +297,8 @@ export async function handleMarkNotificationsRead(
   req: Request,
   ctx: RouteContext
 ): Promise<Response> {
-  let body: { sessionId?: unknown; readSource?: unknown } = {};
-  if (req.headers.get("content-length") || req.headers.get("content-type")) {
-    const parsed = await parseJsonBody<{ sessionId?: unknown; readSource?: unknown }>(req);
-    if (!parsed.ok) {
-      return parsed.response;
-    }
-    body = parsed.body;
-  }
+  const body = await parseOptionalBody(req);
+  if (body instanceof Response) return body;
 
   let sessionId: string | undefined;
   if (body.sessionId !== undefined) {
@@ -377,33 +312,20 @@ export async function handleMarkNotificationsRead(
     }
   }
 
-  let readSource: string | undefined;
-  if (body.readSource !== undefined) {
-    if (typeof body.readSource !== "string" || body.readSource.trim() === "") {
-      return jsonError(400, "readSource must be a non-empty string");
-    }
-    const normalized = body.readSource.trim();
-    if (normalized.length > MAX_NOTIFICATION_READ_SOURCE_LENGTH) {
-      return jsonError(
-        400,
-        `readSource must be <= ${MAX_NOTIFICATION_READ_SOURCE_LENGTH} characters`
-      );
-    }
-    readSource = normalized;
-  }
+  const readSource = parseReadSource(body.readSource, "bulk");
+  if (readSource instanceof Response) return readSource;
 
   const readAt = new Date();
-  const normalizedReadSource = readSource ?? "bulk";
   const updated = ctx.db.markSessionNotificationsRead({
     sessionId,
-    readSource: normalizedReadSource,
+    readSource,
     readAt,
   });
   if (updated > 0) {
     ctx.eventBus.emit("notification:read", {
       id: null,
       readAt,
-      readSource: normalizedReadSource,
+      readSource,
       sessionId: sessionId ?? null,
       bulk: true,
       updated,
@@ -444,19 +366,17 @@ export async function handleUpdateSessionNotificationPrefs(
     return sessionValidation;
   }
 
-  const parsed = await parseJsonBody<{ enabled?: unknown }>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
+  const body = await parseJsonBody<{ enabled?: unknown }>(req);
+  if (body instanceof Response) return body;
 
-  if (parsed.body.enabled === undefined) {
+  if (body.enabled === undefined) {
     return jsonError(400, "Missing required field: enabled");
   }
-  if (!(parsed.body.enabled === null || typeof parsed.body.enabled === "boolean")) {
+  if (!(body.enabled === null || typeof body.enabled === "boolean")) {
     return jsonError(400, "enabled must be a boolean or null");
   }
 
-  const prefs = ctx.db.setSessionNotificationPrefs(sessionId, parsed.body.enabled);
+  const prefs = ctx.db.setSessionNotificationPrefs(sessionId, body.enabled);
   return Response.json({ prefs });
 }
 
@@ -467,12 +387,7 @@ export async function handleListPushSubscriptions(
   _req: Request,
   ctx: RouteContext
 ): Promise<Response> {
-  const subscriptions = ctx.db.listPushSubscriptions().map((subscription) => ({
-    endpoint: subscription.endpoint,
-    expirationTime: subscription.expirationTime,
-    createdAt: subscription.createdAt,
-    updatedAt: subscription.updatedAt,
-  }));
+  const subscriptions = ctx.db.listPushSubscriptions().map(publicSubscription);
   return Response.json({ subscriptions });
 }
 
@@ -483,25 +398,13 @@ export async function handleUpsertPushSubscription(
   req: Request,
   ctx: RouteContext
 ): Promise<Response> {
-  const parsed = await parseJsonBody<Record<string, unknown>>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
+  const body = await parseJsonBody<unknown>(req);
+  if (body instanceof Response) return body;
+  const input = parsePushSubscriptionInput(body);
+  if (input instanceof Response) return input;
 
-  const subscription = parsePushSubscriptionInput(parsed.body);
-  if (!subscription.ok) {
-    return subscription.response;
-  }
-
-  const stored = ctx.db.upsertPushSubscription(subscription.value);
-  return Response.json({
-    subscription: {
-      endpoint: stored.endpoint,
-      expirationTime: stored.expirationTime,
-      createdAt: stored.createdAt,
-      updatedAt: stored.updatedAt,
-    },
-  });
+  const stored = ctx.db.upsertPushSubscription(input);
+  return Response.json({ subscription: publicSubscription(stored) });
 }
 
 /**
@@ -511,15 +414,13 @@ export async function handleDeletePushSubscription(
   req: Request,
   ctx: RouteContext
 ): Promise<Response> {
-  const parsed = await parseJsonBody<{ endpoint?: unknown }>(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
+  const body = await parseJsonBody<{ endpoint?: unknown }>(req);
+  if (body instanceof Response) return body;
 
-  if (typeof parsed.body.endpoint !== "string" || parsed.body.endpoint.trim() === "") {
+  if (typeof body.endpoint !== "string" || body.endpoint.trim() === "") {
     return jsonError(400, "endpoint must be a non-empty string");
   }
 
-  const deleted = ctx.db.deletePushSubscription(parsed.body.endpoint.trim());
+  const deleted = ctx.db.deletePushSubscription(body.endpoint.trim());
   return Response.json({ success: true, deleted });
 }

@@ -6,13 +6,12 @@ interface Props {
   title: string;
   description: string;
   publishDate: string;
-  author: { name: string; avatar?: string };
+  author: string;
   tags: string[];
   heroImage?: string;
-  readingTime?: string;
 }
 
-const { title, description, publishDate, author, tags, heroImage, readingTime } = Astro.props;
+const { title, description, publishDate, author, tags, heroImage } = Astro.props;
 
 const formattedDate = new Date(publishDate).toLocaleDateString("en-US", {
   year: "numeric",
@@ -51,16 +50,12 @@ const formattedDate = new Date(publishDate).toLocaleDateString("en-US", {
 
         <div class="mt-6 flex items-center gap-4 text-sm">
           <div class="flex items-center gap-2.5">
-            {author.avatar ? (
-              <img src={author.avatar} alt={author.name} class="w-8 h-8 rounded-full" />
-            ) : (
-              <div class="w-8 h-8 rounded-full bg-primary/12 flex items-center justify-center">
-                <span class="text-xs font-semibold text-primary">
-                  {author.name.charAt(0).toUpperCase()}
-                </span>
-              </div>
-            )}
-            <span class="text-foreground font-medium">{author.name}</span>
+            <div class="w-8 h-8 rounded-full bg-primary/12 flex items-center justify-center">
+              <span class="text-xs font-semibold text-primary">
+                {author.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <span class="text-foreground font-medium">{author}</span>
           </div>
 
           <span class="text-border">&middot;</span>
@@ -68,13 +63,6 @@ const formattedDate = new Date(publishDate).toLocaleDateString("en-US", {
           <time datetime={publishDate} class="text-muted">
             {formattedDate}
           </time>
-
-          {readingTime && (
-            <>
-              <span class="text-border">&middot;</span>
-              <span class="text-muted">{readingTime}</span>
-            </>
-          )}
         </div>
 
         {heroImage && (

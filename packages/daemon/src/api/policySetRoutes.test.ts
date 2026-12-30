@@ -11,6 +11,10 @@ import {
 } from "./policySetRoutes";
 import type { RouteContext } from "./routes";
 
+/** The handlers take the ids as arguments, so every request can use the same address. */
+const request = (body?: object) =>
+  new Request("http://localhost/", { method: "POST", body: JSON.stringify(body) });
+
 describe("Policy Set API Routes", () => {
   let db: Database;
   let ctx: RouteContext;
@@ -24,7 +28,6 @@ describe("Policy Set API Routes", () => {
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
 
     db.createPolicy({
@@ -56,41 +59,23 @@ describe("Policy Set API Routes", () => {
   });
 
   test("POST /policy-sets returns 409 for duplicate id", async () => {
-    const firstReq = new Request("http://localhost/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({
-        id: "set-1",
-        name: "My Policy Set",
-      }),
-    });
-    const firstRes = await handleCreatePolicySet(firstReq, ctx);
-    expect(firstRes.status).toBe(201);
+    const first = await handleCreatePolicySet(request({ id: "set-1", name: "My Policy Set" }), ctx);
+    expect(first.status).toBe(201);
 
-    const duplicateReq = new Request("http://localhost/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({
-        id: "set-1",
-        name: "Another Name",
-      }),
-    });
-    const duplicateRes = await handleCreatePolicySet(duplicateReq, ctx);
-    expect(duplicateRes.status).toBe(409);
-
-    const body = await duplicateRes.json();
-    expect(body.error).toContain("already exists");
+    const res = await handleCreatePolicySet(request({ id: "set-1", name: "Another Name" }), ctx);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("already exists");
   });
 
   test("POST /policy-sets returns 422 for missing policy references", async () => {
-    const req = new Request("http://localhost/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({
+    const res = await handleCreatePolicySet(
+      request({
         id: "set-missing-policy",
         name: "Set with missing policy",
         policyIds: ["policy-1", "missing-policy"],
       }),
-    });
-
-    const res = await handleCreatePolicySet(req, ctx);
+      ctx
+    );
     expect(res.status).toBe(422);
 
     const body = await res.json();
@@ -99,122 +84,64 @@ describe("Policy Set API Routes", () => {
   });
 
   test("POST /policy-sets/:id/policies returns 409 when member already exists", async () => {
-    db.createPolicySet({
-      id: "set-members",
-      name: "Set Members",
-      policyIds: ["policy-1"],
-    });
+    db.createPolicySet({ id: "set-members", name: "Set Members", policyIds: ["policy-1"] });
 
-    const req = new Request("http://localhost/policy-sets/set-members/policies", {
-      method: "POST",
-      body: JSON.stringify({ policyId: "policy-1" }),
-    });
-
-    const res = await handleAddPolicyToSet(req, ctx, "set-members");
+    const res = await handleAddPolicyToSet(request({ policyId: "policy-1" }), ctx, "set-members");
     expect(res.status).toBe(409);
-
-    const body = await res.json();
-    expect(body.error).toContain("already a member");
+    expect((await res.json()).error).toContain("already a member");
   });
 
   test("POST /sessions/:id/policy-sets returns 404 for missing session", async () => {
-    db.createPolicySet({
-      id: "set-apply",
-      name: "Apply Set",
-      policyIds: ["policy-1"],
-    });
+    db.createPolicySet({ id: "set-apply", name: "Apply Set", policyIds: ["policy-1"] });
 
-    const req = new Request("http://localhost/sessions/missing/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({ policySetId: "set-apply" }),
-    });
-
-    const res = await handleApplyPolicySetToSession(req, ctx, "missing-session");
-    expect(res.status).toBe(404);
+    const req = request({ policySetId: "set-apply" });
+    expect((await handleApplyPolicySetToSession(req, ctx, "missing-session")).status).toBe(404);
   });
 
   test("POST /sessions/:id/policy-sets returns 409 when policy set already applied", async () => {
-    db.createPolicySet({
-      id: "set-applied",
-      name: "Applied Set",
-      policyIds: ["policy-1"],
-    });
+    db.createPolicySet({ id: "set-applied", name: "Applied Set", policyIds: ["policy-1"] });
+    const apply = () =>
+      handleApplyPolicySetToSession(request({ policySetId: "set-applied" }), ctx, "session-1");
 
-    const firstReq = new Request("http://localhost/sessions/session-1/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({ policySetId: "set-applied" }),
-    });
-    const firstRes = await handleApplyPolicySetToSession(firstReq, ctx, "session-1");
-    expect(firstRes.status).toBe(200);
-
-    const duplicateReq = new Request("http://localhost/sessions/session-1/policy-sets", {
-      method: "POST",
-      body: JSON.stringify({ policySetId: "set-applied" }),
-    });
-    const duplicateRes = await handleApplyPolicySetToSession(duplicateReq, ctx, "session-1");
-    expect(duplicateRes.status).toBe(409);
-
-    const body = await duplicateRes.json();
-    expect(body.error).toContain("already applied");
+    expect((await apply()).status).toBe(200);
+    const res = await apply();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("already applied");
   });
 
   test("DELETE /policy-sets/:id/policies/:policyId returns 404 when membership is missing", async () => {
-    db.createPolicySet({
-      id: "set-remove",
-      name: "Remove Set",
-      policyIds: ["policy-1"],
-    });
+    db.createPolicySet({ id: "set-remove", name: "Remove Set", policyIds: ["policy-1"] });
 
-    const req = new Request("http://localhost/policy-sets/set-remove/policies/policy-2", {
-      method: "DELETE",
-    });
-
-    const res = await handleRemovePolicyFromSet(req, ctx, "set-remove", "policy-2");
+    const res = await handleRemovePolicyFromSet(request(), ctx, "set-remove", "policy-2");
     expect(res.status).toBe(404);
-
-    const body = await res.json();
-    expect(body.error).toContain("not a member");
+    expect((await res.json()).error).toContain("not a member");
   });
 
   test("DELETE /sessions/:id/policy-sets/:setId returns 404 when binding is missing", async () => {
-    db.createPolicySet({
-      id: "set-not-bound",
-      name: "Not Bound",
-      policyIds: ["policy-1"],
-    });
+    db.createPolicySet({ id: "set-not-bound", name: "Not Bound", policyIds: ["policy-1"] });
 
-    const req = new Request("http://localhost/sessions/session-1/policy-sets/set-not-bound", {
-      method: "DELETE",
-    });
-
-    const res = await handleRemovePolicySetFromSession(req, ctx, "session-1", "set-not-bound");
+    const res = await handleRemovePolicySetFromSession(
+      request(),
+      ctx,
+      "session-1",
+      "set-not-bound"
+    );
     expect(res.status).toBe(404);
-
-    const body = await res.json();
-    expect(body.error).toContain("not applied");
+    expect((await res.json()).error).toContain("not applied");
   });
 
   test("GET /sessions/:id/policy-sets returns 404 for missing session", async () => {
-    const req = new Request("http://localhost/sessions/missing/policy-sets");
-    const res = await handleGetSessionPolicySets(req, ctx, "missing-session");
+    const res = await handleGetSessionPolicySets(request(), ctx, "missing-session");
     expect(res.status).toBe(404);
   });
 
-  test("GET /policy-decisions returns 422 for invalid decision query", async () => {
-    const req = new Request("http://localhost/policy-decisions?decision=maybe");
+  test.each([
+    ["decision", "maybe"],
+    ["limit", "0"],
+  ])("GET /policy-decisions returns 422 for invalid %s query", async (name, value) => {
+    const req = new Request(`http://localhost/policy-decisions?${name}=${value}`);
     const res = await handleListPolicyDecisions(req, ctx);
     expect(res.status).toBe(422);
-
-    const body = await res.json();
-    expect(body.error).toContain("decision");
-  });
-
-  test("GET /policy-decisions returns 422 for invalid limit query", async () => {
-    const req = new Request("http://localhost/policy-decisions?limit=0");
-    const res = await handleListPolicyDecisions(req, ctx);
-    expect(res.status).toBe(422);
-
-    const body = await res.json();
-    expect(body.error).toContain("limit");
+    expect((await res.json()).error).toContain(name);
   });
 });

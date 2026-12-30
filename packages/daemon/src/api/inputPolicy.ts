@@ -2,17 +2,18 @@ import * as crypto from "node:crypto";
 import type { EventBus, SessionHandle } from "../../../core";
 import type { Database } from "../db/db";
 import { getProviderDefinition } from "../providers/registry";
-import type { AuditLogger } from "../sessions/auditLogger";
 import type { PolicyEngine } from "../sessions/policyEngine";
-import type { PermissionRequest } from "../sessions/policyTypes";
+import type { PermissionRequest, PolicyAction } from "../sessions/policyTypes";
 import { isDangerousModeMetadata, type SessionManager } from "../sessions/sessionManager";
 
 interface InputPolicyContext {
   sessionManager: Pick<SessionManager, "getSession">;
-  db: Pick<Database, "getSession" | "getEffectivePolicies" | "insertEvent">;
+  db: Pick<
+    Database,
+    "getSession" | "getEffectivePolicies" | "insertEvent" | "insertPolicyDecision"
+  >;
   eventBus: Pick<EventBus, "emit">;
   policyEngine: Pick<PolicyEngine, "evaluate" | "getDefaultAction">;
-  auditLogger: Pick<AuditLogger, "logDecision">;
 }
 
 export type InputPolicyRequest =
@@ -26,43 +27,24 @@ export type InputPolicyRequest =
       keys: string[];
     };
 
-export interface InputPolicyResult {
-  allowed: boolean;
-  sessionExists: boolean;
-  provider?: SessionHandle["provider"];
-  status?: number;
-  error?: string;
-  policyAction?: "allow" | "deny" | "ask";
-}
-
 export class InputPolicyBlockedError extends Error {
   readonly code = "policy_blocked";
   readonly status: number;
-  readonly policyAction: "allow" | "deny" | "ask";
-  readonly provider?: SessionHandle["provider"];
+  readonly policyAction: PolicyAction;
+  readonly provider: SessionHandle["provider"];
 
-  constructor(result: InputPolicyResult) {
-    const message = result.error || "Input blocked by policy";
-    super(message);
+  constructor(block: {
+    status: number;
+    error: string;
+    policyAction: PolicyAction;
+    provider: SessionHandle["provider"];
+  }) {
+    super(block.error);
     this.name = "InputPolicyBlockedError";
-    this.status = result.status ?? 403;
-    this.policyAction = result.policyAction ?? "deny";
-    this.provider = result.provider;
+    this.status = block.status;
+    this.policyAction = block.policyAction;
+    this.provider = block.provider;
   }
-}
-
-export function assertInputPolicyAllowed(result: InputPolicyResult): void {
-  if (result.allowed) {
-    return;
-  }
-  throw new InputPolicyBlockedError(result);
-}
-
-function resolveSessionForPolicy(
-  ctx: InputPolicyContext,
-  sessionId: string
-): SessionHandle | undefined {
-  return ctx.sessionManager.getSession(sessionId) ?? ctx.db.getSession(sessionId);
 }
 
 function hashString(value: string): string {
@@ -98,79 +80,27 @@ function buildPolicyRequest(
   };
 }
 
-function buildPayload(
-  session: SessionHandle,
-  request: InputPolicyRequest,
-  decision: {
-    policyAction: "allow" | "deny" | "ask";
-    effectiveAction: "allow" | "deny";
-    policyId?: string;
-    ruleId?: string;
-    reason: string;
-  }
-): Record<string, unknown> {
-  const basePayload: Record<string, unknown> = {
-    provider: session.provider,
-    tool: request.kind === "text" ? "terminal_input" : "terminal_keys",
-    policyAction: decision.policyAction,
-    effectiveAction: decision.effectiveAction,
-    policyId: decision.policyId,
-    ruleId: decision.ruleId,
-    reason: decision.reason,
-  };
-
-  if (request.kind === "text") {
-    basePayload.newline = request.newline;
-    basePayload.inputBytes = Buffer.byteLength(request.input, "utf8");
-    basePayload.inputHash = hashString(request.input);
-    return basePayload;
-  }
-
-  basePayload.keysCount = request.keys.length;
-  basePayload.keysHash = hashString(JSON.stringify(request.keys));
-  return basePayload;
-}
-
-function buildAuditArgs(
-  session: SessionHandle,
-  request: InputPolicyRequest
-): Record<string, unknown> {
-  if (request.kind === "text") {
-    return {
-      provider: session.provider,
-      newline: request.newline,
-      inputBytes: Buffer.byteLength(request.input, "utf8"),
-      inputHash: hashString(request.input),
-    };
-  }
-
-  return {
-    provider: session.provider,
-    keysCount: request.keys.length,
-    keysHash: hashString(JSON.stringify(request.keys)),
-  };
-}
-
+/** Checks input against the policies and throws InputPolicyBlockedError when they refuse it. */
 export async function enforceInputPolicyPreflight(
   ctx: InputPolicyContext,
   sessionId: string,
   request: InputPolicyRequest
-): Promise<InputPolicyResult> {
-  const session = resolveSessionForPolicy(ctx, sessionId);
+): Promise<void> {
+  const session = ctx.sessionManager.getSession(sessionId) ?? ctx.db.getSession(sessionId);
   if (!session) {
-    return { allowed: true, sessionExists: false };
+    return;
   }
 
   const providerDefinition = getProviderDefinition(session.provider);
   if (providerDefinition.capabilities.policyChannel !== "input-preflight") {
-    return { allowed: true, sessionExists: true, provider: session.provider };
+    return;
   }
 
   if (
     providerDefinition.capabilities.supportsDangerousMode &&
     isDangerousModeMetadata(session.metadata)
   ) {
-    return { allowed: true, sessionExists: true, provider: session.provider };
+    return;
   }
 
   const policyRequest = buildPolicyRequest(session, sessionId, request);
@@ -200,13 +130,27 @@ export async function enforceInputPolicyPreflight(
     }
   }
 
-  const payload = buildPayload(session, request, {
+  const sizes =
+    request.kind === "text"
+      ? {
+          newline: request.newline,
+          inputBytes: Buffer.byteLength(request.input, "utf8"),
+          inputHash: hashString(request.input),
+        }
+      : {
+          keysCount: request.keys.length,
+          keysHash: hashString(JSON.stringify(request.keys)),
+        };
+  const payload = {
+    provider: session.provider,
+    tool: policyRequest.tool,
     policyAction: policyDecision.action,
     effectiveAction,
     policyId: policyDecision.policyId,
     ruleId: policyDecision.ruleId,
     reason: responseMessage,
-  });
+    ...sizes,
+  };
 
   const eventId = ctx.db.insertEvent({
     sessionId,
@@ -224,29 +168,22 @@ export async function enforceInputPolicyPreflight(
     payload,
   });
 
-  ctx.auditLogger.logDecision({
+  ctx.db.insertPolicyDecision({
     sessionId,
     eventId,
+    policyId: policyDecision.policyId,
     toolName: policyRequest.tool,
-    args: buildAuditArgs(session, request),
-    decision: policyDecision,
+    args: { provider: session.provider, ...sizes },
+    decision: policyDecision.action,
+    reason: policyDecision.reason,
   });
 
   if (effectiveAction === "deny") {
-    return {
-      allowed: false,
-      sessionExists: true,
-      provider: session.provider,
+    throw new InputPolicyBlockedError({
       status: responseStatus,
       error: responseMessage,
       policyAction: policyDecision.action,
-    };
+      provider: session.provider,
+    });
   }
-
-  return {
-    allowed: true,
-    sessionExists: true,
-    provider: session.provider,
-    policyAction: policyDecision.action,
-  };
 }

@@ -1,17 +1,13 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true
+    "composite": true,
+    "noUncheckedIndexedAccess": true
   },
   "include": [
     "src/**/*.ts",
     "../core/src/**/*.ts",
     "../providers/claude-code/src/overlaySettings.ts"
   ],
-  "exclude": [
-    "src/**/*.test.ts",
-    "src/**/*.spec.ts",
-    "../core/src/**/*.test.ts",
-    "../core/src/**/*.spec.ts"
-  ]
+  "exclude": ["src/**/*.test.ts", "../core/src/**/*.test.ts"]
 }

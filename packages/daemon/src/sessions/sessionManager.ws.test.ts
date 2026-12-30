@@ -27,13 +27,8 @@ describe("SessionManager WebSocket Integration", () => {
     mockWsManager = {
       broadcastPtyData: mock(() => {}),
       broadcastSessionChange: mock(() => {}),
-      getConnectionCount: mock(() => 0),
-      handleConnect: mock(() => {}),
-      handleDisconnect: mock(() => {}),
-      handleMessage: mock(() => {}),
-      handleProviderEvent: mock(() => {}),
-      shutdown: mock(() => {}),
     } as unknown as WebSocketManager;
+    sessionManager.setWebSocketManager(mockWsManager);
   });
 
   it("updates the waiting queue and SQLite together without reviving a stopped process", async () => {
@@ -47,7 +42,6 @@ describe("SessionManager WebSocket Integration", () => {
       write: () => {},
       readPaneState: async () => "input",
     } as unknown as TmuxSession);
-    sessionManager.setWebSocketManager(mockWsManager);
     async function event(event: string, type?: string) {
       const response = await handleHookEvent(
         new Request("http://localhost/hooks/claude", {
@@ -84,172 +78,32 @@ describe("SessionManager WebSocket Integration", () => {
     db.close();
   });
 
-  it("should broadcast PTY data when WebSocketManager is set", async () => {
-    sessionManager.setWebSocketManager(mockWsManager);
+  const id = "test-session";
+  const registerStarting = (manager: SessionManager) => {
+    const times = { createdAt: new Date(), updatedAt: new Date() };
+    manager.registerSession(
+      { id, provider: "claude-code", cwd: "/tmp", status: "STARTING", ...times },
+      { closed: false } as TmuxSession
+    );
+  };
 
-    const sessionId = "test-session-123";
-    const ptyOutput = "Hello from PTY\n";
-
-    const mockPty = {
-      pid: 12345,
-      closed: false,
-      write: mock(() => {}),
-      resize: mock(() => {}),
-      kill: mock(() => Promise.resolve()),
-      waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as TmuxSession;
-
-    const session = {
-      id: sessionId,
-      provider: "claude-code" as const,
-      cwd: "/tmp",
-      status: "STARTING" as const,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      pid: 12345,
-    };
-
-    sessionManager.registerSession(session, mockPty);
-
-    (sessionManager as any).handlePtyData(sessionId, ptyOutput);
-
-    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledTimes(1);
-    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
-  });
-
-  it("should not broadcast PTY data when WebSocketManager is not set", async () => {
-    const sessionId = "test-session-456";
-    const ptyOutput = "Output without WS\n";
-
-    const mockPty = {
-      pid: 12346,
-      closed: false,
-      write: mock(() => {}),
-      resize: mock(() => {}),
-      kill: mock(() => Promise.resolve()),
-      waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as TmuxSession;
-
-    const session = {
-      id: sessionId,
-      provider: "claude-code" as const,
-      cwd: "/tmp",
-      status: "STARTING" as const,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      pid: 12346,
-    };
-
-    sessionManager.registerSession(session, mockPty);
-
-    (sessionManager as any).handlePtyData(sessionId, ptyOutput);
-
-    expect(mockWsManager.broadcastPtyData).not.toHaveBeenCalled();
-  });
-
-  it("should update session status to RUNNING on first PTY output", async () => {
-    sessionManager.setWebSocketManager(mockWsManager);
-
-    const sessionId = "test-session-789";
-    const ptyOutput = "First output\n";
-
-    const mockPty = {
-      pid: 12347,
-      closed: false,
-      write: mock(() => {}),
-      resize: mock(() => {}),
-      kill: mock(() => Promise.resolve()),
-      waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as TmuxSession;
-
-    const session = {
-      id: sessionId,
-      provider: "claude-code" as const,
-      cwd: "/tmp",
-      status: "STARTING" as const,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      pid: 12347,
-    };
-
-    sessionManager.registerSession(session, mockPty);
-
-    (sessionManager as any).handlePtyData(sessionId, ptyOutput);
-
-    const updatedSession = sessionManager.getSession(sessionId);
-    expect(updatedSession?.status).toBe("RUNNING");
-
-    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
-  });
-
-  it("should broadcast multiple PTY outputs in sequence", async () => {
-    sessionManager.setWebSocketManager(mockWsManager);
-
-    const sessionId = "test-session-999";
+  it("sends every output of a terminal in order, and the first one means that it runs", () => {
     const outputs = ["Output 1\n", "Output 2\n", "Output 3\n"];
-
-    const mockPty = {
-      pid: 12348,
-      closed: false,
-      write: mock(() => {}),
-      resize: mock(() => {}),
-      kill: mock(() => Promise.resolve()),
-      waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as TmuxSession;
-
-    const session = {
-      id: sessionId,
-      provider: "claude-code" as const,
-      cwd: "/tmp",
-      status: "RUNNING" as const,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      pid: 12348,
-    };
-
-    sessionManager.registerSession(session, mockPty);
-
+    registerStarting(sessionManager);
     for (const output of outputs) {
-      (sessionManager as any).handlePtyData(sessionId, output);
+      (sessionManager as any).handlePtyData(id, output);
+      expect(sessionManager.getSession(id)?.status).toBe("RUNNING");
     }
 
-    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledTimes(outputs.length);
-
-    for (let i = 0; i < outputs.length; i++) {
-      expect(mockWsManager.broadcastPtyData).toHaveBeenNthCalledWith(i + 1, sessionId, outputs[i]);
-    }
+    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledTimes(3);
+    for (const [i, output] of outputs.entries())
+      expect(mockWsManager.broadcastPtyData).toHaveBeenNthCalledWith(i + 1, id, output);
   });
 
-  it("should allow setting WebSocketManager after SessionManager creation", () => {
-    const newSessionManager = new SessionManager(db, eventBus);
-
-    newSessionManager.setWebSocketManager(mockWsManager);
-
-    const sessionId = "test-session-late";
-    const ptyOutput = "Late WS setup\n";
-
-    const mockPty = {
-      pid: 12349,
-      closed: false,
-      write: mock(() => {}),
-      resize: mock(() => {}),
-      kill: mock(() => Promise.resolve()),
-      waitExit: mock(() => Promise.resolve({ exitCode: 0, signal: null })),
-    } as unknown as TmuxSession;
-
-    const session = {
-      id: sessionId,
-      provider: "claude-code" as const,
-      cwd: "/tmp",
-      status: "STARTING" as const,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      pid: 12349,
-    };
-
-    newSessionManager.registerSession(session, mockPty);
-
-    (newSessionManager as any).handlePtyData(sessionId, ptyOutput);
-    expect(mockWsManager.broadcastPtyData).toHaveBeenCalledWith(sessionId, ptyOutput);
+  it("reads the output of a terminal also when no WebSocket manager is set", () => {
+    const alone = new SessionManager(db, eventBus);
+    registerStarting(alone);
+    (alone as any).handlePtyData(id, "output");
+    expect(alone.getSession(id)?.status).toBe("RUNNING");
   });
 });

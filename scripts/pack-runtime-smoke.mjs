@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -12,14 +11,10 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const ROOT_DIR = resolve(__dirname, "..");
+import { commandRunner, ROOT_DIR } from "./utils/run.mjs";
 
 const { values: args } = parseArgs({
   options: {
@@ -35,34 +30,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-function run(command, commandArgs, options = {}) {
-  const result = spawnSync(command, commandArgs, {
-    cwd: ROOT_DIR,
-    encoding: "utf8",
-    stdio: "pipe",
-    ...options,
-  });
-
-  if (result.error) {
-    fail(`failed to run '${command} ${commandArgs.join(" ")}': ${result.error.message}`);
-  }
-
-  if (result.status !== 0) {
-    const stdout = result.stdout?.trim();
-    const stderr = result.stderr?.trim();
-    fail(
-      [
-        `command failed (${result.status}): ${command} ${commandArgs.join(" ")}`,
-        stdout ? `stdout:\n${stdout}` : "",
-        stderr ? `stderr:\n${stderr}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-    );
-  }
-
-  return result;
-}
+const run = commandRunner({ cwd: ROOT_DIR, fail });
 
 function checkPublishInput({ packagePath, version, cacheDir }, cwd) {
   const result = run(
@@ -154,13 +122,21 @@ function verifyInstall(
   if (run(cli, ["--version"], installed).stdout.trim() !== version) {
     fail("Installed CLI version does not match the package");
   }
+  // A command loads only when it is used. Load every file that main.ts names, so that one
+  // that is missing from the package fails this check.
   run(
     "bun",
-    ["--no-install", "--no-env-file", "-e", 'await import("./packages/daemon/src/api/server.ts")'],
-    {
-      ...installed,
-      cwd: installedPackageRoot,
-    }
+    [
+      "--no-install",
+      "--no-env-file",
+      "-e",
+      `await import("./packages/daemon/src/api/server.ts");
+      const main = await Bun.file("packages/cli/src/main.ts").text();
+      const files = Array.from(main.matchAll(/import\\("(.+?)"\\)/g), ([, file]) => file);
+      if (!files.length) throw new Error("main.ts names no commands");
+      for (const file of files) await import("./packages/cli/src/" + file);`,
+    ],
+    { ...installed, cwd: installedPackageRoot }
   );
   for (const command of [[], ["daemon"], ["providers"], ["parallel"], ["retention"]]) {
     run(cli, [...command, "--help"], installed);

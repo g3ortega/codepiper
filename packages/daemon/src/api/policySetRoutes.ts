@@ -1,3 +1,4 @@
+import type { PolicyAction } from "../sessions/policyTypes";
 import type { RouteContext } from "./routes";
 import { hasAnyDefinedField, jsonError, parseJsonBody } from "./routeUtils";
 import {
@@ -28,11 +29,8 @@ export async function handleListPolicySets(_req: Request, ctx: RouteContext): Pr
  * POST /policy-sets - Create a new policy set
  */
 export async function handleCreatePolicySet(req: Request, ctx: RouteContext): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body.id) {
     return jsonError(400, "Missing required field: id");
@@ -126,11 +124,8 @@ export async function handleUpdatePolicySet(
   ctx: RouteContext,
   setId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   const existing = ctx.db.getPolicySet(setId);
   if (!existing) {
@@ -156,12 +151,8 @@ export async function handleUpdatePolicySet(
   }
 
   try {
-    const updates: any = {};
-    if (body.name !== undefined) updates.name = body.name;
-    if (body.description !== undefined) updates.description = body.description;
-    if (body.isDefault !== undefined) updates.isDefault = body.isDefault;
-
-    ctx.db.updatePolicySet(setId, updates);
+    const { name, description, isDefault } = body;
+    ctx.db.updatePolicySet(setId, { name, description, isDefault });
 
     const policySet = ctx.db.getPolicySet(setId);
     const members = ctx.db.getPolicySetMembers(setId);
@@ -204,11 +195,8 @@ export async function handleAddPolicyToSet(
   ctx: RouteContext,
   setId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body.policyId) {
     return jsonError(400, "Missing required field: policyId");
@@ -296,11 +284,8 @@ export async function handleApplyPolicySetToSession(
   ctx: RouteContext,
   sessionId: string
 ): Promise<Response> {
-  const parsed = await parseJsonBody(req);
-  if (!parsed.ok) {
-    return parsed.response;
-  }
-  const body = parsed.body as any;
+  const body = await parseJsonBody(req);
+  if (body instanceof Response) return body;
 
   if (!body.policySetId) {
     return jsonError(400, "Missing required field: policySetId");
@@ -395,7 +380,7 @@ export async function handleListPolicyDecisions(
   if (decisionParam !== null && !VALID_POLICY_DECISIONS.has(decisionParam)) {
     return jsonError(422, "Query param 'decision' must be one of: allow, deny, ask");
   }
-  const decision = decisionParam as "allow" | "deny" | "ask" | null;
+  const decision = decisionParam as PolicyAction | null;
 
   const limitParam = url.searchParams.get("limit");
   const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
@@ -411,31 +396,7 @@ export async function handleListPolicyDecisions(
     return Response.json({ decisions });
   }
 
-  // All decisions across sessions (query raw)
-  const bunDb = (ctx.db as any).db;
-  let sql = "SELECT * FROM policy_decisions WHERE 1=1";
-  const values: unknown[] = [];
-
-  if (decision) {
-    sql += " AND decision = ?";
-    values.push(decision);
-  }
-
-  sql += " ORDER BY id DESC LIMIT ?";
-  values.push(limit);
-
-  const rows = bunDb.prepare(sql).all(...values) as any[];
-  const decisions = rows.map((row: any) => ({
-    id: row.id,
-    sessionId: row.session_id,
-    eventId: row.event_id ?? undefined,
-    policyId: row.policy_id ?? undefined,
-    toolName: row.tool_name,
-    args: row.args_json ? JSON.parse(row.args_json) : undefined,
-    decision: row.decision,
-    reason: row.reason ?? undefined,
-    timestamp: new Date(row.timestamp),
-  }));
-
-  return Response.json({ decisions });
+  return Response.json({
+    decisions: ctx.db.listPolicyDecisions({ decision: decision || undefined, limit }),
+  });
 }

@@ -1,4 +1,4 @@
-import type { SessionStatus } from "../../../core";
+import { ACTIVE_SESSION_STATUSES } from "../../../core";
 import type { Database } from "../db/db";
 import type { SessionManager } from "./sessionManager";
 import {
@@ -7,12 +7,7 @@ import {
   TmuxUnavailableError,
 } from "./tmuxSessionProbe";
 
-export const ACTIVE_SESSION_STATUSES: readonly SessionStatus[] = [
-  "STARTING",
-  "RUNNING",
-  "NEEDS_INPUT",
-  "NEEDS_PERMISSION",
-];
+export { ACTIVE_SESSION_STATUSES };
 
 export function listActiveDbSessions(db: Database) {
   return ACTIVE_SESSION_STATUSES.flatMap((status) => db.listSessions({ status }));

@@ -5,7 +5,7 @@ import { SecuritySettings } from "@/components/settings/SecuritySettings";
 import { WorkspaceList } from "@/components/settings/WorkspaceList";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-export function SettingsPage() {
+export default function SettingsPage() {
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto">
       <div className="mb-4 md:mb-6">
@@ -20,31 +20,19 @@ export function SettingsPage() {
 
       <Tabs defaultValue="workspaces">
         <TabsList className="mb-4 grid h-auto grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] border border-border bg-muted/50 md:mb-6 md:inline-flex [&>button]:min-h-[44px]">
-          <TabsTrigger
-            value="workspaces"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-xs md:text-sm gap-1.5"
-          >
+          <TabsTrigger value="workspaces" className="gap-1.5 text-xs md:text-sm">
             <FolderOpen className="h-3.5 w-3.5" />
             Workspaces
           </TabsTrigger>
-          <TabsTrigger
-            value="env-sets"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-xs md:text-sm gap-1.5"
-          >
+          <TabsTrigger value="env-sets" className="gap-1.5 text-xs md:text-sm">
             <KeyRound className="h-3.5 w-3.5" />
             Env Sets
           </TabsTrigger>
-          <TabsTrigger
-            value="security"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-xs md:text-sm gap-1.5"
-          >
+          <TabsTrigger value="security" className="gap-1.5 text-xs md:text-sm">
             <Shield className="h-3.5 w-3.5" />
             Security
           </TabsTrigger>
-          <TabsTrigger
-            value="daemon"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-xs md:text-sm gap-1.5"
-          >
+          <TabsTrigger value="daemon" className="gap-1.5 text-xs md:text-sm">
             <RotateCcw className="h-3.5 w-3.5" />
             Daemon
           </TabsTrigger>

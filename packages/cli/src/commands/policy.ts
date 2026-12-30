@@ -1,7 +1,7 @@
-import { daemonFetch, daemonJson, daemonPost } from "../lib/api";
+import { daemonFetch, daemonJson, daemonPost, jsonRequest } from "../lib/api";
 import { getOption, getPositional, getSocket } from "../lib/args";
 import { colors, formatDate, info, success, table } from "../lib/format";
-import { recordId } from "../lib/records";
+import { deleteRecord, recordId, updateRecord } from "../lib/records";
 import { resolveSessionId } from "../lib/sessionId";
 
 interface Policy {
@@ -98,7 +98,6 @@ async function createPolicy(args: string[]): Promise<void> {
 }
 
 async function updatePolicy(args: string[]): Promise<void> {
-  const socket = getSocket(args);
   const id = await recordId("policy", args);
 
   const body: Record<string, unknown> = {};
@@ -118,29 +117,13 @@ async function updatePolicy(args: string[]): Promise<void> {
   if (priority) body.priority = Number.parseInt(priority, 10);
   if (enabled !== undefined) body.enabled = enabled === "true";
 
-  if (Object.keys(body).length === 0) {
-    throw new Error(
-      "at least one field to update is required (--name, --rules, --priority, --enabled)"
-    );
-  }
-
-  await daemonFetch(`/policies/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    socket,
-  });
-
-  success(`Policy #${id} updated`);
-}
-
-async function deletePolicy(args: string[]): Promise<void> {
-  const socket = getSocket(args);
-  const id = await recordId("policy", args);
-
-  await daemonFetch(`/policies/${id}`, { method: "DELETE", socket });
-
-  success(`Policy #${id} deleted`);
+  await updateRecord(
+    "policy",
+    id,
+    args,
+    body,
+    "at least one field to update is required (--name, --rules, --priority, --enabled)"
+  );
 }
 
 async function togglePolicy(args: string[]): Promise<void> {
@@ -151,9 +134,7 @@ async function togglePolicy(args: string[]): Promise<void> {
   const newEnabled = !data.policy.enabled;
 
   await daemonFetch(`/policies/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled: newEnabled }),
+    ...jsonRequest("PUT", { enabled: newEnabled }),
     socket,
   });
 
@@ -182,9 +163,7 @@ async function defaultPolicyAction(args: string[]): Promise<void> {
   }
 
   await daemonFetch("/settings/daemon", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ defaultPolicyAction: action }),
+    ...jsonRequest("PUT", { defaultPolicyAction: action }),
     socket,
   });
 
@@ -213,7 +192,7 @@ export async function runPolicyCommand(args: string[]): Promise<void> {
       return updatePolicy(subArgs);
     case "delete":
     case "rm":
-      return deletePolicy(subArgs);
+      return deleteRecord("policy", subArgs);
     case "toggle":
       return togglePolicy(subArgs);
     case "default":

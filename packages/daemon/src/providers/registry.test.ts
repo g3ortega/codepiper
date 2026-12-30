@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getProviderDefinition, isProviderId, listSupportedProviders } from "./registry";
+import { getProviderDefinition, isProviderId, listProviderDefinitions } from "./registry";
 
 describe("provider registry command builders", () => {
   test("keeps model choices on a provider fork alongside policy flags and ordinary arguments", () => {
@@ -106,19 +106,13 @@ describe("provider registry command builders", () => {
     ]);
   });
 
-  test("builds claude fork command", () => {
-    const claude = getProviderDefinition("claude-code");
-    const command = claude.buildCommand({
+  test("a plain Claude fork needs no other option", () => {
+    const command = getProviderDefinition("claude-code").buildCommand({
       sessionId: "session-1",
-      settingsPath: undefined,
       providerArgs: [],
       dangerousMode: false,
-      providerResume: {
-        providerSessionId: "provider-session-9",
-        mode: "fork",
-      },
+      providerResume: { providerSessionId: "provider-session-9", mode: "fork" },
     });
-
     expect(command).toEqual(["claude", "--resume", "provider-session-9", "--fork-session"]);
   });
 
@@ -135,12 +129,19 @@ describe("provider registry command builders", () => {
     ).toEqual(["opencode", "--standalone"]);
   });
 
-  test("lists supported providers and validates provider IDs", () => {
-    expect(listSupportedProviders()).toEqual(["claude-code", "codex", "opencode"]);
+  test("validates provider IDs", () => {
     expect(isProviderId("claude-code")).toBe(true);
     expect(isProviderId("codex")).toBe(true);
     expect(isProviderId("opencode")).toBe(true);
     expect(isProviderId("future-provider")).toBe(false);
+  });
+
+  test("lists the providers in the order that people see", () => {
+    expect(listProviderDefinitions().map(({ id }) => id)).toEqual([
+      "claude-code",
+      "codex",
+      "opencode",
+    ]);
   });
 
   test("throws a clear error for unsupported providers", () => {

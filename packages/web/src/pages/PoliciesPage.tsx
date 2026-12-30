@@ -6,11 +6,12 @@ import { CreatePolicyDialog } from "@/components/policies/CreatePolicyDialog";
 import { CreatePolicySetDialog } from "@/components/policies/CreatePolicySetDialog";
 import { PolicyCard } from "@/components/policies/PolicyCard";
 import { PolicySetCard } from "@/components/policies/PolicySetCard";
+import { Loading } from "@/components/ui/loading";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import type { Policy, PolicySetSummary } from "@/types/api";
 
-export function PoliciesPage() {
+export default function PoliciesPage() {
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [policySets, setPolicySets] = useState<PolicySetSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -34,12 +35,7 @@ export function PoliciesPage() {
   if (loading) {
     return (
       <div className="p-4 md:p-8 max-w-7xl mx-auto">
-        <div className="flex justify-center items-center h-64">
-          <div className="flex items-center gap-3 text-muted-foreground">
-            <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-            <span className="text-sm">Loading policies...</span>
-          </div>
-        </div>
+        <Loading className="h-64">Loading policies...</Loading>
       </div>
     );
   }
@@ -55,24 +51,15 @@ export function PoliciesPage() {
 
       <Tabs defaultValue="policies">
         <TabsList className="bg-muted/50 border border-border mb-6">
-          <TabsTrigger
-            value="policies"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-sm gap-1.5"
-          >
+          <TabsTrigger value="policies" className="gap-1.5">
             <Shield className="h-3.5 w-3.5" />
             Policies
           </TabsTrigger>
-          <TabsTrigger
-            value="sets"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-sm gap-1.5"
-          >
+          <TabsTrigger value="sets" className="gap-1.5">
             <Layers className="h-3.5 w-3.5" />
             Policy Sets
           </TabsTrigger>
-          <TabsTrigger
-            value="audit"
-            className="data-[state=active]:bg-background data-[state=active]:text-foreground text-sm gap-1.5"
-          >
+          <TabsTrigger value="audit" className="gap-1.5">
             <Scale className="h-3.5 w-3.5" />
             Audit Log
           </TabsTrigger>

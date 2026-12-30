@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import {
   type BillingMode,
+  isRecord,
   type ProviderId,
   type SessionHandle,
   SUPPORTED_PROVIDERS,
@@ -39,9 +40,7 @@ export interface StartOptions extends LaunchModel {
   validate?: boolean;
 }
 
-export type ParsedStartOptions = StartOptions;
-
-export function parseStartOptions(args: string[]): ParsedStartOptions {
+export function parseStartOptions(args: string[]): StartOptions {
   let provider: string | undefined;
   let dir: string = process.cwd();
   let socket = getSocketPath();
@@ -59,22 +58,15 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
   const additionalArgs: string[] = [];
   const choice: LaunchModel = {};
 
-  let inAdditionalArgs = false;
-
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === undefined) {
       continue;
     }
 
-    if (inAdditionalArgs) {
-      additionalArgs.push(arg);
-      continue;
-    }
-
     if (arg === "--") {
-      inAdditionalArgs = true;
-      continue;
+      additionalArgs.push(...args.slice(i + 1));
+      break;
     }
 
     if (arg === "--provider" || arg === "-p") {
@@ -164,50 +156,34 @@ export function parseStartOptions(args: string[]): ParsedStartOptions {
 
   const issue = launchModelError(resolvedProvider, choice, additionalArgs);
   if (issue) throw new Error(issue);
-  const parsed: ParsedStartOptions = {
+  if (startPoint && !createBranch) throw new Error("--base requires a new branch");
+  return {
     ...choice,
     provider: resolvedProvider,
     dir,
     socket,
+    ...(additionalArgs.length > 0 && { additionalArgs }),
+    ...(billingMode !== undefined && { billingMode }),
+    ...(dangerous && { dangerous }),
+    ...(envSetIds.length > 0 && { envSetIds }),
+    ...(useWorktree && {
+      worktree: {
+        branch: branch ?? `codepiper/${crypto.randomUUID().slice(0, 12)}`,
+        createBranch,
+        ...(keep && { keep }),
+        ...(startPoint && { startPoint }),
+      },
+    }),
+    ...(workspaceId !== undefined && { workspaceId }),
+    ...(launchId && { launchId }),
+    ...(validate && { validate }),
   };
-  if (additionalArgs.length > 0) {
-    parsed.additionalArgs = additionalArgs;
-  }
-  if (billingMode !== undefined) {
-    parsed.billingMode = billingMode;
-  }
-  if (dangerous) {
-    parsed.dangerous = true;
-  }
-  if (envSetIds.length > 0) {
-    parsed.envSetIds = envSetIds;
-  }
-  if (useWorktree) {
-    if (startPoint && !createBranch) throw new Error("--base requires a new branch");
-    parsed.worktree = {
-      branch: branch ?? `codepiper/${crypto.randomUUID().slice(0, 12)}`,
-      createBranch,
-      ...(keep && { keep }),
-      ...(startPoint && { startPoint }),
-    };
-  }
-  if (workspaceId !== undefined) {
-    parsed.workspaceId = workspaceId;
-  }
-  if (launchId) parsed.launchId = launchId;
-  if (validate) {
-    parsed.validate = true;
-  }
-
-  return parsed;
 }
 
-export async function startSession(options: StartOptions): Promise<SessionHandle> {
+export async function startSession(
+  options: StartOptions
+): Promise<Pick<SessionHandle, "id" | "provider" | "status" | "cwd" | "pid">> {
   const { launchId } = options;
-  if (launchId !== undefined && !isLaunchId(launchId))
-    throw new Error("Supply a lowercase UUID v4 for --launch-id.");
-  const issue = launchModelError(options.provider, options, options.additionalArgs);
-  if (issue) throw new Error(issue);
   const connection = { socket: options.socket };
   if (Object.keys(launchModelFields(options)).length)
     await checkLaunchModels(options.socket, [options.provider], [options]);
@@ -266,17 +242,7 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
     if (response.ok) {
       const { session } = await readJson<{ session: SessionHandle }>(response);
       if (!session?.id) throw new Error("The daemon returned no session ID.");
-      return {
-        id: session.id,
-        provider: session.provider,
-        cwd: session.cwd,
-        status: session.status,
-        createdAt: new Date(session.createdAt),
-        updatedAt: new Date(session.updatedAt),
-        ...(session.pid !== undefined && { pid: session.pid }),
-        ...(session.transcriptPath !== undefined && { transcriptPath: session.transcriptPath }),
-        ...(session.metadata !== undefined && { metadata: session.metadata }),
-      };
+      return session;
     }
   } catch (error) {
     if (!launchId) throw error;
@@ -285,12 +251,7 @@ export async function startSession(options: StartOptions): Promise<SessionHandle
 
   const data = await readErrorJson(response);
   const recorded = data?.launch;
-  if (
-    recorded &&
-    typeof recorded === "object" &&
-    "launchId" in recorded &&
-    recorded.launchId === launchId
-  ) {
+  if (isRecord(recorded) && recorded.launchId === launchId) {
     throw new Error(`This session launch was already recorded. ${lookup}`);
   }
   if (!recorded) throw new Error("Launch declined. Check session capacity and existing terminals.");

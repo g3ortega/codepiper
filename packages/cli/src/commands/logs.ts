@@ -96,25 +96,17 @@ export function parseLogsOptions(args: string[]): LogsOptions {
     throw new Error("session-id is required");
   }
 
-  const options: LogsOptions = {
+  return {
     sessionId,
     socket,
     follow,
     tail,
     format,
     showMessages,
+    ...(since !== undefined && { since }),
+    ...(source !== undefined && { source }),
+    ...(type !== undefined && { type }),
   };
-  if (since !== undefined) {
-    options.since = since;
-  }
-  if (source !== undefined) {
-    options.source = source;
-  }
-  if (type !== undefined) {
-    options.type = type;
-  }
-
-  return options;
 }
 
 async function readPage(

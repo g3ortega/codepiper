@@ -1,14 +1,11 @@
 import { isRecord } from "@codepiper/core/src/isRecord";
 import type { SessionNotificationRecord } from "@/types/api";
+import { KNOWN_NOTIFICATION_EVENT_OPTIONS } from "./notificationSounds";
 import { getProviderInfo } from "./providerCapabilities";
 
-const EVENT_LABELS = new Map([
-  ["session.turn_completed", "Turn completed"],
-  ["session.turn_failed", "Turn failed"],
-  ["session.permission_required", "Permission required"],
-  ["session.input_required", "Input required"],
-  ["session.crashed", "Session crashed"],
-]);
+const EVENT_LABELS = new Map(
+  KNOWN_NOTIFICATION_EVENT_OPTIONS.map(({ key, label }) => [key, label])
+);
 
 function parseIsoDate(value: unknown): string | null {
   if (typeof value !== "string" && typeof value !== "number" && !(value instanceof Date))

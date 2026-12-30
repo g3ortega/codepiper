@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderId, SessionStatus } from "@codepiper/core";
-import { Database } from "./db";
+import { type CreatePolicyParams, type CreateSessionParams, Database } from "./db";
 import { createWorkflowDb } from "./workflowDb";
 
 describe("Database", () => {
@@ -24,8 +24,13 @@ describe("Database", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  const addSession = (id: string, change: Partial<CreateSessionParams> = {}) =>
+    db.createSession({ id, provider: "claude-code", cwd: "/test", status: "RUNNING", ...change });
+  const addPolicy = (id: string, change: Partial<CreatePolicyParams> = {}) =>
+    db.createPolicy({ id, name: "Test Policy", rules: [], ...change });
+
   it("saves an event while another process reads the file", () => {
-    db.createSession({ id: "live", provider: "claude-code", cwd: "/work", status: "RUNNING" });
+    addSession("live", { cwd: "/work" });
     const reader = new BunDatabase(testDbPath, { readonly: true });
     try {
       reader.run("BEGIN");
@@ -50,7 +55,7 @@ describe("Database", () => {
     });
 
   it("leaves no copy of a deleted conversation on disk", () => {
-    db.createSession({ id: "gone", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    addSession("gone", { cwd: "/work", status: "STOPPED" });
     db.insertEvent({ sessionId: "gone", source: "hook", type: "Stop", payload: { text } });
     db.scrubDeleted();
     expect(copies()).toEqual([""]);
@@ -64,7 +69,7 @@ describe("Database", () => {
     const workflows = createWorkflowDb(db);
     workflows.createWorkflow({ id: "w", name: "Review", definition: { steps: [] } });
     const run = (id: "completed" | "running", sessionId: string) => {
-      db.createSession({ id: sessionId, provider: "claude-code", cwd: "/", status: "STOPPED" });
+      addSession(sessionId, { cwd: "/", status: "STOPPED" });
       workflows.createExecution({ id, workflowId: "w", status: id, context: { goal: "ship" } });
       const save = (stepName: string, result: object, sessionId?: string) => {
         const step = { executionId: id, stepName, status: "completed" as const };
@@ -114,7 +119,7 @@ describe("Database", () => {
   });
 
   it("opening a database from an older version removes its queued event copies", async () => {
-    db.createSession({ id: "kept", provider: "claude-code", cwd: "/work", status: "STOPPED" });
+    addSession("kept", { cwd: "/work", status: "STOPPED" });
     db.insertEvent({ sessionId: "kept", source: "hook", type: "Stop", payload: {} });
     db.db.exec(`CREATE TABLE event_bus_messages (id INTEGER PRIMARY KEY, data TEXT);
       CREATE TABLE event_bus_consumers (channel TEXT);
@@ -126,52 +131,6 @@ describe("Database", () => {
     await db.init();
     expect(db.query("SELECT name FROM sqlite_master WHERE name LIKE 'event_bus%'")).toEqual([]);
     expect(db.getEventsBySessionId("kept")).toHaveLength(1);
-  });
-
-  describe("Database Initialization", () => {
-    it("should create database file", () => {
-      expect(existsSync(testDbPath)).toBe(true);
-    });
-
-    it("should create sessions table", () => {
-      const result = db.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
-      );
-      expect(result).toHaveLength(1);
-    });
-
-    it("should create events table", () => {
-      const result = db.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
-      );
-      expect(result).toHaveLength(1);
-    });
-
-    it("should create transcript_offsets table", () => {
-      const result = db.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='transcript_offsets'"
-      );
-      expect(result).toHaveLength(1);
-    });
-
-    it("should create policies table", () => {
-      const result = db.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='policies'"
-      );
-      expect(result).toHaveLength(1);
-    });
-
-    it("should create policy_decisions table", () => {
-      const result = db.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='policy_decisions'"
-      );
-      expect(result).toHaveLength(1);
-    });
-
-    it("should handle re-initialization without errors", async () => {
-      await db.init();
-      expect(existsSync(testDbPath)).toBe(true);
-    });
   });
 
   describe("Session CRUD Operations", () => {
@@ -202,11 +161,8 @@ describe("Database", () => {
       const sessionId = "test-session-2";
       const metadata = { key: "value", count: 42 };
 
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
+      addSession(sessionId, {
         cwd: "/test/path",
-        status: "RUNNING",
         pid: 12345,
         ptyRows: 30,
         ptyCols: 120,
@@ -222,20 +178,6 @@ describe("Database", () => {
       expect(session?.metadata).toEqual(metadata);
     });
 
-    it("should get session by id", () => {
-      const sessionId = "test-session-3";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-
-      const session = db.getSession(sessionId);
-      expect(session).toBeDefined();
-      expect(session?.id).toBe(sessionId);
-    });
-
     it("should return undefined for non-existent session", () => {
       const session = db.getSession("non-existent");
       expect(session).toBeUndefined();
@@ -243,12 +185,7 @@ describe("Database", () => {
 
     it("should update session status", async () => {
       const sessionId = "test-session-4";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "STARTING",
-      });
+      addSession(sessionId, { status: "STARTING" });
 
       // Small delay to ensure different timestamp
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -262,12 +199,7 @@ describe("Database", () => {
 
     it("should update session with multiple fields", () => {
       const sessionId = "test-session-5";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "STARTING",
-      });
+      addSession(sessionId, { status: "STARTING" });
 
       db.updateSession(sessionId, {
         status: "RUNNING",
@@ -284,18 +216,8 @@ describe("Database", () => {
     });
 
     it("should list all sessions", () => {
-      db.createSession({
-        id: "session-1",
-        provider: "claude-code",
-        cwd: "/test1",
-        status: "RUNNING",
-      });
-      db.createSession({
-        id: "session-2",
-        provider: "claude-code",
-        cwd: "/test2",
-        status: "STOPPED",
-      });
+      addSession("session-1", { cwd: "/test1" });
+      addSession("session-2", { cwd: "/test2", status: "STOPPED" });
 
       const sessions = db.listSessions();
       expect(sessions).toHaveLength(2);
@@ -303,24 +225,9 @@ describe("Database", () => {
     });
 
     it("should filter sessions by status", () => {
-      db.createSession({
-        id: "running-1",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-      db.createSession({
-        id: "running-2",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-      db.createSession({
-        id: "stopped-1",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "STOPPED",
-      });
+      addSession("running-1");
+      addSession("running-2");
+      addSession("stopped-1", { status: "STOPPED" });
 
       const running = db.listSessions({ status: "RUNNING" });
       expect(running).toHaveLength(2);
@@ -328,24 +235,9 @@ describe("Database", () => {
     });
 
     it("should filter sessions by provider", () => {
-      db.createSession({
-        id: "claude-1",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-      db.createSession({
-        id: "claude-2",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "STOPPED",
-      });
-      db.createSession({
-        id: "session-3",
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession("claude-1");
+      addSession("claude-2", { status: "STOPPED" });
+      addSession("session-3");
 
       const claudeSessions = db.listSessions({ provider: "claude-code" });
       expect(claudeSessions).toHaveLength(3);
@@ -354,12 +246,7 @@ describe("Database", () => {
 
     it("should delete session", () => {
       const sessionId = "test-session-delete";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(sessionId);
 
       expect(db.getSession(sessionId)).toBeDefined();
 
@@ -372,14 +259,7 @@ describe("Database", () => {
   describe("Event Operations", () => {
     const sessionId = "test-session-events";
 
-    beforeEach(() => {
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-    });
+    beforeEach(() => addSession(sessionId));
 
     it("should insert event", () => {
       const eventId = db.insertEvent({
@@ -520,12 +400,7 @@ describe("Database", () => {
 
     it("should isolate events between sessions", () => {
       const session2Id = "test-session-2";
-      db.createSession({
-        id: session2Id,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(session2Id);
 
       db.insertEvent({ sessionId, source: "hook", type: "Event1", payload: {} });
       db.insertEvent({
@@ -558,28 +433,18 @@ describe("Database", () => {
         sourceEventId?: number;
       } = {}
     ) =>
-      db.insertSessionNotification({
+      db.insertSessionNotificationWithStatus({
         sessionId: targetSessionId,
         provider: "claude-code",
         eventType: overrides.eventType ?? "session.turn_completed",
         sourceEventId: overrides.sourceEventId,
         title: overrides.title ?? "Claude finished",
         payload: overrides.payload ?? { sessionId: targetSessionId },
-      });
+      }).id;
 
     beforeEach(() => {
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-      db.createSession({
-        id: session2Id,
-        provider: "codex",
-        cwd: "/test-2",
-        status: "RUNNING",
-      });
+      addSession(sessionId);
+      addSession(session2Id, { provider: "codex", cwd: "/test-2" });
     });
 
     it("should insert and list notifications newest-first", () => {
@@ -932,15 +797,7 @@ describe("Database", () => {
     const sessionId = "test-session-offsets";
     const transcriptPath = "/tmp/transcript.jsonl";
 
-    beforeEach(() => {
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-        transcriptPath,
-      });
-    });
+    beforeEach(() => addSession(sessionId, { transcriptPath }));
 
     it("should get transcript offset (initial state)", () => {
       const offset = db.getTranscriptOffset(sessionId, transcriptPath);
@@ -948,17 +805,6 @@ describe("Database", () => {
         byteOffset: 0,
         lastLineHash: null,
       });
-    });
-
-    it("should update transcript offset", () => {
-      db.updateTranscriptOffset(sessionId, transcriptPath, {
-        byteOffset: 1024,
-        lastLineHash: "abc123",
-      });
-
-      const offset = db.getTranscriptOffset(sessionId, transcriptPath);
-      expect(offset.byteOffset).toBe(1024);
-      expect(offset.lastLineHash).toBe("abc123");
     });
 
     it("should update transcript offset multiple times", () => {
@@ -1002,12 +848,7 @@ describe("Database", () => {
 
     it("should isolate offsets between sessions", () => {
       const session2Id = "test-session-2";
-      db.createSession({
-        id: session2Id,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(session2Id);
 
       db.updateTranscriptOffset(sessionId, transcriptPath, {
         byteOffset: 100,
@@ -1078,20 +919,10 @@ describe("Database", () => {
 
     it("should create session-specific policy", () => {
       const sessionId = "test-session-1";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(sessionId);
 
       const policyId = "session-policy-1";
-      db.createPolicy({
-        id: policyId,
-        name: "Session Policy",
-        sessionId,
-        rules: [],
-      });
+      addPolicy(policyId, { sessionId });
 
       const policy = db.getPolicy(policyId);
       expect(policy?.sessionId).toBe(sessionId);
@@ -1104,11 +935,7 @@ describe("Database", () => {
 
     it("should update policy name", () => {
       const policyId = "test-policy-3";
-      db.createPolicy({
-        id: policyId,
-        name: "Original Name",
-        rules: [],
-      });
+      addPolicy(policyId, { name: "Original Name" });
 
       db.updatePolicy(policyId, { name: "Updated Name" });
 
@@ -1118,12 +945,7 @@ describe("Database", () => {
 
     it("should update policy enabled state", () => {
       const policyId = "test-policy-4";
-      db.createPolicy({
-        id: policyId,
-        name: "Test Policy",
-        enabled: true,
-        rules: [],
-      });
+      addPolicy(policyId);
 
       db.updatePolicy(policyId, { enabled: false });
 
@@ -1133,12 +955,7 @@ describe("Database", () => {
 
     it("should update policy priority", () => {
       const policyId = "test-policy-5";
-      db.createPolicy({
-        id: policyId,
-        name: "Test Policy",
-        priority: 10,
-        rules: [],
-      });
+      addPolicy(policyId, { priority: 10 });
 
       db.updatePolicy(policyId, { priority: 50 });
 
@@ -1154,11 +971,7 @@ describe("Database", () => {
         { id: "rule-2", action: "allow" as const },
       ];
 
-      db.createPolicy({
-        id: policyId,
-        name: "Test Policy",
-        rules: originalRules,
-      });
+      addPolicy(policyId, { rules: originalRules });
 
       db.updatePolicy(policyId, { rules: updatedRules });
 
@@ -1168,14 +981,7 @@ describe("Database", () => {
 
     it("should update multiple fields at once", () => {
       const policyId = "test-policy-7";
-      db.createPolicy({
-        id: policyId,
-        name: "Original",
-        description: "Original description",
-        enabled: true,
-        priority: 10,
-        rules: [],
-      });
+      addPolicy(policyId, { name: "Original", description: "Original description", priority: 10 });
 
       db.updatePolicy(policyId, {
         name: "Updated",
@@ -1191,13 +997,18 @@ describe("Database", () => {
       expect(policy?.priority).toBe(20);
     });
 
+    it("should move updatedAt when a policy is updated", async () => {
+      addPolicy("update-test", { name: "Original" });
+      await Bun.sleep(10);
+      db.updatePolicy("update-test", { name: "Updated" });
+
+      const policy = db.getPolicy("update-test");
+      expect(policy?.updatedAt.getTime()).toBeGreaterThan(policy?.createdAt.getTime() || 0);
+    });
+
     it("should delete policy", () => {
       const policyId = "test-policy-8";
-      db.createPolicy({
-        id: policyId,
-        name: "To Delete",
-        rules: [],
-      });
+      addPolicy(policyId);
 
       const before = db.getPolicy(policyId);
       expect(before).toBeDefined();
@@ -1209,18 +1020,8 @@ describe("Database", () => {
     });
 
     it("should list all policies", () => {
-      db.createPolicy({
-        id: "policy-1",
-        name: "Policy 1",
-        priority: 10,
-        rules: [],
-      });
-      db.createPolicy({
-        id: "policy-2",
-        name: "Policy 2",
-        priority: 20,
-        rules: [],
-      });
+      addPolicy("policy-1", { priority: 10 });
+      addPolicy("policy-2", { priority: 20 });
 
       const policies = db.listPolicies();
       expect(policies).toHaveLength(2);
@@ -1229,69 +1030,43 @@ describe("Database", () => {
     });
 
     it("should filter policies by enabled state", () => {
-      db.createPolicy({
-        id: "policy-enabled",
-        name: "Enabled",
-        enabled: true,
-        rules: [],
-      });
-      db.createPolicy({
-        id: "policy-disabled",
-        name: "Disabled",
-        enabled: false,
-        rules: [],
-      });
+      addPolicy("policy-enabled");
+      addPolicy("policy-disabled", { enabled: false });
 
-      const enabledPolicies = db.listPolicies({ enabled: true });
-      expect(enabledPolicies).toHaveLength(1);
-      expect(enabledPolicies[0].id).toBe("policy-enabled");
+      expect(db.listPolicies({ enabled: true }).map(({ id }) => id)).toEqual(["policy-enabled"]);
+      expect(db.listPolicies({ enabled: false }).map(({ id }) => id)).toEqual(["policy-disabled"]);
     });
 
     it("should filter policies by session", () => {
-      const sessionId = "test-session-1";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      for (const id of ["session-1", "session-2"]) {
+        addSession(id);
+        addPolicy(`policy-${id}`, { sessionId: id });
+      }
+      addPolicy("global-policy");
 
-      db.createPolicy({
-        id: "global-policy",
-        name: "Global",
-        rules: [],
-      });
-      db.createPolicy({
-        id: "session-policy",
-        name: "Session",
-        sessionId,
-        rules: [],
-      });
+      const ids = (sessionId: string | null) => db.listPolicies({ sessionId }).map(({ id }) => id);
+      expect(ids(null)).toEqual(["global-policy"]);
+      expect(ids("session-1")).toEqual(["policy-session-1"]);
+      expect(ids("session-2")).toEqual(["policy-session-2"]);
+    });
 
-      const globalPolicies = db.listPolicies({ sessionId: null as any });
-      expect(globalPolicies).toHaveLength(1);
-      expect(globalPolicies[0].id).toBe("global-policy");
+    it("should combine enabled and sessionId filters", () => {
+      addSession("session-1");
 
-      const sessionPolicies = db.listPolicies({ sessionId });
-      expect(sessionPolicies).toHaveLength(1);
-      expect(sessionPolicies[0].id).toBe("session-policy");
+      addPolicy("global-enabled");
+      addPolicy("session-enabled", { sessionId: "session-1" });
+      addPolicy("session-disabled", { enabled: false, sessionId: "session-1" });
+
+      const policies = db.listPolicies({ enabled: true, sessionId: "session-1" });
+      expect(policies).toHaveLength(1);
+      expect(policies[0].id).toBe("session-enabled");
     });
 
     it("should cascade delete session policies", () => {
       const sessionId = "test-session-cascade";
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(sessionId);
 
-      db.createPolicy({
-        id: "session-policy",
-        name: "Session Policy",
-        sessionId,
-        rules: [],
-      });
+      addPolicy("session-policy", { sessionId });
 
       const before = db.getPolicy("session-policy");
       expect(before).toBeDefined();
@@ -1306,14 +1081,7 @@ describe("Database", () => {
   describe("Policy Decision (Audit) Operations", () => {
     const sessionId = "test-session-decisions";
 
-    beforeEach(() => {
-      db.createSession({
-        id: sessionId,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
-    });
+    beforeEach(() => addSession(sessionId));
 
     it("should insert policy decision", () => {
       const decisionId = db.insertPolicyDecision({
@@ -1337,11 +1105,7 @@ describe("Database", () => {
 
     it("should insert decision with policy and event reference", () => {
       const policyId = "test-policy";
-      db.createPolicy({
-        id: policyId,
-        name: "Test Policy",
-        rules: [],
-      });
+      addPolicy(policyId);
 
       const eventId = db.insertEvent({
         sessionId,
@@ -1374,6 +1138,16 @@ describe("Database", () => {
 
       const decisions = db.getPolicyDecisionsBySessionId(sessionId);
       expect(decisions[0].timestamp.toISOString()).toBe(customTs.toISOString());
+    });
+
+    it("should handle missing optional fields", () => {
+      db.insertPolicyDecision({ sessionId, toolName: "Bash", decision: "deny" });
+
+      const [decision] = db.getPolicyDecisionsBySessionId(sessionId);
+      expect(decision?.eventId).toBeUndefined();
+      expect(decision?.policyId).toBeUndefined();
+      expect(decision?.args).toBeUndefined();
+      expect(decision?.reason).toBeUndefined();
     });
 
     it("should get decisions by session", () => {
@@ -1453,12 +1227,7 @@ describe("Database", () => {
 
     it("should isolate decisions between sessions", () => {
       const session2Id = "test-session-2";
-      db.createSession({
-        id: session2Id,
-        provider: "claude-code",
-        cwd: "/test",
-        status: "RUNNING",
-      });
+      addSession(session2Id);
 
       db.insertPolicyDecision({
         sessionId,
@@ -1494,6 +1263,56 @@ describe("Database", () => {
 
       const after = db.getPolicyDecisionsBySessionId(sessionId);
       expect(after).toHaveLength(0);
+    });
+
+    it("should set policy_id to NULL when policy is deleted", () => {
+      // Create policy
+      addPolicy("deletable-policy");
+
+      // Create decision referencing policy
+      const decisionId = db.insertPolicyDecision({
+        sessionId,
+        policyId: "deletable-policy",
+        toolName: "Read",
+        decision: "allow",
+      });
+
+      db.deletePolicy("deletable-policy");
+
+      // Decision should still exist but policy_id should be null
+      const decisions = db.getPolicyDecisionsBySessionId(sessionId);
+      const decision = decisions.find((d) => d.id === decisionId);
+      expect(decision).toBeDefined();
+      expect(decision?.policyId).toBeUndefined();
+    });
+
+    it("should set event_id to NULL when event is deleted", () => {
+      // Create event
+      const eventId = db.insertEvent({
+        sessionId,
+        source: "hook",
+        type: "PermissionRequest",
+        payload: {},
+      });
+
+      // Create decision referencing event
+      const decisionId = db.insertPolicyDecision({
+        sessionId,
+        eventId,
+        toolName: "Read",
+        decision: "allow",
+      });
+
+      // Note: We can't directly delete an event through the public API,
+      // but we can test the constraint using raw SQL
+      const rawDb = (db as any).db;
+      rawDb.run("DELETE FROM events WHERE id = ?", eventId);
+
+      // Decision should still exist but event_id should be null
+      const decisions = db.getPolicyDecisionsBySessionId(sessionId);
+      const decision = decisions.find((d) => d.id === decisionId);
+      expect(decision).toBeDefined();
+      expect(decision?.eventId).toBeUndefined();
     });
   });
 
@@ -1532,39 +1351,15 @@ describe("Database", () => {
       expect(settings.notificationSoundMap).toEqual({});
     });
 
-    it("should update forwardSshAuthSock", () => {
-      db.updateDaemonSettings({ forwardSshAuthSock: false });
-      const settings = db.getDaemonSettings();
-      expect(settings.forwardSshAuthSock).toBe(false);
-    });
-
-    it("should update codexHostAccessProfileEnabled", () => {
-      db.updateDaemonSettings({ codexHostAccessProfileEnabled: true });
-      const settings = db.getDaemonSettings();
-      expect(settings.codexHostAccessProfileEnabled).toBe(true);
-    });
-
-    it("should update defaultPolicyAction to deny", () => {
-      db.updateDaemonSettings({ defaultPolicyAction: "deny" });
-      const settings = db.getDaemonSettings();
-      expect(settings.defaultPolicyAction).toBe("deny");
-    });
-
-    it("should update defaultPolicyAction back to ask", () => {
-      db.updateDaemonSettings({ defaultPolicyAction: "deny" });
-      db.updateDaemonSettings({ defaultPolicyAction: "ask" });
-      const settings = db.getDaemonSettings();
-      expect(settings.defaultPolicyAction).toBe("ask");
-    });
-
-    it("should update both settings independently", () => {
+    it("should leave the other settings alone when the policy action changes", () => {
       db.updateDaemonSettings({ preserveSessions: true });
       db.updateDaemonSettings({ defaultPolicyAction: "deny" });
-      const settings = db.getDaemonSettings();
-      expect(settings.preserveSessions).toBe(true);
-      expect(settings.defaultPolicyAction).toBe("deny");
-      expect(settings.forwardSshAuthSock).toBe(true);
-      expect(settings.codexHostAccessProfileEnabled).toBe(false);
+      expect(db.getDaemonSettings()).toMatchObject({
+        preserveSessions: true,
+        defaultPolicyAction: "deny",
+        forwardSshAuthSock: true,
+        codexHostAccessProfileEnabled: false,
+      });
     });
 
     it("should update both settings at once", () => {

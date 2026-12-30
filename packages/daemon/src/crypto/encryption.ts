@@ -32,28 +32,20 @@ function getSecretsPath(): string {
   return path.join(getCodepiperDir(), "secrets.json");
 }
 
-function ensureCodepiperDir(): void {
-  const dir = getCodepiperDir();
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
+function chmodQuietly(target: string, mode: number): void {
   try {
-    fs.chmodSync(dir, 0o700);
+    fs.chmodSync(target, mode);
   } catch {
     // best-effort on non-POSIX filesystems
   }
 }
 
-function hardenSecretsFilePermissions(): void {
-  const secretsPath = getSecretsPath();
-  if (!fs.existsSync(secretsPath)) {
-    return;
+function ensureCodepiperDir(): void {
+  const dir = getCodepiperDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  try {
-    fs.chmodSync(secretsPath, 0o600);
-  } catch {
-    // best-effort on non-POSIX filesystems
-  }
+  chmodQuietly(dir, 0o700);
 }
 
 function readSecretsFile(): SecretsFile {
@@ -62,7 +54,7 @@ function readSecretsFile(): SecretsFile {
   if (!fs.existsSync(secretsPath)) {
     return {};
   }
-  hardenSecretsFilePermissions();
+  chmodQuietly(secretsPath, 0o600);
 
   const raw = fs.readFileSync(secretsPath, "utf-8");
   const parsed: unknown = JSON.parse(raw);
@@ -78,19 +70,9 @@ function writeSecretsFile(secrets: SecretsFile): void {
 
   // Write via temp file + rename to avoid partial writes.
   const tempPath = `${secretsPath}.tmp-${process.pid}-${Date.now()}`;
-  const fd = fs.openSync(tempPath, "w", 0o600);
-  try {
-    fs.writeSync(fd, JSON.stringify(secrets, null, 2));
-  } finally {
-    fs.closeSync(fd);
-  }
-
+  fs.writeFileSync(tempPath, JSON.stringify(secrets, null, 2), { mode: 0o600 });
   fs.renameSync(tempPath, secretsPath);
-  try {
-    fs.chmodSync(secretsPath, 0o600);
-  } catch {
-    // best-effort on filesystems that do not honor POSIX permissions
-  }
+  chmodQuietly(secretsPath, 0o600);
 }
 
 /**

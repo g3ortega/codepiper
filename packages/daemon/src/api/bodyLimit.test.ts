@@ -13,111 +13,61 @@ function streamFromChunks(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   });
 }
 
+const transcribe = "/sessions/abc/terminal/transcribe";
+
+function post(path: string, body: BodyInit, headers?: Record<string, string>) {
+  const type = path === "/sessions" ? "application/json" : "multipart/form-data";
+  const req = new Request(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "Content-Type": type, ...headers },
+    body,
+  });
+  return enforceRequestBodyLimit(req, path);
+}
+
+function expectTooLarge(result: Request | Response) {
+  expect(result).toBeInstanceOf(Response);
+  expect((result as Response).status).toBe(413);
+}
+
 describe("enforceRequestBodyLimit", () => {
   test("returns 413 when content-length exceeds limit", async () => {
-    const req = new Request("http://localhost/sessions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Length": String(MAX_BODY_SIZE + 1),
-      },
-      body: JSON.stringify({ ok: true }),
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions");
-    expect(result).toBeInstanceOf(Response);
-    const response = result as Response;
-    expect(response.status).toBe(413);
+    const headers = { "Content-Length": String(MAX_BODY_SIZE + 1) };
+    expectTooLarge(await post("/sessions", JSON.stringify({ ok: true }), headers));
   });
 
   test("returns 413 for chunked body over limit without content-length", async () => {
     const chunk = new TextEncoder().encode("x".repeat(600 * 1024));
-    const req = new Request("http://localhost/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: streamFromChunks([chunk, chunk]),
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions");
-    expect(result).toBeInstanceOf(Response);
-    const response = result as Response;
-    expect(response.status).toBe(413);
+    expectTooLarge(await post("/sessions", streamFromChunks([chunk, chunk])));
   });
 
   test("rebuilds request for chunked body under limit", async () => {
-    const payload = JSON.stringify({ hello: "world" });
-    const req = new Request("http://localhost/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: streamFromChunks([new TextEncoder().encode(payload)]),
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions");
+    const payload = new TextEncoder().encode(JSON.stringify({ hello: "world" }));
+    const result = await post("/sessions", streamFromChunks([payload]));
     expect(result).toBeInstanceOf(Request);
-    const rebuilt = result as Request;
-    const data = await rebuilt.json();
-    expect(data).toEqual({ hello: "world" });
+    expect(await result.json()).toEqual({ hello: "world" });
   });
 
   test("keeps image upload route on image-size rules", async () => {
-    const req = new Request("http://localhost/sessions/abc/upload-image", {
-      method: "POST",
-      headers: {
-        "Content-Type": "multipart/form-data",
-        "Content-Length": String(12 * 1024 * 1024),
-      },
-      body: "fake",
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions/abc/upload-image");
-    expect(result).toBeInstanceOf(Response);
-    const response = result as Response;
-    expect(response.status).toBe(413);
+    const headers = { "Content-Length": String(12 * 1024 * 1024) };
+    expectTooLarge(await post("/sessions/abc/upload-image", "fake", headers));
   });
 
   test("keeps terminal transcribe route on upload-size rules", async () => {
-    const req = new Request("http://localhost/sessions/abc/terminal/transcribe", {
-      method: "POST",
-      headers: {
-        "Content-Type": "multipart/form-data",
-        "Content-Length": String(12 * 1024 * 1024),
-      },
-      body: "fake",
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions/abc/terminal/transcribe");
-    expect(result).toBeInstanceOf(Response);
-    const response = result as Response;
-    expect(response.status).toBe(413);
+    const headers = { "Content-Length": String(12 * 1024 * 1024) };
+    expectTooLarge(await post(transcribe, "fake", headers));
   });
 
   test("returns 413 for chunked transcribe upload over 10MB without content-length", async () => {
     const chunk = new Uint8Array(6 * 1024 * 1024);
-    const req = new Request("http://localhost/sessions/abc/terminal/transcribe", {
-      method: "POST",
-      headers: { "Content-Type": "multipart/form-data" },
-      body: streamFromChunks([chunk, chunk]),
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions/abc/terminal/transcribe");
-    expect(result).toBeInstanceOf(Response);
-    const response = result as Response;
-    expect(response.status).toBe(413);
+    expectTooLarge(await post(transcribe, streamFromChunks([chunk, chunk])));
   });
 
   test("rebuilds chunked transcribe upload under 10MB for downstream form parsing", async () => {
     const payload = new Uint8Array(Math.floor(MAX_IMAGE_BODY_SIZE / 4));
     payload.fill(1);
-    const req = new Request("http://localhost/sessions/abc/terminal/transcribe", {
-      method: "POST",
-      headers: { "Content-Type": "multipart/form-data" },
-      body: streamFromChunks([payload]),
-    });
-
-    const result = await enforceRequestBodyLimit(req, "/sessions/abc/terminal/transcribe");
+    const result = await post(transcribe, streamFromChunks([payload]));
     expect(result).toBeInstanceOf(Request);
-    const rebuilt = result as Request;
-    const rebuiltBytes = new Uint8Array(await rebuilt.arrayBuffer());
-    expect(rebuiltBytes.byteLength).toBe(payload.byteLength);
+    expect((await result.arrayBuffer()).byteLength).toBe(payload.byteLength);
   });
 });

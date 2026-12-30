@@ -9,17 +9,19 @@ import {
   useRef,
   useState,
 } from "react";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { parseNotificationRecord } from "@/lib/notificationPresentation";
 import { BUILTIN_NOTIFICATION_SOUND_DEFAULT } from "@/lib/notificationSounds";
-import { getServiceWorkerUrl, sendSkipWaiting } from "@/lib/serviceWorker";
+import {
+  base64UrlToArrayBuffer,
+  ensureServiceWorkerRegistration,
+  getConfiguredPushPublicKey,
+  isPushSubscriptionSupported,
+  pushSubscriptionUsesPublicKey,
+  toPushSubscriptionPayload,
+} from "@/lib/pushSubscription";
 import { websocketManager } from "@/lib/websocket";
-import type {
-  PushSubscriptionPayload,
-  SessionNotificationCounts,
-  SessionNotificationRecord,
-} from "@/types/api";
-import type { WsNotificationsPayload } from "@/types/websocket";
+import type { SessionNotificationCounts, SessionNotificationRecord } from "@/types/api";
 
 const EMPTY_NOTIFICATION_COUNTS: SessionNotificationCounts = {
   totalUnread: 0,
@@ -46,8 +48,6 @@ interface NotificationState {
   counts: SessionNotificationCounts;
   settings: NotificationRuntimeSettings;
   lastCreatedNotification: SessionNotificationRecord | null;
-  loading: boolean;
-  error: string | null;
   refresh: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   clearLastCreatedNotification: (id?: number) => void;
@@ -56,10 +56,7 @@ interface NotificationState {
 const NotificationContext = createContext<NotificationState | null>(null);
 
 function toNonNegativeInteger(value: unknown): number {
-  if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.floor(value));
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
 function normalizeNotificationCounts(value: unknown): SessionNotificationCounts {
@@ -85,105 +82,6 @@ function normalizeNotificationCounts(value: unknown): SessionNotificationCounts 
   };
 }
 
-function isNotificationCountsPayload(
-  payload: WsNotificationsPayload
-): payload is Extract<WsNotificationsPayload, { type: "notification_counts_updated" }> {
-  return payload.type === "notification_counts_updated" && isRecord(payload.data);
-}
-
-function isApiStatusCode(error: unknown, expectedStatus: number): boolean {
-  if (!isRecord(error)) {
-    return false;
-  }
-  return typeof error.status === "number" && error.status === expectedStatus;
-}
-
-function isPushSubscriptionSupported(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    window.isSecureContext &&
-    "serviceWorker" in navigator &&
-    "PushManager" in window
-  );
-}
-
-function getConfiguredPushPublicKey(): string | null {
-  const raw = import.meta.env.VITE_PUSH_PUBLIC_KEY;
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return null;
-  }
-  return raw.trim();
-}
-
-function base64UrlToArrayBuffer(value: string): ArrayBuffer {
-  const padding = "=".repeat((4 - (value.length % 4)) % 4);
-  const normalized = `${value}${padding}`.replace(/-/g, "+").replace(/_/g, "/");
-  const decoded = window.atob(normalized);
-  const output = new Uint8Array(new ArrayBuffer(decoded.length));
-  for (let i = 0; i < decoded.length; i += 1) {
-    output[i] = decoded.charCodeAt(i);
-  }
-  return output.buffer;
-}
-
-function toBase64Url(value: ArrayBuffer | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function pushSubscriptionUsesPublicKey(subscription: PushSubscription, publicKey: string): boolean {
-  const applicationServerKey = subscription.options?.applicationServerKey;
-  if (!applicationServerKey) {
-    // Some browsers don't expose the key for existing subscriptions.
-    return true;
-  }
-  return toBase64Url(applicationServerKey) === publicKey;
-}
-
-function toPushSubscriptionPayload(subscription: PushSubscription): PushSubscriptionPayload | null {
-  const p256dh = toBase64Url(subscription.getKey("p256dh"));
-  const auth = toBase64Url(subscription.getKey("auth"));
-  if (!(p256dh && auth)) {
-    return null;
-  }
-
-  return {
-    endpoint: subscription.endpoint,
-    expirationTime: subscription.expirationTime ?? null,
-    keys: {
-      p256dh,
-      auth,
-    },
-  };
-}
-
-async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
-  if (!isPushSubscriptionSupported()) {
-    return null;
-  }
-
-  try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing) {
-      sendSkipWaiting(existing);
-      return existing;
-    }
-    const registered = await navigator.serviceWorker.register(getServiceWorkerUrl());
-    sendSkipWaiting(registered);
-    return registered;
-  } catch {
-    return null;
-  }
-}
-
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [counts, setCounts] = useState<SessionNotificationCounts>(EMPTY_NOTIFICATION_COUNTS);
   const [settings, setSettings] = useState<NotificationRuntimeSettings>(
@@ -191,26 +89,19 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   );
   const [lastCreatedNotification, setLastCreatedNotification] =
     useState<SessionNotificationRecord | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   const countsVersion = useRef(0);
   const refresh = useCallback(async () => {
     const version = ++countsVersion.current;
     try {
       const response = await api.getNotificationCounts();
-      if (version !== countsVersion.current) return;
-      setCounts(normalizeNotificationCounts(response.counts));
-      setError(null);
-    } catch (err) {
-      if (version !== countsVersion.current) return;
-      if (isApiStatusCode(err, 404)) {
-        setCounts(EMPTY_NOTIFICATION_COUNTS);
-        setError(null);
-        return;
+      if (version === countsVersion.current) {
+        setCounts(normalizeNotificationCounts(response.counts));
       }
-      const message = err instanceof Error ? err.message : "Failed to load notifications";
-      setError(message);
+    } catch (err) {
+      if (version === countsVersion.current && err instanceof ApiError && err.status === 404) {
+        setCounts(EMPTY_NOTIFICATION_COUNTS);
+      }
     }
   }, []);
 
@@ -229,33 +120,21 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         },
       });
     } catch (err) {
-      if (isApiStatusCode(err, 404)) {
+      if (err instanceof ApiError && err.status === 404) {
         setSettings(DEFAULT_NOTIFICATION_SETTINGS);
       }
     }
   }, []);
 
   const clearLastCreatedNotification = useCallback((id?: number) => {
-    setLastCreatedNotification((current) => {
-      if (!current) {
-        return null;
-      }
-      if (typeof id === "number" && current.id !== id) {
-        return current;
-      }
-      return null;
-    });
+    setLastCreatedNotification((current) =>
+      id !== undefined && current?.id !== id ? current : null
+    );
   }, []);
 
   useEffect(() => {
-    let isActive = true;
-
-    setLoading(true);
-    void Promise.all([refresh(), refreshSettings()]).finally(() => {
-      if (isActive) {
-        setLoading(false);
-      }
-    });
+    void refresh();
+    void refreshSettings();
 
     const unsubscribeNotifications = websocketManager.subscribe("notifications", (payload) => {
       if (payload.type === "notification_created") {
@@ -266,12 +145,10 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (!isNotificationCountsPayload(payload)) {
-        return;
+      if (payload.type === "notification_counts_updated" && isRecord(payload.data)) {
+        countsVersion.current++;
+        setCounts(normalizeNotificationCounts(payload.data));
       }
-      countsVersion.current++;
-      setCounts(normalizeNotificationCounts(payload.data));
-      setError(null);
     });
 
     const unsubscribeConnection = websocketManager.onConnectionChange((connected) => {
@@ -283,7 +160,6 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     });
 
     return () => {
-      isActive = false;
       unsubscribeNotifications();
       unsubscribeConnection();
     };
@@ -297,7 +173,6 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (
-      typeof window === "undefined" ||
       typeof window.Notification === "undefined" ||
       window.Notification.permission !== "granted"
     ) {
@@ -308,26 +183,15 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
     const ensurePushSubscription = async () => {
       try {
-        const runtimePublicKey = async (): Promise<string | null> => {
-          const envKey = getConfiguredPushPublicKey();
-          if (envKey) {
-            return envKey;
-          }
-
+        let publicKey = getConfiguredPushPublicKey();
+        if (!publicKey) {
           try {
-            const response = await api.getPushDeliveryStatus();
-            const daemonKey = response.status.publicKey;
-            if (typeof daemonKey === "string" && daemonKey.trim() !== "") {
-              return daemonKey.trim();
-            }
+            const { status } = await api.getPushDeliveryStatus();
+            publicKey = status.publicKey?.trim() ?? null;
           } catch {
-            // Ignore and fallback to null.
+            // Without a key there is nothing to sync.
           }
-
-          return null;
-        };
-
-        const publicKey = await runtimePublicKey();
+        }
         if (!publicKey || cancelled) {
           return;
         }
@@ -379,8 +243,6 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       counts,
       settings,
       lastCreatedNotification,
-      loading,
-      error,
       refresh,
       refreshSettings,
       clearLastCreatedNotification,
@@ -389,8 +251,6 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       counts,
       settings,
       lastCreatedNotification,
-      loading,
-      error,
       refresh,
       refreshSettings,
       clearLastCreatedNotification,

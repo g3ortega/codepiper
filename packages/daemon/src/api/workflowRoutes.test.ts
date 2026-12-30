@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
-import { createWorkflowDb } from "../db/workflowDb";
-import { AuditLogger } from "../sessions/auditLogger";
+import { createWorkflowDb, type WorkflowDb } from "../db/workflowDb";
 import { PolicyEngine } from "../sessions/policyEngine";
 import type { RouteContext } from "./routes";
 import {
@@ -22,8 +21,13 @@ import {
   registerActiveWorkflowRunnerForTests,
 } from "./workflowRoutes";
 
+/** The handlers take the ids as arguments, so every request can use the same address. */
+const send = (body: object = {}, method = "POST") =>
+  new Request("http://localhost/workflows", { method, body: JSON.stringify(body) });
+
 describe("Workflow API Routes", () => {
   let db: Database;
+  let workflowDb: WorkflowDb;
   let ctx: RouteContext;
 
   beforeEach(async () => {
@@ -31,13 +35,13 @@ describe("Workflow API Routes", () => {
 
     db = new Database(":memory:");
     await db.init();
+    workflowDb = createWorkflowDb(db);
 
     ctx = {
       db,
       sessionManager: {} as any,
       eventBus: {} as any,
       policyEngine: {} as any,
-      auditLogger: {} as any,
     };
   });
 
@@ -49,27 +53,16 @@ describe("Workflow API Routes", () => {
 
   describe("POST /workflows - Create workflow", () => {
     test("creates a new workflow", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const step = { name: "step1", type: "session", provider: "claude-code", cwd: "/tmp" };
+      const response = await handleCreateWorkflow(
+        send({
           id: "wf-1",
           name: "Test Workflow",
           description: "A test workflow",
-          definition: {
-            steps: [
-              {
-                name: "step1",
-                type: "session",
-                provider: "claude-code",
-                cwd: "/tmp",
-              },
-            ],
-          },
+          definition: { steps: [step] },
         }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
+        ctx
+      );
       expect(response.status).toBe(201);
 
       const data = await response.json();
@@ -80,167 +73,45 @@ describe("Workflow API Routes", () => {
     });
 
     test("creates workflow without description", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-2",
-          name: "Minimal Workflow",
-          definition: {
-            steps: [
-              {
-                name: "log-step",
-                type: "log",
-                message: "hello",
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
+      const definition = { steps: [{ name: "log-step", type: "log", message: "hello" }] };
+      const response = await handleCreateWorkflow(
+        send({ id: "wf-2", name: "Minimal Workflow", definition }),
+        ctx
+      );
       expect(response.status).toBe(201);
-
-      const data = await response.json();
-      expect(data.workflow.description).toBeUndefined();
+      expect((await response.json()).workflow.description).toBeUndefined();
     });
 
     test("returns 409 when workflow id already exists", async () => {
-      const createRequest = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-dup",
-          name: "Duplicate Workflow",
-          definition: {
-            steps: [
-              {
-                name: "log-step",
-                type: "log",
-                message: "hello",
-              },
-            ],
-          },
-        }),
-      });
+      const definition = { steps: [{ name: "log-step", type: "log", message: "hello" }] };
+      const body = { id: "wf-dup", name: "Duplicate Workflow", definition };
+      expect((await handleCreateWorkflow(send(body), ctx)).status).toBe(201);
 
-      const firstResponse = await handleCreateWorkflow(createRequest, ctx);
-      expect(firstResponse.status).toBe(201);
-
-      const duplicateRequest = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-dup",
-          name: "Duplicate Workflow",
-          definition: {
-            steps: [
-              {
-                name: "log-step",
-                type: "log",
-                message: "hello",
-              },
-            ],
-          },
-        }),
-      });
-
-      const duplicateResponse = await handleCreateWorkflow(duplicateRequest, ctx);
-      expect(duplicateResponse.status).toBe(409);
-
-      const data = await duplicateResponse.json();
-      expect(data.error).toContain("already exists");
+      const response = await handleCreateWorkflow(send(body), ctx);
+      expect(response.status).toBe(409);
+      expect((await response.json()).error).toContain("already exists");
     });
 
-    test("returns 400 if id is missing", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: "Test",
-          definition: {},
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
+    test.each([
+      ["Missing required field: id", { name: "Test", definition: {} }],
+      ["Missing required field: name", { id: "wf-1", definition: {} }],
+      ["Missing required field: definition", { id: "wf-1", name: "Test" }],
+      [
+        "Invalid workflow definition: expected object",
+        { id: "wf-3", name: "Bad Workflow", definition: [] },
+      ],
+    ])("returns 400: %s", async (error, body) => {
+      const response = await handleCreateWorkflow(send(body), ctx);
       expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("id");
-    });
-
-    test("returns 400 if name is missing", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-1",
-          definition: {},
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
-      expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("name");
-    });
-
-    test("returns 400 if definition is missing", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-1",
-          name: "Test",
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
-      expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("definition");
-    });
-
-    test("returns 400 if definition is not an object", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-3",
-          name: "Bad Workflow",
-          definition: [],
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
-      expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("definition");
+      expect((await response.json()).error).toBe(error);
     });
 
     test("returns 422 for invalid workflow definition shape", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-4",
-          name: "Invalid Workflow",
-          definition: {
-            steps: [
-              {
-                name: "broken-session",
-                type: "session",
-                provider: "claude-code",
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
+      const step = { name: "broken-session", type: "session", provider: "claude-code" };
+      const response = await handleCreateWorkflow(
+        send({ id: "wf-4", name: "Invalid Workflow", definition: { steps: [step] } }),
+        ctx
+      );
       expect(response.status).toBe(422);
 
       const data = await response.json();
@@ -256,10 +127,7 @@ describe("Workflow API Routes", () => {
         steps: [{ name: "note", type: "log", message: "hi" }],
       };
       const response = await handleCreateWorkflow(
-        new Request("http://localhost/workflows", {
-          method: "POST",
-          body: JSON.stringify({ id: "wf-new", name: "New", definition }),
-        }),
+        send({ id: "wf-new", name: "New", definition }),
         ctx
       );
       expect(response.status).toBe(422);
@@ -270,99 +138,54 @@ describe("Workflow API Routes", () => {
         ],
       });
 
-      createWorkflowDb(db).createWorkflow({ id: "wf-old", name: "Old", definition });
-      const request = new Request("http://localhost/workflows/wf-old", {
-        method: "POST",
-        body: "{}",
-      });
-      expect(await (await handleGetWorkflow(request, ctx, "wf-old")).json()).toMatchObject({
+      workflowDb.createWorkflow({ id: "wf-old", name: "Old", definition });
+      expect(await (await handleGetWorkflow(send(), ctx, "wf-old")).json()).toMatchObject({
         workflow: { definition },
       });
-      expect((await handleExecuteWorkflow(request, ctx, "wf-old")).status).toBe(202);
+      expect((await handleExecuteWorkflow(send(), ctx, "wf-old")).status).toBe(202);
     });
 
     test("normalizes wait_for in submitted workflow definition", async () => {
-      const req = new Request("http://localhost/workflows", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: "wf-5",
-          name: "Normalized Workflow",
-          definition: {
-            steps: [
-              {
-                name: "parallel-step",
-                type: "parallel",
-                wait_for: "any",
-                steps: [
-                  {
-                    name: "child-1",
-                    type: "log",
-                    message: "one",
-                  },
-                  {
-                    name: "child-2",
-                    type: "log",
-                    message: "two",
-                  },
-                ],
-              },
-            ],
-          },
-        }),
-      });
-
-      const response = await handleCreateWorkflow(req, ctx);
+      const step = {
+        name: "parallel-step",
+        type: "parallel",
+        wait_for: "any",
+        steps: [
+          { name: "child-1", type: "log", message: "one" },
+          { name: "child-2", type: "log", message: "two" },
+        ],
+      };
+      const response = await handleCreateWorkflow(
+        send({ id: "wf-5", name: "Normalized Workflow", definition: { steps: [step] } }),
+        ctx
+      );
       expect(response.status).toBe(201);
-
-      const data = await response.json();
-      expect(data.workflow.definition.steps[0].waitFor).toBe("any");
+      expect((await response.json()).workflow.definition.steps[0].waitFor).toBe("any");
     });
 
     test("returns 400 if body is invalid JSON", async () => {
       const req = new Request("http://localhost/workflows", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: "invalid json",
       });
-
       const response = await handleCreateWorkflow(req, ctx);
       expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("JSON");
+      expect((await response.json()).error).toContain("JSON");
     });
   });
 
   describe("GET /workflows - List workflows", () => {
     test("returns empty array when no workflows", async () => {
-      const req = new Request("http://localhost/workflows");
-      const response = await handleListWorkflows(req, ctx);
-
+      const response = await handleListWorkflows(send(), ctx);
       expect(response.status).toBe(200);
-
-      const data = await response.json();
-      expect(data.workflows).toEqual([]);
+      expect((await response.json()).workflows).toEqual([]);
     });
 
     test("returns all workflows", async () => {
-      const workflowDb = createWorkflowDb(db);
+      workflowDb.createWorkflow({ id: "wf-1", name: "Workflow 1", definition: { steps: [] } });
+      workflowDb.createWorkflow({ id: "wf-2", name: "Workflow 2", definition: { steps: [] } });
 
-      workflowDb.createWorkflow({
-        id: "wf-1",
-        name: "Workflow 1",
-        definition: { steps: [] },
-      });
-
-      workflowDb.createWorkflow({
-        id: "wf-2",
-        name: "Workflow 2",
-        definition: { steps: [] },
-      });
-
-      const req = new Request("http://localhost/workflows");
-      const response = await handleListWorkflows(req, ctx);
-
+      const response = await handleListWorkflows(send(), ctx);
       expect(response.status).toBe(200);
 
       const data = await response.json();
@@ -373,8 +196,6 @@ describe("Workflow API Routes", () => {
 
   describe("GET /workflows/:id - Get workflow", () => {
     test("returns workflow by id", async () => {
-      const workflowDb = createWorkflowDb(db);
-
       workflowDb.createWorkflow({
         id: "wf-1",
         name: "Test Workflow",
@@ -382,9 +203,7 @@ describe("Workflow API Routes", () => {
         definition: { steps: [{ name: "step1" }] },
       });
 
-      const req = new Request("http://localhost/workflows/wf-1");
-      const response = await handleGetWorkflow(req, ctx, "wf-1");
-
+      const response = await handleGetWorkflow(send(), ctx, "wf-1");
       expect(response.status).toBe(200);
 
       const data = await response.json();
@@ -394,52 +213,30 @@ describe("Workflow API Routes", () => {
     });
 
     test("returns 404 if workflow not found", async () => {
-      const req = new Request("http://localhost/workflows/non-existent");
-      const response = await handleGetWorkflow(req, ctx, "non-existent");
-
+      const response = await handleGetWorkflow(send(), ctx, "non-existent");
       expect(response.status).toBe(404);
-
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
   });
 
   describe("DELETE /workflows/:id - Delete workflow", () => {
     test("deletes a workflow", async () => {
-      const workflowDb = createWorkflowDb(db);
+      workflowDb.createWorkflow({ id: "wf-del", name: "To Delete", definition: { steps: [] } });
 
-      workflowDb.createWorkflow({
-        id: "wf-del",
-        name: "To Delete",
-        definition: { steps: [] },
-      });
-
-      const req = new Request("http://localhost/workflows/wf-del");
-      const response = await handleDeleteWorkflow(req, ctx, "wf-del");
-
+      const response = await handleDeleteWorkflow(send(), ctx, "wf-del");
       expect(response.status).toBe(200);
-
-      const data = await response.json();
-      expect(data.success).toBe(true);
-
-      const deleted = workflowDb.getWorkflow("wf-del");
-      expect(deleted).toBeUndefined();
+      expect((await response.json()).success).toBe(true);
+      expect(workflowDb.getWorkflow("wf-del")).toBeUndefined();
     });
 
     test("returns 404 if workflow not found", async () => {
-      const req = new Request("http://localhost/workflows/non-existent");
-      const response = await handleDeleteWorkflow(req, ctx, "non-existent");
-
+      const response = await handleDeleteWorkflow(send(), ctx, "non-existent");
       expect(response.status).toBe(404);
-
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
   });
 
   describe("editing a workflow", () => {
-    const send = (body: object, method = "POST") =>
-      new Request("http://localhost/workflows", { method, body: JSON.stringify(body) });
     const yaml = (text: string) => ({ source: { text, format: "yaml" } });
     const first = `# Runs before each release
 name: Release notes
@@ -479,16 +276,16 @@ steps:
     test("a run keeps the definition that it started with", async () => {
       const created = await handleCreateWorkflow(send({ id: "notes", ...yaml(first) }), ctx);
       const { revision } = (await created.json()).workflow;
-      const started = await handleExecuteWorkflow(send({}), ctx, "notes");
+      const started = await handleExecuteWorkflow(send(), ctx, "notes");
       const { executionId } = await started.json();
       const edit = { revision, ...yaml(first.replace("Hello", "Bye")) };
       const saved = await handleUpdateWorkflow(send(edit, "PUT"), ctx, "notes");
       expect(saved.status).toBe(200);
       const { execution } = await (
-        await handleGetExecution(send({}), ctx, "notes", executionId)
+        await handleGetExecution(send(), ctx, "notes", executionId)
       ).json();
       expect(execution.definition.steps[0].message).toBe("Hello");
-      const { executions } = await (await handleListExecutions(send({}), ctx, "notes")).json();
+      const { executions } = await (await handleListExecutions(send(), ctx, "notes")).json();
       expect(executions[0].id).toBe(executionId);
       expect(executions[0].definition).toBeUndefined();
     });
@@ -582,7 +379,6 @@ steps:
       ...ctx,
       eventBus: new EventBus(),
       policyEngine: new PolicyEngine({ defaultAction: "allow" }),
-      auditLogger: new AuditLogger(db),
       sessionManager: {
         createSession,
         getSession: () => undefined,
@@ -611,10 +407,10 @@ steps:
         { name: "next", ...step },
       ],
     };
-    createWorkflowDb(db).createWorkflow({ id: "codex-step", name: "Codex step", definition });
-    const run = new Request("http://localhost/", { method: "POST", body: "{}" });
-    const { executionId } = await (await handleExecuteWorkflow(run, ctx, "codex-step")).json();
-    const read = async () => (await handleGetExecution(run, ctx, "codex-step", executionId)).json();
+    workflowDb.createWorkflow({ id: "codex-step", name: "Codex step", definition });
+    const { executionId } = await (await handleExecuteWorkflow(send(), ctx, "codex-step")).json();
+    const read = async () =>
+      (await handleGetExecution(send(), ctx, "codex-step", executionId)).json();
     let result = await read();
     for (let i = 0; i < 100 && result.execution.status !== "failed"; i++) {
       await Bun.sleep(20);
@@ -630,33 +426,20 @@ steps:
 
   describe("POST /workflows/:id/execute - Execute workflow", () => {
     beforeEach(() => {
-      const workflowDb = createWorkflowDb(db);
+      const step = { name: "step1", type: "session", provider: "claude-code", cwd: "/tmp" };
       workflowDb.createWorkflow({
         id: "wf-exec",
         name: "Executable Workflow",
-        definition: {
-          steps: [
-            {
-              name: "step1",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-            },
-          ],
-        },
+        definition: { steps: [step] },
       });
     });
 
     test("starts workflow execution", async () => {
-      const req = new Request("http://localhost/workflows/wf-exec/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          variables: { CWD: "/test" },
-        }),
-      });
-
-      const response = await handleExecuteWorkflow(req, ctx, "wf-exec");
+      const response = await handleExecuteWorkflow(
+        send({ variables: { CWD: "/test" } }),
+        ctx,
+        "wf-exec"
+      );
       expect(response.status).toBe(202);
 
       const data = await response.json();
@@ -664,62 +447,33 @@ steps:
       expect(data.status).toBe("pending");
     });
 
-    test("starts execution without variables", async () => {
-      const req = new Request("http://localhost/workflows/wf-exec/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-
-      const response = await handleExecuteWorkflow(req, ctx, "wf-exec");
-      expect(response.status).toBe(202);
-    });
-
     test("returns 404 if workflow not found", async () => {
-      const req = new Request("http://localhost/workflows/non-existent/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-
-      const response = await handleExecuteWorkflow(req, ctx, "non-existent");
+      const response = await handleExecuteWorkflow(send(), ctx, "non-existent");
       expect(response.status).toBe(404);
-
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
 
     test("returns 400 if body is invalid JSON", async () => {
       const req = new Request("http://localhost/workflows/wf-exec/execute", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: "invalid json",
       });
-
-      const response = await handleExecuteWorkflow(req, ctx, "wf-exec");
-      expect(response.status).toBe(400);
+      expect((await handleExecuteWorkflow(req, ctx, "wf-exec")).status).toBe(400);
     });
 
     test("returns 400 if variables is not an object", async () => {
-      const req = new Request("http://localhost/workflows/wf-exec/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          variables: "not-an-object",
-        }),
-      });
-
-      const response = await handleExecuteWorkflow(req, ctx, "wf-exec");
+      const response = await handleExecuteWorkflow(
+        send({ variables: "not-an-object" }),
+        ctx,
+        "wf-exec"
+      );
       expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("variables");
+      expect((await response.json()).error).toContain("variables");
     });
   });
 
   describe("GET /workflows/:id/executions - List executions", () => {
     beforeEach(() => {
-      const workflowDb = createWorkflowDb(db);
       workflowDb.createWorkflow({
         id: "wf-list-exec",
         name: "Test Workflow",
@@ -727,60 +481,35 @@ steps:
       });
     });
 
+    const add = (id: string, status: "completed" | "failed") =>
+      workflowDb.createExecution({ id, workflowId: "wf-list-exec", status });
+    const list = (query = "") =>
+      handleListExecutions(
+        new Request(`http://localhost/workflows/wf-list-exec/executions${query}`),
+        ctx,
+        "wf-list-exec"
+      );
+
     test("returns empty array when no executions", async () => {
-      const req = new Request("http://localhost/workflows/wf-list-exec/executions");
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
+      const response = await list();
       expect(response.status).toBe(200);
-
-      const data = await response.json();
-      expect(data.executions).toEqual([]);
+      expect((await response.json()).executions).toEqual([]);
     });
 
     test("returns all executions for workflow", async () => {
-      const workflowDb = createWorkflowDb(db);
+      add("exec-1", "completed");
+      add("exec-2", "failed");
 
-      workflowDb.createExecution({
-        id: "exec-1",
-        workflowId: "wf-list-exec",
-        status: "completed",
-      });
-
-      workflowDb.createExecution({
-        id: "exec-2",
-        workflowId: "wf-list-exec",
-        status: "failed",
-      });
-
-      const req = new Request("http://localhost/workflows/wf-list-exec/executions");
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
+      const response = await list();
       expect(response.status).toBe(200);
-
-      const data = await response.json();
-      expect(data.executions).toHaveLength(2);
+      expect((await response.json()).executions).toHaveLength(2);
     });
 
     test("filters executions by status", async () => {
-      const workflowDb = createWorkflowDb(db);
+      add("exec-1", "completed");
+      add("exec-2", "failed");
 
-      workflowDb.createExecution({
-        id: "exec-1",
-        workflowId: "wf-list-exec",
-        status: "completed",
-      });
-
-      workflowDb.createExecution({
-        id: "exec-2",
-        workflowId: "wf-list-exec",
-        status: "failed",
-      });
-
-      const req = new Request(
-        "http://localhost/workflows/wf-list-exec/executions?status=completed"
-      );
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
+      const response = await list("?status=completed");
       expect(response.status).toBe(200);
 
       const data = await response.json();
@@ -789,53 +518,30 @@ steps:
     });
 
     test("limits number of results", async () => {
-      const workflowDb = createWorkflowDb(db);
+      for (let i = 0; i < 10; i++) add(`exec-${i}`, "completed");
 
-      for (let i = 0; i < 10; i++) {
-        workflowDb.createExecution({
-          id: `exec-${i}`,
-          workflowId: "wf-list-exec",
-          status: "completed",
-        });
-      }
-
-      const req = new Request("http://localhost/workflows/wf-list-exec/executions?limit=5");
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
+      const response = await list("?limit=5");
       expect(response.status).toBe(200);
-
-      const data = await response.json();
-      expect(data.executions).toHaveLength(5);
+      expect((await response.json()).executions).toHaveLength(5);
     });
 
-    test("returns 422 for invalid status query parameter", async () => {
-      const req = new Request("http://localhost/workflows/wf-list-exec/executions?status=unknown");
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
+    test.each([
+      ["status", "unknown"],
+      ["limit", "0"],
+    ])("returns 422 for an invalid %s query parameter", async (name, value) => {
+      const response = await list(`?${name}=${value}`);
       expect(response.status).toBe(422);
-      const data = await response.json();
-      expect(data.error).toContain("Invalid status query parameter");
-    });
-
-    test("returns 422 for invalid limit query parameter", async () => {
-      const req = new Request("http://localhost/workflows/wf-list-exec/executions?limit=0");
-      const response = await handleListExecutions(req, ctx, "wf-list-exec");
-
-      expect(response.status).toBe(422);
-      const data = await response.json();
-      expect(data.error).toContain("Invalid limit query parameter");
+      expect((await response.json()).error).toContain(`Invalid ${name} query parameter`);
     });
   });
 
   describe("GET /workflows/:id/executions/:execId - Get execution", () => {
     beforeEach(() => {
-      const workflowDb = createWorkflowDb(db);
       workflowDb.createWorkflow({
         id: "wf-get-exec",
         name: "Test Workflow",
         definition: { steps: [] },
       });
-
       workflowDb.createExecution({
         id: "exec-get",
         workflowId: "wf-get-exec",
@@ -845,23 +551,10 @@ steps:
     });
 
     test("returns execution with steps", async () => {
-      const workflowDb = createWorkflowDb(db);
+      workflowDb.createStep({ executionId: "exec-get", stepName: "step1", status: "completed" });
+      workflowDb.createStep({ executionId: "exec-get", stepName: "step2", status: "running" });
 
-      workflowDb.createStep({
-        executionId: "exec-get",
-        stepName: "step1",
-        status: "completed",
-      });
-
-      workflowDb.createStep({
-        executionId: "exec-get",
-        stepName: "step2",
-        status: "running",
-      });
-
-      const req = new Request("http://localhost/workflows/wf-get-exec/executions/exec-get");
-      const response = await handleGetExecution(req, ctx, "wf-get-exec", "exec-get");
-
+      const response = await handleGetExecution(send(), ctx, "wf-get-exec", "exec-get");
       expect(response.status).toBe(200);
 
       const data = await response.json();
@@ -873,41 +566,28 @@ steps:
     });
 
     test("returns 404 if execution not found", async () => {
-      const req = new Request("http://localhost/workflows/wf-get-exec/executions/non-existent");
-      const response = await handleGetExecution(req, ctx, "wf-get-exec", "non-existent");
-
+      const response = await handleGetExecution(send(), ctx, "wf-get-exec", "non-existent");
       expect(response.status).toBe(404);
-
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
 
     test("returns 404 when execution does not belong to workflow", async () => {
-      const workflowDb = createWorkflowDb(db);
       workflowDb.createWorkflow({
         id: "wf-other",
         name: "Other Workflow",
         definition: { steps: [] },
       });
-      workflowDb.createExecution({
-        id: "exec-other",
-        workflowId: "wf-other",
-        status: "running",
-      });
+      workflowDb.createExecution({ id: "exec-other", workflowId: "wf-other", status: "running" });
 
-      const req = new Request("http://localhost/workflows/wf-get-exec/executions/exec-other");
-      const response = await handleGetExecution(req, ctx, "wf-get-exec", "exec-other");
-
+      const response = await handleGetExecution(send(), ctx, "wf-get-exec", "exec-other");
       expect(response.status).toBe(404);
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
 
     test("supports execution lookup without workflow ID", async () => {
-      const req = new Request("http://localhost/workflows/executions/exec-get");
-      const response = await handleGetExecutionById(req, ctx, "exec-get");
-
+      const response = await handleGetExecutionById(send(), ctx, "exec-get");
       expect(response.status).toBe(200);
+
       const data = await response.json();
       expect(data.execution.id).toBe("exec-get");
       expect(data.execution.workflowId).toBe("wf-get-exec");
@@ -916,13 +596,11 @@ steps:
 
   describe("POST /workflows/:id/executions/:execId/cancel - Cancel execution", () => {
     beforeEach(() => {
-      const workflowDb = createWorkflowDb(db);
       workflowDb.createWorkflow({
         id: "wf-cancel",
         name: "Test Workflow",
         definition: { steps: [] },
       });
-
       workflowDb.createExecution({
         id: "exec-cancel",
         workflowId: "wf-cancel",
@@ -931,102 +609,53 @@ steps:
     });
 
     test("cancels a running execution", async () => {
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/exec-cancel/cancel",
-        {
-          method: "POST",
-        }
-      );
-
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "exec-cancel");
-
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "exec-cancel");
       expect(response.status).toBe(200);
 
       const data = await response.json();
       expect(data.success).toBe(true);
       expect(data.cancelMode).toBe("fallback");
-
-      const workflowDb = createWorkflowDb(db);
-      const execution = workflowDb.getExecution("exec-cancel");
-      expect(execution?.status).toBe("cancelled");
+      expect(workflowDb.getExecution("exec-cancel")?.status).toBe("cancelled");
     });
 
     test("uses active runner cancellation when available", async () => {
-      const workflowDb = createWorkflowDb(db);
-      const cancelMock = mock(async (executionId: string) => {
+      const cancel = mock(async (executionId: string) => {
         workflowDb.updateExecution(executionId, {
           status: "cancelled",
           completedAt: new Date(),
         });
       });
+      registerActiveWorkflowRunnerForTests("exec-cancel", { cancel } as any);
 
-      registerActiveWorkflowRunnerForTests("exec-cancel", {
-        cancel: cancelMock,
-      } as any);
-
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/exec-cancel/cancel",
-        {
-          method: "POST",
-        }
-      );
-
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "exec-cancel");
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "exec-cancel");
       expect(response.status).toBe(200);
+
       const data = await response.json();
       expect(data.success).toBe(true);
       expect(data.cancelMode).toBe("runner");
-      expect(cancelMock).toHaveBeenCalledWith("exec-cancel");
-
-      const execution = workflowDb.getExecution("exec-cancel");
-      expect(execution?.status).toBe("cancelled");
+      expect(cancel).toHaveBeenCalledWith("exec-cancel");
+      expect(workflowDb.getExecution("exec-cancel")?.status).toBe("cancelled");
     });
 
     test("returns 500 and leaves the run active when runner cancel fails", async () => {
-      const cancelMock = mock(async () => {
+      const cancel = mock(async () => {
         throw new Error("runner cancel failed");
       });
+      registerActiveWorkflowRunnerForTests("exec-cancel", { cancel } as any);
 
-      registerActiveWorkflowRunnerForTests("exec-cancel", {
-        cancel: cancelMock,
-      } as any);
-
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/exec-cancel/cancel",
-        {
-          method: "POST",
-        }
-      );
-
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "exec-cancel");
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "exec-cancel");
       expect(response.status).toBe(500);
-
-      const data = await response.json();
-      expect(data.error).toContain("Failed to cancel active workflow execution");
-
-      const workflowDb = createWorkflowDb(db);
-      const execution = workflowDb.getExecution("exec-cancel");
-      expect(execution?.status).toBe("running");
+      expect((await response.json()).error).toContain("Failed to cancel active workflow execution");
+      expect(workflowDb.getExecution("exec-cancel")?.status).toBe("running");
     });
 
     test("returns 404 if execution not found", async () => {
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/non-existent/cancel",
-        {
-          method: "POST",
-        }
-      );
-
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "non-existent");
-
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "non-existent");
       expect(response.status).toBe(404);
-
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
 
     test("returns 404 when execution does not belong to workflow", async () => {
-      const workflowDb = createWorkflowDb(db);
       workflowDb.createWorkflow({
         id: "wf-other-cancel",
         name: "Other Cancel Workflow",
@@ -1038,53 +667,30 @@ steps:
         status: "running",
       });
 
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/exec-other-cancel/cancel",
-        {
-          method: "POST",
-        }
-      );
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "exec-other-cancel");
-
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "exec-other-cancel");
       expect(response.status).toBe(404);
-      const data = await response.json();
-      expect(data.error).toContain("not found");
+      expect((await response.json()).error).toContain("not found");
     });
 
     test("supports execution cancel without workflow ID", async () => {
-      const req = new Request("http://localhost/workflows/executions/exec-cancel/cancel", {
-        method: "POST",
-      });
-      const response = await handleCancelExecutionById(req, ctx, "exec-cancel");
-
+      const response = await handleCancelExecutionById(send(), ctx, "exec-cancel");
       expect(response.status).toBe(200);
+
       const data = await response.json();
       expect(data.success).toBe(true);
       expect(data.cancelMode).toBe("fallback");
     });
 
     test("returns 400 if execution already completed", async () => {
-      const workflowDb = createWorkflowDb(db);
-
       workflowDb.createExecution({
         id: "exec-completed",
         workflowId: "wf-cancel",
         status: "completed",
       });
 
-      const req = new Request(
-        "http://localhost/workflows/wf-cancel/executions/exec-completed/cancel",
-        {
-          method: "POST",
-        }
-      );
-
-      const response = await handleCancelExecution(req, ctx, "wf-cancel", "exec-completed");
-
+      const response = await handleCancelExecution(send(), ctx, "wf-cancel", "exec-completed");
       expect(response.status).toBe(400);
-
-      const data = await response.json();
-      expect(data.error).toContain("Cannot cancel");
+      expect((await response.json()).error).toContain("Cannot cancel");
     });
   });
 });

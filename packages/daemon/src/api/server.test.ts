@@ -11,26 +11,23 @@ import { SessionManager } from "../sessions/sessionManager";
 import { chooseGzip } from "./dashboardAssets";
 import { createServer, type DaemonServer, isPathWithinBaseDir } from "./server";
 
+// createServer turns the dashboard off for port 0, so it needs a port that is free.
 async function getAvailablePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === "string") {
-        srv.close(() => reject(new Error("Failed to get available port")));
-        return;
-      }
-      const port = addr.port;
-      srv.close((err) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(port);
-        }
-      });
-    });
-  });
+  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const { port } = probe;
+  await probe.stop(true);
+  return port;
+}
+
+/** Remembers these variables. Call the result to put them back. */
+function keepEnv(...names: string[]) {
+  const before = names.map((name) => [name, process.env[name]] as const);
+  return () => {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
 }
 
 async function rawHttpGet(
@@ -79,7 +76,7 @@ describe("DaemonServer", () => {
   let tempDir: string;
   let db: Database;
   let eventBus: EventBus;
-  let originalPath: string | undefined;
+  let restorePath: () => void;
 
   beforeEach(
     async () => {
@@ -94,8 +91,8 @@ describe("DaemonServer", () => {
       for (const binary of ["claude", "codex"]) {
         fs.writeFileSync(path.join(binDir, binary), stubScript, { mode: 0o755 });
       }
-      originalPath = process.env.PATH;
-      process.env.PATH = originalPath ? `${binDir}:${originalPath}` : binDir;
+      restorePath = keepEnv("PATH");
+      process.env.PATH = process.env.PATH ? `${binDir}:${process.env.PATH}` : binDir;
 
       db = new Database(":memory:");
       await db.init();
@@ -113,20 +110,55 @@ describe("DaemonServer", () => {
         await sessionManager.stopAll();
       }
 
-      if (originalPath === undefined) {
-        delete process.env.PATH;
-      } else {
-        process.env.PATH = originalPath;
-      }
+      restorePath();
 
       if (server) {
         await server.stop();
       }
-
       fs.rmSync(tempDir, { recursive: true, force: true });
     },
     { timeout: 20_000 }
   );
+
+  /** The address of a page or an API route on the dashboard server. */
+  const web = (route: string) => `http://127.0.0.1:${server.httpPort}${route}`;
+
+  type Call = { method?: string; body?: unknown; transport?: "unix" | "http" };
+
+  /** Calls the API over the Unix socket, or over the HTTP server of the dashboard. */
+  function api(route: string, { method, body, transport = "unix" }: Call = {}) {
+    const init: RequestInit = { method };
+    if (body !== undefined) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify(body);
+    }
+    return transport === "unix"
+      ? fetch(`http://localhost${route}`, { ...init, unix: socketPath })
+      : fetch(web(`/api${route}`), init);
+  }
+
+  async function createSession() {
+    const response = await api("/sessions", {
+      method: "POST",
+      body: { provider: "claude-code", cwd: process.cwd() },
+    });
+    return (await response.json()).session;
+  }
+
+  /** Starts the server with a dashboard folder that holds an index page, and returns the folder. */
+  async function startWeb() {
+    const webDir = path.join(tempDir, "web");
+    fs.mkdirSync(webDir);
+    fs.writeFileSync(
+      path.join(webDir, "index.html"),
+      "<!doctype html><html><body>ok</body></html>"
+    );
+    server = await createServer(socketPath, sessionManager, db, eventBus, {
+      webDir,
+      httpPort: await getAvailablePort(),
+    });
+    return webDir;
+  }
 
   describe("Path containment helper", () => {
     test("accepts files inside base directory", () => {
@@ -148,7 +180,7 @@ describe("DaemonServer", () => {
     });
 
     test("an explicit zero disables the dashboard even with an HTTP port in the environment", async () => {
-      const previous = process.env.CODEPIPER_HTTP_PORT;
+      const restore = keepEnv("CODEPIPER_HTTP_PORT");
       try {
         process.env.CODEPIPER_HTTP_PORT = String(await getAvailablePort());
         server = await createServer(socketPath, sessionManager, db, eventBus, {
@@ -158,8 +190,7 @@ describe("DaemonServer", () => {
         expect(server.httpPort).toBe(0);
         expect(fs.existsSync(socketPath)).toBe(true);
       } finally {
-        if (previous === undefined) delete process.env.CODEPIPER_HTTP_PORT;
-        else process.env.CODEPIPER_HTTP_PORT = previous;
+        restore();
       }
     });
 
@@ -188,9 +219,7 @@ describe("DaemonServer", () => {
         throw new Error("Failed to allocate blocker port");
       }
 
-      const oldWsPort = process.env.CODEPIPER_WS_PORT;
-      const oldBunTest = process.env.BUN_TEST;
-      const oldNodeEnv = process.env.NODE_ENV;
+      const restore = keepEnv("CODEPIPER_WS_PORT", "BUN_TEST", "NODE_ENV");
       process.env.CODEPIPER_WS_PORT = String(address.port);
       process.env.BUN_TEST = "0";
       process.env.NODE_ENV = "production";
@@ -202,21 +231,7 @@ describe("DaemonServer", () => {
         expect(fs.existsSync(socketPath)).toBe(false);
       } finally {
         await new Promise<void>((resolve) => blocker.close(() => resolve()));
-        if (oldWsPort === undefined) {
-          delete process.env.CODEPIPER_WS_PORT;
-        } else {
-          process.env.CODEPIPER_WS_PORT = oldWsPort;
-        }
-        if (oldBunTest === undefined) {
-          delete process.env.BUN_TEST;
-        } else {
-          process.env.BUN_TEST = oldBunTest;
-        }
-        if (oldNodeEnv === undefined) {
-          delete process.env.NODE_ENV;
-        } else {
-          process.env.NODE_ENV = oldNodeEnv;
-        }
+        restore();
       }
     });
   });
@@ -227,16 +242,10 @@ describe("DaemonServer", () => {
     });
 
     test("GET /health should return 200 OK", async () => {
-      const response = await fetch("http://localhost/health", {
-        unix: socketPath,
-      });
-
+      const response = await api("/health");
       expect(response.status).toBe(200);
       const data = await response.json();
-      expect(data).toMatchObject({
-        status: "ok",
-        zombieSessionCount: 0,
-      });
+      expect(data).toMatchObject({ status: "ok", zombieSessionCount: 0 });
     });
 
     test("GET /health should include zombie session count", async () => {
@@ -247,16 +256,10 @@ describe("DaemonServer", () => {
         status: "RUNNING",
       });
 
-      const response = await fetch("http://localhost/health", {
-        unix: socketPath,
-      });
-
+      const response = await api("/health");
       expect(response.status).toBe(200);
       const data = await response.json();
-      expect(data).toMatchObject({
-        status: "ok",
-        zombieSessionCount: 1,
-      });
+      expect(data).toMatchObject({ status: "ok", zombieSessionCount: 1 });
     });
 
     test("health counts missing waiting terminals before detail and list reconcile them", async () => {
@@ -265,8 +268,8 @@ describe("DaemonServer", () => {
       const base = { provider: "claude-code", cwd: tempDir } as const;
       db.createSession({ ...base, id: input, status: "NEEDS_INPUT" });
       db.createSession({ ...base, id: permission, status: "NEEDS_PERMISSION" });
-      const read = async (path: string) => {
-        const response = await fetch(`http://localhost${path}`, { unix: socketPath });
+      const read = async (route: string) => {
+        const response = await api(route);
         expect(response.status).toBe(200);
         return response.json();
       };
@@ -280,10 +283,7 @@ describe("DaemonServer", () => {
     });
 
     test("GET /version should return version info", async () => {
-      const response = await fetch("http://localhost/version", {
-        unix: socketPath,
-      });
-
+      const response = await api("/version");
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data.version).toBe(version);
@@ -291,10 +291,7 @@ describe("DaemonServer", () => {
     });
 
     test("GET /providers should return provider capability metadata", async () => {
-      const response = await fetch("http://localhost/providers", {
-        unix: socketPath,
-      });
-
+      const response = await api("/providers");
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(Array.isArray(data.providers)).toBe(true);
@@ -308,9 +305,7 @@ describe("DaemonServer", () => {
             }),
             launchHints: expect.objectContaining({
               dangerousModeFlags: expect.arrayContaining(["--dangerously-skip-permissions"]),
-              resumeCommands: expect.objectContaining({
-                resume: "claude --resume {id}",
-              }),
+              resumeCommands: expect.objectContaining({ resume: "claude --resume {id}" }),
             }),
           }),
           expect.objectContaining({
@@ -323,9 +318,7 @@ describe("DaemonServer", () => {
               dangerousModeFlags: expect.arrayContaining([
                 "--dangerously-bypass-approvals-and-sandbox",
               ]),
-              resumeCommands: expect.objectContaining({
-                resume: "codex resume {id}",
-              }),
+              resumeCommands: expect.objectContaining({ resume: "codex resume {id}" }),
             }),
           }),
         ])
@@ -339,49 +332,40 @@ describe("DaemonServer", () => {
     });
 
     test("GET /sessions should return empty array initially", async () => {
-      const response = await fetch("http://localhost/sessions", {
-        unix: socketPath,
-      });
-
+      const response = await api("/sessions");
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toEqual({ sessions: [] });
     });
 
     test("POST /sessions should create new session", async () => {
-      const response = await fetch("http://localhost/sessions", {
+      const response = await api("/sessions", {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
+        body: { provider: "claude-code", cwd: process.cwd() },
       });
-
       expect(response.status).toBe(201);
       const data = await response.json();
       expect(data).toHaveProperty("session");
       expect(data.session).toHaveProperty("id");
       expect(data.session.provider).toBe("claude-code");
       expect(data.session.status).toBe("STARTING");
+      expect(data.session.createdAt).toBeDefined();
+      expect(data.session.updatedAt).toBeDefined();
+      expect(typeof data.session.pid).toBe("number");
     });
 
     test("POST /sessions accepts providerResume payload", async () => {
-      const response = await fetch("http://localhost/sessions", {
+      const response = await api("/sessions", {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: {
           provider: "codex",
           cwd: process.cwd(),
           providerResume: {
             providerSessionId: "019c7285-ba64-7462-bbfc-4227f3e24e88",
             mode: "resume",
           },
-        }),
+        },
       });
-
       expect(response.status).toBe(201);
       const data = await response.json();
       expect(data).toHaveProperty("session");
@@ -389,53 +373,26 @@ describe("DaemonServer", () => {
     });
 
     test("POST /sessions should validate required fields", async () => {
-      const response = await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          // Missing provider and cwd
-        }),
-      });
-
+      const response = await api("/sessions", { method: "POST", body: {} });
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("POST /sessions should validate provider type", async () => {
-      const response = await fetch("http://localhost/sessions", {
+      const response = await api("/sessions", {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "invalid-provider",
-          cwd: process.cwd(),
-        }),
+        body: { provider: "invalid-provider", cwd: process.cwd() },
       });
-
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data.error).toContain("Invalid provider");
     });
 
     test("GET /sessions/:id should return session details", async () => {
-      const createResponse = await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
+      const session = await createSession();
 
-      const { session } = await createResponse.json();
-
-      const response = await fetch(`http://localhost/sessions/${session.id}`, {
-        unix: socketPath,
-      });
-
+      const response = await api(`/sessions/${session.id}`);
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toHaveProperty("session");
@@ -443,20 +400,14 @@ describe("DaemonServer", () => {
     });
 
     test("GET /sessions/:id should return 404 for non-existent session", async () => {
-      const response = await fetch("http://localhost/sessions/non-existent-id", {
-        unix: socketPath,
-      });
-
+      const response = await api("/sessions/non-existent-id");
       expect(response.status).toBe(404);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("GET /sessions/:id/output should return 404 for unknown session", async () => {
-      const response = await fetch("http://localhost/sessions/non-existent-id/output", {
-        unix: socketPath,
-      });
-
+      const response = await api("/sessions/non-existent-id/output");
       expect(response.status).toBe(404);
       const data = await response.json();
       expect(data.error).toContain("Session not found");
@@ -470,10 +421,7 @@ describe("DaemonServer", () => {
         status: "STOPPED",
       });
 
-      const response = await fetch("http://localhost/sessions/inactive-session/output", {
-        unix: socketPath,
-      });
-
+      const response = await api("/sessions/inactive-session/output");
       expect(response.status).toBe(409);
       const data = await response.json();
       expect(data.error).toContain("not actively managed");
@@ -482,30 +430,9 @@ describe("DaemonServer", () => {
 
     test("GET /sessions should return all sessions", async () => {
       // Create two sessions
-      await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
-
-      await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
-
-      const response = await fetch("http://localhost/sessions", {
-        unix: socketPath,
-      });
-
+      await createSession();
+      await createSession();
+      const response = await api("/sessions");
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data.sessions).toHaveLength(2);
@@ -519,13 +446,10 @@ describe("DaemonServer", () => {
         status: "STOPPED",
       });
 
-      const response = await fetch("http://localhost/sessions/named-session/name", {
+      const response = await api("/sessions/named-session/name", {
         method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Operator Alpha" }),
+        body: { name: "Operator Alpha" },
       });
-
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data.session.id).toBe("named-session");
@@ -533,40 +457,23 @@ describe("DaemonServer", () => {
 
       const persisted = db.getSession("named-session");
       expect(persisted?.metadata?.ui).toEqual(
-        expect.objectContaining({
-          customName: "Operator Alpha",
-        })
+        expect.objectContaining({ customName: "Operator Alpha" })
       );
     });
 
     test("PUT /sessions/:id/name should set custom name for an active session", async () => {
-      const createResponse = await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
-
-      const { session } = await createResponse.json();
-      const response = await fetch(`http://localhost/sessions/${session.id}/name`, {
+      const session = await createSession();
+      const response = await api(`/sessions/${session.id}/name`, {
         method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Live Operator" }),
+        body: { name: "Live Operator" },
       });
-
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data.session.metadata.ui.customName).toBe("Live Operator");
 
       const persisted = db.getSession(session.id);
       expect(persisted?.metadata?.ui).toEqual(
-        expect.objectContaining({
-          customName: "Live Operator",
-        })
+        expect.objectContaining({ customName: "Live Operator" })
       );
     });
 
@@ -582,13 +489,10 @@ describe("DaemonServer", () => {
         },
       });
 
-      const response = await fetch("http://localhost/sessions/named-session-clear/name", {
+      const response = await api("/sessions/named-session-clear/name", {
         method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "" }),
+        body: { name: "" },
       });
-
       expect(response.status).toBe(200);
       const data = await response.json();
       const metadata = data.session.metadata as Record<string, unknown>;
@@ -611,39 +515,18 @@ describe("DaemonServer", () => {
         status: "STOPPED",
       });
 
-      const missingField = await fetch("http://localhost/sessions/named-session-validate/name", {
-        method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      expect(missingField.status).toBe(400);
-
-      const invalidType = await fetch("http://localhost/sessions/named-session-validate/name", {
-        method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: 42 }),
-      });
-      expect(invalidType.status).toBe(400);
-
-      const tooLong = await fetch("http://localhost/sessions/named-session-validate/name", {
-        method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "a".repeat(81) }),
-      });
-      expect(tooLong.status).toBe(400);
+      const rename = (body: object) =>
+        api("/sessions/named-session-validate/name", { method: "PUT", body });
+      expect((await rename({})).status).toBe(400);
+      expect((await rename({ name: 42 })).status).toBe(400);
+      expect((await rename({ name: "a".repeat(81) })).status).toBe(400);
     });
 
     test("PUT /sessions/:id/name should return 404 for unknown session", async () => {
-      const response = await fetch("http://localhost/sessions/non-existent-id/name", {
+      const response = await api("/sessions/non-existent-id/name", {
         method: "PUT",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Ghost" }),
+        body: { name: "Ghost" },
       });
-
       expect(response.status).toBe(404);
     });
   });
@@ -653,27 +536,16 @@ describe("DaemonServer", () => {
 
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
-
-      const response = await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
-
-      const { session } = await response.json();
-      sessionId = session.id;
+      sessionId = (await createSession()).id;
     });
 
-    test("POST /sessions/:id/stop should stop session gracefully", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/stop`, {
-        method: "POST",
-        unix: socketPath,
-      });
+    async function statusOf(id: string) {
+      const response = await api(`/sessions/${id}`);
+      return (await response.json()).session.status;
+    }
 
+    test("POST /sessions/:id/stop should stop session gracefully", async () => {
+      const response = await api(`/sessions/${sessionId}/stop`, { method: "POST" });
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toHaveProperty("success");
@@ -681,23 +553,48 @@ describe("DaemonServer", () => {
     });
 
     test("POST /sessions/:id/kill should force kill session", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/kill`, {
-        method: "POST",
-        unix: socketPath,
-      });
-
+      const response = await api(`/sessions/${sessionId}/kill`, { method: "POST" });
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toHaveProperty("success");
       expect(data.success).toBe(true);
+      expect(await statusOf(sessionId)).toBe("STOPPED");
+    });
+
+    test("a session takes text and is STOPPED after stop", async () => {
+      const sent = await api(`/sessions/${sessionId}/send`, {
+        method: "POST",
+        body: { text: "echo test", newline: true },
+      });
+      expect(sent.status).toBe(200);
+      const read = await api(`/sessions/${sessionId}`);
+      expect(read.status).toBe(200);
+      expect((await read.json()).session.id).toBe(sessionId);
+      const stopped = await api(`/sessions/${sessionId}/stop`, { method: "POST" });
+      expect(stopped.status).toBe(200);
+      expect(await statusOf(sessionId)).toBe("STOPPED");
+    });
+
+    test("stops one of several sessions and leaves the others", async () => {
+      const ids = [sessionId, (await createSession()).id, (await createSession()).id];
+      const { sessions } = await (await api("/sessions")).json();
+      expect(sessions).toHaveLength(3);
+      for (const id of ids) {
+        const sent = await api(`/sessions/${id}/send`, {
+          method: "POST",
+          body: { text: `echo Session ${id}`, newline: true },
+        });
+        // claude command may exit immediately in test env
+        expect([200, 500]).toContain(sent.status);
+      }
+      const stopped = await api(`/sessions/${ids[0]}/stop`, { method: "POST" });
+      expect(stopped.status).toBe(200);
+      expect(await statusOf(ids[0])).toBe("STOPPED");
+      expect(await statusOf(ids[1])).not.toBe("STOPPED");
     });
 
     test("POST /sessions/:id/recover should recover active session handle", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/recover`, {
-        method: "POST",
-        unix: socketPath,
-      });
-
+      const response = await api(`/sessions/${sessionId}/recover`, { method: "POST" });
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toHaveProperty("session");
@@ -705,11 +602,7 @@ describe("DaemonServer", () => {
     });
 
     test("POST /sessions/:id/stop should return 404 for non-existent session", async () => {
-      const response = await fetch("http://localhost/sessions/non-existent-id/stop", {
-        method: "POST",
-        unix: socketPath,
-      });
-
+      const response = await api("/sessions/non-existent-id/stop", { method: "POST" });
       expect(response.status).toBe(404);
     });
   });
@@ -719,31 +612,14 @@ describe("DaemonServer", () => {
 
     beforeEach(async () => {
       server = await createServer(socketPath, sessionManager, db, eventBus);
-
-      const response = await fetch("http://localhost/sessions", {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "claude-code",
-          cwd: process.cwd(),
-        }),
-      });
-
-      const { session } = await response.json();
-      sessionId = session.id;
+      sessionId = (await createSession()).id;
     });
 
     test("POST /sessions/:id/send should send text to session", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/send`, {
+      const response = await api(`/sessions/${sessionId}/send`, {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: "Hello world",
-        }),
+        body: { text: "Hello world" },
       });
-
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data).toHaveProperty("success");
@@ -751,42 +627,26 @@ describe("DaemonServer", () => {
     });
 
     test("POST /sessions/:id/send should send text with newline", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/send`, {
+      const response = await api(`/sessions/${sessionId}/send`, {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: "Hello world",
-          newline: true,
-        }),
+        body: { text: "Hello world", newline: true },
       });
-
       expect(response.status).toBe(200);
       const data = await response.json();
       expect(data.success).toBe(true);
     });
 
     test("POST /sessions/:id/send should validate text field", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/send`, {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-
+      const response = await api(`/sessions/${sessionId}/send`, { method: "POST", body: {} });
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("POST /sessions/:id/keys should send keys to session", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/keys`, {
+      const response = await api(`/sessions/${sessionId}/keys`, {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          keys: ["ctrl+c", "enter"],
-        }),
+        body: { keys: ["ctrl+c", "enter"] },
       });
 
       // claude command may exit immediately in test environments (no binary/auth),
@@ -799,29 +659,82 @@ describe("DaemonServer", () => {
     });
 
     test("POST /sessions/:id/keys should validate keys field", async () => {
-      const response = await fetch(`http://localhost/sessions/${sessionId}/keys`, {
-        method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-
+      const response = await api(`/sessions/${sessionId}/keys`, { method: "POST", body: {} });
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("POST /sessions/:id/send should return 404 for non-existent session", async () => {
-      const response = await fetch("http://localhost/sessions/non-existent-id/send", {
+      const response = await api("/sessions/non-existent-id/send", {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: "Hello",
-        }),
+        body: { text: "Hello" },
       });
-
       expect(response.status).toBe(404);
+    });
+  });
+
+  describe("WebSocket clients", () => {
+    beforeEach(async () => {
+      server = await createServer(socketPath, sessionManager, db, eventBus);
+    });
+
+    /** Subscribes a client to the topic and returns the list of messages that it receives. */
+    function listen(topic: string) {
+      const received: any[] = [];
+      const ws = {
+        readyState: 1,
+        send(data: string) {
+          received.push(JSON.parse(data));
+        },
+        close() {
+          this.readyState = 3;
+        },
+      } as any;
+      server.wsManager.handleConnection(ws);
+      server.wsManager.handleMessage(ws, { op: "subscribe", topic });
+      return received;
+    }
+
+    test("a session change reaches the sessions topic", async () => {
+      const session = await createSession();
+      const received = listen("sessions");
+      server.wsManager.broadcastSessionChange(session);
+      expect(received.length).toBeGreaterThan(0);
+      expect(received[0].topic).toBe("sessions");
+      expect(received[0].id).toBe(session.id);
+    });
+
+    test("an event on the bus reaches every client of its session", async () => {
+      const { id } = await createSession();
+      const topic = `session:${id}:events`;
+      const clients = [listen(topic), listen(topic)];
+      server.eventBus.emit("session:event", {
+        sessionId: id,
+        type: "SessionStart",
+        timestamp: new Date(),
+        payload: { cwd: process.cwd() },
+      });
+      for (const received of clients) {
+        expect(received.length).toBeGreaterThan(0);
+        expect(received[0].topic).toBe(topic);
+        expect(received[0].data.type).toBe("SessionStart");
+      }
+    });
+
+    test("a client gets the events of its own session only", async () => {
+      const [own, other] = [await createSession(), await createSession()];
+      const received = listen(`session:${own.id}:events`);
+      for (const { id } of [own, other]) {
+        server.eventBus.emit("session:event", {
+          sessionId: id,
+          type: "SessionStart",
+          timestamp: new Date(),
+          payload: {},
+        });
+      }
+      expect(received.length).toBe(1);
+      expect(received[0].topic).toBe(`session:${own.id}:events`);
     });
   });
 
@@ -831,21 +744,14 @@ describe("DaemonServer", () => {
     });
 
     test("should return 404 for unknown routes", async () => {
-      const response = await fetch("http://localhost/unknown-route", {
-        unix: socketPath,
-      });
-
+      const response = await api("/unknown-route");
       expect(response.status).toBe(404);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("should return 405 for unsupported methods", async () => {
-      const response = await fetch("http://localhost/health", {
-        method: "POST",
-        unix: socketPath,
-      });
-
+      const response = await api("/health", { method: "POST" });
       expect(response.status).toBe(405);
       const data = await response.json();
       expect(data).toHaveProperty("error");
@@ -858,20 +764,16 @@ describe("DaemonServer", () => {
         headers: { "Content-Type": "application/json" },
         body: "invalid json {",
       });
-
       expect(response.status).toBe(400);
       const data = await response.json();
       expect(data).toHaveProperty("error");
     });
 
     test("should return 404 for removed web MFA disable endpoint", async () => {
-      const response = await fetch("http://localhost/auth/mfa/disable", {
+      const response = await api("/auth/mfa/disable", {
         method: "POST",
-        unix: socketPath,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: "irrelevant", totpCode: "000000" }),
+        body: { password: "irrelevant", totpCode: "000000" },
       });
-
       expect(response.status).toBe(404);
       const data = await response.json();
       expect(data).toHaveProperty("error");
@@ -879,30 +781,10 @@ describe("DaemonServer", () => {
   });
 
   describe("Policy/workspace/env-set semantics parity", () => {
+    const transports = ["unix", "http"] as const;
     let webDir: string;
 
-    async function requestVia(
-      transport: "unix" | "http",
-      routePath: string,
-      init?: RequestInit
-    ): Promise<Response> {
-      if (transport === "unix") {
-        return await fetch(`http://localhost${routePath}`, {
-          ...(init ?? {}),
-          unix: socketPath,
-        } as any);
-      }
-
-      return await fetch(`http://127.0.0.1:${server.httpPort}/api${routePath}`, init);
-    }
-
     beforeEach(async () => {
-      webDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-web-test-"));
-      fs.writeFileSync(
-        path.join(webDir, "index.html"),
-        "<!doctype html><html><body>ok</body></html>"
-      );
-
       // Session row used by /sessions/:id/policy-sets tests (DB-only, no tmux dependency).
       db.createSession({
         id: "route-semantics-session",
@@ -927,17 +809,7 @@ describe("DaemonServer", () => {
         status: "running",
       });
 
-      const httpPort = await getAvailablePort();
-      server = await createServer(socketPath, sessionManager, db, eventBus, {
-        webDir,
-        httpPort,
-      });
-    });
-
-    afterEach(() => {
-      if (webDir && fs.existsSync(webDir)) {
-        fs.rmSync(webDir, { recursive: true, force: true });
-      }
+      webDir = await startWeb();
     });
 
     test("negotiates gzip and validators only for hashed dashboard bundles", async () => {
@@ -948,8 +820,7 @@ describe("DaemonServer", () => {
       fs.writeFileSync(path.join(dir, filename), source);
       const zipped = Bun.gzipSync(source);
       fs.writeFileSync(path.join(dir, `${filename}.gz`), zipped);
-      const base = `http://127.0.0.1:${server.httpPort}`;
-      const asset = `${base}/assets/${filename}`;
+      const asset = web(`/assets/${filename}`);
       const compressed = await fetch(asset, {
         decompress: false,
         headers: { "Accept-Encoding": "br, gzip" },
@@ -977,7 +848,7 @@ describe("DaemonServer", () => {
       expect(head.headers.get("Content-Length")).toBe(String(zipped.length));
       expect(await head.text()).toBe("");
       for (const route of ["/", "/parallel", "/api/health"]) {
-        const response = await fetch(base + route);
+        const response = await fetch(web(route));
         expect(response.headers.get("Cache-Control")).toBe("no-store");
         expect(response.headers.get("Content-Encoding")).toBeNull();
         await response.text();
@@ -1004,7 +875,7 @@ describe("DaemonServer", () => {
       fs.writeFileSync(file, source);
       fs.writeFileSync(zipped, Bun.gzipSync(source, { library: "libdeflate" }));
       fs.utimesSync(zipped, 1, 1);
-      const url = `http://127.0.0.1:${server.httpPort}/assets/${filename}`;
+      const url = web(`/assets/${filename}`);
       const options = { decompress: false, headers: { "Accept-Encoding": "gzip" } };
       const first = await fetch(url, options);
       expect(first.headers.get("Content-Encoding")).toBe("gzip");
@@ -1027,80 +898,57 @@ describe("DaemonServer", () => {
     });
 
     test("returns 409 for duplicate policy-set creation on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
+      for (const transport of transports) {
         const setId = `dup-policy-set-${transport}`;
-        const createA = await requestVia(transport, "/policy-sets", {
+        const createA = await api("/policy-sets", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: setId,
-            name: `Duplicate Set ${transport}`,
-          }),
+          body: { id: setId, name: `Duplicate Set ${transport}` },
         });
         expect(createA.status).toBe(201);
 
-        const createB = await requestVia(transport, "/policy-sets", {
+        const createB = await api("/policy-sets", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: setId,
-            name: `Duplicate Set ${transport} 2`,
-          }),
+          body: { id: setId, name: `Duplicate Set ${transport} 2` },
         });
         expect(createB.status).toBe(409);
       }
     });
 
     test("returns 422 for unresolved policy-set policy references on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const res = await requestVia(transport, "/policy-sets", {
+      for (const transport of transports) {
+        const res = await api("/policy-sets", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+          body: {
             id: `missing-policy-ref-${transport}`,
             name: `Missing Policy Ref ${transport}`,
             policyIds: ["non-existent-policy"],
-          }),
+          },
         });
-
         expect(res.status).toBe(422);
       }
     });
 
     test("returns 409 when applying an already-applied policy set on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
+      for (const transport of transports) {
         const setId = `already-applied-${transport}`;
-        const createSet = await requestVia(transport, "/policy-sets", {
+        const createSet = await api("/policy-sets", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: setId,
-            name: `Already Applied ${transport}`,
-          }),
+          body: { id: setId, name: `Already Applied ${transport}` },
         });
         expect(createSet.status).toBe(201);
 
-        const applyA = await requestVia(
-          transport,
-          "/sessions/route-semantics-session/policy-sets",
-          {
+        const apply = () =>
+          api("/sessions/route-semantics-session/policy-sets", {
+            transport,
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ policySetId: setId }),
-          }
-        );
-        expect(applyA.status).toBe(200);
-
-        const applyB = await requestVia(
-          transport,
-          "/sessions/route-semantics-session/policy-sets",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ policySetId: setId }),
-          }
-        );
-        expect(applyB.status).toBe(409);
+            body: { policySetId: setId },
+          });
+        expect((await apply()).status).toBe(200);
+        expect((await apply()).status).toBe(409);
       }
     });
 
@@ -1109,11 +957,11 @@ describe("DaemonServer", () => {
       fs.mkdirSync(cwd);
       fs.writeFileSync(path.join(cwd, "notes.md"), "fixture");
       db.createSession({ id: "path-list", provider: "codex", cwd, status: "RUNNING" });
-      for (const transport of ["unix", "http"] as const) {
-        const response = await requestVia(transport, "/sessions/path-list/paths", {
+      for (const transport of transports) {
+        const response = await api("/sessions/path-list/paths", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: "notes" }),
+          body: { query: "notes" },
         });
         expect(response.status).toBe(200);
         expect(response.headers.get("cache-control")).toBe("no-store");
@@ -1126,59 +974,49 @@ describe("DaemonServer", () => {
     });
 
     test("returns 422 for empty workspace updates on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const create = await requestVia(transport, "/workspaces", {
+      for (const transport of transports) {
+        const create = await api("/workspaces", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: `ws-${transport}-${Date.now()}`,
-            path: process.cwd(),
-          }),
+          body: { name: `ws-${transport}-${Date.now()}`, path: process.cwd() },
         });
         expect(create.status).toBe(201);
         const { workspace } = await create.json();
 
-        const update = await requestVia(transport, `/workspaces/${workspace.id}`, {
+        const update = await api(`/workspaces/${workspace.id}`, {
+          transport,
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
+          body: {},
         });
         expect(update.status).toBe(422);
       }
     });
 
     test("returns 422 for empty env-set updates on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const create = await requestVia(transport, "/env-sets", {
+      for (const transport of transports) {
+        const create = await api("/env-sets", {
+          transport,
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: `env-${transport}-${Date.now()}`,
-            vars: { SAMPLE_KEY: "sample-value" },
-          }),
+          body: { name: `env-${transport}-${Date.now()}`, vars: { SAMPLE_KEY: "sample-value" } },
         });
         expect(create.status).toBe(201);
         const { envSet } = await create.json();
 
-        const update = await requestVia(transport, `/env-sets/${envSet.id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        });
+        const update = await api(`/env-sets/${envSet.id}`, { transport, method: "PUT", body: {} });
         expect(update.status).toBe(422);
       }
     });
 
     test("returns 422 for invalid policy decision query limits on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const res = await requestVia(transport, "/policy-decisions?limit=0");
+      for (const transport of transports) {
+        const res = await api("/policy-decisions?limit=0", { transport });
         expect(res.status).toBe(422);
       }
     });
 
     test("returns execution details by execution-id route on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const res = await requestVia(transport, "/workflows/executions/route-semantics-exec");
+      for (const transport of transports) {
+        const res = await api("/workflows/executions/route-semantics-exec", { transport });
         expect(res.status).toBe(200);
         const body = await res.json();
         expect(body.execution.id).toBe("route-semantics-exec");
@@ -1187,17 +1025,16 @@ describe("DaemonServer", () => {
     });
 
     test("returns 404 for nested workflow execution ownership mismatch on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const res = await requestVia(
+      for (const transport of transports) {
+        const res = await api("/workflows/non-matching-workflow/executions/route-semantics-exec", {
           transport,
-          "/workflows/non-matching-workflow/executions/route-semantics-exec"
-        );
+        });
         expect(res.status).toBe(404);
       }
     });
 
     test("returns 200 for execution-id cancel route on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
+      for (const transport of transports) {
         const workflowDb = createWorkflowDb(db);
         const executionId = `route-semantics-cancel-${transport}`;
         workflowDb.createExecution({
@@ -1206,7 +1043,8 @@ describe("DaemonServer", () => {
           status: "running",
         });
 
-        const res = await requestVia(transport, `/workflows/executions/${executionId}/cancel`, {
+        const res = await api(`/workflows/executions/${executionId}/cancel`, {
+          transport,
           method: "POST",
         });
         expect(res.status).toBe(200);
@@ -1220,95 +1058,56 @@ describe("DaemonServer", () => {
     });
 
     test("returns 422 for invalid workflow execution list queries on both transports", async () => {
-      for (const transport of ["unix", "http"] as const) {
-        const invalidStatus = await requestVia(
-          transport,
-          "/workflows/route-semantics-workflow/executions?status=bogus"
+      for (const transport of transports) {
+        const invalidStatus = await api(
+          "/workflows/route-semantics-workflow/executions?status=bogus",
+          { transport }
         );
         expect(invalidStatus.status).toBe(422);
 
-        const invalidLimit = await requestVia(
+        const invalidLimit = await api("/workflows/route-semantics-workflow/executions?limit=0", {
           transport,
-          "/workflows/route-semantics-workflow/executions?limit=0"
-        );
+        });
         expect(invalidLimit.status).toBe(422);
       }
     });
   });
 
   describe("HTTP API CSRF protection", () => {
-    let webDir: string;
-
     beforeEach(async () => {
-      webDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-web-test-"));
-      fs.writeFileSync(
-        path.join(webDir, "index.html"),
-        "<!doctype html><html><body>ok</body></html>"
-      );
-
-      const httpPort = await getAvailablePort();
-      server = await createServer(socketPath, sessionManager, db, eventBus, {
-        webDir,
-        httpPort,
-      });
+      await startWeb();
     });
 
-    afterEach(() => {
-      if (webDir && fs.existsSync(webDir)) {
-        fs.rmSync(webDir, { recursive: true, force: true });
-      }
-    });
-
-    test("should block cross-origin mutating API requests", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/api/auth/setup`, {
+    const setup = (headers = {}) =>
+      fetch(web("/api/auth/setup"), {
         method: "POST",
-        headers: {
-          Origin: "http://malicious.invalid",
-          "Content-Type": "application/json",
-        },
+        headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ password: "test-password-123" }),
       });
 
+    test("should block cross-origin mutating API requests", async () => {
+      const response = await setup({ Origin: "http://malicious.invalid" });
       expect(response.status).toBe(403);
       const body = await response.json();
       expect(body.error).toBe("Cross-site request blocked");
     });
 
     test("should allow same-origin mutating API requests", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/api/auth/setup`, {
-        method: "POST",
-        headers: {
-          Origin: `http://127.0.0.1:${server.httpPort}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ password: "test-password-123" }),
-      });
-
+      const response = await setup({ Origin: `http://127.0.0.1:${server.httpPort}` });
       // Auth service is not configured in this test harness; request should pass CSRF checks.
       expect(response.status).toBe(500);
     });
 
     test("should allow mutating API requests without Origin/Referer headers", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/api/auth/setup`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ password: "test-password-123" }),
-      });
-
+      const response = await setup();
       // Non-browser clients (no Origin/Referer) are allowed.
       expect(response.status).toBe(500);
     });
 
     test("should not apply CSRF blocking to safe methods", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/api/health`, {
-        method: "GET",
-        headers: {
-          Origin: "http://malicious.invalid",
-        },
+      const response = await fetch(web("/api/health"), {
+        headers: { Origin: "http://malicious.invalid" },
       });
-
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.status).toBe("ok");
@@ -1316,61 +1115,39 @@ describe("DaemonServer", () => {
   });
 
   describe("Static file serving security", () => {
-    let webRoot: string;
     let webDir: string;
-    let siblingDir: string;
+    let secret: string;
 
     beforeEach(async () => {
-      webRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-static-test-"));
-      webDir = path.join(webRoot, "web");
-      siblingDir = path.join(webRoot, "web-malicious");
-      fs.mkdirSync(webDir, { recursive: true });
-      fs.mkdirSync(siblingDir, { recursive: true });
-
-      fs.writeFileSync(
-        path.join(webDir, "index.html"),
-        "<!doctype html><html><body>ok</body></html>"
-      );
+      webDir = await startWeb();
       fs.writeFileSync(path.join(webDir, "safe.txt"), "safe file");
-      fs.writeFileSync(path.join(siblingDir, "secret.txt"), "top-secret-content");
-
-      const httpPort = await getAvailablePort();
-      server = await createServer(socketPath, sessionManager, db, eventBus, {
-        webDir,
-        httpPort,
-      });
-    });
-
-    afterEach(() => {
-      if (webRoot && fs.existsSync(webRoot)) {
-        fs.rmSync(webRoot, { recursive: true, force: true });
-      }
+      secret = path.join(tempDir, "web-malicious", "secret.txt");
+      fs.mkdirSync(path.dirname(secret));
+      fs.writeFileSync(secret, "top-secret-content");
     });
 
     test("serves files from the configured web directory", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/safe.txt`);
+      const response = await fetch(web("/safe.txt"));
       expect(response.status).toBe(200);
       const text = await response.text();
       expect(text).toBe("safe file");
     });
 
     test("lets the dashboard itself, and nobody else, ask for the microphone", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/sessions/one`);
+      const response = await fetch(web("/sessions/one"));
       expect(await response.text()).toContain("<body>ok</body>");
       expect(response.headers.get("Permissions-Policy")).toContain("microphone=(self)");
     });
 
     test("blocks raw path traversal to sibling directories", async () => {
-      const siblingName = path.basename(siblingDir);
-      const response = await rawHttpGet(server.httpPort, `/../${siblingName}/secret.txt`);
+      const response = await rawHttpGet(server.httpPort, "/../web-malicious/secret.txt");
       // Bun normalizes traversal segments before handler routing; assert non-leakage.
       expect(response.body.includes("top-secret-content")).toBe(false);
     });
 
     test("blocks symlink escape outside web root", async () => {
-      const symlinkPath = path.join(webDir, "leak.txt");
       try {
-        fs.symlinkSync(path.join(siblingDir, "secret.txt"), symlinkPath);
+        fs.symlinkSync(secret, path.join(webDir, "leak.txt"));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EPERM" || code === "EOPNOTSUPP") {
@@ -1379,7 +1156,7 @@ describe("DaemonServer", () => {
         throw error;
       }
 
-      const response = await fetch(`http://127.0.0.1:${server.httpPort}/leak.txt`);
+      const response = await fetch(web("/leak.txt"));
       expect(response.status).toBe(403);
       const text = await response.text();
       expect(text.includes("top-secret-content")).toBe(false);
@@ -1387,47 +1164,15 @@ describe("DaemonServer", () => {
   });
 
   describe("HTTP API rate limiting", () => {
-    const originalRateLimitMax = process.env.CODEPIPER_API_RATE_LIMIT_MAX;
-    const originalRateLimitWindow = process.env.CODEPIPER_API_RATE_LIMIT_WINDOW_MS;
-    let webDir: string;
-
-    beforeEach(async () => {
-      webDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-web-test-"));
-      fs.writeFileSync(
-        path.join(webDir, "index.html"),
-        "<!doctype html><html><body>ok</body></html>"
-      );
-    });
-
-    afterEach(() => {
-      if (originalRateLimitMax === undefined) {
-        delete process.env.CODEPIPER_API_RATE_LIMIT_MAX;
-      } else {
-        process.env.CODEPIPER_API_RATE_LIMIT_MAX = originalRateLimitMax;
-      }
-
-      if (originalRateLimitWindow === undefined) {
-        delete process.env.CODEPIPER_API_RATE_LIMIT_WINDOW_MS;
-      } else {
-        process.env.CODEPIPER_API_RATE_LIMIT_WINDOW_MS = originalRateLimitWindow;
-      }
-
-      if (webDir && fs.existsSync(webDir)) {
-        fs.rmSync(webDir, { recursive: true, force: true });
-      }
-    });
+    const restore = keepEnv("CODEPIPER_API_RATE_LIMIT_MAX", "CODEPIPER_API_RATE_LIMIT_WINDOW_MS");
+    afterEach(restore);
 
     test("should return 429 with Retry-After when HTTP API rate limit is exceeded", async () => {
       process.env.CODEPIPER_API_RATE_LIMIT_MAX = "2";
       process.env.CODEPIPER_API_RATE_LIMIT_WINDOW_MS = "60000";
+      await startWeb();
 
-      const httpPort = await getAvailablePort();
-      server = await createServer(socketPath, sessionManager, db, eventBus, {
-        webDir,
-        httpPort,
-      });
-
-      const url = `http://127.0.0.1:${server.httpPort}/api/health`;
+      const url = web("/api/health");
       const r1 = await fetch(url);
       const r2 = await fetch(url);
       const r3 = await fetch(url);
@@ -1445,15 +1190,10 @@ describe("DaemonServer", () => {
     test("should not rate-limit Unix socket API requests", async () => {
       process.env.CODEPIPER_API_RATE_LIMIT_MAX = "1";
       process.env.CODEPIPER_API_RATE_LIMIT_WINDOW_MS = "60000";
+      await startWeb();
 
-      const httpPort = await getAvailablePort();
-      server = await createServer(socketPath, sessionManager, db, eventBus, {
-        webDir,
-        httpPort,
-      });
-
-      const r1 = await fetch("http://localhost/health", { unix: socketPath });
-      const r2 = await fetch("http://localhost/health", { unix: socketPath });
+      const r1 = await api("/health");
+      const r2 = await api("/health");
       expect(r1.status).toBe(200);
       expect(r2.status).toBe(200);
     });

@@ -1,6 +1,5 @@
-import { mkdir } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
-import { demo, fixture, releaseGate } from "./launchFixture";
+import { capture, demo, fixture, releaseGate } from "./launchFixture";
 
 const home = "/Users/dana";
 const projects = `${home}/Projects`;
@@ -49,14 +48,6 @@ async function folders(page: Page) {
     option: (name: string) => picker.getByRole("option", { name, exact: true }),
     use: picker.getByRole("button", { name: "Use folder" }),
   };
-}
-
-async function capture(page: Page, name: string) {
-  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
-  if (!directory) return;
-  await mkdir(directory, { recursive: true });
-  await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
 }
 
 test.afterEach(async ({ page }) => {

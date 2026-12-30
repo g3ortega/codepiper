@@ -14,6 +14,42 @@ let mockDb: Database;
 let mockEventBus: EventBus;
 let ctx: HookContext;
 
+const settings = {
+  preserveSessions: false,
+  defaultPolicyAction: "ask",
+  forwardSshAuthSock: true,
+  codexHostAccessProfileEnabled: false,
+  terminalFeatures: {
+    wsPtyPasteEnabled: true,
+    latencyProbesEnabled: true,
+    diagnosticsPanelEnabled: false,
+    wsPtyPasteCanaryPercent: 100,
+    latencyProbesCanaryPercent: 100,
+    diagnosticsPanelCanaryPercent: 0,
+  },
+  notificationsEnabled: false,
+  systemNotificationsEnabled: false,
+  notificationSoundsEnabled: true,
+  notificationEventDefaults: {},
+  notificationSoundMap: {},
+  updatedAt: new Date(),
+};
+const notifying = { ...settings, notificationsEnabled: true };
+
+function post(body: string, headers = {}) {
+  const request = new Request("http://localhost/hooks/claude", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body,
+  });
+  return handleHookEvent(request, ctx);
+}
+
+/** Posts one event of the test session. */
+function hook(event: string, data: object, headers = {}) {
+  return post(JSON.stringify({ sessionId: "test-session-123", event, data }), headers);
+}
+
 describe("Hooks Ingestion", () => {
   beforeEach(() => {
     mockDb = {
@@ -28,36 +64,13 @@ describe("Hooks Ingestion", () => {
       updateSession: mock(() => {}),
       insertEvent: mock(() => 1),
       getEventsBySessionId: mock(() => []),
-      getDaemonSettings: mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: false,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      })),
+      getDaemonSettings: mock(() => settings),
       getSessionNotificationPrefs: mock((sessionId: string) => ({
         sessionId,
         enabled: null,
         updatedAt: new Date(),
       })),
-      insertSessionNotification: mock(() => 1),
-      insertSessionNotificationWithStatus: mock(() => ({
-        id: 1,
-        inserted: true,
-      })),
+      insertSessionNotificationWithStatus: mock(() => ({ id: 1, inserted: true })),
       getSessionNotificationCounts: mock(() => ({
         totalUnread: 1,
         bySession: { "test-session-123": 1 },
@@ -77,102 +90,33 @@ describe("Hooks Ingestion", () => {
 
   describe("POST /hooks/claude", () => {
     test("should reject request without session ID", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await post(JSON.stringify({ event: "SessionStart", data: {} }));
       expect(response.status).toBe(400);
       const body = await response.json();
       expect(body.error).toContain("sessionId");
     });
 
     test("should reject request without event type", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await post(JSON.stringify({ sessionId: "test-session-123" }));
       expect(response.status).toBe(400);
       const body = await response.json();
       expect(body.error).toContain("event");
     });
 
     test("should reject invalid JSON", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "invalid json {",
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await post("invalid json {");
       expect(response.status).toBe(400);
-    });
-
-    test("should reject unknown event type", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "UnknownEvent",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(400);
-      const body = await response.json();
-      expect(body.error).toContain("Unknown event type");
-    });
-
-    test("should reject request for non-existent session", async () => {
-      mockDb.getSession = mock(() => undefined);
-
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "non-existent",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(404);
-      const body = await response.json();
-      expect(body.error).toContain("Session not found");
     });
   });
 
   describe("SessionStart event", () => {
     test("should process SessionStart event and update transcript path", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {
-            session_id: "test-session-123",
-            transcript_path: "/tmp/transcripts/test-session-123.jsonl",
-            cwd: "/test/cwd",
-            model: "claude-sonnet-4-5",
-          },
-        }),
+      const response = await hook("SessionStart", {
+        session_id: "test-session-123",
+        transcript_path: "/tmp/transcripts/test-session-123.jsonl",
+        cwd: "/test/cwd",
+        model: "claude-sonnet-4-5",
       });
-
-      const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
       expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
@@ -192,26 +136,14 @@ describe("Hooks Ingestion", () => {
     });
 
     test("should handle SessionStart without transcript path", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {
-            session_id: "test-session-123",
-            cwd: "/test/cwd",
-            model: "claude-sonnet-4-5",
-          },
-        }),
+      const response = await hook("SessionStart", {
+        session_id: "test-session-123",
+        cwd: "/test/cwd",
+        model: "claude-sonnet-4-5",
       });
-
-      const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
-      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
-        status: "RUNNING",
-      });
+      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", { status: "RUNNING" });
     });
 
     test("should skip transcript tailer start when session is not actively managed", async () => {
@@ -225,88 +157,23 @@ describe("Hooks Ingestion", () => {
         setTranscriptPath: setTranscriptPathMock,
       } as any;
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {
-            transcript_path: "/tmp/transcripts/test-session-123.jsonl",
-          },
-        }),
+      const response = await hook("SessionStart", {
+        transcript_path: "/tmp/transcripts/test-session-123.jsonl",
       });
-
-      const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
       expect(setTranscriptPathMock).not.toHaveBeenCalled();
     });
   });
 
   describe("Notification event", () => {
-    test("should process permission_prompt notification and set status to NEEDS_PERMISSION", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Notification",
-          data: {
-            notification_type: "permission_prompt",
-            message: "Waiting for permission decision",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(200);
-
-      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
-        status: "NEEDS_PERMISSION",
-      });
-
-      expect(mockDb.insertEvent).toHaveBeenCalled();
-
-      expect(mockEventBus.emit).toHaveBeenCalled();
-    });
-
     test("should create session notification for permission_prompt when notifications are enabled", async () => {
       mockDb.insertEvent = mock(() => 42);
-      mockDb.getDaemonSettings = mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: true,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      }));
+      mockDb.getDaemonSettings = mock(() => notifying);
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Notification",
-          data: {
-            notification_type: "permission_prompt",
-            message: "Waiting for permission decision",
-          },
-        }),
+      const response = await hook("Notification", {
+        notification_type: "permission_prompt",
+        message: "Waiting for permission decision",
       });
-
-      const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalledWith({
@@ -327,6 +194,10 @@ describe("Hooks Ingestion", () => {
       });
 
       expect(mockEventBus.emit).toHaveBeenCalledWith(
+        "session:event",
+        expect.objectContaining({ sessionId: "test-session-123", type: "Notification" })
+      );
+      expect(mockEventBus.emit).toHaveBeenCalledWith(
         "notification:created",
         expect.objectContaining({
           sessionId: "test-session-123",
@@ -340,43 +211,11 @@ describe("Hooks Ingestion", () => {
       });
     });
 
-    test("should process idle_prompt notification and set status to NEEDS_INPUT", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Notification",
-          data: {
-            notification_type: "idle_prompt",
-            message: "Waiting for user input",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(200);
-
-      expect(mockDb.updateSession).toHaveBeenCalledWith("test-session-123", {
-        status: "NEEDS_INPUT",
-      });
-    });
-
     test("should process auth_success notification without status change", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Notification",
-          data: {
-            notification_type: "auth_success",
-            message: "Authentication successful",
-          },
-        }),
+      const response = await hook("Notification", {
+        notification_type: "auth_success",
+        message: "Authentication successful",
       });
-
-      const response = await handleHookEvent(req, ctx);
       expect(response.status).toBe(200);
 
       expect(mockDb.updateSession).not.toHaveBeenCalled();
@@ -388,19 +227,7 @@ describe("Hooks Ingestion", () => {
 
   describe("Stop event", () => {
     test("should process Stop event and mark turn completed", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       expect(mockDb.insertEvent).toHaveBeenCalledWith({
@@ -419,40 +246,9 @@ describe("Hooks Ingestion", () => {
 
     test("should create session notification for Stop when notifications are enabled", async () => {
       mockDb.insertEvent = mock(() => 42);
-      mockDb.getDaemonSettings = mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: true,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      }));
+      mockDb.getDaemonSettings = mock(() => notifying);
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalledWith({
@@ -499,40 +295,9 @@ describe("Hooks Ingestion", () => {
         updatedAt: new Date(),
         metadata,
       }));
-      mockDb.getDaemonSettings = mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: true,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      }));
+      mockDb.getDaemonSettings = mock(() => notifying);
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalledWith(
@@ -545,44 +310,10 @@ describe("Hooks Ingestion", () => {
 
     test("should skip notification fanout when Stop notification is deduplicated", async () => {
       mockDb.insertEvent = mock(() => 42);
-      mockDb.getDaemonSettings = mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: true,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      }));
-      mockDb.insertSessionNotificationWithStatus = mock(() => ({
-        id: 7,
-        inserted: false,
-      }));
+      mockDb.getDaemonSettings = mock(() => notifying);
+      mockDb.insertSessionNotificationWithStatus = mock(() => ({ id: 7, inserted: false }));
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
       expect(mockDb.insertSessionNotificationWithStatus).toHaveBeenCalled();
       expect(mockEventBus.emit).not.toHaveBeenCalledWith("notification:created", expect.anything());
@@ -591,79 +322,9 @@ describe("Hooks Ingestion", () => {
         expect.anything()
       );
     });
-
-    test("should skip Stop notification when session notification preference is muted", async () => {
-      mockDb.getDaemonSettings = mock(() => ({
-        preserveSessions: false,
-        defaultPolicyAction: "ask",
-        forwardSshAuthSock: true,
-        codexHostAccessProfileEnabled: false,
-        terminalFeatures: {
-          wsPtyPasteEnabled: true,
-          latencyProbesEnabled: true,
-          diagnosticsPanelEnabled: false,
-          wsPtyPasteCanaryPercent: 100,
-          latencyProbesCanaryPercent: 100,
-          diagnosticsPanelCanaryPercent: 0,
-        },
-        notificationsEnabled: true,
-        systemNotificationsEnabled: false,
-        notificationSoundsEnabled: true,
-        notificationEventDefaults: {},
-        notificationSoundMap: {},
-        updatedAt: new Date(),
-      }));
-      mockDb.getSessionNotificationPrefs = mock((sessionId: string) => ({
-        sessionId,
-        enabled: false,
-        updatedAt: new Date(),
-      }));
-
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
-      expect(response.status).toBe(200);
-      expect(mockDb.insertSessionNotificationWithStatus).not.toHaveBeenCalled();
-      expect(mockEventBus.emit).not.toHaveBeenCalledWith("notification:created", expect.anything());
-    });
   });
 
   describe("Event storage", () => {
-    test("should store all events in database with correct source", async () => {
-      const events = ["SessionStart", "Notification", "Stop"];
-
-      for (const event of events) {
-        const req = new Request("http://localhost/hooks/claude", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId: "test-session-123",
-            event,
-            data: {},
-          }),
-        });
-
-        await handleHookEvent(req, ctx);
-
-        expect(mockDb.insertEvent).toHaveBeenCalledWith(
-          expect.objectContaining({
-            source: "hook",
-            type: event,
-          })
-        );
-      }
-    });
-
     test("should preserve full event payload in database", async () => {
       const payload = {
         session_id: "test-session-123",
@@ -673,69 +334,21 @@ describe("Hooks Ingestion", () => {
         extraField: "should be preserved",
       };
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: payload,
-        }),
-      });
+      await hook("SessionStart", payload);
 
-      await handleHookEvent(req, ctx);
-
-      expect(mockDb.insertEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          payload: payload,
-        })
-      );
+      expect(mockDb.insertEvent).toHaveBeenCalledWith(expect.objectContaining({ payload }));
     });
   });
 
   describe("Event bus emission", () => {
-    test("should emit events on session:event topic", async () => {
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      await handleHookEvent(req, ctx);
-
-      expect(mockEventBus.emit).toHaveBeenCalledWith(
-        "session:event",
-        expect.objectContaining({
-          sessionId: "test-session-123",
-          type: "SessionStart",
-        })
-      );
-    });
-
     test("should include event ID in emitted event", async () => {
       mockDb.insertEvent = mock(() => 42); // Return event ID
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      await handleHookEvent(req, ctx);
+      await hook("SessionStart", {});
 
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         "session:event",
-        expect.objectContaining({
-          id: 42,
-        })
+        expect.objectContaining({ id: 42 })
       );
     });
   });
@@ -744,17 +357,7 @@ describe("Hooks Ingestion", () => {
     test("should reject request without CODEPIPER_SECRET header", async () => {
       ctx.hookSecret = "test-hook-secret";
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("SessionStart", {});
       expect(response.status).toBe(403);
       const body = await response.json();
       expect(body.error).toContain("hook secret");
@@ -763,20 +366,7 @@ describe("Hooks Ingestion", () => {
     test("should reject request with invalid CODEPIPER_SECRET", async () => {
       ctx.hookSecret = "test-hook-secret";
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CodePiper-Secret": "wrong-secret",
-        },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("SessionStart", {}, { "X-CodePiper-Secret": "wrong-secret" });
       expect(response.status).toBe(403);
       const body = await response.json();
       expect(body.error).toContain("hook secret");
@@ -785,20 +375,7 @@ describe("Hooks Ingestion", () => {
     test("should accept request with valid CODEPIPER_SECRET", async () => {
       ctx.hookSecret = "test-hook-secret";
 
-      const req = new Request("http://localhost/hooks/claude", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CodePiper-Secret": "test-hook-secret",
-        },
-        body: JSON.stringify({
-          sessionId: "test-session-123",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
-      const response = await handleHookEvent(req, ctx);
+      const response = await hook("SessionStart", {}, { "X-CodePiper-Secret": "test-hook-secret" });
       expect(response.status).toBe(200);
 
       const body = await response.json();

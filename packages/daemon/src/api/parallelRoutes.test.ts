@@ -14,11 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   isRecordedParallelFailure,
-  PARALLEL_LAUNCH_HEADER,
   type ParallelComparison,
   type ParallelLaunch,
   type ParallelRunSlot,
 } from "@codepiper/core/src/parallel";
+import { LAUNCH_HEADER } from "@codepiper/core/src/sessionLaunch";
 import { Database } from "../db/db";
 import { GitUtils } from "../git/gitUtils";
 import type { CreateSessionOptions } from "../sessions/sessionManager";
@@ -48,7 +48,7 @@ describe("parallel worktree routes", () => {
     handleLaunch(
       new Request("http://localhost/parallel", {
         method: "POST",
-        headers: launchId === undefined ? undefined : { [PARALLEL_LAUNCH_HEADER]: launchId },
+        headers: launchId === undefined ? undefined : { [LAUNCH_HEADER]: launchId },
         body: JSON.stringify(options),
       }),
       ctx

@@ -1,6 +1,6 @@
-import { mkdir } from "node:fs/promises";
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import type { SessionNotificationRecord } from "../src/types/api";
+import { capture } from "./launchFixture";
 
 function alertFor(
   id: number,
@@ -124,14 +124,6 @@ async function inbox(page: Page) {
 test.afterEach(async ({ page }) => {
   expect((await page.pageErrors()).map((error) => error.message)).toEqual([]);
 });
-
-async function capture(page: Page, name: string) {
-  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
-  if (!directory) return;
-  await mkdir(directory, { recursive: true });
-  await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
-}
 
 test("notification inbox at 320px shows all three local marks, full counts and failure details", async ({
   page,

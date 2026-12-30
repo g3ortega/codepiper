@@ -65,64 +65,15 @@ async function readStdin(): Promise<string> {
   });
 }
 
-function validateEnvironment(): {
-  socketPath: string;
-  sessionId: string;
-  secret: string;
-} {
-  const socketPath = process.env.CODEPIPER_UNIX_SOCK;
-  const sessionId = process.env.CODEPIPER_SESSION;
-  const secret = process.env.CODEPIPER_SECRET;
-
-  if (!socketPath) {
+function required(name: string, given?: string): string {
+  const value = given ?? process.env[name];
+  if (!value) {
     throw new Error(
-      "CODEPIPER_UNIX_SOCK environment variable is required. " +
+      `${name} environment variable is required. ` +
         "This should be set by the daemon when spawning the session."
     );
   }
-
-  if (!sessionId) {
-    throw new Error(
-      "CODEPIPER_SESSION environment variable is required. " +
-        "This should be set by the daemon when spawning the session."
-    );
-  }
-
-  if (!secret) {
-    throw new Error(
-      "CODEPIPER_SECRET environment variable is required. " +
-        "This should be set by the daemon when spawning the session."
-    );
-  }
-
-  return { socketPath, sessionId, secret };
-}
-
-function resolveEnvironment(options?: {
-  socketPath?: string;
-  sessionId?: string;
-  secret?: string;
-}): {
-  socketPath: string;
-  sessionId: string;
-  secret: string;
-} {
-  if (!options) {
-    return validateEnvironment();
-  }
-
-  const socketPath = options.socketPath ?? process.env.CODEPIPER_UNIX_SOCK;
-  const sessionId = options.sessionId ?? process.env.CODEPIPER_SESSION;
-  const secret = options.secret ?? process.env.CODEPIPER_SECRET;
-
-  if (!(socketPath && sessionId && secret)) {
-    throw new Error(
-      "Missing hook-forward environment values. " +
-        "Required: socketPath, sessionId, secret (or CODEPIPER_* env vars)."
-    );
-  }
-
-  return { socketPath, sessionId, secret };
+  return value;
 }
 
 interface ForwardHookResult {
@@ -141,8 +92,9 @@ export async function forwardHook(
     secret?: string;
   }
 ): Promise<ForwardHookResult> {
-  // Validate/resolve environment from options + process env.
-  const { socketPath, sessionId, secret } = resolveEnvironment(options);
+  const socketPath = required("CODEPIPER_UNIX_SOCK", options?.socketPath);
+  const sessionId = required("CODEPIPER_SESSION", options?.sessionId);
+  const secret = required("CODEPIPER_SECRET", options?.secret);
 
   const eventInput = input ?? (await readStdin());
 

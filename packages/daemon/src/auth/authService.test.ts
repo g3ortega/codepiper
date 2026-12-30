@@ -1,12 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as crypto from "node:crypto";
+import * as OTPAuth from "otpauth";
 import { Database } from "../db/db";
-import { AuthError, AuthService, hashToken } from "./authService";
+import { AuthError, AuthService, hashToken, type LoginResult } from "./authService";
 
 describe("AuthService", () => {
   let db: Database;
   let authService: AuthService;
   const encryptionKey = crypto.randomBytes(32);
+
+  const login = (password: string, code?: string) =>
+    authService.login(password, code, "127.0.0.1", "TestAgent");
+
+  /** Turns on MFA. The returned app and recovery codes give valid codes. */
+  async function enable() {
+    const { secret } = await authService.generateTotpSetup();
+    const totp = new OTPAuth.TOTP({ secret });
+    const { recoveryCodes } = await authService.verifyAndEnableTotp(totp.generate());
+    return { totp, recoveryCodes };
+  }
 
   beforeEach(async () => {
     db = new Database(":memory:");
@@ -24,7 +36,7 @@ describe("AuthService", () => {
     });
 
     it("should set up password and return onboarding token", async () => {
-      const result = await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
+      const result = await authService.setupPassword("test-password-123");
       expect(result.mfaSetupRequired).toBe(true);
       expect(result.onboardingToken).toBeDefined();
       expect(result.onboardingToken.length).toBe(64); // 32 bytes hex
@@ -33,40 +45,19 @@ describe("AuthService", () => {
     });
 
     it("requires MFA onboarding before regular login sessions are issued", async () => {
-      await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
-      const loginResult = await authService.login(
-        "test-password-123",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("mfaSetupRequired" in loginResult).toBe(true);
+      await authService.setupPassword("test-password-123");
+      expect(await login("test-password-123")).toHaveProperty("mfaSetupRequired");
     });
 
     it("completes onboarding MFA and issues a session token", async () => {
-      const setupResult = await authService.setupPassword(
-        "test-password-123",
-        "127.0.0.1",
-        "TestAgent"
-      );
+      const setupResult = await authService.setupPassword("test-password-123");
       expect(authService.validateOnboardingToken(hashToken(setupResult.onboardingToken))).toBe(
         true
       );
 
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      const validCode = totp.generate();
-
+      const { secret } = await authService.generateTotpSetup();
       const verifyResult = await authService.completeOnboardingMfa(
-        validCode,
+        new OTPAuth.TOTP({ secret }).generate(),
         "127.0.0.1",
         "TestAgent"
       );
@@ -80,16 +71,14 @@ describe("AuthService", () => {
     });
 
     it("should reject setup if already configured", async () => {
-      await authService.setupPassword("test-password-123", "127.0.0.1", "TestAgent");
-      await expect(
-        authService.setupPassword("another-password", "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Password is already configured");
+      await authService.setupPassword("test-password-123");
+      await expect(authService.setupPassword("another-password")).rejects.toThrow(
+        "Password is already configured"
+      );
     });
 
     it("should reject password shorter than 8 characters", async () => {
-      await expect(authService.setupPassword("short", "127.0.0.1", "TestAgent")).rejects.toThrow(
-        "at least 8 characters"
-      );
+      await expect(authService.setupPassword("short")).rejects.toThrow("at least 8 characters");
     });
 
     it("initializes first-run bootstrap password with MFA onboarding pending", async () => {
@@ -98,17 +87,11 @@ describe("AuthService", () => {
       expect(authService.isSetupRequired()).toBe(false);
       expect(authService.isMfaSetupPending()).toBe(true);
 
-      const loginResult = await authService.login(
-        bootstrap.password,
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("mfaSetupRequired" in loginResult).toBe(true);
+      expect(await login(bootstrap.password)).toHaveProperty("mfaSetupRequired");
     });
 
     it("generates secure passwords with mixed character classes", () => {
-      const password = authService.generateSecurePassword(24);
+      const password = authService.generateSecurePassword();
       expect(password.length).toBe(24);
       expect(/[A-Z]/.test(password)).toBe(true);
       expect(/[a-z]/.test(password)).toBe(true);
@@ -123,100 +106,64 @@ describe("AuthService", () => {
     });
 
     it("should login with correct password", async () => {
-      const result = await authService.login(
-        "correct-password",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in result).toBe(true);
-      if ("token" in result) {
-        expect(result.token.length).toBe(64);
-      }
+      const { token } = (await login("correct-password")) as LoginResult;
+      expect(token.length).toBe(64);
     });
 
-    it("should reject wrong password", async () => {
-      await expect(
-        authService.login("wrong-password", undefined, "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Invalid password");
-    });
-
-    it("should throw AuthError with code on wrong password", async () => {
-      try {
-        await authService.login("wrong-password", undefined, "127.0.0.1", "TestAgent");
-        expect(true).toBe(false); // Should not reach here
-      } catch (error) {
-        expect(error).toBeInstanceOf(AuthError);
-        expect((error as AuthError).code).toBe("INVALID_CREDENTIALS");
-      }
+    it("should reject wrong password with an AuthError and its code", async () => {
+      const error = await login("wrong-password").catch((e) => e);
+      expect(error).toBeInstanceOf(AuthError);
+      expect(error).toMatchObject({ code: "INVALID_CREDENTIALS", message: "Invalid password" });
     });
   });
 
   describe("Session Management", () => {
-    let sessionToken: string;
+    let tokenHash: string;
+
+    /** Signs in from a second browser and returns the hash of its session. */
+    async function signInAgain() {
+      const result = await authService.login("test-password", undefined, "127.0.0.1", "Agent2");
+      return hashToken((result as LoginResult).token);
+    }
 
     beforeEach(async () => {
       await authService.resetPassword("test-password");
-      const loginResult = await authService.login(
-        "test-password",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      if (!("token" in loginResult)) {
-        throw new Error("Expected token");
-      }
-      sessionToken = loginResult.token;
+      tokenHash = hashToken(((await login("test-password")) as LoginResult).token);
     });
 
     it("should validate a valid session", () => {
-      const tokenHash = hashToken(sessionToken);
       expect(authService.validateSession(tokenHash)).toBe(true);
     });
 
     it("should reject an invalid token hash", () => {
-      const fakeHash = hashToken("nonexistent-token");
-      expect(authService.validateSession(fakeHash)).toBe(false);
+      expect(authService.validateSession(hashToken("nonexistent-token"))).toBe(false);
     });
 
     it("should revoke a session", () => {
-      const tokenHash = hashToken(sessionToken);
       authService.revokeSession(tokenHash);
       expect(authService.validateSession(tokenHash)).toBe(false);
     });
 
     it("should revoke all sessions", async () => {
-      const result2 = await authService.login("test-password", undefined, "127.0.0.1", "Agent2");
-      if (!("token" in result2)) throw new Error("Expected token");
-      const hash1 = hashToken(sessionToken);
-      const hash2 = hashToken(result2.token);
-
+      const second = await signInAgain();
       authService.revokeAllSessions();
-
-      expect(authService.validateSession(hash1)).toBe(false);
-      expect(authService.validateSession(hash2)).toBe(false);
+      expect(authService.validateSession(tokenHash)).toBe(false);
+      expect(authService.validateSession(second)).toBe(false);
     });
 
     it("should revoke all sessions except current", async () => {
-      const result2 = await authService.login("test-password", undefined, "127.0.0.1", "Agent2");
-      if (!("token" in result2)) throw new Error("Expected token");
-      const hash1 = hashToken(sessionToken);
-      const hash2 = hashToken(result2.token);
-
-      authService.revokeAllSessions(hash2);
-
-      expect(authService.validateSession(hash1)).toBe(false);
-      expect(authService.validateSession(hash2)).toBe(true);
+      const current = await signInAgain();
+      authService.revokeAllSessions(current);
+      expect(authService.validateSession(tokenHash)).toBe(false);
+      expect(authService.validateSession(current)).toBe(true);
     });
 
     it("should list sessions", async () => {
       await authService.login("test-password", undefined, "10.0.0.1", "Firefox");
-      const sessions = authService.listSessions();
-      expect(sessions.length).toBe(2);
+      expect(authService.listSessions().length).toBe(2);
     });
 
     it("extends the expiry of a used session, with one write a minute", () => {
-      const tokenHash = hashToken(sessionToken);
       const expiry = () => db.getAuthSession(tokenHash)?.expiresAt ?? 0;
       const fresh = expiry();
       const writes = db.query("SELECT total_changes()");
@@ -238,17 +185,9 @@ describe("AuthService", () => {
     it("should change password with correct current password", async () => {
       await authService.changePassword("original-password", "new-password-123");
       // Old password should no longer work
-      await expect(
-        authService.login("original-password", undefined, "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Invalid password");
+      await expect(login("original-password")).rejects.toThrow("Invalid password");
       // New password should work
-      const result = await authService.login(
-        "new-password-123",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in result).toBe(true);
+      expect(await login("new-password-123")).toHaveProperty("token");
     });
 
     it("should reject change with wrong current password", async () => {
@@ -264,43 +203,18 @@ describe("AuthService", () => {
     });
 
     it("should revoke all sessions after password change", async () => {
-      const loginResult = await authService.login(
-        "original-password",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      if (!("token" in loginResult)) throw new Error("Expected token");
-      const tokenHash = hashToken(loginResult.token);
-
+      const { token } = (await login("original-password")) as LoginResult;
       await authService.changePassword("original-password", "new-password-123");
-      expect(authService.validateSession(tokenHash)).toBe(false);
+      expect(authService.validateSession(hashToken(token))).toBe(false);
     });
   });
 
   describe("Password Reset (CLI)", () => {
-    it("should reset password when none exists", async () => {
-      await authService.resetPassword("new-password-123");
-      expect(authService.isSetupRequired()).toBe(false);
-      const result = await authService.login(
-        "new-password-123",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in result).toBe(true);
-    });
-
-    it("should reset password when one exists", async () => {
+    it("should reset password when none exists, and again when one exists", async () => {
       await authService.resetPassword("old-password");
+      expect(authService.isSetupRequired()).toBe(false);
       await authService.resetPassword("reset-password-123");
-      const result = await authService.login(
-        "reset-password-123",
-        undefined,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in result).toBe(true);
+      expect(await login("reset-password-123")).toHaveProperty("token");
     });
   });
 
@@ -324,25 +238,10 @@ describe("AuthService", () => {
     });
 
     it("should verify and enable TOTP with correct code", async () => {
-      const setup = await authService.generateTotpSetup();
-
-      // Generate a valid TOTP code from the secret
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      const validCode = totp.generate();
-
-      const result = await authService.verifyAndEnableTotp(validCode);
-      expect(result.recoveryCodes).toBeDefined();
-      expect(result.recoveryCodes.length).toBe(8);
+      const { recoveryCodes } = await enable();
+      expect(recoveryCodes.length).toBe(8);
       // Each code should be in xxxx-xxxx format
-      for (const code of result.recoveryCodes) {
+      for (const code of recoveryCodes) {
         expect(code).toMatch(/^[0-9a-f]{4}-[0-9a-f]{4}$/);
       }
     });
@@ -353,134 +252,31 @@ describe("AuthService", () => {
     });
 
     it("should require TOTP code during login when MFA is enabled", async () => {
-      // Enable MFA
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      await authService.verifyAndEnableTotp(totp.generate());
-
-      // Login without TOTP should return mfaRequired
-      const result = await authService.login("test-password", undefined, "127.0.0.1", "TestAgent");
-      expect("mfaRequired" in result).toBe(true);
+      await enable();
+      expect(await login("test-password")).toHaveProperty("mfaRequired");
     });
 
     it("should login successfully with correct TOTP code", async () => {
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      await authService.verifyAndEnableTotp(totp.generate());
-
-      const loginResult = await authService.login(
-        "test-password",
-        totp.generate(),
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in loginResult).toBe(true);
+      const { totp } = await enable();
+      expect(await login("test-password", totp.generate())).toHaveProperty("token");
     });
 
     it("should reject login with wrong TOTP code", async () => {
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      await authService.verifyAndEnableTotp(totp.generate());
-
-      await expect(
-        authService.login("test-password", "000000", "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Invalid TOTP code");
+      await enable();
+      await expect(login("test-password", "000000")).rejects.toThrow("Invalid TOTP code");
     });
 
-    it("should login with recovery code", async () => {
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      const verifyResult = await authService.verifyAndEnableTotp(totp.generate());
-      const recoveryCode = verifyResult.recoveryCodes[0];
-
-      const loginResult = await authService.login(
-        "test-password",
-        recoveryCode,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in loginResult).toBe(true);
-    });
-
-    it("should not reuse a recovery code", async () => {
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      const verifyResult = await authService.verifyAndEnableTotp(totp.generate());
-      const recoveryCode = verifyResult.recoveryCodes[0];
-
-      // First use should succeed
-      const loginResult = await authService.login(
-        "test-password",
-        recoveryCode,
-        "127.0.0.1",
-        "TestAgent"
-      );
-      expect("token" in loginResult).toBe(true);
-
-      // Second use should fail
-      await expect(
-        authService.login("test-password", recoveryCode, "127.0.0.1", "TestAgent")
-      ).rejects.toThrow("Invalid TOTP code");
+    it("should login with a recovery code, but only once", async () => {
+      const { recoveryCodes } = await enable();
+      expect(await login("test-password", recoveryCodes[0])).toHaveProperty("token");
+      await expect(login("test-password", recoveryCodes[0])).rejects.toThrow("Invalid TOTP code");
     });
 
     it("should reset MFA", async () => {
-      const setup = await authService.generateTotpSetup();
-      const OTPAuth = await import("otpauth");
-      const totp = new OTPAuth.TOTP({
-        issuer: "CodePiper",
-        label: "admin",
-        algorithm: "SHA1",
-        digits: 6,
-        period: 30,
-        secret: OTPAuth.Secret.fromBase32(setup.secret),
-      });
-      await authService.verifyAndEnableTotp(totp.generate());
-
+      await enable();
       authService.resetMfa();
-
       // Should be able to login without TOTP
-      const result = await authService.login("test-password", undefined, "127.0.0.1", "TestAgent");
-      expect("token" in result).toBe(true);
+      expect(await login("test-password")).toHaveProperty("token");
     });
   });
 

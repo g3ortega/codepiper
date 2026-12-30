@@ -1,8 +1,8 @@
-export const IMAGE_ATTACHMENT_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGE_ATTACHMENTS_PER_BATCH = 5;
 
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+export const IMAGE_ATTACHMENT_ACCEPT = [...SUPPORTED_IMAGE_TYPES].join(",");
 
 export function validateImageAttachment(file: File): string | null {
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
@@ -56,35 +56,12 @@ export function extractImageFilesFromDataTransfer(transfer: DataTransfer | null)
   return named ? files : [];
 }
 
-function extractErrorStatus(error: unknown): number | null {
-  if (typeof error !== "object" || error === null || !("status" in error)) {
-    return null;
-  }
-  const candidate = (error as { status?: unknown }).status;
-  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null;
-}
-
-function extractErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message.trim();
-  }
-  if (typeof error === "string") {
-    return error.trim();
-  }
-  return "";
-}
-
 export function describeAttachmentUploadError(error: unknown): string {
-  const status = extractErrorStatus(error);
-  const message = extractErrorMessage(error).slice(0, 140);
+  const status = (error as { status?: number } | null)?.status ?? 0;
+  const message = (error instanceof Error ? error.message : "").trim().slice(0, 140);
   const lower = message.toLowerCase();
 
-  if (
-    status === 413 ||
-    lower.includes("too large") ||
-    lower.includes("payload too large") ||
-    lower.includes("max 10mb")
-  ) {
+  if (status === 413 || lower.includes("too large")) {
     return "Image rejected: file is too large (max 10MB).";
   }
 
@@ -100,11 +77,11 @@ export function describeAttachmentUploadError(error: unknown): string {
     return "Upload blocked by daemon auth. Refresh and try again.";
   }
 
-  if (status !== null && status >= 500) {
+  if (status >= 500) {
     return `Daemon upload failed (HTTP ${status}).`;
   }
 
-  if (status !== null && status > 0) {
+  if (status > 0) {
     return message || `Upload failed (HTTP ${status}).`;
   }
 

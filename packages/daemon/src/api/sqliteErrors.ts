@@ -28,11 +28,7 @@ export function isSqliteUniqueConstraintError(error: unknown): boolean {
   }
 
   const message = getErrorMessage(error);
-  return (
-    message.includes("SQLITE_CONSTRAINT_UNIQUE") ||
-    message.includes("UNIQUE constraint") ||
-    message.includes("UNIQUE constraint failed")
-  );
+  return message.includes("SQLITE_CONSTRAINT_UNIQUE") || message.includes("UNIQUE constraint");
 }
 
 export function isSqliteForeignKeyConstraintError(error: unknown): boolean {

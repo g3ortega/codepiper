@@ -1,17 +1,12 @@
 import { parseArgs } from "node:util";
 import type { SessionHandle } from "../../../core";
-import { daemonJson, daemonPost, getSocketPath } from "../lib/api";
+import { daemonJson, daemonPost, getSocketPath, jsonRequest } from "../lib/api";
 import { resolveSessionId } from "../lib/sessionId";
 
 const socketOption = { socket: { type: "string", short: "s" } } as const;
 
 async function send<T>(path: string, body: unknown, socket: string) {
-  return daemonJson<T>(path, {
-    method: "PUT",
-    socket,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return daemonJson<T>(path, { ...jsonRequest("PUT", body), socket });
 }
 
 export async function runRenameCommand(args: string[]) {
