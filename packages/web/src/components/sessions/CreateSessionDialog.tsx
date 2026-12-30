@@ -31,7 +31,7 @@ import {
   alertStyle,
   CheckFeedback,
   checkStyle,
-  inputStyle,
+  codeInput,
   linkStyle,
   ProviderChoice,
   selectStyle,
@@ -51,7 +51,6 @@ interface CreateSessionDialogProps {
   initialProvider?: ProviderId;
   resumeFrom?: Session;
   onOpenChange?: (open: boolean) => void;
-  onSessionCreated?: () => void;
   children?: ReactNode;
 }
 
@@ -64,7 +63,6 @@ export function CreateSessionDialog({
   initialProvider,
   resumeFrom,
   onOpenChange,
-  onSessionCreated,
 }: CreateSessionDialogProps) {
   const [open, setOpen] = useState(false);
   const [previousId, setPreviousId] = useState<string>();
@@ -111,10 +109,7 @@ export function CreateSessionDialog({
             resumeFrom={resumeFrom}
             creating={creating}
             setCreating={setCreating}
-            onSessionCreated={() => {
-              changeOpen(false);
-              onSessionCreated?.();
-            }}
+            onSessionCreated={() => changeOpen(false)}
           />
         )
       )}
@@ -207,11 +202,11 @@ function SessionForm({
   const parent =
     resumeFrom && resumeFrom.provider === selected?.id ? forkSource(resumeFrom) : undefined;
   const sameAsParent = !!parent && options.resumeId.trim().toLowerCase() === parent.toLowerCase();
+  const usable =
+    selected && !providerList.pending && !providerList.failed && !providerBlocker(selected);
   const ready = !!(
     request &&
-    !providerList.pending &&
-    !providerList.failed &&
-    !providerBlocker(selected) &&
+    usable &&
     directory.data?.valid &&
     (!worktree || branchCheck.data?.valid) &&
     !argsError &&
@@ -314,19 +309,16 @@ function SessionForm({
               providerList.retry();
             }}
           />
-          {selected &&
-            !providerList.pending &&
-            !providerList.failed &&
-            !providerBlocker(selected) && (
-              <ModelPicker
-                key={selected.id}
-                provider={selected}
-                choice={choice}
-                catalog={picker}
-                onChange={(value) => edit({ choice: value })}
-                error={modelIssue}
-              />
-            )}
+          {usable && (
+            <ModelPicker
+              key={selected.id}
+              provider={selected}
+              choice={choice}
+              catalog={picker}
+              onChange={(value) => edit({ choice: value })}
+              error={modelIssue}
+            />
+          )}
           <LaunchDirectory
             value={cwd}
             onChange={changeDirectory}
@@ -375,10 +367,7 @@ function SessionForm({
                       id={resumeInput}
                       placeholder={resumeCommands?.idPlaceholder || "ID from your provider"}
                       value={options.resumeId}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      className={cn(inputStyle, "font-mono")}
+                      {...codeInput}
                       onChange={(event) => edit({ resumeId: event.target.value })}
                     />
                   </label>
@@ -443,10 +432,7 @@ function SessionForm({
                       id={branchInput}
                       placeholder="feature/my-branch"
                       value={worktree.branch}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      className={cn(inputStyle, "font-mono")}
+                      {...codeInput}
                       onChange={(event) =>
                         edit({ worktree: { ...worktree, branch: event.target.value } })
                       }
@@ -552,10 +538,7 @@ function SessionForm({
                       value={options.args}
                       placeholder="Optional command options"
                       onChange={(event) => edit({ args: event.target.value })}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      className={cn(inputStyle, "font-mono")}
+                      {...codeInput}
                     />
                   </label>
                   {selected.launchHints?.model?.fallbacks && (
@@ -566,10 +549,7 @@ function SessionForm({
                         value={options.fallbacks ?? ""}
                         placeholder="sonnet, haiku"
                         onChange={(event) => edit({ fallbacks: event.target.value })}
-                        autoComplete="off"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        className={cn(inputStyle, "font-mono")}
+                        {...codeInput}
                       />
                       <span className="block text-xs text-muted-foreground">
                         Up to three. Claude Code tries them in order when the model is overloaded.

@@ -2,6 +2,7 @@ import { sessionProject } from "@codepiper/core/src/sessionLibrary";
 import { Check, ChevronDown, Copy, FolderOpen, GitBranch, X } from "lucide-react";
 import { useState } from "react";
 import { PathText } from "@/components/PathControls";
+import { useCopy } from "@/hooks/useCopy";
 import { isActiveSession, truncate } from "@/lib/utils";
 import type { Session } from "@/types/api";
 import {
@@ -55,27 +56,18 @@ export function SessionFolder({ session, branch }: { session: Session; branch?: 
 }
 
 function SessionPaths({ session }: { session: Session }) {
-  const [copy, setCopy] = useState<{ label: string; state: "pending" | "copied" | "failed" }>();
+  const { state, copy } = useCopy();
+  const [last, setLast] = useState<string>();
   const { root } = sessionProject(session);
   const worktree = root && root !== session.cwd;
   const items = [{ label: worktree ? "Worktree folder" : "Working directory", value: session.cwd }];
   if (worktree) items.push({ label: "Original repository", value: root });
   items.push({ label: "Session ID", value: session.id });
 
-  async function copyValue(label: string, value: string) {
-    setCopy({ label, state: "pending" });
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopy({ label, state: "copied" });
-    } catch {
-      setCopy({ label, state: "failed" });
-    }
-  }
-
   return (
     <dl className="divide-y border-t">
       {items.map(({ label, value }) => {
-        const current = copy?.label === label ? copy.state : undefined;
+        const current = label === last ? state : undefined;
         const action = label === "Session ID" ? "Copy session ID" : `Copy ${label.toLowerCase()}`;
         return (
           <div
@@ -93,8 +85,11 @@ function SessionPaths({ session }: { session: Session }) {
                 type="button"
                 aria-label={action}
                 title={action}
-                disabled={copy?.state === "pending"}
-                onClick={() => copyValue(label, value)}
+                disabled={state === "pending"}
+                onClick={() => {
+                  setLast(label);
+                  void copy(value);
+                }}
                 className="grid size-[44px] place-items-center rounded-lg border text-muted-foreground hover:bg-accent disabled:opacity-60"
               >
                 {current === "copied" ? (

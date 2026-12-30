@@ -78,7 +78,6 @@ export function SessionRowActions({
 
   const active = isActiveSession(session);
   const canResume = canResumeProviderSession(session);
-  const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
 
   return (
     <>
@@ -121,7 +120,7 @@ export function SessionRowActions({
               Resume (Provider)
             </DropdownMenuItem>
           )}
-          {canRecover && (
+          {!active && (
             <DropdownMenuItem onSelect={() => void perform("recover")} className="min-h-11 text-sm">
               Recover (Tmux)
             </DropdownMenuItem>
@@ -141,7 +140,7 @@ export function SessionRowActions({
           >
             Kill
           </DropdownMenuItem>
-          {canRecover && !kept && (
+          {!(active || kept) && (
             <DropdownMenuItem
               onSelect={() => setConfirm("delete")}
               className="min-h-11 gap-2 text-destructive text-sm focus:text-destructive"

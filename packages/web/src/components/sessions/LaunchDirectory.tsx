@@ -5,9 +5,8 @@ import { CreateWorkspaceDialog } from "@/components/settings/CreateWorkspaceDial
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
-import { cn } from "@/lib/utils";
 import type { Workspace } from "@/types/api";
-import { inputStyle, linkStyle, selectStyle, warningStyle } from "./SessionLaunchFields";
+import { codeInput, linkStyle, selectStyle, warningStyle } from "./SessionLaunchFields";
 
 const loadWorkspaces = (signal: AbortSignal) => api.getWorkspaces(signal);
 
@@ -113,14 +112,11 @@ export function LaunchDirectory({
           <Input
             id={input}
             placeholder="/path/to/project"
-            autoComplete="off"
-            autoCapitalize="off"
-            spellCheck={false}
             value={value}
             required={!!repositories}
             list={list}
             onChange={(event) => onChange(event.target.value)}
-            className={cn(inputStyle, "font-mono")}
+            {...codeInput}
           />
           <datalist id={list}>
             {[...paths].map((path) => (

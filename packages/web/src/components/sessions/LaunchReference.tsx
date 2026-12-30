@@ -1,20 +1,11 @@
 import { Check, Copy } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import { Button } from "@/components/ui/button";
+import { useCopy } from "@/hooks/useCopy";
 
 export function LaunchReference({ id }: { id: string }) {
   const valueId = useId();
-  const [state, setState] = useState<"pending" | "copied" | "failed">();
-  async function copy() {
-    setState("pending");
-    try {
-      await navigator.clipboard.writeText(id);
-      setState("copied");
-    } catch {
-      setState("failed");
-    }
-  }
-
+  const { state, copy } = useCopy();
   return (
     <div className="min-w-0 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -31,7 +22,7 @@ export function LaunchReference({ id }: { id: string }) {
           className="h-auto min-h-11 gap-2 text-xs"
           aria-describedby={valueId}
           disabled={state === "pending"}
-          onClick={copy}
+          onClick={() => void copy(id)}
         >
           {state === "copied" ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
           Copy reference

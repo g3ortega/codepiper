@@ -6,10 +6,10 @@ import type {
   ParallelRunSlot,
 } from "@codepiper/core/src/parallel";
 import { Copy, GitBranch, GitCommitHorizontal, SquareTerminal } from "lucide-react";
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useSessionNavigation } from "@/components/layout/SessionNavigation";
 import { ProviderBadge } from "@/components/sessions/ProviderBadge";
+import { useCopy } from "@/hooks/useCopy";
 import { cn } from "@/lib/utils";
 import { letter } from "./changeSet";
 import { warningStyle } from "./LaunchForm";
@@ -37,31 +37,27 @@ function reason(slot: ParallelRunSlot) {
 }
 
 function PathDetails({ path, available }: { path: string; available: boolean }) {
-  const [result, setResult] = useState<"copied" | "failed" | "pending">();
-  async function copy() {
-    setResult("pending");
-    try {
-      await navigator.clipboard.writeText(path);
-      setResult("copied");
-    } catch {
-      setResult("failed");
-    }
-  }
+  const { state, copy, reset } = useCopy();
   return (
-    <details className="text-xs text-muted-foreground" onToggle={() => setResult(undefined)}>
+    <details className="text-xs text-muted-foreground" onToggle={reset}>
       <summary className="cursor-pointer py-2">
         {available ? "Checkout path" : "Planned path"}
       </summary>
       <code className="block select-all break-all py-1 text-foreground">{path}</code>
       {available && (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={action} onClick={copy} disabled={result === "pending"}>
+          <button
+            type="button"
+            className={action}
+            onClick={() => void copy(path)}
+            disabled={state === "pending"}
+          >
             <Copy aria-hidden size={14} /> Copy path
           </button>
           <span role="status">
-            {result === "copied"
+            {state === "copied"
               ? "Copied"
-              : result === "failed"
+              : state === "failed"
                 ? "Select the path above to copy it manually."
                 : ""}
           </span>

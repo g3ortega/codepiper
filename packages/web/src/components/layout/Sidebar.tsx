@@ -11,7 +11,6 @@ import { type NavigationItem, navigation } from "./navigation";
 import { useSessionNavigation } from "./SessionNavigation";
 import { sessionLabel, sessionPath } from "./sessionOrder";
 
-const navBefore = [navigation.dashboard, navigation.sessions];
 const navAfter = [navigation.analytics, navigation.workflows, navigation.policies];
 
 function NavTooltip({ label }: { label: string }) {
@@ -63,7 +62,7 @@ function NavItem({
               isActive ? "text-cyan-400" : "text-muted-foreground group-hover:text-foreground"
             )}
           />
-          {item.href === "/sessions" && displayCount > 0 && (
+          {displayCount > 0 && (
             <span
               className={cn(
                 "absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold leading-none px-1",
@@ -122,15 +121,13 @@ export function Sidebar() {
       <div className="w-6 border-t border-border/60 mb-1" />
 
       <nav aria-label="Primary" className="flex-1 flex flex-col items-center gap-0.5 py-1 relative">
-        {navBefore.map((item) => (
-          <NavItem
-            key={item.href}
-            item={item}
-            sessionCount={live.length}
-            attentionCount={waiting.length}
-            unreadCount={item.href === "/sessions" ? counts.totalUnread : 0}
-          />
-        ))}
+        <NavItem item={navigation.dashboard} />
+        <NavItem
+          item={navigation.sessions}
+          sessionCount={live.length}
+          attentionCount={waiting.length}
+          unreadCount={counts.totalUnread}
+        />
 
         {/* Active Sessions — inline after Sessions, before Analytics */}
         {recentActive.length > 0 && (

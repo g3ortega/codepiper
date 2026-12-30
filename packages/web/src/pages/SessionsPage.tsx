@@ -1,6 +1,7 @@
 import { modelLabel, reportedModel, requestedModel } from "@codepiper/core/src/launchModel";
 import {
   filterSessions,
+  getSessionDisplayName,
   libraryOrder,
   type SessionListQuery,
 } from "@codepiper/core/src/sessionLibrary";
@@ -23,7 +24,7 @@ import { SessionRowActions } from "../components/sessions/SessionRowActions";
 import { SessionTagEditor, type TagEdit } from "../components/sessions/SessionTagEditor";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { getSessionDisplayName } from "../lib/sessionPresentation";
+import { Loading } from "../components/ui/loading";
 import { cn, formatRelativeTime } from "../lib/utils";
 
 const PAGE_SIZE = 15;
@@ -168,12 +169,7 @@ export function SessionsPage() {
       )}
 
       {loading ? (
-        <div className="flex justify-center items-center h-64">
-          <div className="flex items-center gap-3 text-muted-foreground">
-            <div className="w-4 h-4 border-2 border-cyan-500/30 border-t-cyan-500 rounded-full animate-spin" />
-            <span className="text-sm">Loading sessions...</span>
-          </div>
-        </div>
+        <Loading className="h-64">Loading sessions...</Loading>
       ) : error && !sessions.length ? null : filteredSessions.length === 0 ? (
         <div className="flex flex-col gap-2 items-center justify-center min-h-48 rounded-xl border border-border bg-card/80 p-4 text-center">
           <Monitor aria-hidden="true" className="h-10 w-10 text-muted-foreground/40" />

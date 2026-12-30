@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import type { Workflow } from "@/types/api";
 
-export function WorkflowsPage() {
+export default function WorkflowsPage() {
   const [workflows, setWorkflows] = useState<Workflow[] | "loading" | "failed">("loading");
   const [selectedId, setSelectedId] = useState<string>();
   const selected = Array.isArray(workflows)

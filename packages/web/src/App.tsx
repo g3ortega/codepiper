@@ -1,5 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Route, BrowserRouter as Router, Routes, useLocation } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  BrowserRouter as Router,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 import { toast } from "sonner";
 import { AuthGate } from "@/components/auth/AuthGate";
 import { ReviewDraftProvider } from "@/components/git/ReviewDraftProvider";
@@ -56,31 +63,11 @@ function SessionStatusNotice() {
 }
 
 const ParallelPage = lazy(() => import("@/pages/ParallelPage"));
-
-const AnalyticsPage = lazy(async () => {
-  const mod = await import("@/pages/AnalyticsPage");
-  return { default: mod.AnalyticsPage };
-});
-
-const PoliciesPage = lazy(async () => {
-  const mod = await import("@/pages/PoliciesPage");
-  return { default: mod.PoliciesPage };
-});
-
-const SessionDetailPage = lazy(async () => {
-  const mod = await import("@/pages/SessionDetailPage");
-  return { default: mod.SessionDetailPage };
-});
-
-const SettingsPage = lazy(async () => {
-  const mod = await import("@/pages/SettingsPage");
-  return { default: mod.SettingsPage };
-});
-
-const WorkflowsPage = lazy(async () => {
-  const mod = await import("@/pages/WorkflowsPage");
-  return { default: mod.WorkflowsPage };
-});
+const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"));
+const PoliciesPage = lazy(() => import("@/pages/PoliciesPage"));
+const SessionDetailPage = lazy(() => import("@/pages/SessionDetailPage"));
+const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
+const WorkflowsPage = lazy(() => import("@/pages/WorkflowsPage"));
 
 function PageLoading() {
   return <div className="p-6 text-sm text-muted-foreground">Loading page...</div>;
@@ -103,36 +90,24 @@ function isTextInputElement(target: Element | null): boolean {
     if (target.disabled || target.readOnly) {
       return false;
     }
-    const type = target.type?.toLowerCase() ?? "text";
     return !["button", "checkbox", "file", "hidden", "radio", "range", "reset", "submit"].includes(
-      type
+      target.type
     );
   }
   return false;
 }
 
-function useViewportKeyboardState(): { keyboardOpen: boolean } {
+function useKeyboardOpen() {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
     const viewport = window.visualViewport;
     const coarsePointerMedia = window.matchMedia("(pointer: coarse)");
     let rafId: number | null = null;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
     const commitState = () => {
-      const coarsePointer = coarsePointerMedia.matches;
-      const focusedTextInput = isTextInputElement(document.activeElement);
-      const likelyKeyboardOpen = coarsePointer && focusedTextInput;
-
-      setKeyboardOpen((previous) =>
-        previous === likelyKeyboardOpen ? previous : likelyKeyboardOpen
-      );
-      document.documentElement.classList.toggle("keyboard-open", likelyKeyboardOpen);
+      setKeyboardOpen(coarsePointerMedia.matches && isTextInputElement(document.activeElement));
     };
 
     const scheduleCommit = () => {
@@ -178,7 +153,7 @@ function useViewportKeyboardState(): { keyboardOpen: boolean } {
     };
   }, []);
 
-  return { keyboardOpen };
+  return keyboardOpen;
 }
 
 function LiveConnection() {
@@ -244,7 +219,7 @@ function LiveConnection() {
 function AppShell() {
   const location = useLocation();
   const isSessionDetail = /^\/sessions\/[^/]+/.test(location.pathname);
-  const { keyboardOpen } = useViewportKeyboardState();
+  const keyboardOpen = useKeyboardOpen();
   const mainClassName = cn(
     "min-h-0 flex-1 overflow-auto md:pb-0",
     keyboardOpen && "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
@@ -273,63 +248,22 @@ function AppShell() {
                 <ReviewDraftProvider>
                   <Routes>
                     <Route path="/" element={<DashboardPage />} />
-                    <Route
-                      path="/parallel"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <ParallelPage />
-                        </Suspense>
-                      }
-                    />
                     <Route path="/sessions" element={<SessionsPage />} />
                     <Route
-                      path="/sessions/:id"
                       element={
                         <Suspense fallback={<PageLoading />}>
-                          <SessionDetailPage />
+                          <Outlet />
                         </Suspense>
                       }
-                    />
-                    <Route
-                      path="/sessions/:id/:tab"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <SessionDetailPage />
-                        </Suspense>
-                      }
-                    />
-                    <Route
-                      path="/analytics"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <AnalyticsPage />
-                        </Suspense>
-                      }
-                    />
-                    <Route
-                      path="/workflows"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <WorkflowsPage />
-                        </Suspense>
-                      }
-                    />
-                    <Route
-                      path="/policies"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <PoliciesPage />
-                        </Suspense>
-                      }
-                    />
-                    <Route
-                      path="/settings"
-                      element={
-                        <Suspense fallback={<PageLoading />}>
-                          <SettingsPage />
-                        </Suspense>
-                      }
-                    />
+                    >
+                      <Route path="/parallel" element={<ParallelPage />} />
+                      <Route path="/sessions/:id" element={<SessionDetailPage />} />
+                      <Route path="/sessions/:id/:tab" element={<SessionDetailPage />} />
+                      <Route path="/analytics" element={<AnalyticsPage />} />
+                      <Route path="/workflows" element={<WorkflowsPage />} />
+                      <Route path="/policies" element={<PoliciesPage />} />
+                      <Route path="/settings" element={<SettingsPage />} />
+                    </Route>
                     <Route path="*" element={<Navigate to="/" replace />} />
                   </Routes>
                 </ReviewDraftProvider>

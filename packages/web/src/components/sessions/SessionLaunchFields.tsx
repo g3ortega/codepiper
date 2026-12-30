@@ -13,6 +13,12 @@ import type {
 export const alertStyle = "text-sm [overflow-wrap:anywhere] text-red-700 dark:text-red-300";
 export const warningStyle = "text-sm [overflow-wrap:anywhere] text-amber-800 dark:text-amber-300";
 export const inputStyle = "min-h-[44px] min-w-0 !text-base sm:!text-sm";
+export const codeInput = {
+  autoComplete: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+  className: cn(inputStyle, "font-mono"),
+} as const;
 export const selectStyle = cn(
   inputStyle,
   "w-full rounded-md border bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-ring"

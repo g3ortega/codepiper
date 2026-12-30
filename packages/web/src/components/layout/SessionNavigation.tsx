@@ -1,4 +1,7 @@
-import type { SessionListQuery } from "@codepiper/core/src/sessionLibrary";
+import {
+  buildSessionDisplayNameMap,
+  type SessionListQuery,
+} from "@codepiper/core/src/sessionLibrary";
 import {
   createContext,
   type ReactNode,
@@ -11,7 +14,6 @@ import {
 } from "react";
 import { useLocation, useMatch } from "react-router-dom";
 import { useSessions } from "@/lib/hooks/useSessions";
-import { buildSessionDisplayNameMap } from "@/lib/sessionPresentation";
 import {
   nextWaiting,
   orderLiveSessions,

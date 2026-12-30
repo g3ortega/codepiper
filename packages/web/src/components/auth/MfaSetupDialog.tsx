@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { authApi } from "@/lib/auth";
+import { authApi, type TotpSetupResponse } from "@/lib/auth";
 
 interface MfaSetupDialogProps {
   onClose: () => void;
   onEnabled: () => void;
 }
 
-type Step = "qr" | "verify" | "recovery";
-
 export function MfaSetupDialog({ onClose, onEnabled }: MfaSetupDialogProps) {
-  const [step, setStep] = useState<Step>("qr");
-  const [qrData, setQrData] = useState<{ qrDataUrl: string | null; secret: string } | null>(null);
+  const [qrData, setQrData] = useState<TotpSetupResponse | null>(null);
   const [totpCode, setTotpCode] = useState("");
-  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -20,8 +17,7 @@ export function MfaSetupDialog({ onClose, onEnabled }: MfaSetupDialogProps) {
     setLoading(true);
     setError("");
     try {
-      const result = await authApi.mfaSetup();
-      setQrData({ qrDataUrl: result.qrDataUrl, secret: result.secret });
+      setQrData(await authApi.mfaSetup());
     } catch (err: any) {
       setError(err.message || "Failed to start MFA setup");
     } finally {
@@ -35,7 +31,6 @@ export function MfaSetupDialog({ onClose, onEnabled }: MfaSetupDialogProps) {
     try {
       const result = await authApi.mfaVerify(totpCode);
       setRecoveryCodes(result.recoveryCodes);
-      setStep("recovery");
       onEnabled();
     } catch (err: any) {
       setError(err.message || "Invalid code");
@@ -45,15 +40,13 @@ export function MfaSetupDialog({ onClose, onEnabled }: MfaSetupDialogProps) {
   };
 
   useEffect(() => {
-    if (step === "qr" && !(qrData || loading || error)) {
-      void startSetup();
-    }
-  }, [step, qrData, loading, error, startSetup]);
+    void startSetup();
+  }, [startSetup]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
       <div className="bg-background border border-border rounded-lg shadow-lg w-full max-w-md mx-4 p-6">
-        {step === "qr" && (
+        {!recoveryCodes && (
           <>
             <h2 className="text-lg font-semibold mb-4">Set Up Two-Factor Authentication</h2>
 
@@ -147,7 +140,7 @@ export function MfaSetupDialog({ onClose, onEnabled }: MfaSetupDialogProps) {
           </>
         )}
 
-        {step === "recovery" && (
+        {recoveryCodes && (
           <>
             <h2 className="text-lg font-semibold mb-2">Save Your Recovery Codes</h2>
             <p className="text-sm text-muted-foreground mb-4">

@@ -1,5 +1,10 @@
 import type { LaunchModel } from "@codepiper/core/src/launchModel";
 import {
+  defaultSessionName,
+  getSessionCustomName,
+  getSessionDisplayName,
+} from "@codepiper/core/src/sessionLibrary";
+import {
   ArrowLeft,
   Bell,
   Check,
@@ -12,10 +17,9 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { isActiveSession } from "@/lib/utils";
 import { HistoryView } from "../components/events/HistoryView";
 import { GitView } from "../components/git/GitView";
 import { reviewIdentity } from "../components/git/reviewDraft";
@@ -43,12 +47,7 @@ import {
   type SessionDetailTab,
   supportsSessionHistoryViews,
 } from "../lib/providerCapabilities";
-import {
-  defaultSessionName,
-  getSessionCustomName,
-  getSessionDisplayName,
-} from "../lib/sessionPresentation";
-import { cn, formatRelativeTime } from "../lib/utils";
+import { cn, formatRelativeTime, isActiveSession } from "../lib/utils";
 import type { ProviderInfo, Session } from "../types/api";
 
 const TAB_LABELS: Record<SessionDetailTab, string> = {
@@ -59,18 +58,18 @@ const TAB_LABELS: Record<SessionDetailTab, string> = {
   events: "Events",
 };
 
-export function SessionDetailPage() {
-  const { id } = useParams<{ id: string }>();
+export default function SessionDetailPage() {
+  const { id } = useParams();
   return <SessionDetail key={id} />;
 }
 
 function SessionDetail() {
-  const { id, tab } = useParams<{ id: string; tab?: string }>();
+  const { id = "", tab } = useParams();
   const navigate = useNavigate();
   const { names: sessionDisplayNames, refresh: refreshSessions } = useSessionNavigation();
   const { counts } = useNotifications();
   const [session, setSession] = useState<Session | null>(null);
-  const branch = useGitStatus(id ?? "", !!id).status?.branch;
+  const branch = useGitStatus(id).status?.branch;
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState<string>();
   const retrySession = useRef<(() => Promise<void>) | null>(null);
@@ -86,35 +85,10 @@ function SessionDetail() {
     ...FALLBACK_PROVIDER_OPTIONS,
   ]);
 
-  const availableTabs = useMemo<readonly SessionDetailTab[]>(
-    () =>
-      session
-        ? getSessionDetailTabsForProvider(session.provider, providerOptions)
-        : DEFAULT_SESSION_DETAIL_TABS,
-    [providerOptions, session]
-  );
-  const supportsConversationView = useMemo(() => {
-    if (!session) {
-      return true;
-    }
-    return supportsSessionHistoryViews(
-      getProviderInfo(session.provider, providerOptions).capabilities
-    );
-  }, [providerOptions, session]);
-  const activeTab: SessionDetailTab =
-    tab && availableTabs.includes(tab as SessionDetailTab)
-      ? (tab as SessionDetailTab)
-      : (availableTabs[0] ?? "terminal");
-  const sessionCustomName = useMemo(
-    () => (session ? getSessionCustomName(session) : null),
-    [session]
-  );
-  const sessionDisplayName = useMemo(() => {
-    if (!session) {
-      return "";
-    }
-    return getSessionDisplayName(session, sessionDisplayNames);
-  }, [session, sessionDisplayNames]);
+  const availableTabs = session
+    ? getSessionDetailTabsForProvider(session.provider, providerOptions)
+    : DEFAULT_SESSION_DETAIL_TABS;
+  const activeTab = availableTabs.find((name) => name === tab) ?? "terminal";
 
   useEffect(() => {
     let cancelled = false;
@@ -138,24 +112,12 @@ function SessionDetail() {
 
   // Keep session route synchronized with capability-aware tabs.
   useEffect(() => {
-    if (!id) {
-      return;
-    }
-    if (!tab || tab !== activeTab) {
+    if (tab !== activeTab) {
       navigate(`/sessions/${id}/${activeTab}`, { replace: true });
     }
   }, [activeTab, id, navigate, tab]);
 
-  const handleTabChange = useCallback(
-    (value: string) => {
-      navigate(`/sessions/${id}/${value}`, { replace: true });
-    },
-    [id, navigate]
-  );
-
   useEffect(() => {
-    if (!id) return;
-
     let cancelled = false;
     let missing = false;
     let pendingSession: AbortController | undefined;
@@ -204,19 +166,14 @@ function SessionDetail() {
   }, [id, refreshSessions]);
 
   useEffect(() => {
-    if (!id) return;
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const scheduleMarkRead = () => {
       if (document.visibilityState !== "visible") {
         return;
       }
 
-      if (timer) {
-        clearTimeout(timer);
-      }
-
+      clearTimeout(timer);
       timer = setTimeout(() => {
         void api.markNotificationsRead({ sessionId: id, readSource: "open_session" }).catch(() => {
           // Best-effort path; keep UX non-blocking.
@@ -226,36 +183,18 @@ function SessionDetail() {
 
     scheduleMarkRead();
 
-    const handleFocus = () => {
-      scheduleMarkRead();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        scheduleMarkRead();
-      }
-    };
-
-    window.addEventListener("focus", handleFocus);
-    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", scheduleMarkRead);
+    document.addEventListener("visibilitychange", scheduleMarkRead);
 
     return () => {
-      if (timer) {
-        clearTimeout(timer);
-      }
-      window.removeEventListener("focus", handleFocus);
-      document.removeEventListener("visibilitychange", handleVisibility);
+      clearTimeout(timer);
+      window.removeEventListener("focus", scheduleMarkRead);
+      document.removeEventListener("visibilitychange", scheduleMarkRead);
     };
   }, [id]);
 
-  useEffect(() => {
-    if (renaming) {
-      return;
-    }
-    setNameDraft(sessionCustomName ?? "");
-  }, [renaming, sessionCustomName]);
-
   const endSession = async (action: "stop" | "kill") => {
-    if (!id || actionInFlight.current) return;
+    if (actionInFlight.current) return;
     actionInFlight.current = true;
     sessionRevision.current++;
     setEnding(true);
@@ -272,14 +211,12 @@ function SessionDetail() {
       setEnding(false);
     }
   };
-  const handleStop = () => void endSession("stop");
-  const handleKill = () => void endSession("kill");
 
   const reopen = async (
     action: "resume" | "recover",
     options?: LaunchModel & { restart?: boolean }
   ) => {
-    if (!id || actionInFlight.current) return false;
+    if (actionInFlight.current) return false;
     actionInFlight.current = true;
     sessionRevision.current++;
     setReopening(action);
@@ -309,21 +246,8 @@ function SessionDetail() {
   const handleResume = () => void reopen("resume");
   const handleRecover = () => void reopen("recover");
 
-  const handleStartRename = useCallback(() => {
-    if (!session) return;
-    setNameDraft(sessionCustomName ?? "");
-    setRenaming(true);
-  }, [session, sessionCustomName]);
-
-  const handleCancelRename = useCallback(() => {
-    setNameDraft(sessionCustomName ?? "");
-    setRenaming(false);
-  }, [sessionCustomName]);
-
-  const handleSaveRename = useCallback(async () => {
-    if (!(session && id) || savingName) {
-      return;
-    }
+  const handleSaveRename = async () => {
+    if (savingName) return;
 
     const nextName = nameDraft.trim();
     setSavingName(true);
@@ -347,7 +271,7 @@ function SessionDetail() {
     } finally {
       setSavingName(false);
     }
-  }, [id, nameDraft, refreshSessions, savingName, session]);
+  };
 
   if (loading) {
     return (
@@ -395,9 +319,14 @@ function SessionDetail() {
   const reviewing = activeTab === "git";
   const scrollHeader = reviewing || activeTab === "logs" || activeTab === "events";
   const canResume = canResumeProviderSession(session, providerOptions);
-  const canRecover = session.status === "STOPPED" || session.status === "CRASHED";
   const isActive = isActiveSession(session);
   const sessionUnreadCount = counts.bySession[session.id] ?? 0;
+  const provider = getProviderInfo(session.provider, providerOptions);
+  const sessionDisplayName = getSessionDisplayName(session, sessionDisplayNames);
+  const handleStartRename = () => {
+    setNameDraft(getSessionCustomName(session) ?? "");
+    setRenaming(true);
+  };
 
   return (
     <div
@@ -440,7 +369,7 @@ function SessionDetail() {
                         }
                         if (event.key === "Escape") {
                           event.preventDefault();
-                          handleCancelRename();
+                          setRenaming(false);
                         }
                       }}
                       disabled={savingName}
@@ -466,7 +395,7 @@ function SessionDetail() {
                       size="icon"
                       className="max-md:size-[44px] md:size-8"
                       aria-label="Cancel rename"
-                      onClick={handleCancelRename}
+                      onClick={() => setRenaming(false)}
                       disabled={savingName}
                     >
                       <X className="h-4 w-4" />
@@ -497,7 +426,7 @@ function SessionDetail() {
                 <SessionFolder session={session} branch={branch} />
                 <SessionModel
                   session={session}
-                  provider={getProviderInfo(session.provider, providerOptions)}
+                  provider={provider}
                   busy={!!reopening || ending}
                   reopen={(choice) => reopen("resume", { ...choice, restart: isActive })}
                 />
@@ -564,7 +493,7 @@ function SessionDetail() {
                 <span className="hidden sm:inline">Resume</span>
               </Button>
             )}
-            {canRecover && (
+            {!isActive && (
               <Button
                 variant="outline"
                 size="sm"
@@ -581,7 +510,7 @@ function SessionDetail() {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleStop}
+              onClick={() => void endSession("stop")}
               aria-label="Stop"
               disabled={!isActive || ending}
               className={cn(
@@ -595,7 +524,7 @@ function SessionDetail() {
             <Button
               variant="destructive"
               size="sm"
-              onClick={handleKill}
+              onClick={() => void endSession("kill")}
               aria-label="Kill"
               disabled={!isActive || ending}
               className={cn(
@@ -612,7 +541,11 @@ function SessionDetail() {
 
       {/* At large text sizes, the header can scroll away before the results run out of space. */}
       <div className={cn("flex-1 min-h-0", scrollHeader && "[contain:size]")}>
-        <Tabs value={activeTab} onValueChange={handleTabChange} className="h-full flex flex-col">
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => navigate(`/sessions/${id}/${value}`, { replace: true })}
+          className="h-full flex flex-col"
+        >
           <div className="border-b border-border px-4 md:px-6 overflow-x-auto scrollbar-none">
             <TabsList className="bg-transparent h-8 md:h-10 gap-0">
               {availableTabs.map((tabName) => (
@@ -639,8 +572,7 @@ function SessionDetail() {
                 onResume={handleResume}
                 onRecover={handleRecover}
                 manualResume={
-                  canRecover &&
-                  !canResume &&
+                  !(isActive || canResume) &&
                   (session.provider === "codex" || session.provider === "claude-code") ? (
                     <CreateSessionDialog resumeFrom={session}>
                       <Button
@@ -654,7 +586,7 @@ function SessionDetail() {
                     </CreateSessionDialog>
                   ) : undefined
                 }
-                supportsConversationView={supportsConversationView}
+                supportsConversationView={supportsSessionHistoryViews(provider.capabilities)}
               />
             </TabsContent>
 
@@ -676,13 +608,13 @@ function SessionDetail() {
 
             {availableTabs.includes("logs") && (
               <TabsContent value="logs" className="h-full !mt-0">
-                <HistoryView key={session.id} sessionId={session.id} view="logs" />
+                <HistoryView sessionId={session.id} view="logs" />
               </TabsContent>
             )}
 
             {availableTabs.includes("events") && (
               <TabsContent value="events" className="h-full !mt-0">
-                <HistoryView key={session.id} sessionId={session.id} view="events" />
+                <HistoryView sessionId={session.id} view="events" />
               </TabsContent>
             )}
           </div>

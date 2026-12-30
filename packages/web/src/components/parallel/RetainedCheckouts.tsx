@@ -14,6 +14,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useCopy } from "@/hooks/useCopy";
 import { api } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
 
@@ -25,18 +26,9 @@ const labels = {
 };
 
 function Checkout({ item }: { item: RetainedWorktree }) {
-  const [copy, setCopy] = useState<"copied" | "failed" | "pending">();
+  const { state: result, copy } = useCopy();
   const { branch, head, cwd, state, counts } = item;
   const verified = state === "verified";
-  async function copyPath() {
-    setCopy("pending");
-    try {
-      await navigator.clipboard.writeText(cwd);
-      setCopy("copied");
-    } catch {
-      setCopy("failed");
-    }
-  }
   return (
     <li className="space-y-2 border-t px-4 py-4 text-sm sm:px-6">
       <div className="flex flex-wrap items-center gap-2">
@@ -78,14 +70,14 @@ function Checkout({ item }: { item: RetainedWorktree }) {
           <Button
             type="button"
             variant="outline"
-            disabled={copy === "pending"}
-            onClick={copyPath}
+            disabled={result === "pending"}
+            onClick={() => void copy(cwd)}
             className="min-h-11 gap-2 text-xs"
           >
-            {copy === "copied" ? <Check size={15} aria-hidden /> : <Copy size={15} aria-hidden />}
-            {copy === "copied" ? "Copied" : "Copy path"}
+            {result === "copied" ? <Check size={15} aria-hidden /> : <Copy size={15} aria-hidden />}
+            {result === "copied" ? "Copied" : "Copy path"}
           </Button>
-          {copy === "failed" && (
+          {result === "failed" && (
             <p role="status" className="w-full text-xs">
               Select the path above to copy it manually.
             </p>

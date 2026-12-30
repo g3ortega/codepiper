@@ -127,11 +127,7 @@ function MoreMenu() {
   );
 }
 
-interface MobileNavProps {
-  keyboardOpen?: boolean;
-}
-
-export function MobileNav({ keyboardOpen = false }: MobileNavProps) {
+export function MobileNav({ keyboardOpen }: { keyboardOpen: boolean }) {
   const { theme } = useTheme();
   const { currentId, live, names } = useSessionNavigation();
   const { counts } = useNotifications();
