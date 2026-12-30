@@ -403,7 +403,7 @@ function SessionDetail() {
     <div
       className={
         scrollHeader
-          ? "grid min-h-full grid-cols-1 grid-rows-[auto_minmax(25rem,1fr)]"
+          ? "grid min-h-full grid-cols-1 grid-rows-[auto_minmax(24rem,1fr)]"
           : "flex flex-col h-full"
       }
     >

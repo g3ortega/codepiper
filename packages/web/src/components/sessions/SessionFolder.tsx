@@ -20,11 +20,11 @@ export function SessionFolder({ session, branch }: { session: Session; branch?: 
         type="button"
         aria-label="Session folder and ID"
         title="View and copy the session folder and ID"
-        className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md text-muted-foreground hover:text-foreground max-md:order-last max-md:ml-auto max-md:min-h-[44px]"
+        className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md text-muted-foreground hover:text-foreground max-md:order-last max-md:ml-auto max-md:size-[44px] max-md:justify-center"
       >
         <FolderOpen size={16} aria-hidden />
-        <span className="font-mono text-[11px]">{truncate(session.id, 8)}</span>
-        <ChevronDown size={14} aria-hidden />
+        <span className="font-mono text-[11px] max-md:hidden">{truncate(session.id, 8)}</span>
+        <ChevronDown size={14} className="max-md:hidden" aria-hidden />
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-16px)] !w-[calc(100%-16px)] max-w-md grid-cols-1 gap-3 overflow-y-auto rounded-xl bg-popover !p-4 [overflow-wrap:anywhere] sm:!p-5">
         <div className="flex items-center justify-between gap-2">
