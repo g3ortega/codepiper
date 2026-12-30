@@ -1,27 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { buildTerminalRenderPlan, type TerminalRenderState } from "./renderStrategy";
-
-function state(input: {
-  content: string;
-  rows: number;
-  cols: number;
-  renderedLines: string[];
-}): TerminalRenderState {
-  return {
-    content: input.content,
-    rows: input.rows,
-    cols: input.cols,
-    renderedLines: input.renderedLines,
-  };
-}
+import { buildTerminalRenderPlan } from "./renderStrategy";
 
 describe("buildTerminalRenderPlan", () => {
   it("builds full frame for initial render", () => {
-    const plan = buildTerminalRenderPlan(null, {
-      content: "hello\nworld\n",
-      rows: 4,
-      cols: 80,
-    });
+    const plan = buildTerminalRenderPlan(null, { content: "hello\nworld\n", rows: 4, cols: 80 });
 
     expect(plan.kind).toBe("full");
     if (plan.kind === "full") {
@@ -31,35 +13,19 @@ describe("buildTerminalRenderPlan", () => {
   });
 
   it("returns noop for identical content and dimensions", () => {
-    const previous = state({
-      content: "hello\n",
-      rows: 3,
-      cols: 80,
-      renderedLines: ["", "", "hello"],
-    });
-
-    const plan = buildTerminalRenderPlan(previous, {
-      content: "hello\n",
-      rows: 3,
-      cols: 80,
-    });
+    const plan = buildTerminalRenderPlan(
+      { content: "hello\n", rows: 3, cols: 80, renderedLines: ["", "", "hello"] },
+      { content: "hello\n", rows: 3, cols: 80 }
+    );
 
     expect(plan.kind).toBe("noop");
   });
 
   it("uses incremental render when only a few lines change", () => {
-    const previous = state({
-      content: "a\nb\nc\n",
-      rows: 3,
-      cols: 80,
-      renderedLines: ["a", "b", "c"],
-    });
-
-    const plan = buildTerminalRenderPlan(previous, {
-      content: "a\nb2\nc\n",
-      rows: 3,
-      cols: 80,
-    });
+    const plan = buildTerminalRenderPlan(
+      { content: "a\nb\nc\n", rows: 3, cols: 80, renderedLines: ["a", "b", "c"] },
+      { content: "a\nb2\nc\n", rows: 3, cols: 80 }
+    );
 
     expect(plan.kind).toBe("incremental");
     if (plan.kind === "incremental") {
@@ -69,35 +35,24 @@ describe("buildTerminalRenderPlan", () => {
   });
 
   it("falls back to full render for unsafe control sequences", () => {
-    const previous = state({
-      content: "a\nb\n",
-      rows: 2,
-      cols: 80,
-      renderedLines: ["a", "b"],
-    });
-
-    const plan = buildTerminalRenderPlan(previous, {
-      content: "a\n\x1b[2Jb\n",
-      rows: 2,
-      cols: 80,
-    });
+    const plan = buildTerminalRenderPlan(
+      { content: "a\nb\n", rows: 2, cols: 80, renderedLines: ["a", "b"] },
+      { content: "a\n\x1b[2Jb\n", rows: 2, cols: 80 }
+    );
 
     expect(plan.kind).toBe("full");
   });
 
   it("falls back to full render when too many lines change", () => {
-    const previous = state({
-      content: "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
-      rows: 9,
-      cols: 80,
-      renderedLines: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
-    });
-
-    const plan = buildTerminalRenderPlan(previous, {
-      content: "a\nb\nc\nd\ne\nf\ng\nh\ni\n",
-      rows: 9,
-      cols: 80,
-    });
+    const plan = buildTerminalRenderPlan(
+      {
+        content: "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+        rows: 9,
+        cols: 80,
+        renderedLines: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      },
+      { content: "a\nb\nc\nd\ne\nf\ng\nh\ni\n", rows: 9, cols: 80 }
+    );
 
     expect(plan.kind).toBe("full");
   });

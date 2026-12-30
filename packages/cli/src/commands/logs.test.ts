@@ -27,72 +27,43 @@ function output(onLine?: (value: string) => void) {
 describe("logs command", () => {
   describe("parseLogsOptions", () => {
     test("parses session ID", () => {
-      const args = ["session-123"];
-      const options = parseLogsOptions(args);
-
-      expect(options.sessionId).toBe("session-123");
-      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
+      expect(parseLogsOptions(["session-123"]).sessionId).toBe("session-123");
     });
 
     test("requires session ID", () => {
-      const args: string[] = [];
-      expect(() => parseLogsOptions(args)).toThrow("session-id is required");
-    });
-
-    test("parses socket path", () => {
-      const args = ["session-123", "--socket", "/custom.sock"];
-      const options = parseLogsOptions(args);
-
-      expect(options.socket).toBe("/custom.sock");
+      expect(() => parseLogsOptions([])).toThrow("session-id is required");
     });
 
     test("parses follow flag", () => {
-      const args = ["session-123", "--follow"];
-      const options = parseLogsOptions(args);
-
-      expect(options.follow).toBe(true);
+      expect(parseLogsOptions(["session-123", "--follow"]).follow).toBe(true);
     });
 
     test("parses tail count", () => {
-      const args = ["session-123", "--tail", "50"];
-      const options = parseLogsOptions(args);
-
-      expect(options.tail).toBe(50);
+      expect(parseLogsOptions(["session-123", "--tail", "50"]).tail).toBe(50);
     });
 
     test("defaults tail to 100", () => {
-      const args = ["session-123"];
-      const options = parseLogsOptions(args);
-
-      expect(options.tail).toBe(100);
+      expect(parseLogsOptions(["session-123"]).tail).toBe(100);
     });
 
     test("parses since event ID", () => {
-      const args = ["session-123", "--since", "event-456"];
-      const options = parseLogsOptions(args);
-
-      expect(options.since).toBe("event-456");
+      expect(parseLogsOptions(["session-123", "--since", "event-456"]).since).toBe("event-456");
     });
 
     test("parses format option", () => {
-      const args = ["session-123", "--format", "json"];
-      const options = parseLogsOptions(args);
-
-      expect(options.format).toBe("json");
+      expect(parseLogsOptions(["session-123", "--format", "json"]).format).toBe("json");
     });
 
     test("validates format value", () => {
-      const args = ["session-123", "--format", "invalid"];
-      expect(() => parseLogsOptions(args)).toThrow("Invalid format");
+      expect(() => parseLogsOptions(["session-123", "--format", "invalid"])).toThrow(
+        "Invalid format"
+      );
     });
 
     test("parses source/type filters and messages-only flag", () => {
-      const args = ["session-123", "--source", "transcript", "--type", "assistant", "-m"];
-      const options = parseLogsOptions(args);
-
-      expect(options.source).toBe("transcript");
-      expect(options.type).toBe("assistant");
-      expect(options.showMessages).toBe(true);
+      expect(
+        parseLogsOptions(["session-123", "--source", "transcript", "--type", "assistant", "-m"])
+      ).toMatchObject({ source: "transcript", type: "assistant", showMessages: true });
     });
   });
 

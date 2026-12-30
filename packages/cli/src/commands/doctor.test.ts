@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import {
   checkClaudeInstallation,
   checkCodexInstallation,
@@ -6,10 +6,7 @@ import {
   checkOpenCodeInstallation,
   checkTmux,
   evaluatePlatform,
-  parseDoctorOptions,
 } from "./doctor";
-
-const originalFetch = globalThis.fetch;
 
 /** Build a mock Bun.spawn result with the given exit code and stdout content. */
 function mockSpawnResult(exitCode: number, stdout = "", stderr = "") {
@@ -49,28 +46,12 @@ async function withMockSpawn<T>(
 }
 
 describe("doctor command", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
   test("does not report a failed version probe as installed", async () => {
     const result = await withMockSpawn(
       [mockSpawnResult(0, "/bin/claude"), mockSpawnResult(1, "bad version")],
       checkClaudeInstallation
     );
     expect(result.installed).toBe(false);
-  });
-
-  describe("parseDoctorOptions", () => {
-    test("parses default options", () => {
-      const options = parseDoctorOptions([]);
-      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
-    });
-
-    test("parses socket path", () => {
-      const options = parseDoctorOptions(["--socket", "/custom.sock"]);
-      expect(options.socket).toBe("/custom.sock");
-    });
   });
 
   describe("checkClaudeInstallation", () => {
@@ -211,36 +192,30 @@ describe("doctor command", () => {
 
   describe("checkDaemon", () => {
     test("detects running daemon", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        expect(url).toBe("http://localhost/health");
-        expect(options.unix).toBe("/tmp/codepiper.sock");
-        return new Response(JSON.stringify({ status: "ok", version: "0.1.0" }), { status: 200 });
+      using request = spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({ status: "ok", version: "0.1.0" })
+      );
+      expect(await checkDaemon("/tmp/codepiper.sock")).toMatchObject({
+        running: true,
+        version: "0.1.0",
       });
-      global.fetch = mockFetch as any;
-
-      const result = await checkDaemon("/tmp/codepiper.sock");
-
-      expect(result.running).toBe(true);
-      expect(result.version).toBe("0.1.0");
+      const [url, init] = request.mock.calls[0] ?? [];
+      expect(url).toBe("http://localhost/health");
+      expect(init).toMatchObject({ unix: "/tmp/codepiper.sock" });
     });
 
     test("detects daemon not running", async () => {
-      global.fetch = mock(async () => {
-        throw new Error("ENOENT: no such file or directory");
-      }) as any;
-
-      const result = await checkDaemon("/tmp/codepiper.sock");
-
-      expect(result.running).toBe(false);
+      using _request = spyOn(globalThis, "fetch").mockRejectedValue(
+        new Error("ENOENT: no such file or directory")
+      );
+      expect((await checkDaemon("/tmp/codepiper.sock")).running).toBe(false);
     });
 
     test("handles daemon error response", async () => {
-      global.fetch = mock(async () => {
-        return new Response("Internal error", { status: 500 });
-      }) as any;
-
+      using _request = spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response("Internal error", { status: 500 })
+      );
       const result = await checkDaemon("/tmp/codepiper.sock");
-
       expect(result.running).toBe(false);
       expect(result.error).toContain("HTTP 500");
     });

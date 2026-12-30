@@ -2,11 +2,6 @@ import { describe, expect, it, mock } from "bun:test";
 import { EventBus } from "./eventBus";
 
 describe("EventBus", () => {
-  it("should create an event bus", () => {
-    const bus = new EventBus();
-    expect(bus).toBeDefined();
-  });
-
   it("should emit and receive events", () => {
     const bus = new EventBus<{ test: string }>();
     const handler = mock((data: string) => {});

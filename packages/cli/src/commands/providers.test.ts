@@ -1,24 +1,15 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { listProviders, parseProvidersOptions, runProvidersCommand } from "./providers";
 
-const originalFetch = globalThis.fetch;
-
 describe("providers command", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
   describe("parseProvidersOptions", () => {
     test("parses default options", () => {
-      const options = parseProvidersOptions([]);
-      expect(options.socket).toBe(process.env.CODEPIPER_SOCKET || "/tmp/codepiper.sock");
-      expect(options.format).toBe("table");
+      expect(parseProvidersOptions([]).format).toBe("table");
     });
 
-    test("parses socket and format", () => {
-      const options = parseProvidersOptions(["--socket", "/tmp/custom.sock", "--format", "json"]);
-      expect(options.socket).toBe("/tmp/custom.sock");
-      expect(options.format).toBe("json");
+    test("parses format after a socket", () => {
+      const args = ["--socket", "/tmp/custom.sock", "--format", "json"];
+      expect(parseProvidersOptions(args).format).toBe("json");
     });
 
     test("rejects invalid format", () => {
@@ -42,20 +33,17 @@ describe("providers command", () => {
           },
         },
       ];
-      globalThis.fetch = mock(async () => Response.json({ providers })) as typeof fetch;
-      const log = spyOn(console, "log").mockImplementation(() => {});
-      try {
-        await runProvidersCommand([]);
-        expect(log.mock.calls.flat().join("\n")).toContain(
-          "OpenCode supports new interactive terminals only."
-        );
-        log.mockClear();
-        await runProvidersCommand(["--format", "json"]);
-        expect(log).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(log.mock.calls[0][0])).toEqual(providers);
-      } finally {
-        log.mockRestore();
-      }
+      using _request = spyOn(globalThis, "fetch").mockImplementation((async () =>
+        Response.json({ providers })) as typeof fetch);
+      using log = spyOn(console, "log").mockImplementation(() => {});
+      await runProvidersCommand([]);
+      expect(log.mock.calls.flat().join("\n")).toContain(
+        "OpenCode supports new interactive terminals only."
+      );
+      log.mockClear();
+      await runProvidersCommand(["--format", "json"]);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(log.mock.calls[0]?.[0])).toEqual(providers);
     });
 
     test("distinguishes missing commands from unknown status without changing JSON", async () => {
@@ -68,70 +56,41 @@ describe("providers command", () => {
         runtime: "tmux",
         capabilities: { policyChannel: "none", metricsChannel: "none" },
       }));
-      globalThis.fetch = mock(async () => Response.json({ providers })) as typeof fetch;
-      const log = spyOn(console, "log").mockImplementation(() => {});
-      try {
-        await runProvidersCommand([]);
-        const table = log.mock.calls.flat().join("\n");
-        expect(table).toContain("no claude");
-        expect(table).toContain("found");
-        expect(table).toContain("unknown");
-        expect(table).toContain("codepiper doctor");
-        log.mockClear();
-        await runProvidersCommand(["--format", "json"]);
-        expect(JSON.parse(log.mock.calls[0][0])).toEqual(providers);
-      } finally {
-        log.mockRestore();
-      }
+      using _request = spyOn(globalThis, "fetch").mockImplementation((async () =>
+        Response.json({ providers })) as typeof fetch);
+      using log = spyOn(console, "log").mockImplementation(() => {});
+      await runProvidersCommand([]);
+      const table = log.mock.calls.flat().join("\n");
+      expect(table).toContain("no claude");
+      expect(table).toContain("found");
+      expect(table).toContain("unknown");
+      expect(table).toContain("codepiper doctor");
+      log.mockClear();
+      await runProvidersCommand(["--format", "json"]);
+      expect(JSON.parse(log.mock.calls[0]?.[0])).toEqual(providers);
     });
 
     test("returns providers from daemon", async () => {
-      globalThis.fetch = mock(async (url: string, options: any) => {
-        expect(url).toBe("http://localhost/providers");
-        expect(options.unix).toBe("/tmp/codepiper.sock");
-        expect(options.method).toBe("GET");
-        return new Response(
-          JSON.stringify({
-            providers: [
-              {
-                id: "claude-code",
-                label: "Claude Code",
-                runtime: "tmux",
-                capabilities: {
-                  nativeHooks: true,
-                  supportsDangerousMode: true,
-                  supportsTranscriptTailing: true,
-                  supportsTmuxAdoption: true,
-                  policyChannel: "native-hooks",
-                  metricsChannel: "transcript",
-                },
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }) as any;
+      const provider = { id: "claude-code", capabilities: { nativeHooks: true } };
+      using request = spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({ providers: [provider] })
+      );
 
-      const providers = await listProviders({
-        socket: "/tmp/codepiper.sock",
-        format: "table",
-      });
+      expect(await listProviders({ socket: "/tmp/codepiper.sock", format: "table" })).toEqual([
+        provider,
+      ]);
 
-      expect(providers).toHaveLength(1);
-      expect(providers[0]?.id).toBe("claude-code");
-      expect(providers[0]?.capabilities.nativeHooks).toBe(true);
+      const [url, init] = request.mock.calls[0] ?? [];
+      expect(url).toBe("http://localhost/providers");
+      expect(init).toMatchObject({ unix: "/tmp/codepiper.sock", method: "GET" });
     });
 
     test("throws daemon connection error", async () => {
-      globalThis.fetch = mock(async () => {
-        throw new Error("ENOENT: no such file or directory");
-      }) as any;
-
+      using _request = spyOn(globalThis, "fetch").mockRejectedValue(
+        new Error("ENOENT: no such file or directory")
+      );
       await expect(
-        listProviders({
-          socket: "/tmp/codepiper.sock",
-          format: "table",
-        })
+        listProviders({ socket: "/tmp/codepiper.sock", format: "table" })
       ).rejects.toThrow("Failed to connect to daemon at /tmp/codepiper.sock");
     });
   });

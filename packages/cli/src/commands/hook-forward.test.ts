@@ -1,7 +1,5 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { forwardHook } from "./hook-forward";
-
-const originalFetch = globalThis.fetch;
 
 /**
  * Sample hook event payloads based on Claude Code hooks spec
@@ -48,47 +46,33 @@ const TEST_OPTIONS = {
 const answer = (decision: object) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
 
-describe("hook-forward command", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
+/** Forwards an event to a daemon that gives this reply, and returns the request that it got. */
+async function forward(input: string, reply: object = { success: true }, options = TEST_OPTIONS) {
+  using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(reply));
+  const result = await forwardHook(input, options);
+  const [url, init] = request.mock.calls[0] ?? [];
+  return { result, url, init, body: JSON.parse(String(init?.body)) };
+}
 
+describe("hook-forward command", () => {
   describe("JSON parsing", () => {
     test("parses valid JSON event", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        const body = JSON.parse(options.body);
-        // New payload format: { sessionId, event, data }
-        expect(body.event).toBe("SessionStart");
-        expect(body.sessionId).toBe("test-session-123");
-        expect(body.data).toBeDefined();
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      const { result, body } = await forward(JSON.stringify(SAMPLE_EVENTS.SessionStart));
+      expect(body).toEqual({
+        sessionId: "test-session-123",
+        event: "SessionStart",
+        data: SAMPLE_EVENTS.SessionStart,
       });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS);
-
-      expect(mockFetch).toHaveBeenCalled();
       expect(result.exitCode).toBe(0);
     });
 
     test("handles multiline JSON", async () => {
       const event = {
         ...SAMPLE_EVENTS.PermissionRequest,
-        tool_input: {
-          command: "echo 'line1'\necho 'line2'",
-        },
+        tool_input: { command: "echo 'line1'\necho 'line2'" },
       };
-
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ decision: "allow" }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(event, null, 2), TEST_OPTIONS);
-
-      expect(mockFetch).toHaveBeenCalled();
+      const { result, body } = await forward(JSON.stringify(event, null, 2), { decision: "allow" });
+      expect(body.data).toEqual(event);
       expect(result.exitCode).toBe(0);
     });
 
@@ -105,352 +89,113 @@ describe("hook-forward command", () => {
     });
   });
 
-  describe("environment variables", () => {
-    test("uses provided socketPath", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        expect(options.unix).toBe("/custom/socket.sock");
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), {
-        ...TEST_OPTIONS,
+  test("uses the provided socket path, session ID and secret", async () => {
+    const { init, body } = await forward(
+      JSON.stringify(SAMPLE_EVENTS.SessionStart),
+      { success: true },
+      {
         socketPath: "/custom/socket.sock",
-      });
-
-      expect(mockFetch).toHaveBeenCalled();
-    });
-
-    test("uses provided sessionId for metadata", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        const body = JSON.parse(options.body);
-        // New payload format uses sessionId at top level
-        expect(body.sessionId).toBe("codepiper-session-456");
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), {
-        ...TEST_OPTIONS,
         sessionId: "codepiper-session-456",
-      });
-
-      expect(mockFetch).toHaveBeenCalled();
-    });
-
-    test("uses provided secret for authentication", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        expect(options.headers["X-CodePiper-Secret"]).toBe("my-secret-token");
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), {
-        ...TEST_OPTIONS,
         secret: "my-secret-token",
-      });
-
-      expect(mockFetch).toHaveBeenCalled();
+      }
+    );
+    expect(init).toMatchObject({
+      unix: "/custom/socket.sock",
+      headers: { "X-CodePiper-Secret": "my-secret-token" },
     });
+    expect(body.sessionId).toBe("codepiper-session-456");
   });
 
   describe("POST to daemon", () => {
     test("sends POST to /hooks/claude endpoint", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        expect(url).toBe("http://localhost/hooks/claude");
-        expect(options.method).toBe("POST");
-        expect(options.headers["Content-Type"]).toBe("application/json");
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      const { url, init } = await forward(JSON.stringify(SAMPLE_EVENTS.SessionStart));
+      expect(url).toBe("http://localhost/hooks/claude");
+      expect(init).toMatchObject({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
       });
-
-      global.fetch = mockFetch as any;
-
-      await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS);
-
-      expect(mockFetch).toHaveBeenCalled();
     });
 
     test("includes hook event and codepiper metadata in body", async () => {
-      const mockFetch = mock(async (url: string, options: any) => {
-        const body = JSON.parse(options.body);
-        // New payload format: { sessionId, event, data }
-        expect(body.event).toBe("Notification");
-        expect(body.sessionId).toBe("test-session-123");
-        expect(body.data).toBeDefined();
-        expect(body.data.notification_type).toBe("idle_prompt");
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      const { body } = await forward(JSON.stringify(SAMPLE_EVENTS.Notification));
+      expect(body).toMatchObject({
+        sessionId: "test-session-123",
+        event: "Notification",
+        data: { notification_type: "idle_prompt" },
       });
-
-      global.fetch = mockFetch as any;
-
-      await forwardHook(JSON.stringify(SAMPLE_EVENTS.Notification), TEST_OPTIONS);
-
-      expect(mockFetch).toHaveBeenCalled();
     });
   });
 
   describe("PermissionRequest handling", () => {
-    test("returns decision JSON for allow", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(
-          JSON.stringify({
-            decision: "allow",
-          }),
-          { status: 200 }
-        );
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
+    test.each([
+      ["prints an allow decision", { decision: "allow" }, answer({ behavior: "allow" })],
+      [
+        "prints an allow decision with its updatedInput",
+        { decision: "allow", updatedInput: { command: "ls -la /safe/path" } },
+        answer({ behavior: "allow", updatedInput: { command: "ls -la /safe/path" } }),
+      ],
+      [
+        "prints a deny decision with its message",
+        { decision: "deny", denialMessage: "Command not allowed" },
+        answer({ behavior: "deny", message: "Command not allowed" }),
+      ],
+      [
+        "exits with code 0 for a deny decision, because Claude ignores code 2 here",
+        { decision: "deny" },
+        answer({ behavior: "deny" }),
+      ],
+      ["reads allow=true of an older daemon", { allow: true }, answer({ behavior: "allow" })],
+      [
+        "reads allow=false of an older daemon",
+        { allow: false, message: "Blocked by policy" },
+        answer({ behavior: "deny", message: "Blocked by policy" }),
+      ],
+      ["prints nothing for an ask decision", { decision: "ask" }, undefined],
+    ])("%s", async (_title, reply, output) => {
+      const { result } = await forward(JSON.stringify(SAMPLE_EVENTS.PermissionRequest), reply);
       expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(answer({ behavior: "allow" }));
-    });
-
-    test("returns decision JSON for deny", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(
-          JSON.stringify({
-            decision: "deny",
-            denialMessage: "Command not allowed",
-          }),
-          { status: 200 }
-        );
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(answer({ behavior: "deny", message: "Command not allowed" }));
-    });
-
-    test("returns decision JSON with updatedInput", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(
-          JSON.stringify({
-            decision: "allow",
-            updatedInput: {
-              command: "ls -la /safe/path",
-            },
-          }),
-          { status: 200 }
-        );
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(
-        answer({ behavior: "allow", updatedInput: { command: "ls -la /safe/path" } })
-      );
-    });
-
-    test("exits with code 0 for allow decision", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ decision: "allow" }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-    });
-
-    test("exits with code 0 for deny decision, because Claude ignores code 2 here", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ decision: "deny" }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-    });
-
-    test("normalizes legacy daemon allow=true response", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ allow: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(answer({ behavior: "allow" }));
-    });
-
-    test("normalizes legacy daemon allow=false response", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(
-          JSON.stringify({
-            allow: false,
-            message: "Blocked by policy",
-          }),
-          { status: 200 }
-        );
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBe(answer({ behavior: "deny", message: "Blocked by policy" }));
-    });
-
-    test("returns no output for ask decision", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ decision: "ask" }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(
-        JSON.stringify(SAMPLE_EVENTS.PermissionRequest),
-        TEST_OPTIONS
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBeUndefined();
+      expect(result.output).toBe(output);
     });
   });
 
   describe("non-PermissionRequest events", () => {
-    test("does not output for SessionStart", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBeUndefined();
-    });
-
-    test("does not output for Notification", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(SAMPLE_EVENTS.Notification), TEST_OPTIONS);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBeUndefined();
-    });
-
-    test("does not output for Stop", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(SAMPLE_EVENTS.Stop), TEST_OPTIONS);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toBeUndefined();
-    });
-
-    test("exits with code 0 for non-PermissionRequest events", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ success: true }), { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
-      const result = await forwardHook(JSON.stringify(SAMPLE_EVENTS.Stop), TEST_OPTIONS);
-
-      expect(result.exitCode).toBe(0);
-    });
+    test.each(["SessionStart", "Notification", "Stop"] as const)(
+      "does not output for %s",
+      async (event) => {
+        const { result } = await forward(JSON.stringify(SAMPLE_EVENTS[event]));
+        expect(result.exitCode).toBe(0);
+        expect(result.output).toBeUndefined();
+      }
+    );
   });
 
   describe("error handling", () => {
     test("throws error on daemon connection failure", async () => {
-      const mockFetch = mock(async () => {
-        throw new Error("ENOENT: no such file or directory");
-      });
-
-      global.fetch = mockFetch as any;
-
+      using _request = spyOn(globalThis, "fetch").mockRejectedValue(
+        new Error("ENOENT: no such file or directory")
+      );
       await expect(
         forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS)
       ).rejects.toThrow(/Failed to connect to daemon/);
     });
 
-    test("throws error on HTTP error response", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ error: "Internal server error" }), {
-          status: 500,
-        });
-      });
-
-      global.fetch = mockFetch as any;
-
+    test.each([
+      ["Internal server error", 500],
+      ["Session not found", 404],
+    ])("throws the error of the daemon: %s (HTTP %d)", async (error, status) => {
+      using _request = spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({ error }, { status })
+      );
       await expect(
         forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS)
-      ).rejects.toThrow(/Internal server error/);
+      ).rejects.toThrow(error);
     });
 
     test("throws error on malformed daemon response", async () => {
-      const mockFetch = mock(async () => {
-        return new Response("not json", { status: 200 });
-      });
-
-      global.fetch = mockFetch as any;
-
+      using _request = spyOn(globalThis, "fetch").mockResolvedValue(new Response("not json"));
       await expect(
         forwardHook(JSON.stringify(SAMPLE_EVENTS.PermissionRequest), TEST_OPTIONS)
       ).rejects.toThrow();
-    });
-
-    test("handles 404 session not found", async () => {
-      const mockFetch = mock(async () => {
-        return new Response(JSON.stringify({ error: "Session not found" }), {
-          status: 404,
-        });
-      });
-
-      global.fetch = mockFetch as any;
-
-      await expect(
-        forwardHook(JSON.stringify(SAMPLE_EVENTS.SessionStart), TEST_OPTIONS)
-      ).rejects.toThrow(/Session not found/);
     });
   });
 });
