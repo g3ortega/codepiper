@@ -1,4 +1,4 @@
-import { Loader2, Mic, MicOff, Paperclip, X } from "lucide-react";
+import { AtSign, Loader2, Mic, MicOff, Paperclip, X } from "lucide-react";
 import {
   type RefObject,
   useCallback,
@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { toast } from "sonner";
 import {
   discardInput,
   getInputDraft,
@@ -24,6 +25,8 @@ import {
   IMAGE_ATTACHMENT_ACCEPT,
   MAX_IMAGE_ATTACHMENTS_PER_BATCH,
 } from "./attachmentUtils";
+import { ProjectPathPicker } from "./ProjectPathPicker";
+import { insertPath, type PathTarget, pathTarget } from "./pathInsertion";
 import { useVoiceInput } from "./useVoiceInput";
 
 const MAX_ROWS = 5;
@@ -65,13 +68,14 @@ function ImagePreview({ file, remove }: { file: File; remove: () => void }) {
 
 interface InputBarProps {
   sessionId: string;
+  cwd: string;
   /** Preserve the draft and any recording while browsing terminal history. */
   hidden: boolean;
   onFocusChange: (focused: boolean) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBarProps) {
+export function InputBar({ sessionId, cwd, hidden, inputRef, onFocusChange }: InputBarProps) {
   const subscribe = useCallback(
     (listener: () => void) => watchInputDraft(sessionId, listener),
     [sessionId]
@@ -85,7 +89,9 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   const voice = useVoiceInput(sessionId);
   const [enterSends, setEnterSends] = useState(enterSendsByDefault);
   const [composing, setComposing] = useState(false);
-  const [cleared, setCleared] = useState("");
+  const [target, setTarget] = useState<PathTarget>();
+  const [undo, setUndo] = useState<{ text: string; start: number; end: number; after: string }>();
+  const selection = useRef<[number, number] | null>(null);
   const barRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyIndexRef = useRef(-1);
@@ -114,8 +120,48 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
   function editDraft(value: string) {
     if (value === text) return;
     setInputText(sessionId, value);
-    setCleared("");
+    setUndo(undefined);
     historyIndexRef.current = -1;
+  }
+
+  function openPaths(input: HTMLTextAreaElement, shortcut = false) {
+    const next = pathTarget(input.value, input.selectionStart, input.selectionEnd);
+    if (shortcut && next.query === undefined) return false;
+    setTarget(next);
+    onFocusChange(true);
+    return true;
+  }
+
+  function closePaths(path?: string) {
+    if (!target) return;
+    setTarget(undefined);
+    if (getInputDraft(sessionId).text !== target.text) {
+      if (path) toast.info("Your draft changed. Choose the path again.");
+      return;
+    }
+    if (!path) {
+      selection.current = [target.start, target.end];
+      return;
+    }
+    const result = insertPath(target, path);
+    editDraft(result.text);
+    selection.current = [result.caret, result.caret];
+    if (target.text !== result.text) setUndo({ ...target, after: result.text });
+  }
+
+  function restoreFocus() {
+    const input = inputRef.current;
+    if (!(input && barRef.current?.contains(input))) return;
+    input.focus();
+    if (selection.current) input.setSelectionRange(...selection.current);
+    selection.current = null;
+  }
+
+  function undoEdit() {
+    if (!undo || undo.after !== getInputDraft(sessionId).text) return;
+    editDraft(undo.text);
+    selection.current = [undo.start, undo.end];
+    requestAnimationFrame(restoreFocus);
   }
 
   function handleSend() {
@@ -125,12 +171,13 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     )
       return;
     historyIndexRef.current = -1;
-    setCleared("");
+    setUndo(undefined);
     inputRef.current?.focus();
     void sendInput(sessionId);
   }
 
   function recall(direction: "older" | "newer") {
+    setUndo(undefined);
     let index = historyIndexRef.current;
     if (index < 0) {
       draftRef.current = text;
@@ -147,11 +194,21 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
         ? draftRef.current
         : history[history.length - 1 - historyIndexRef.current]
     );
-    setCleared("");
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (
+      event.key === "z" &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      undo?.after === text
+    ) {
+      event.preventDefault();
+      undoEdit();
+      return;
+    }
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
@@ -163,10 +220,10 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     }
     if (event.key === "Escape" && text) {
       event.preventDefault();
+      const { selectionStart: start, selectionEnd: end } = event.currentTarget;
       rememberInput(sessionId, text);
-      historyIndexRef.current = -1;
-      setInputText(sessionId, "");
-      setCleared(text);
+      editDraft("");
+      setUndo({ text, start, end, after: "" });
       return;
     }
     const { selectionStart, selectionEnd } = event.currentTarget;
@@ -178,6 +235,10 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
       event.altKey
     )
       return;
+    if (event.key === "Tab" && openPaths(event.currentTarget, true)) {
+      event.preventDefault();
+      return;
+    }
     const recalled = historyIndexRef.current >= 0;
     // In a draft, the arrow goes up a line, and from the first line to the start.
     if (
@@ -194,7 +255,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
     }
   }
 
-  return (
+  const composer = (
     <section
       ref={barRef}
       hidden={hidden}
@@ -204,7 +265,8 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
       onBlur={(event) => {
         // In another window the field keeps its focus. Hidden, it would give the next words to the terminal.
         const left = document.activeElement !== event.target;
-        if (left && !event.currentTarget.contains(event.relatedTarget)) onFocusChange(false);
+        if (!target && left && !event.currentTarget.contains(event.relatedTarget))
+          onFocusChange(false);
       }}
       className="min-w-0 shrink-0 border-t border-border bg-card px-2 py-1.5"
       style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom, 0px))" }}
@@ -327,17 +389,13 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
           onKeyDown={handleKeyDown}
           className="block w-full resize-none overflow-y-auto bg-transparent font-mono text-base leading-5 outline-none"
         />
-        {cleared && !text && (
+        {undo?.after === text && (
           <button
             type="button"
-            className="min-h-11 text-sm text-primary underline"
-            onClick={() => {
-              setInputText(sessionId, cleared);
-              setCleared("");
-              inputRef.current?.focus();
-            }}
+            className="min-h-[44px] text-sm text-primary underline"
+            onClick={undoEdit}
           >
-            Undo clear
+            {text ? "Undo insert" : "Undo clear"}
           </button>
         )}
         <div className="flex flex-wrap items-center gap-1">
@@ -354,10 +412,24 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
           />
           <button
             type="button"
+            onClick={() => {
+              if (inputRef.current) openPaths(inputRef.current);
+            }}
+            aria-label="Insert path"
+            aria-haspopup="dialog"
+            title="Insert path (@name then Tab)"
+            disabled={composing}
+            className="flex size-[44px] items-center justify-center gap-1.5 rounded text-xs text-muted-foreground hover:bg-accent disabled:opacity-50 sm:w-auto sm:px-2"
+          >
+            <AtSign size={20} aria-hidden />
+            <span className="hidden sm:inline">Insert path</span>
+          </button>
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             aria-label="Attach images"
             disabled={images.length >= MAX_IMAGE_ATTACHMENTS_PER_BATCH}
-            className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-accent disabled:opacity-50"
+            className="grid size-[44px] place-items-center rounded text-muted-foreground hover:bg-accent disabled:opacity-50"
           >
             <Paperclip className="size-5" />
           </button>
@@ -374,7 +446,7 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
                     : "Start voice input"
               }
               aria-pressed={voice.state === "listening"}
-              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-accent aria-pressed:text-primary disabled:opacity-50"
+              className="grid size-[44px] place-items-center rounded text-muted-foreground hover:bg-accent aria-pressed:text-primary disabled:opacity-50"
             >
               {voice.state === "listening" ? (
                 <MicOff className="size-5" />
@@ -425,5 +497,20 @@ export function InputBar({ sessionId, hidden, inputRef, onFocusChange }: InputBa
         </div>
       </div>
     </section>
+  );
+
+  return (
+    <>
+      {composer}
+      {target && (
+        <ProjectPathPicker
+          sessionId={sessionId}
+          cwd={cwd}
+          initialQuery={target.query}
+          onClose={closePaths}
+          restoreFocus={restoreFocus}
+        />
+      )}
+    </>
   );
 }

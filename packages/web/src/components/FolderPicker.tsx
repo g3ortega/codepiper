@@ -5,14 +5,12 @@ import {
   Clock3,
   Eye,
   EyeOff,
-  Folder,
   FolderOpen,
-  FolderSymlink,
   House,
-  Search,
   X,
 } from "lucide-react";
 import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { pathIconButton as iconButton, PathOption, PathSearch } from "@/components/PathControls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,10 +20,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useLaunchCheck } from "@/lib/hooks/useLaunchCheck";
-import { cn } from "@/lib/utils";
 import type { Session } from "@/types/api";
 
 export function recentFolders(sessions: Session[], pathFor = (session: Session) => session.cwd) {
@@ -39,9 +35,6 @@ interface FolderPickerProps {
   onSelect: (path: string) => void;
   disabled?: boolean;
 }
-
-const iconButton =
-  "grid size-[44px] shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 aria-pressed:bg-primary/10 aria-pressed:text-primary";
 
 export function FolderPicker({ value, onSelect, recent, disabled }: FolderPickerProps) {
   const [open, setOpen] = useState(false);
@@ -188,10 +181,6 @@ function FolderBrowser({ value, recent: paths = [], onSelect }: FolderPickerProp
   const target = selected?.path ?? (!(query || showRecent) && data?.directory);
   const optionId = selected ? `${list}-${active}` : undefined;
 
-  useLayoutEffect(() => {
-    if (optionId) document.getElementById(optionId)?.scrollIntoView({ block: "nearest" });
-  }, [optionId]);
-
   function changePage(start = 0) {
     setOffset(start);
     setIndex(-1);
@@ -282,44 +271,18 @@ function FolderBrowser({ value, recent: paths = [], onSelect }: FolderPickerProp
           <Breadcrumbs key={directory} directory={directory} visit={visit} />
         )}
         <div className="flex items-center gap-1">
-          <div className="relative min-w-0 flex-1">
-            <Search
-              size={16}
-              aria-hidden
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              ref={search}
-              className={cn("min-h-[44px] pl-9 text-base sm:text-sm", text && "pr-11")}
-              aria-label="Find a folder"
-              aria-describedby={instructions}
-              placeholder={showRecent ? "Filter recent folders" : "Filter or paste a path"}
-              role="combobox"
-              aria-controls={list}
-              aria-expanded="true"
-              aria-autocomplete="list"
-              aria-activedescendant={optionId}
-              autoComplete="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              value={text}
-              onChange={(event) => type(event.target.value)}
-              onKeyDown={keys}
-            />
-            {text && (
-              <button
-                type="button"
-                aria-label="Clear filter"
-                className={cn(iconButton, "absolute right-0 top-0")}
-                onClick={() => {
-                  type("");
-                  search.current?.focus();
-                }}
-              >
-                <X size={16} aria-hidden />
-              </button>
-            )}
-          </div>
+          <PathSearch
+            input={search}
+            label="Find a folder"
+            clearLabel="Clear filter"
+            list={list}
+            instructions={instructions}
+            activeId={optionId}
+            placeholder={showRecent ? "Filter recent folders" : "Filter or paste a path"}
+            value={text}
+            onChange={type}
+            onKeyDown={keys}
+          />
           {!showRecent && (
             <button
               type="button"
@@ -344,33 +307,17 @@ function FolderBrowser({ value, recent: paths = [], onSelect }: FolderPickerProp
           aria-label={showRecent ? "Recent folders" : "Folders"}
           aria-busy={pending}
         >
-          {rows.map((item, i) => {
-            const Icon = item.linked ? FolderSymlink : Folder;
-            return (
-              <button
-                key={item.path}
-                type="button"
-                role="option"
-                id={`${list}-${i}`}
-                tabIndex={-1}
-                aria-selected={i === active}
-                onClick={() => visit(item.path)}
-                className="flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted/60 aria-selected:bg-primary/10 aria-selected:shadow-[inset_3px_0_hsl(var(--primary))]"
-              >
-                <Icon className="shrink-0 text-primary" size={18} aria-hidden />
-                <span className="min-w-0 flex-1">
-                  <bdi className="block whitespace-pre-wrap break-all font-medium">{item.name}</bdi>
-                  {showRecent && (
-                    <bdi className="block whitespace-pre-wrap break-all text-xs text-muted-foreground">
-                      {item.path}
-                    </bdi>
-                  )}
-                </span>
-                {item.linked && <span className="text-xs text-muted-foreground">Link</span>}
-                <ChevronRight className="shrink-0 text-muted-foreground" size={16} aria-hidden />
-              </button>
-            );
-          })}
+          {rows.map((item, i) => (
+            <PathOption
+              key={item.path}
+              id={`${list}-${i}`}
+              selected={i === active}
+              kind={item.linked ? "link" : "folder"}
+              name={item.name}
+              detail={showRecent ? item.path : undefined}
+              onClick={() => visit(item.path)}
+            />
+          ))}
         </div>
         {pending ? (
           <p role="status" className="p-4 text-sm text-muted-foreground">

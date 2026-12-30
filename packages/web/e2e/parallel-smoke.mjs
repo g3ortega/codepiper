@@ -151,6 +151,8 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
   await screenshot("parallel-draft");
   await action("Save 2 drafts").click();
   await expect(draft).toBeHidden();
+  await writeFile(join(second.cwd, "src/notes.md"), "private fixture text\n");
+  step("insert a path from the right worktree without writing to either terminal");
   for (const [name, member] of [
     ["A", first],
     ["B", second],
@@ -158,6 +160,17 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
     await panel(name).getByRole("link", { name: "Terminal", exact: true }).click();
     const message = page.getByRole("textbox", { name: "Message", exact: true });
     await expect(message).toHaveValue(sharedTask);
+    await message.fill(`${sharedTask} @src/`);
+    await message.press("Tab");
+    const paths = page.getByRole("dialog", { name: "Insert a path" });
+    const source = paths.getByRole("option", { name: `Insert ${file}` });
+    await expect(source).toBeVisible();
+    await expect(paths.getByRole("option", { name: "Insert src/notes.md" })).toHaveCount(
+      member === second ? 1 : 0
+    );
+    if (member === second) await screenshot("parallel-insert-path");
+    await source.click();
+    await expect(message).toHaveValue(`${sharedTask} "./${file}"`);
     await message.fill("");
     await page.goBack();
     await page.waitForURL(`**${comparison}`);
@@ -170,7 +183,6 @@ export async function checkParallel({ page, context, home, step, slowCheckout })
   await setText(first.cwd, "roundOnce(subtotal)");
   git(first.cwd, "commit", "-am", "Round the final value");
   await setText(second.cwd, "roundItems(subtotal)");
-  await writeFile(join(second.cwd, "src/notes.md"), "private fixture text\n");
   await action("Refresh").click();
   await action("1 shared").waitFor();
   await expect(action("src/notes.md")).toBeDisabled();

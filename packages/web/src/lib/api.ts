@@ -636,6 +636,18 @@ export class ApiClient {
   }
 
   // Workspaces
+  sessionPaths(
+    id: string,
+    params: { directory: string; query: string; offset: number },
+    signal: AbortSignal
+  ): Promise<{ paths: string[]; nextOffset: number | null; git: boolean }> {
+    return this.request(`/sessions/${encodeURIComponent(id)}/paths`, {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal,
+    });
+  }
+
   async browseFolders(
     params: { path: string; query: string; hidden: boolean; offset: number },
     signal: AbortSignal
@@ -655,10 +667,14 @@ export class ApiClient {
     return this.request("/workspaces", { signal });
   }
 
-  async createWorkspace(params: { name: string; path: string }): Promise<{ workspace: Workspace }> {
+  async createWorkspace(
+    params: { name: string; path: string },
+    signal?: AbortSignal
+  ): Promise<{ workspace: Workspace }> {
     return this.request("/workspaces", {
       method: "POST",
       body: JSON.stringify(params),
+      signal,
     });
   }
 

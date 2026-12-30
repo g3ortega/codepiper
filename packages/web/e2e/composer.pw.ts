@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 const time = "2026-01-02T03:04:05Z";
@@ -173,6 +174,231 @@ async function scrollable(page: Page) {
     },
   };
 }
+
+const pathURL = "**/api/sessions/fixture/paths";
+
+async function projectPaths(page: Page, git = true) {
+  const view = await fixture(page);
+  const calls: { directory: string; query: string; offset: number }[] = [];
+  const files = [
+    "app/",
+    "tests/",
+    "README.md",
+    "app/totals.ts",
+    "app/Tax rates.ts",
+    "tests/totals.ts",
+  ];
+  await page.route(pathURL, (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    const { directory, query, offset } = request.postDataJSON();
+    calls.push({ directory, query, offset });
+    const paths = files.filter((path) => {
+      const prefix = directory ? `${directory}/` : "";
+      const local = path.slice(prefix.length).replace(/\/$/, "");
+      return (
+        path.startsWith(prefix) &&
+        !!local &&
+        ((git && query) || !local.includes("/")) &&
+        local.toLowerCase().includes(query.toLowerCase())
+      );
+    });
+    return route.fulfill({ json: { git, paths, nextOffset: null } });
+  });
+  const dialog = page.getByRole("dialog", { name: "Insert a path" });
+  return {
+    ...view,
+    calls,
+    dialog,
+    open: view.button("Insert path"),
+    search: dialog.getByRole("combobox", { name: "Find a file or folder" }),
+    option: (name: string) => dialog.getByRole("option", { name, exact: true }),
+  };
+}
+
+async function capture(page: Page, name: string) {
+  const directory = process.env.CODEPIPER_SMOKE_SCREENSHOTS;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: `${directory}/${name}.png`, animations: "disabled" });
+}
+
+test("a path shortcut replaces only @name and leaves sending to the user", async ({ page }) => {
+  const { message, open, calls, dialog, search, option, button, requests, raw, uploads } =
+    await projectPaths(page);
+  await message.fill("Email user@example.org");
+  await message.press("Tab");
+  await expect(dialog).toHaveCount(0);
+  await message.fill("Check @totals, please.");
+  await message.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(13, 13));
+  await message.dispatchEvent("keydown", { key: "Tab", isComposing: true });
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeInViewport({ ratio: 1 });
+  expect(calls).toEqual([]);
+  await message.press("Tab");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("totals");
+  await expect(option("Insert app/totals.ts")).toHaveAttribute("aria-selected", "true");
+  expect(calls).toEqual([{ directory: "", query: "totals", offset: 0 }]);
+  await search.press("ArrowDown");
+  await expect(option("Insert tests/totals.ts")).toHaveAttribute("aria-selected", "true");
+  await capture(page, "path-duplicates-phone");
+  await search.press("Enter");
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue("Check ./tests/totals.ts, please.");
+  expect(await message.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(23);
+  await capture(page, "path-inserted-phone");
+  await button("Undo insert").click();
+  await expect(message).toHaveValue("Check @totals, please.");
+  await expect(message).toBeFocused();
+  await message.press("Tab");
+  await option("Insert app/totals.ts").tap();
+  await expect(message).toBeFocused();
+  await page.keyboard.type(" first");
+  await expect(message).toHaveValue("Check ./app/totals.ts first, please.");
+  await expect(button("Undo insert")).toHaveCount(0);
+  expect(requests).toEqual([]);
+  expect(uploads).toEqual([]);
+  expect(raw).toEqual([]);
+  await button("Send").click();
+  await expect
+    .poll(() => requests)
+    .toEqual([{ text: "Check ./app/totals.ts first, please.", newline: true }]);
+});
+
+test("a phone can browse a plain folder, cancel and insert a quoted path beside a staged image", async ({
+  page,
+}) => {
+  const { message, open, picker, dialog, option, search, raw, uploads, requests } =
+    await projectPaths(page, false);
+  await picker.setInputFiles([image("cart.png")]);
+  await message.fill("Review this today");
+  await message.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(7, 11));
+  await open.tap();
+  await expect(dialog.getByText("This folder only")).toBeVisible();
+  await option("Open app/").tap();
+  await expect(option("Insert app/Tax rates.ts")).toBeVisible();
+  await dialog.getByRole("button", { name: "Parent folder" }).tap();
+  await expect(option("Open app/")).toBeVisible();
+  await search.press("Escape");
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue("Review this today");
+  expect(
+    await message.evaluate((field: HTMLTextAreaElement) => [
+      field.selectionStart,
+      field.selectionEnd,
+    ])
+  ).toEqual([7, 11]);
+  await open.tap();
+  await option("Open app/").tap();
+  await option("Insert app/Tax rates.ts").tap();
+  await expect(message).toHaveValue('Review "./app/Tax rates.ts" today');
+  await expect(message).toBeFocused();
+  await message.press("Control+z");
+  await expect(message).toHaveValue("Review this today");
+  await open.tap();
+  await option("Open app/").tap();
+  await dialog.getByRole("button", { name: "Insert folder" }).tap();
+  await expect(message).toHaveValue("Review ./app/ today");
+  await expect(page.getByRole("img", { name: "cart.png" })).toBeVisible();
+  expect(uploads).toEqual([]);
+  expect(requests).toEqual([]);
+  expect(raw).toEqual([]);
+});
+
+test("path results expire on the next search and retry doesn't send a message", async ({
+  page,
+}) => {
+  const { message, open, dialog, option, search, raw, requests, changeMode } =
+    await projectPaths(page);
+  await message.fill("Do not send");
+  await open.tap();
+  await expect(option("Open app/")).toBeVisible();
+  const release = await hold(page, pathURL);
+  const request = page.waitForRequest(pathURL);
+  await search.fill("tax");
+  await request;
+  await search.press("Enter");
+  await expect(dialog.getByRole("option")).toHaveCount(0);
+  await changeMode("scroll");
+  await page.route(pathURL, (route) => route.fulfill({ status: 503, json: { error: "Busy" } }), {
+    times: 1,
+  });
+  await search.fill("totals");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  release();
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(option("Insert app/totals.ts")).toBeVisible();
+  await expect(option("Insert app/Tax rates.ts")).toHaveCount(0);
+  await search.fill("nowhere");
+  await expect(dialog.getByText(/No matches/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(message).toBeFocused();
+  await page.keyboard.type(" yet");
+  await expect(message).toHaveValue("Do not send yet");
+  expect(requests).toEqual([]);
+  expect(raw).toEqual([]);
+});
+
+test("a path cannot replace a message that returned after a failed send", async ({ page }) => {
+  const { message, open, option, failures, button, requests, raw } = await projectPaths(page);
+  failures.push({ status: 0, error: "Lost response" });
+  const release = await hold(page, "**/sessions/fixture/send");
+  await message.fill("Check the receipt");
+  await button("Send").tap();
+  await expect(message).toHaveValue("");
+  await open.tap();
+  await expect(option("Insert README.md")).toBeVisible();
+  release();
+  await expect(page.locator("[data-message-composer] textarea")).toHaveValue("Check the receipt");
+  await option("Insert README.md").tap();
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue("Check the receipt");
+  await expect(page.getByText("Your draft changed. Choose the path again.")).toBeVisible();
+  await expect(button("Send again")).toBeVisible();
+  await open.tap();
+  await option("Insert README.md").tap();
+  await expect(message).toHaveValue("Check the receipt ./README.md");
+  await message.press("Control+Enter");
+  await expect(button("Send again")).toBeVisible();
+  expect(requests).toEqual([{ text: "Check the receipt", newline: true }]);
+  expect(raw).toEqual([]);
+});
+
+test("path pages and long names fit at double text size on a small phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const { open, dialog, message, option, raw, requests } = await projectPaths(page);
+  const name = `लेखा/المشروع/${"long-name".repeat(7)}.ts`;
+  await page.route(pathURL, (route) => {
+    const next = route.request().postDataJSON().offset === 30;
+    return route.fulfill({
+      json: {
+        git: true,
+        paths: next ? [name] : Array.from({ length: 30 }, (_, i) => `row-${i}.ts`),
+        nextOffset: next ? null : 30,
+      },
+    });
+  });
+  await page.addStyleTag({ content: "html { font-size: 200% !important }" });
+  await open.tap();
+  const next = dialog.getByRole("button", { name: "Next page" });
+  await expect(next).toBeInViewport({ ratio: 1 });
+  await next.tap();
+  await expect(option(`Insert ${name}`)).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const previous = dialog.getByRole("button", { name: "Previous page" });
+  await expect(previous).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+  await capture(page, "path-large-text");
+  await previous.tap();
+  await expect(option("Insert row-0.ts")).toBeVisible();
+  await next.tap();
+  await option(`Insert ${name}`).tap();
+  await expect(message).toHaveValue(`./${name}`);
+  expect(raw).toEqual([]);
+  expect(requests).toEqual([]);
+});
 
 test("Return adds a line and Escape can be undone before an explicit send", async ({ page }) => {
   const { message, button, bar, requests } = await fixture(page);
@@ -746,6 +972,29 @@ test("a terminal search from another device leaves the phone draft focused", asy
 
 test.describe("with a mouse and a keyboard", () => {
   test.use({ hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  test("a desktop path stays in the draft after IME, Enter and reload", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    const { message, open, option, search, dialog, requests, raw } = await projectPaths(page);
+    await page.getByTitle("Write a message, with images").click();
+    await message.fill("Read ");
+    await open.click();
+    await expect(search).toBeFocused();
+    await search.fill("totals");
+    await expect(option("Insert tests/totals.ts")).toBeVisible();
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(dialog).toBeVisible();
+    await capture(page, "path-duplicates-desktop");
+    await page.keyboard.press("Enter");
+    await expect(message).toBeFocused();
+    await page.keyboard.type(" later");
+    await expect(message).toHaveValue("Read ./app/totals.ts later");
+    await page.reload();
+    await expect(message).toHaveValue("Read ./app/totals.ts later");
+    expect(requests).toEqual([]);
+    expect(raw).toEqual([]);
+    expect(await page.pageErrors()).toEqual([]);
+  });
 
   for (const draft of ["", "Existing "]) {
     test(`Compose from terminal search keeps the next keys in the ${draft ? "saved" : "new"} draft`, async ({

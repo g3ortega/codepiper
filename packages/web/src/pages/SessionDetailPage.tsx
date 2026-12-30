@@ -634,6 +634,7 @@ function SessionDetail() {
               <TerminalView
                 key={restarts}
                 sessionId={session.id}
+                cwd={session.cwd}
                 sessionStatus={session.status}
                 canResume={canResume}
                 reopening={reopening}

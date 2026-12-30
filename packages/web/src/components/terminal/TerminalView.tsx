@@ -53,6 +53,7 @@ import { type ReopenActions, SessionEndedSplash } from "./SessionEndedSplash";
 
 interface TerminalViewProps extends ReopenActions {
   sessionId: string;
+  cwd: string;
   sessionStatus?: string;
   supportsConversationView?: boolean;
 }
@@ -266,6 +267,7 @@ function parseWsCursor(cursor: WsTerminalCursor): TerminalCursorState | null {
 
 export function TerminalView({
   sessionId,
+  cwd,
   sessionStatus,
   canResume,
   manualResume,
@@ -2138,6 +2140,7 @@ export function TerminalView({
         <InputBar
           key={sessionId}
           sessionId={sessionId}
+          cwd={cwd}
           hidden={!composerVisible}
           onFocusChange={setComposerFocused}
           inputRef={composerRef}
