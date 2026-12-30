@@ -169,6 +169,7 @@ describe("sessions command", () => {
         })
       );
       const result = await listSessions(options);
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toContain("http://localhost/sessions");
       expect(init).toMatchObject({ unix: "/tmp/codepiper.sock", method: "GET" });
@@ -178,6 +179,7 @@ describe("sessions command", () => {
     test("includes query parameters for filters", async () => {
       using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ sessions: [] }));
       await listSessions({ ...options, provider: "claude-code", status: "RUNNING" });
+      expect(request).toHaveBeenCalledTimes(1);
       const [url] = request.mock.calls[0] ?? [];
       expect(url).toContain("provider=claude-code");
       expect(url).toContain("status=RUNNING");

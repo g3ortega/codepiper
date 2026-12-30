@@ -199,6 +199,7 @@ describe("Workflow Status/Cancel Commands", () => {
       })
     );
     await getWorkflowStatus({ executionId: "exec-123", socket });
+    expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0]?.[0]).toBe("http://localhost/workflows/executions/exec-123");
   });
 
@@ -206,6 +207,7 @@ describe("Workflow Status/Cancel Commands", () => {
     using _log = spyOn(console, "log").mockImplementation(() => {});
     using request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ success: true }));
     await cancelWorkflow({ executionId: "exec-123", socket });
+    expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0]?.[0]).toBe(
       "http://localhost/workflows/executions/exec-123/cancel"
     );
@@ -263,6 +265,7 @@ steps:
     );
 
     const failed = await createWorkflow({ file, socket }).catch(String);
+    expect(request).toHaveBeenCalledTimes(1);
     const { id, source } = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
     expect(source).toEqual({ text, format: "yaml" });
     expect(failed).toContain(`--id ${id}`);

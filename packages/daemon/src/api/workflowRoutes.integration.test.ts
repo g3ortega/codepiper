@@ -46,6 +46,7 @@ describe("Workflow Routes Integration", () => {
     const response = await fetch(`http://localhost${path}`, {
       unix: socketPath,
       method,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     return { status: response.status, body: await response.json() };

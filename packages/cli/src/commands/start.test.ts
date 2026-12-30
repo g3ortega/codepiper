@@ -258,6 +258,7 @@ describe("start command", () => {
         Response.json({ session: { id: "demo", provider: "opencode", cwd } })
       );
       await runStartCommand(["-p", "opencode", "-d", cwd]);
+      expect(request).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
         provider: "opencode",
         cwd,
@@ -277,6 +278,7 @@ describe("start command", () => {
       const session = await startSession(options);
       expect(session).toMatchObject({ id: "test-session-id", status: "STARTING" });
 
+      expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0] ?? [];
       expect(url).toBe("http://localhost/sessions");
       expect(init).toMatchObject({ unix: socket, method: "POST" });
@@ -302,6 +304,7 @@ describe("start command", () => {
         Response.json({ session: { id: "test-id" } }, { status: 201 })
       );
       await startSession({ ...options, ...extra });
+      expect(request).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toMatchObject(payload);
     });
 

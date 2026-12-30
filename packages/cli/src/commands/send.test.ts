@@ -160,6 +160,7 @@ describe("send command", () => {
         Response.json({ success: true })
       );
       await sendText({ sessionId: "session-123", text: "hello", socket, newline: false });
+      expect(request).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).newline).toBe(false);
     });
 
