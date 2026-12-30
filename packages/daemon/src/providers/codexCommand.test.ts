@@ -1,21 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { buildCodexCommand } from "./codexCommand";
+import type { ProviderBuildCommandArgs } from "./types";
+
+const build = (change: Partial<ProviderBuildCommandArgs> = {}) =>
+  buildCodexCommand({
+    sessionId: "s1",
+    providerArgs: ["--model", "gpt-5"],
+    dangerousMode: false,
+    ...change,
+  });
 
 describe("codexCommand", () => {
   test("builds codex command with optional dangerous mode flag", () => {
-    const safe = buildCodexCommand({
-      sessionId: "s1",
-      providerArgs: ["--model", "gpt-5"],
-      dangerousMode: false,
-    });
-    const dangerous = buildCodexCommand({
-      sessionId: "s1",
-      providerArgs: ["--model", "gpt-5"],
-      dangerousMode: true,
-    });
-
-    expect(safe).toEqual(["codex", "--model", "gpt-5"]);
-    expect(dangerous).toEqual([
+    expect(build()).toEqual(["codex", "--model", "gpt-5"]);
+    expect(build({ dangerousMode: true })).toEqual([
       "codex",
       "--dangerously-bypass-approvals-and-sandbox",
       "--model",
@@ -24,14 +22,7 @@ describe("codexCommand", () => {
   });
 
   test("builds codex command with host-access runtime profile", () => {
-    const command = buildCodexCommand({
-      sessionId: "s1",
-      providerArgs: ["--model", "gpt-5"],
-      dangerousMode: false,
-      codexHostAccessProfileEnabled: true,
-    });
-
-    expect(command).toEqual([
+    expect(build({ codexHostAccessProfileEnabled: true })).toEqual([
       "codex",
       "--sandbox",
       "danger-full-access",
@@ -43,15 +34,9 @@ describe("codexCommand", () => {
   });
 
   test("builds codex resume command", () => {
-    const resumed = buildCodexCommand({
-      sessionId: "s1",
-      providerArgs: ["--model", "gpt-5"],
-      dangerousMode: false,
+    const resumed = build({
       codexHostAccessProfileEnabled: true,
-      providerResume: {
-        providerSessionId: "session-abc",
-        mode: "resume",
-      },
+      providerResume: { providerSessionId: "session-abc", mode: "resume" },
     });
 
     expect(resumed).toEqual([
@@ -68,15 +53,10 @@ describe("codexCommand", () => {
   });
 
   test("builds codex fork command with dangerous mode", () => {
-    const forked = buildCodexCommand({
-      sessionId: "s1",
-      providerArgs: ["--model", "gpt-5"],
+    const forked = build({
       dangerousMode: true,
       codexHostAccessProfileEnabled: true,
-      providerResume: {
-        providerSessionId: "session-abc",
-        mode: "fork",
-      },
+      providerResume: { providerSessionId: "session-abc", mode: "fork" },
     });
 
     expect(forked).toEqual([

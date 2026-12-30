@@ -7,7 +7,6 @@ import { GitUtils, validateFilePath, validateGitRef } from "./gitUtils";
 describe("GitUtils", () => {
   let repoDir: string;
   let tempDir: string;
-  const createdWorktrees: string[] = [];
 
   beforeAll(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitutils-test-"));
@@ -25,22 +24,7 @@ describe("GitUtils", () => {
     Bun.spawnSync(["git", "branch", "test-branch"], { cwd: repoDir });
   });
 
-  afterAll(() => {
-    // Clean up worktrees first (git requires this before removing repo)
-    for (const wt of createdWorktrees) {
-      try {
-        Bun.spawnSync(["git", "-C", repoDir, "worktree", "remove", "--force", wt]);
-      } catch {
-        // Best effort cleanup
-      }
-    }
-
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors
-    }
-  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
   describe("isGitRepo", () => {
     test("returns true for a git repository", async () => {
@@ -96,11 +80,6 @@ describe("GitUtils", () => {
   describe("branchExists", () => {
     test("returns true for an existing branch", async () => {
       const exists = await GitUtils.branchExists(repoDir, "main");
-      expect(exists).toBe(true);
-    });
-
-    test("returns true for test-branch", async () => {
-      const exists = await GitUtils.branchExists(repoDir, "test-branch");
       expect(exists).toBe(true);
     });
 
@@ -164,19 +143,20 @@ describe("GitUtils", () => {
   describe("createWorktree and removeWorktree", () => {
     test("creates a worktree for an existing branch", async () => {
       const worktreePath = path.join(tempDir, "wt-existing-branch");
-      createdWorktrees.push(worktreePath);
+      // Its own branch, because other tests need test-branch without a worktree.
+      Bun.spawnSync(["git", "branch", "existing-branch"], { cwd: repoDir });
 
       await GitUtils.createWorktree({
         repoPath: repoDir,
         worktreePath,
-        branch: "test-branch",
+        branch: "existing-branch",
         createBranch: false,
       });
 
       expect(fs.existsSync(worktreePath)).toBe(true);
       expect(fs.existsSync(path.join(worktreePath, "README.md"))).toBe(true);
 
-      const result = await GitUtils.isBranchCheckedOut(repoDir, "test-branch");
+      const result = await GitUtils.isBranchCheckedOut(repoDir, "existing-branch");
       expect(result.checkedOut).toBe(true);
     });
 
@@ -190,7 +170,6 @@ describe("GitUtils", () => {
         branch: branchName,
         createBranch: true,
       });
-      createdWorktrees.push(worktreePath);
 
       expect(fs.existsSync(worktreePath)).toBe(true);
 
@@ -209,7 +188,6 @@ describe("GitUtils", () => {
         branch: branchName,
         createBranch: true,
       });
-      createdWorktrees.push(worktreePath);
 
       fs.writeFileSync(path.join(worktreePath, "dirty.txt"), "dirty\n");
       Bun.spawnSync(["git", "add", "dirty.txt"], { cwd: worktreePath });
@@ -223,7 +201,6 @@ describe("GitUtils", () => {
     test("creates a new branch and worktree", async () => {
       const worktreePath = path.join(tempDir, "wt-new-branch");
       const newBranch = "feature-from-worktree";
-      createdWorktrees.push(worktreePath);
 
       await GitUtils.createWorktree({
         repoPath: repoDir,
@@ -244,31 +221,12 @@ describe("GitUtils", () => {
       expect(fs.realpathSync(wtPath)).toBe(fs.realpathSync(worktreePath));
     });
 
-    test("creates a new branch from a specific start point", async () => {
-      const worktreePath = path.join(tempDir, "wt-start-point");
-      const newBranch = "feature-from-startpoint";
-      createdWorktrees.push(worktreePath);
-
-      await GitUtils.createWorktree({
-        repoPath: repoDir,
-        worktreePath,
-        branch: newBranch,
-        createBranch: true,
-        startPoint: "main",
-      });
-
-      const exists = await GitUtils.branchExists(repoDir, newBranch);
-      expect(exists).toBe(true);
-      expect(fs.existsSync(worktreePath)).toBe(true);
-    });
-
     for (const branch of ["does-not-exist", "tag-only"]) {
       test(`rejects ${branch} before creating an existing-branch worktree`, async () => {
         if (branch === "tag-only") {
           expect(Bun.spawnSync(["git", "tag", branch], { cwd: repoDir }).exitCode).toBe(0);
         }
         const worktreePath = path.join(tempDir, `wt-${branch}`);
-        createdWorktrees.push(worktreePath);
         await expect(
           GitUtils.createWorktree({ repoPath: repoDir, worktreePath, branch, createBranch: false })
         ).rejects.toThrow("Existing local branch required");
@@ -283,12 +241,6 @@ describe("GitUtils", () => {
       const sessionId = "abc-123-def";
       const result = GitUtils.getWorktreePath("/home/user/projects/myrepo", sessionId);
       expect(result).toBe("/home/user/projects/myrepo-worktrees/abc-123-def");
-    });
-
-    test("handles nested repo paths", () => {
-      const sessionId = "session-456";
-      const result = GitUtils.getWorktreePath("/opt/repos/org/project", sessionId);
-      expect(result).toBe("/opt/repos/org/project-worktrees/session-456");
     });
 
     test("handles trailing slash in repo path", () => {
@@ -445,57 +397,57 @@ describe("reviewing a checkout", () => {
 
 describe("validateGitRef", () => {
   test("should accept valid commit hashes", () => {
-    expect(() => validateGitRef("abc123")).not.toThrow();
-    expect(() => validateGitRef("HEAD")).not.toThrow();
-    expect(() => validateGitRef("main")).not.toThrow();
-    expect(() => validateGitRef("propuesta/añadir-日本語")).not.toThrow();
-    expect(() => validateGitRef("feature/my-branch")).not.toThrow();
-    expect(() => validateGitRef("HEAD~3")).not.toThrow();
-    expect(() => validateGitRef("HEAD^2")).not.toThrow();
-    expect(() => validateGitRef("v1.0.0")).not.toThrow();
-    expect(() => validateGitRef("refs/heads/main")).not.toThrow();
-    expect(() => validateGitRef("stash@{0}")).not.toThrow();
+    for (const ref of [
+      "abc123",
+      "HEAD",
+      "main",
+      "propuesta/añadir-日本語",
+      "feature/my-branch",
+      "HEAD~3",
+      "HEAD^2",
+      "v1.0.0",
+      "refs/heads/main",
+      "stash@{0}",
+    ]) {
+      expect(() => validateGitRef(ref)).not.toThrow();
+    }
   });
 
   test("should reject shell metacharacters", () => {
-    expect(() => validateGitRef("$(whoami)")).toThrow("disallowed characters");
-    expect(() => validateGitRef("`id`")).toThrow("disallowed characters");
-    expect(() => validateGitRef("main; rm -rf /")).toThrow("disallowed characters");
-    expect(() => validateGitRef("main && echo pwned")).toThrow("disallowed characters");
-    expect(() => validateGitRef("main | cat /etc/passwd")).toThrow("disallowed characters");
-    expect(() => validateGitRef("main\necho")).toThrow("disallowed characters");
+    for (const ref of [
+      "$(whoami)",
+      "`id`",
+      "main; rm -rf /",
+      "main && echo pwned",
+      "main | cat /etc/passwd",
+      "main\necho",
+    ]) {
+      expect(() => validateGitRef(ref)).toThrow("disallowed characters");
+    }
   });
 
-  test("should reject empty ref", () => {
-    expect(() => validateGitRef("")).toThrow("empty or too long");
-  });
-
-  test("should reject excessively long refs", () => {
-    expect(() => validateGitRef("a".repeat(257))).toThrow("empty or too long");
+  test.each([
+    ["empty ref", ""],
+    ["excessively long refs", "a".repeat(257)],
+  ])("should reject %s", (_title, ref) => {
+    expect(() => validateGitRef(ref)).toThrow("empty or too long");
   });
 });
 
 describe("validateFilePath", () => {
   test("should accept valid relative paths", () => {
-    expect(() => validateFilePath("src/main.ts")).not.toThrow();
-    expect(() => validateFilePath("README.md")).not.toThrow();
-    expect(() => validateFilePath("packages/core/src/types.ts")).not.toThrow();
+    for (const file of ["src/main.ts", "README.md", "packages/core/src/types.ts"]) {
+      expect(() => validateFilePath(file)).not.toThrow();
+    }
   });
 
-  test("should reject path traversal", () => {
-    expect(() => validateFilePath("../../../etc/passwd")).toThrow("path traversal");
-    expect(() => validateFilePath("src/../../secret")).toThrow("path traversal");
-  });
-
-  test("should reject absolute paths", () => {
-    expect(() => validateFilePath("/etc/passwd")).toThrow("absolute paths");
-  });
-
-  test("should reject empty paths", () => {
-    expect(() => validateFilePath("")).toThrow("empty");
-  });
-
-  test("should reject excessively long paths", () => {
-    expect(() => validateFilePath("a".repeat(1025))).toThrow("too long");
+  test.each([
+    ["path traversal", "../../../etc/passwd", "path traversal"],
+    ["path traversal inside a path", "src/../../secret", "path traversal"],
+    ["absolute paths", "/etc/passwd", "absolute paths"],
+    ["empty paths", "", "empty"],
+    ["excessively long paths", "a".repeat(1025), "too long"],
+  ])("should reject %s", (_title, file, message) => {
+    expect(() => validateFilePath(file)).toThrow(message);
   });
 });

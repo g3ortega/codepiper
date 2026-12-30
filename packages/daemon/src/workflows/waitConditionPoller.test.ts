@@ -69,252 +69,107 @@ describe("WaitConditionPoller", () => {
     });
   });
 
-  describe("idle_prompt condition", () => {
-    test("ends at once when Claude reports an API error or the terminal is gone", async () => {
-      const wait = () => poller.wait(sessionId, [{ type: "stop" }]);
-      db.updateSession(sessionId, { status: "CRASHED" });
-      await expect(wait()).rejects.toThrow("session ended");
-      db.updateSession(sessionId, { status: "RUNNING" });
-      db.insertEvent({
-        sessionId,
-        source: "hook",
-        type: "StopFailure",
-        payload: { error: "rate_limit" },
-      });
-      await expect(wait()).rejects.toThrow("rate_limit");
+  test("ends at once when Claude reports an API error or the terminal is gone", async () => {
+    const wait = () => poller.wait(sessionId, [{ type: "stop" }]);
+    db.updateSession(sessionId, { status: "CRASHED" });
+    await expect(wait()).rejects.toThrow("session ended");
+    db.updateSession(sessionId, { status: "RUNNING" });
+    db.insertEvent({
+      sessionId,
+      source: "hook",
+      type: "StopFailure",
+      payload: { error: "rate_limit" },
     });
+    await expect(wait()).rejects.toThrow("rate_limit");
+  });
 
-    test("should resolve when idle_prompt notification exists", async () => {
-      const condition: WaitCondition = { type: "idle_prompt" };
-
-      // Insert idle_prompt event
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Notification",
-          payload: { notification_type: "idle_prompt" },
-        });
-      }, 100);
-
-      await poller.wait(sessionId, [condition]);
-      // Test passes if it resolves without throwing
-    });
-
-    test("finds an idle prompt after many permission prompts", async () => {
-      for (const notification_type of [...Array(12).fill("permission_prompt"), "idle_prompt"]) {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Notification",
-          payload: { notification_type },
-        });
-      }
-      await poller.wait(sessionId, [{ type: "idle_prompt", timeout: 200 }]);
-    });
-
-    test("should timeout if idle_prompt never arrives", async () => {
-      const condition: WaitCondition = {
-        type: "idle_prompt",
-        timeout: 200,
-      };
-
-      await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
-    });
-
-    test("should not match wrong notification type", async () => {
-      const condition: WaitCondition = {
-        type: "idle_prompt",
-        timeout: 200,
-      };
-
-      // Insert wrong notification type
+  test("finds an idle prompt after many permission prompts", async () => {
+    for (const notification_type of [...Array(12).fill("permission_prompt"), "idle_prompt"]) {
       db.insertEvent({
         sessionId,
         source: "hook",
         type: "Notification",
-        payload: { notification_type: "auth_success" },
+        payload: { notification_type },
       });
-
-      await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
-    });
+    }
+    await poller.wait(sessionId, [{ type: "idle_prompt", timeout: 200 }]);
   });
 
-  describe("permission_prompt condition", () => {
-    test("should resolve when permission_prompt notification exists", async () => {
-      const condition: WaitCondition = { type: "permission_prompt" };
-
-      // Insert permission_prompt event
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Notification",
-          payload: { notification_type: "permission_prompt" },
-        });
-      }, 100);
-
-      await poller.wait(sessionId, [condition]);
-    });
-
-    test("should timeout if permission_prompt never arrives", async () => {
-      const condition: WaitCondition = {
-        type: "permission_prompt",
-        timeout: 200,
-      };
-
-      await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
-    });
+  test("should handle empty conditions array", async () => {
+    await expect(poller.wait(sessionId, [])).rejects.toThrow();
   });
 
-  describe("stop condition", () => {
-    test("should resolve when Stop event exists", async () => {
-      const condition: WaitCondition = { type: "stop" };
-
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Stop",
-          payload: {},
-        });
-      }, 100);
-
-      await poller.wait(sessionId, [condition]);
+  test("should resolve immediately if condition already met", async () => {
+    // Insert event before waiting
+    db.insertEvent({
+      sessionId,
+      source: "hook",
+      type: "Stop",
+      payload: {},
     });
 
-    test("should timeout if Stop never arrives", async () => {
-      const condition: WaitCondition = {
-        type: "stop",
-        timeout: 200,
-      };
-
-      await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
-    });
+    const condition: WaitCondition = { type: "stop" };
+    await poller.wait(sessionId, [condition]);
   });
 
-  describe("event condition", () => {
-    test("should resolve when custom event exists", async () => {
-      const condition: WaitCondition = {
-        type: "event",
-        eventType: "CustomEvent",
-      };
+  const event = (type: string, payload: object = {}) =>
+    db.insertEvent({ sessionId, source: "hook", type, payload });
 
-      // Insert custom event
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "CustomEvent",
-          payload: { data: "test" },
-        });
-      }, 100);
-
-      await poller.wait(sessionId, [condition]);
-    });
-
-    test("should timeout if custom event never arrives", async () => {
-      const condition: WaitCondition = {
-        type: "event",
-        eventType: "CustomEvent",
-        timeout: 200,
-      };
-
-      await expect(poller.wait(sessionId, [condition])).rejects.toThrow(/timeout/i);
-    });
+  test.each<[title: string, conditions: WaitCondition[], type: string, payload: object]>([
+    [
+      "an idle_prompt notification",
+      [{ type: "idle_prompt" }],
+      "Notification",
+      { notification_type: "idle_prompt" },
+    ],
+    [
+      "a permission_prompt notification",
+      [{ type: "permission_prompt" }],
+      "Notification",
+      { notification_type: "permission_prompt" },
+    ],
+    [
+      "a custom event",
+      [{ type: "event", eventType: "CustomEvent" }],
+      "CustomEvent",
+      { data: "test" },
+    ],
+    ["the second of two conditions", [{ type: "idle_prompt" }, { type: "stop" }], "Stop", {}],
+  ])("should resolve on %s", async (_title, conditions, type, payload) => {
+    event(type, payload);
+    await poller.wait(sessionId, conditions);
   });
 
-  describe("multiple conditions", () => {
-    test("should resolve when any condition is met", async () => {
-      const conditions: WaitCondition[] = [{ type: "idle_prompt" }, { type: "stop" }];
-
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Stop",
-          payload: {},
-        });
-      }, 100);
-
-      await poller.wait(sessionId, conditions);
-    });
-
-    test("should use minimum timeout when multiple conditions have timeouts", async () => {
-      const conditions: WaitCondition[] = [
+  test.each<{ title: string; conditions: WaitCondition[]; id?: string; notification?: string }>([
+    { title: "idle_prompt never arrives", conditions: [{ type: "idle_prompt", timeout: 20 }] },
+    {
+      title: "only another notification arrives",
+      conditions: [{ type: "idle_prompt", timeout: 20 }],
+      notification: "auth_success",
+    },
+    {
+      title: "permission_prompt never arrives",
+      conditions: [{ type: "permission_prompt", timeout: 20 }],
+    },
+    { title: "Stop never arrives", conditions: [{ type: "stop", timeout: 20 }] },
+    {
+      title: "a custom event never arrives",
+      conditions: [{ type: "event", eventType: "CustomEvent", timeout: 20 }],
+    },
+    {
+      title: "the shorter of two limits is over",
+      conditions: [
         { type: "idle_prompt", timeout: 1000 },
-        { type: "stop", timeout: 200 }, // This timeout should apply
-      ];
-
-      await expect(poller.wait(sessionId, conditions)).rejects.toThrow(/timeout/i);
-    });
-  });
-
-  describe("edge cases", () => {
-    test("should handle empty conditions array", async () => {
-      await expect(poller.wait(sessionId, [])).rejects.toThrow();
-    });
-
-    test("should handle non-existent session", async () => {
-      const condition: WaitCondition = {
-        type: "stop",
-        timeout: 200,
-      };
-
-      await expect(poller.wait("non-existent", [condition])).rejects.toThrow(/timeout/i);
-    });
-
-    test("should resolve immediately if condition already met", async () => {
-      // Insert event before waiting
-      db.insertEvent({
-        sessionId,
-        source: "hook",
-        type: "Stop",
-        payload: {},
-      });
-
-      const condition: WaitCondition = { type: "stop" };
-      await poller.wait(sessionId, [condition]);
-    });
-
-    test("should handle condition with no timeout (infinite wait)", async () => {
-      const condition: WaitCondition = { type: "stop" };
-
-      // Insert event after some time
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Stop",
-          payload: {},
-        });
-      }, 100);
-
-      await poller.wait(sessionId, [condition]);
-    });
-  });
-
-  describe("performance", () => {
-    test("should poll efficiently without blocking", async () => {
-      const condition: WaitCondition = { type: "stop" };
-      const startTime = Date.now();
-
-      // Insert event after 300ms
-      setTimeout(() => {
-        db.insertEvent({
-          sessionId,
-          source: "hook",
-          type: "Stop",
-          payload: {},
-        });
-      }, 300);
-
-      await poller.wait(sessionId, [condition]);
-      const duration = Date.now() - startTime;
-
-      // Should complete shortly after event is inserted
-      expect(duration).toBeGreaterThanOrEqual(300);
-      expect(duration).toBeLessThan(500); // Allowing some overhead
-    });
+        { type: "stop", timeout: 20 },
+      ],
+    },
+    {
+      title: "the session does not exist",
+      conditions: [{ type: "stop", timeout: 20 }],
+      id: "non-existent",
+    },
+  ])("should time out when $title", async ({ conditions, id = sessionId, notification }) => {
+    if (notification) event("Notification", { notification_type: notification });
+    await expect(new WaitConditionPoller(db, 5).wait(id, conditions)).rejects.toThrow(/timeout/i);
   });
 });

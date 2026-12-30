@@ -1,7 +1,8 @@
 /**
  * Workflow Validator Tests
  *
- * Tests for validating workflow structure, dependencies, and configurations
+ * Tests for validating workflow structure, dependencies, and configurations.
+ * workflowGolden.test.ts proves which forms of each step are accepted.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -9,56 +10,96 @@ import type { WorkflowDefinition, WorkflowStep } from "./workflowTypes";
 import { validateWorkflow } from "./workflowValidator";
 
 describe("validateWorkflow", () => {
+  const session = { name: "step1", type: "session", provider: "claude-code", cwd: "/tmp" };
+  const log = { name: "log1", type: "log", message: "Hello" };
+  const messages = (...steps: object[]) =>
+    validateWorkflow({ name: "Workflow", steps } as WorkflowDefinition).map((e) => e.message);
+
   test("should validate simple workflow", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Simple Workflow",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
+    expect(messages(session)).toHaveLength(0);
   });
 
-  test("should reject empty steps array", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Empty Workflow",
-      steps: [],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("at least one step");
-  });
-
-  test("should reject duplicate step names", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Duplicate Steps",
-      steps: [
+  test.each([
+    ["an empty list of steps", [], "at least one step"],
+    ["duplicate step names", [session, { ...log, name: "step1" }], "Duplicate step name: step1"],
+    ["a session without cwd", [{ ...session, cwd: undefined }], "cwd"],
+    [
+      "a wait for hooks with Codex",
+      [{ ...session, provider: "codex", wait: [{ type: "idle_prompt" }] }],
+      "requires native hooks",
+    ],
+    [
+      "extraction with Codex",
+      [
         {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-        {
-          name: "step1",
-          type: "log",
-          message: "Duplicate",
+          ...session,
+          provider: "codex",
+          extract: { result: { type: "regex", pattern: "Result: (.*)" } },
         },
       ],
-    };
+      "requires transcript tailing",
+    ],
+    ["an event wait without eventType", [{ ...session, wait: [{ type: "event" }] }], "eventType"],
+    [
+      "regex extraction without pattern",
+      [{ ...session, extract: { result: { type: "regex" } } }],
+      "pattern",
+    ],
+    [
+      "jsonpath extraction without path",
+      [{ ...session, extract: { result: { type: "jsonpath" } } }],
+      "path",
+    ],
+    ["onError retry without retry settings", [{ ...session, onError: "retry" }], "retry"],
+    [
+      "an if without condition",
+      [{ name: "check", type: "if", condition: "", then: [log] }],
+      "condition",
+    ],
+    [
+      "an if without then steps",
+      [{ name: "check", type: "if", condition: "${test}", then: [] }],
+      "then",
+    ],
+    [
+      "a parallel without steps",
+      [{ name: "tasks", type: "parallel", waitFor: "all", steps: [] }],
+      "at least one",
+    ],
+    ["a foreach without items", [{ name: "loop", type: "foreach", items: "", step: log }], "items"],
+    ["a log without message", [{ ...log, message: "" }], "message"],
+    [
+      "an invalid step inside an if",
+      [
+        {
+          name: "check",
+          type: "if",
+          condition: "${test}",
+          then: [{ ...session, provider: "invalid" }],
+        },
+      ],
+      "provider",
+    ],
+    [
+      "an invalid step inside a parallel",
+      [
+        {
+          name: "tasks",
+          type: "parallel",
+          waitFor: "all",
+          steps: [{ ...session, cwd: undefined }],
+        },
+      ],
+      "cwd",
+    ],
+  ])("should reject %s", (_title, steps, message) => {
+    expect(messages(...steps)[0]).toContain(message);
+  });
 
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message.toLowerCase()).toContain("duplicate");
-    expect(errors[0].message).toContain("step1");
+  test("should reject an unknown provider and not offer an interactive one", () => {
+    const [message] = messages({ ...session, provider: "invalid-provider" });
+    expect(message).toContain("provider");
+    expect(message).not.toContain("opencode");
   });
 
   test("a repeated name comes before the errors that would point to the wrong step", () => {
@@ -69,41 +110,6 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ name: "Greetings", steps })).toEqual([
       { message: "Duplicate step name: greet", path: "steps", stepName: "greet" },
     ]);
-  });
-
-  test("should validate session step required fields", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Invalid Session",
-      steps: [
-        {
-          name: "session1",
-          type: "session",
-          provider: "claude-code",
-          // Missing cwd
-        } as any,
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("cwd");
-  });
-
-  test("should validate valid provider names", () => {
-    const validWorkflow: WorkflowDefinition = {
-      name: "Valid Providers",
-      steps: [
-        {
-          name: "claude",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(validWorkflow);
-    expect(errors).toHaveLength(0);
   });
 
   test("should allow codex provider with timeout-only wait condition", () => {
@@ -134,110 +140,6 @@ describe("validateWorkflow", () => {
     expect(errors[0].message).toContain("interactive");
   });
 
-  test("should reject invalid provider", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Invalid Provider",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "invalid-provider" as any,
-          cwd: "/tmp",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("provider");
-    expect(errors[0].message).not.toContain("opencode");
-  });
-
-  test("should reject hook-based wait conditions for codex provider", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Codex Invalid Wait",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "codex",
-          cwd: "/tmp",
-          wait: [{ type: "idle_prompt" }],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors.some((error) => error.message.includes("requires native hooks"))).toBe(true);
-  });
-
-  test("should reject extract config for codex provider", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Codex Invalid Extract",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "codex",
-          cwd: "/tmp",
-          extract: {
-            result: { type: "regex", pattern: "Result: (.*)" },
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors.some((error) => error.message.includes("requires transcript tailing"))).toBe(
-      true
-    );
-  });
-
-  test("should validate wait condition types", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Wait",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          wait: [
-            { type: "idle_prompt" },
-            { type: "permission_prompt" },
-            { type: "stop" },
-            { type: "event", eventType: "custom" },
-            { type: "timeout", timeout: 5000 },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require eventType for event wait condition", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Event Type",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          wait: [{ type: "event" }],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("eventType");
-  });
-
   test("checks session model, effort and extraction before starting", () => {
     const step = {
       type: "session",
@@ -261,297 +163,6 @@ describe("validateWorkflow", () => {
     );
     expect(validate({ wait: [{ type: "timeout" }] })).toContain("duration");
     expect(validate({ wait: [{ type: "stop", timeout: "soon" }] })).toContain("timeout");
-  });
-
-  test("should validate extract configuration", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Extract",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          extract: {
-            result1: { type: "regex", pattern: "Result: (.*)" },
-            result2: { type: "jsonpath", path: "$.data.value" },
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require pattern for regex extraction", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Pattern",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          extract: {
-            result: { type: "regex" },
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("pattern");
-  });
-
-  test("should require path for jsonpath extraction", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Path",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          extract: {
-            result: { type: "jsonpath" },
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("path");
-  });
-
-  test("should validate retry configuration", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Retry",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          onError: "retry",
-          retry: {
-            maxAttempts: 3,
-            delay: 1000,
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require retry config when onError is retry", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Retry Config",
-      steps: [
-        {
-          name: "step1",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          onError: "retry",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("retry");
-  });
-
-  test("should validate conditional step structure", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Conditional",
-      steps: [
-        {
-          name: "check",
-          type: "if",
-          condition: "${test} == 'true'",
-          then: [
-            {
-              name: "success",
-              type: "log",
-              message: "Success!",
-            },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require condition in conditional step", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Condition",
-      steps: [
-        {
-          name: "check",
-          type: "if",
-          condition: "",
-          then: [
-            {
-              name: "success",
-              type: "log",
-              message: "Success!",
-            },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("condition");
-  });
-
-  test("should require then steps in conditional", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Then",
-      steps: [
-        {
-          name: "check",
-          type: "if",
-          condition: "${test}",
-          then: [],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("then");
-  });
-
-  test("should validate parallel step structure", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Parallel",
-      steps: [
-        {
-          name: "parallel-tasks",
-          type: "parallel",
-          waitFor: "all",
-          steps: [
-            {
-              name: "task1",
-              type: "log",
-              message: "Task 1",
-            },
-            {
-              name: "task2",
-              type: "log",
-              message: "Task 2",
-            },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require steps in parallel step", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Empty Parallel",
-      steps: [
-        {
-          name: "parallel-tasks",
-          type: "parallel",
-          waitFor: "all",
-          steps: [],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("at least one");
-  });
-
-  test("should validate foreach step structure", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Foreach",
-      steps: [
-        {
-          name: "loop",
-          type: "foreach",
-          items: "${files}",
-          step: {
-            name: "process",
-            type: "log",
-            message: "Processing ${item}",
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require items in foreach step", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Missing Items",
-      steps: [
-        {
-          name: "loop",
-          type: "foreach",
-          items: "",
-          step: {
-            name: "process",
-            type: "log",
-            message: "Process",
-          },
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("items");
-  });
-
-  test("should validate log step structure", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Valid Log",
-      steps: [
-        {
-          name: "log1",
-          type: "log",
-          message: "Hello, world!",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
-  });
-
-  test("should require message in log step", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Empty Log",
-      steps: [
-        {
-          name: "log1",
-          type: "log",
-          message: "",
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("message");
   });
 
   test("refuses a result of a step that has not run yet, and nothing else", () => {
@@ -600,122 +211,5 @@ describe("validateWorkflow", () => {
         stepName: "no",
       },
     ]);
-  });
-
-  test("should validate nested steps in conditionals", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Nested Validation",
-      steps: [
-        {
-          name: "check",
-          type: "if",
-          condition: "${test}",
-          then: [
-            {
-              name: "nested",
-              type: "session",
-              provider: "invalid" as any,
-              cwd: "/tmp",
-            },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("provider");
-  });
-
-  test("should validate nested steps in parallel", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Nested Parallel",
-      steps: [
-        {
-          name: "parallel",
-          type: "parallel",
-          waitFor: "all",
-          steps: [
-            {
-              name: "task1",
-              type: "session",
-              provider: "claude-code",
-              // Missing cwd
-            } as any,
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors.length).toBeGreaterThan(0);
-    expect(errors[0].message).toContain("cwd");
-  });
-
-  test("should allow complex valid workflows", () => {
-    const workflow: WorkflowDefinition = {
-      name: "Complex Workflow",
-      description: "A complex multi-step workflow",
-      steps: [
-        {
-          name: "init",
-          type: "session",
-          provider: "claude-code",
-          cwd: "/tmp",
-          prompt: "Initialize project",
-          wait: [{ type: "idle_prompt", timeout: 30000 }],
-        },
-        {
-          name: "parallel-tasks",
-          type: "parallel",
-          waitFor: "all",
-          steps: [
-            {
-              name: "task1",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-              prompt: "Task 1",
-              extract: {
-                result: { type: "regex", pattern: "Result: (.*)" },
-              },
-            },
-            {
-              name: "task2",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-              prompt: "Task 2",
-            },
-          ],
-        },
-        {
-          name: "check-results",
-          type: "if",
-          condition: "${steps.task1.result} == 'success'",
-          then: [
-            {
-              name: "success-log",
-              type: "log",
-              message: "All tasks completed successfully",
-            },
-          ],
-          else: [
-            {
-              name: "retry-task",
-              type: "session",
-              provider: "claude-code",
-              cwd: "/tmp",
-              prompt: "Retry failed task",
-              onError: "retry",
-              retry: { maxAttempts: 3, delay: 1000 },
-            },
-          ],
-        },
-      ],
-    };
-
-    const errors = validateWorkflow(workflow);
-    expect(errors).toHaveLength(0);
   });
 });

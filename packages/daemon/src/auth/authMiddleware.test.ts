@@ -13,122 +13,73 @@ import {
   shouldUseSecureCookies,
 } from "./authMiddleware";
 
+const variables = [
+  "NODE_ENV",
+  "CODEPIPER_FORCE_SECURE_COOKIES",
+  "CODEPIPER_TRUST_PROXY_HEADERS",
+] as const;
+
+const request = (headers: Record<string, string> = {}, url = "http://localhost/api/test") =>
+  new Request(url, { headers });
+
 describe("authMiddleware", () => {
-  const originalNodeEnv = process.env.NODE_ENV;
-  const originalForceSecureCookies = process.env.CODEPIPER_FORCE_SECURE_COOKIES;
-  const originalTrustProxyHeaders = process.env.CODEPIPER_TRUST_PROXY_HEADERS;
+  const original = variables.map((name) => [name, process.env[name]] as const);
 
   afterEach(() => {
-    if (originalNodeEnv === undefined) {
-      delete process.env.NODE_ENV;
-    } else {
-      process.env.NODE_ENV = originalNodeEnv;
-    }
-
-    if (originalForceSecureCookies === undefined) {
-      delete process.env.CODEPIPER_FORCE_SECURE_COOKIES;
-    } else {
-      process.env.CODEPIPER_FORCE_SECURE_COOKIES = originalForceSecureCookies;
-    }
-
-    if (originalTrustProxyHeaders === undefined) {
-      delete process.env.CODEPIPER_TRUST_PROXY_HEADERS;
-    } else {
-      process.env.CODEPIPER_TRUST_PROXY_HEADERS = originalTrustProxyHeaders;
+    for (const [name, value] of original) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     }
   });
 
   describe("isPublicRoute", () => {
-    it("should allow health check", () => {
-      expect(isPublicRoute("GET", "/health")).toBe(true);
-    });
-
-    it("should allow version check", () => {
-      expect(isPublicRoute("GET", "/version")).toBe(true);
-    });
-
-    it("should allow auth status", () => {
-      expect(isPublicRoute("GET", "/auth/status")).toBe(true);
-    });
-
-    it("should allow auth setup", () => {
-      expect(isPublicRoute("POST", "/auth/setup")).toBe(true);
-    });
-
-    it("should allow auth login", () => {
-      expect(isPublicRoute("POST", "/auth/login")).toBe(true);
-    });
-
-    it("should allow hooks endpoint", () => {
-      expect(isPublicRoute("POST", "/hooks/claude")).toBe(true);
-    });
-
-    it("should reject non-public routes", () => {
-      expect(isPublicRoute("GET", "/sessions")).toBe(false);
-      expect(isPublicRoute("POST", "/auth/logout")).toBe(false);
-      expect(isPublicRoute("GET", "/auth/sessions")).toBe(false);
-    });
-
-    it("should reject wrong method on public routes", () => {
-      expect(isPublicRoute("POST", "/health")).toBe(false);
-      expect(isPublicRoute("GET", "/auth/login")).toBe(false);
+    it.each([
+      ["GET", "/health", true],
+      ["GET", "/version", true],
+      ["GET", "/auth/status", true],
+      ["POST", "/auth/setup", true],
+      ["POST", "/auth/login", true],
+      ["POST", "/hooks/claude", true],
+      ["GET", "/sessions", false],
+      ["POST", "/auth/logout", false],
+      ["GET", "/auth/sessions", false],
+      // The wrong method on a public route.
+      ["POST", "/health", false],
+      ["GET", "/auth/login", false],
+    ])("%s %s without signing in: %p", (method, path, expected) => {
+      expect(isPublicRoute(method, path)).toBe(expected);
     });
   });
 
   describe("extractToken", () => {
-    it("should extract from Authorization Bearer header", () => {
-      const token = "a".repeat(64);
-      const req = new Request("http://localhost/api/test", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      expect(extractToken(req)).toBe(token);
-    });
+    const bearer = `Bearer ${"a".repeat(64)}`;
+    const cookie = `codepiper_session=${"b".repeat(64)}`;
 
-    it("should extract from cookie", () => {
-      const token = "b".repeat(64);
-      const req = new Request("http://localhost/api/test", {
-        headers: { Cookie: `codepiper_session=${token}` },
-      });
-      expect(extractToken(req)).toBe(token);
-    });
-
-    it("should prefer Bearer header over cookie", () => {
-      const bearerToken = "a".repeat(64);
-      const cookieToken = "b".repeat(64);
-      const req = new Request("http://localhost/api/test", {
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-          Cookie: `codepiper_session=${cookieToken}`,
-        },
-      });
-      expect(extractToken(req)).toBe(bearerToken);
-    });
-
-    it("should return null when no token present", () => {
-      const req = new Request("http://localhost/api/test");
-      expect(extractToken(req)).toBeNull();
-    });
-
-    it("should reject non-hex tokens", () => {
-      const req = new Request("http://localhost/api/test", {
-        headers: { Authorization: "Bearer not-hex-token!" },
-      });
-      expect(extractToken(req)).toBeNull();
+    it.each([
+      ["takes a Bearer header", { Authorization: bearer }, "a".repeat(64)],
+      ["takes the session cookie", { Cookie: cookie }, "b".repeat(64)],
+      [
+        "prefers the Bearer header over the cookie",
+        { Authorization: bearer, Cookie: cookie },
+        "a".repeat(64),
+      ],
+      ["returns null without a token", {}, null],
+      ["rejects a token that is not hex", { Authorization: "Bearer not-hex-token!" }, null],
+    ])("%s", (_title, headers, expected) => {
+      expect(extractToken(request(headers))).toBe(expected);
     });
   });
 
   describe("extractOnboardingToken", () => {
-    it("should extract onboarding token from cookie", () => {
-      const token = "c".repeat(64);
-      const req = new Request("http://localhost/api/test", {
-        headers: { Cookie: `codepiper_onboarding=${token}` },
-      });
-      expect(extractOnboardingToken(req)).toBe(token);
-    });
-
-    it("should return null when onboarding token is missing", () => {
-      const req = new Request("http://localhost/api/test");
-      expect(extractOnboardingToken(req)).toBeNull();
+    it.each([
+      [
+        "takes the onboarding cookie",
+        { Cookie: `codepiper_onboarding=${"c".repeat(64)}` },
+        "c".repeat(64),
+      ],
+      ["returns null without the cookie", {}, null],
+    ])("%s", (_title, headers, expected) => {
+      expect(extractOnboardingToken(request(headers))).toBe(expected);
     });
   });
 
@@ -143,8 +94,7 @@ describe("authMiddleware", () => {
     });
 
     it("supports secure session cookies", () => {
-      const cookie = buildSessionCookie("abc123", 3600, true);
-      expect(cookie).toContain("Secure");
+      expect(buildSessionCookie("abc123", 3600, true)).toContain("Secure");
     });
   });
 
@@ -159,8 +109,7 @@ describe("authMiddleware", () => {
     });
 
     it("supports secure onboarding cookies", () => {
-      const cookie = buildOnboardingCookie("abc123", 3600, true);
-      expect(cookie).toContain("Secure");
+      expect(buildOnboardingCookie("abc123", 3600, true)).toContain("Secure");
     });
   });
 
@@ -172,40 +121,30 @@ describe("authMiddleware", () => {
   });
 
   describe("shouldUseSecureCookies", () => {
+    const http = "http://localhost:3000/api/auth/login";
+    const forwarded = { "X-Forwarded-Proto": "https" };
+
     it("returns true for https requests", () => {
-      const req = new Request("https://example.com/api/auth/login");
-      expect(shouldUseSecureCookies(req)).toBe(true);
+      expect(shouldUseSecureCookies(request({}, "https://example.com/api/auth/login"))).toBe(true);
     });
 
     it("returns false for http requests by default", () => {
-      const req = new Request("http://localhost:3000/api/auth/login");
-      expect(shouldUseSecureCookies(req)).toBe(false);
+      expect(shouldUseSecureCookies(request({}, http))).toBe(false);
     });
 
     it("allows forcing secure cookies via env override", () => {
       process.env.CODEPIPER_FORCE_SECURE_COOKIES = "1";
-      const req = new Request("http://localhost:3000/api/auth/login");
-      expect(shouldUseSecureCookies(req)).toBe(true);
+      expect(shouldUseSecureCookies(request({}, http))).toBe(true);
     });
 
     it("trusts forwarded proto=https when proxy header trust is enabled", () => {
       process.env.CODEPIPER_TRUST_PROXY_HEADERS = "1";
-      const req = new Request("http://localhost:3000/api/auth/login", {
-        headers: {
-          "X-Forwarded-Proto": "https",
-        },
-      });
-      expect(shouldUseSecureCookies(req)).toBe(true);
+      expect(shouldUseSecureCookies(request(forwarded, http))).toBe(true);
     });
 
     it("does not trust forwarded proto when proxy header trust is disabled", () => {
       process.env.CODEPIPER_TRUST_PROXY_HEADERS = "0";
-      const req = new Request("http://localhost:3000/api/auth/login", {
-        headers: {
-          "X-Forwarded-Proto": "https",
-        },
-      });
-      expect(shouldUseSecureCookies(req)).toBe(false);
+      expect(shouldUseSecureCookies(request(forwarded, http))).toBe(false);
     });
   });
 
@@ -236,69 +175,52 @@ describe("authMiddleware", () => {
   });
 
   describe("isBodyTooLarge", () => {
-    it("should reject bodies over 1MB", () => {
-      const req = new Request("http://localhost/api/test", {
+    const post = (bytes: number) =>
+      new Request("http://localhost/api/test", {
         method: "POST",
-        headers: { "Content-Length": String(2 * 1024 * 1024) },
+        headers: { "Content-Length": String(bytes) },
       });
-      expect(isBodyTooLarge(req)).toBe(true);
+
+    it("should reject bodies over 1MB", () => {
+      expect(isBodyTooLarge(post(2 * 1024 * 1024))).toBe(true);
     });
 
     it("should allow bodies under 1MB", () => {
-      const req = new Request("http://localhost/api/test", {
-        method: "POST",
-        headers: { "Content-Length": "1024" },
-      });
-      expect(isBodyTooLarge(req)).toBe(false);
+      expect(isBodyTooLarge(post(1024))).toBe(false);
     });
 
     it("should allow requests without content-length", () => {
-      const req = new Request("http://localhost/api/test");
-      expect(isBodyTooLarge(req)).toBe(false);
+      expect(isBodyTooLarge(request())).toBe(false);
     });
   });
 
   describe("getClientIp", () => {
+    const server = { requestIP: () => ({ address: "192.168.1.50" }) };
+
     it("should NOT trust X-Forwarded-For by default (security fix)", () => {
-      const req = new Request("http://localhost/api/test", {
-        headers: { "X-Forwarded-For": "10.0.0.1, 10.0.0.2" },
-      });
       // Without a server providing requestIP, should fall back to 127.0.0.1
-      expect(getClientIp(req)).toBe("127.0.0.1");
+      expect(getClientIp(request({ "X-Forwarded-For": "10.0.0.1, 10.0.0.2" }))).toBe("127.0.0.1");
     });
 
     it("trusts only the address that the proxy added, when explicitly enabled", () => {
       process.env.CODEPIPER_TRUST_PROXY_HEADERS = "1";
-      const from = (headers: Record<string, string>) =>
-        getClientIp(new Request("http://localhost/api/test", { headers }));
-      expect(from({ "X-Forwarded-For": "10.0.0.2" })).toBe("10.0.0.2");
+      expect(getClientIp(request({ "X-Forwarded-For": "10.0.0.2" }))).toBe("10.0.0.2");
       // The first address and X-Real-IP can come from the client, to escape the sign-in lock.
-      expect(from({ "X-Forwarded-For": "10.0.0.1, 10.0.0.2" })).toBe("10.0.0.2");
-      expect(from({ "X-Real-IP": "10.0.0.1" })).toBe("127.0.0.1");
+      expect(getClientIp(request({ "X-Forwarded-For": "10.0.0.1, 10.0.0.2" }))).toBe("10.0.0.2");
+      expect(getClientIp(request({ "X-Real-IP": "10.0.0.1" }))).toBe("127.0.0.1");
     });
 
     it("should use server requestIP when available", () => {
-      const req = new Request("http://localhost/api/test");
-      const mockServer = {
-        requestIP: () => ({ address: "192.168.1.50" }),
-      };
-      expect(getClientIp(req, mockServer as any)).toBe("192.168.1.50");
+      expect(getClientIp(request(), server)).toBe("192.168.1.50");
     });
 
     it("falls back to requestIP when trusted proxy headers are enabled but invalid", () => {
       process.env.CODEPIPER_TRUST_PROXY_HEADERS = "1";
-      const req = new Request("http://localhost/api/test", {
-        headers: { "X-Forwarded-For": "not-an-ip" },
-      });
-      const mockServer = {
-        requestIP: () => ({ address: "192.168.1.50" }),
-      };
-      expect(getClientIp(req, mockServer as any)).toBe("192.168.1.50");
+      expect(getClientIp(request({ "X-Forwarded-For": "not-an-ip" }), server)).toBe("192.168.1.50");
     });
 
     it("should fallback to 127.0.0.1", () => {
-      const req = new Request("http://localhost/api/test");
-      expect(getClientIp(req)).toBe("127.0.0.1");
+      expect(getClientIp(request())).toBe("127.0.0.1");
     });
   });
 });

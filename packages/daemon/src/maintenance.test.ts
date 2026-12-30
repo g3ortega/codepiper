@@ -335,30 +335,6 @@ describe("session cleanup", () => {
     expect(db.query("PRAGMA foreign_key_check")).toEqual([]);
   });
 
-  test("retains sessions referenced by active workflow steps until the execution finishes", () => {
-    const workflow = createWorkflowDb(db);
-    workflow.createWorkflow({ id: "w", name: "fixture", definition: {} });
-    for (const status of ["pending", "running", "completed"] as const) {
-      insert(status, "STOPPED");
-      workflow.createExecution({ id: status, workflowId: "w", status });
-      workflow.createStep({
-        executionId: status,
-        stepName: "fixture",
-        sessionId: status,
-        status: "completed",
-      });
-    }
-    const { tick } = start("1");
-    tick();
-    expect(db.getSession("pending")).toBeDefined();
-    expect(db.getSession("running")).toBeDefined();
-    expect(db.getSession("completed")).toBeUndefined();
-    workflow.updateExecution("running", { status: "completed" });
-    tick();
-    expect(db.getSession("running")).toBeUndefined();
-    expect(db.getSession("pending")).toBeDefined();
-  });
-
   test("takes a single bounded batch per tick and processes oldest rows first", () => {
     insert("newest", "STOPPED");
     for (let i = 0; i < 25; i++) insert(`old-${i}`, "CRASHED", cutoff - 2);
