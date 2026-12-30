@@ -1,27 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { SttNotConfiguredError, transcribeAudioFile } from "./stt";
 
-const ORIGINAL_STT_COMMAND = process.env.CODEPIPER_STT_COMMAND;
-const ORIGINAL_STT_COMMAND_JSON = process.env.CODEPIPER_STT_COMMAND_JSON;
-const ORIGINAL_STT_TIMEOUT = process.env.CODEPIPER_STT_TIMEOUT_MS;
+const saved = ["CODEPIPER_STT_COMMAND", "CODEPIPER_STT_COMMAND_JSON"].map(
+  (name) => [name, process.env[name]] as const
+);
 
 afterEach(() => {
-  if (ORIGINAL_STT_COMMAND === undefined) {
-    delete process.env.CODEPIPER_STT_COMMAND;
-  } else {
-    process.env.CODEPIPER_STT_COMMAND = ORIGINAL_STT_COMMAND;
-  }
-
-  if (ORIGINAL_STT_COMMAND_JSON === undefined) {
-    delete process.env.CODEPIPER_STT_COMMAND_JSON;
-  } else {
-    process.env.CODEPIPER_STT_COMMAND_JSON = ORIGINAL_STT_COMMAND_JSON;
-  }
-
-  if (ORIGINAL_STT_TIMEOUT === undefined) {
-    delete process.env.CODEPIPER_STT_TIMEOUT_MS;
-  } else {
-    process.env.CODEPIPER_STT_TIMEOUT_MS = ORIGINAL_STT_TIMEOUT;
+  for (const [name, value] of saved) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
   }
 });
 

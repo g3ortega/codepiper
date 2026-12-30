@@ -49,6 +49,16 @@ describe("Settings Routes", () => {
     } as any);
   }
 
+  const put = (body: object) =>
+    fetchSocket("/settings/daemon", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  /** A value for `notificationSoundMap` with this many characters after its prefix. */
+  const sound = (length: number) => `data:audio/wav;base64,${"A".repeat(length)}`;
+
   describe("GET /settings/daemon", () => {
     test("returns default settings", async () => {
       const res = await fetchSocket("/settings/daemon");
@@ -74,250 +84,86 @@ describe("Settings Routes", () => {
 
   describe("PUT /settings/daemon", () => {
     test("updates preserveSessions", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preserveSessions: true }),
-      });
+      const res = await put({ preserveSessions: true });
       expect(res.status).toBe(200);
       const data = await res.json();
       expect(data.settings.preserveSessions).toBe(true);
       expect(data.settings.defaultPolicyAction).toBe("ask");
     });
 
-    test("updates defaultPolicyAction to deny", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultPolicyAction: "deny" }),
-      });
+    test.each([
+      ["defaultPolicyAction", "deny"],
+      ["forwardSshAuthSock", false],
+      ["codexHostAccessProfileEnabled", true],
+    ])("updates %s to %s", async (key, value) => {
+      const res = await put({ [key]: value });
       expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.settings.defaultPolicyAction).toBe("deny");
-    });
-
-    test("updates forwardSshAuthSock", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ forwardSshAuthSock: false }),
-      });
-      expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.settings.forwardSshAuthSock).toBe(false);
-    });
-
-    test("updates codexHostAccessProfileEnabled", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codexHostAccessProfileEnabled: true }),
-      });
-      expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.settings.codexHostAccessProfileEnabled).toBe(true);
+      expect((await res.json()).settings[key]).toBe(value);
     });
 
     test("updates defaultPolicyAction back to ask", async () => {
-      await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultPolicyAction: "deny" }),
-      });
+      await put({ defaultPolicyAction: "deny" });
 
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultPolicyAction: "ask" }),
-      });
+      const res = await put({ defaultPolicyAction: "ask" });
       expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.settings.defaultPolicyAction).toBe("ask");
+      expect((await res.json()).settings.defaultPolicyAction).toBe("ask");
     });
 
-    test("rejects invalid defaultPolicyAction", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultPolicyAction: "allow" }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("defaultPolicyAction");
-    });
-
-    test("rejects invalid preserveSessions type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preserveSessions: "yes" }),
-      });
-      expect(res.status).toBe(400);
-    });
-
-    test("rejects invalid forwardSshAuthSock type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ forwardSshAuthSock: "yes" }),
-      });
-      expect(res.status).toBe(400);
-    });
-
-    test("rejects invalid codexHostAccessProfileEnabled type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codexHostAccessProfileEnabled: "yes" }),
-      });
-      expect(res.status).toBe(400);
-    });
-
-    test("rejects invalid notificationsEnabled type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notificationsEnabled: "yes" }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("notificationsEnabled");
-    });
-
-    test("rejects invalid systemNotificationsEnabled type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ systemNotificationsEnabled: "yes" }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("systemNotificationsEnabled");
-    });
-
-    test("rejects invalid notificationSoundsEnabled type", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notificationSoundsEnabled: "yes" }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("notificationSoundsEnabled");
-    });
-
-    test("rejects invalid notificationEventDefaults shape", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationEventDefaults: {
-            "session.turn_completed": "yes",
-          },
-        }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("notificationEventDefaults");
-    });
-
-    test("rejects invalid notificationSoundMap shape", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+    test.each([
+      ['defaultPolicyAction must be "ask" or "deny"', { defaultPolicyAction: "allow" }],
+      ["preserveSessions must be a boolean", { preserveSessions: "yes" }],
+      ["forwardSshAuthSock must be a boolean", { forwardSshAuthSock: "yes" }],
+      ["codexHostAccessProfileEnabled must be a boolean", { codexHostAccessProfileEnabled: "yes" }],
+      ["notificationsEnabled must be a boolean", { notificationsEnabled: "yes" }],
+      ["systemNotificationsEnabled must be a boolean", { systemNotificationsEnabled: "yes" }],
+      ["notificationSoundsEnabled must be a boolean", { notificationSoundsEnabled: "yes" }],
+      [
+        "notificationEventDefaults must be an object with boolean values",
+        { notificationEventDefaults: { "session.turn_completed": "yes" } },
+      ],
+      [
+        "notificationSoundMap must be an object with string values",
+        { notificationSoundMap: { "session.turn_completed": true } },
+      ],
+      [
+        "notificationEventDefaults must contain at most 128 entries",
+        {
+          notificationEventDefaults: Object.fromEntries(
+            Array.from({ length: 129 }, (_value, index) => [`event.${index}`, index % 2 === 0])
+          ),
+        },
+      ],
+      ["notificationSoundMap values must not be empty", { notificationSoundMap: { default: "" } }],
+      [
+        "notificationSoundMap values must be at most 700000 bytes",
+        { notificationSoundMap: { default: sound(700_001) } },
+      ],
+      [
+        "notificationSoundMap total payload must be at most 900000 bytes",
+        {
           notificationSoundMap: {
-            "session.turn_completed": true,
+            default: sound(320_000),
+            "session.turn_completed": sound(320_000),
+            "session.permission_required": sound(320_000),
           },
-        }),
-      });
+        },
+      ],
+      [
+        "wsPtyPasteCanaryPercent must be between 0 and 100",
+        { terminalFeatures: { wsPtyPasteCanaryPercent: 101 } },
+      ],
+    ])("rejects a wrong value: %s", async (error, body) => {
+      const res = await put(body);
       expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("notificationSoundMap");
-    });
-
-    test("rejects notificationEventDefaults with too many entries", async () => {
-      const tooManyEntries = Object.fromEntries(
-        Array.from({ length: 129 }, (_value, index) => [`event.${index}`, index % 2 === 0])
-      );
-
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationEventDefaults: tooManyEntries,
-        }),
-      });
-
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("at most 128 entries");
-    });
-
-    test("rejects notificationSoundMap with empty values", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationSoundMap: {
-            default: "",
-          },
-        }),
-      });
-
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("must not be empty");
-    });
-
-    test("rejects notificationSoundMap values that exceed per-entry byte limit", async () => {
-      const tooLargeSoundValue = `data:audio/wav;base64,${"A".repeat(700_001)}`;
-
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationSoundMap: {
-            default: tooLargeSoundValue,
-          },
-        }),
-      });
-
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("at most 700000 bytes");
-    });
-
-    test("rejects notificationSoundMap payloads that exceed total byte limit", async () => {
-      const mediumSoundValue = `data:audio/wav;base64,${"A".repeat(320_000)}`;
-
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationSoundMap: {
-            default: mediumSoundValue,
-            "session.turn_completed": mediumSoundValue,
-            "session.permission_required": mediumSoundValue,
-          },
-        }),
-      });
-
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("total payload");
+      expect((await res.json()).error).toBe(error);
     });
 
     test("updates both settings at once", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          preserveSessions: true,
-          defaultPolicyAction: "deny",
-          forwardSshAuthSock: false,
-          codexHostAccessProfileEnabled: true,
-        }),
+      const res = await put({
+        preserveSessions: true,
+        defaultPolicyAction: "deny",
+        forwardSshAuthSock: false,
+        codexHostAccessProfileEnabled: true,
       });
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -328,21 +174,17 @@ describe("Settings Routes", () => {
     });
 
     test("updates notification settings", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          notificationsEnabled: true,
-          systemNotificationsEnabled: true,
-          notificationSoundsEnabled: false,
-          notificationEventDefaults: {
-            "session.turn_completed": true,
-            "session.permission_required": false,
-          },
-          notificationSoundMap: {
-            "session.turn_completed": "chime",
-          },
-        }),
+      const res = await put({
+        notificationsEnabled: true,
+        systemNotificationsEnabled: true,
+        notificationSoundsEnabled: false,
+        notificationEventDefaults: {
+          "session.turn_completed": true,
+          "session.permission_required": false,
+        },
+        notificationSoundMap: {
+          "session.turn_completed": "chime",
+        },
       });
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -359,19 +201,15 @@ describe("Settings Routes", () => {
     });
 
     test("updates terminal feature flags and rollout percentages", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          terminalFeatures: {
-            wsPtyPasteEnabled: false,
-            latencyProbesEnabled: false,
-            diagnosticsPanelEnabled: true,
-            wsPtyPasteCanaryPercent: 45,
-            latencyProbesCanaryPercent: 20,
-            diagnosticsPanelCanaryPercent: 10,
-          },
-        }),
+      const res = await put({
+        terminalFeatures: {
+          wsPtyPasteEnabled: false,
+          latencyProbesEnabled: false,
+          diagnosticsPanelEnabled: true,
+          wsPtyPasteCanaryPercent: 45,
+          latencyProbesCanaryPercent: 20,
+          diagnosticsPanelCanaryPercent: 10,
+        },
       });
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -381,21 +219,6 @@ describe("Settings Routes", () => {
       expect(data.settings.terminalFeatures.wsPtyPasteCanaryPercent).toBe(45);
       expect(data.settings.terminalFeatures.latencyProbesCanaryPercent).toBe(20);
       expect(data.settings.terminalFeatures.diagnosticsPanelCanaryPercent).toBe(10);
-    });
-
-    test("rejects invalid terminal feature rollout percentage", async () => {
-      const res = await fetchSocket("/settings/daemon", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          terminalFeatures: {
-            wsPtyPasteCanaryPercent: 101,
-          },
-        }),
-      });
-      expect(res.status).toBe(400);
-      const data = await res.json();
-      expect(data.error).toContain("wsPtyPasteCanaryPercent");
     });
 
     test("rejects invalid JSON", async () => {

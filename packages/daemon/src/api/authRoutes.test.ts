@@ -11,6 +11,22 @@ import {
 } from "./authRoutes";
 import type { RouteContext } from "./routes";
 
+const password = "test-password-123";
+
+const post = (path: string, body: object, cookie?: string) =>
+  new Request(new URL(path, "http://localhost"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(cookie && { Cookie: cookie }) },
+    body: JSON.stringify(body),
+  });
+
+function readOnboardingToken(response: Response) {
+  const cookies = response.headers.get("Set-Cookie") ?? "";
+  const token = cookies.match(/codepiper_onboarding=([a-f0-9]{64})/)?.[1];
+  if (!token) throw new Error("Expected onboarding token cookie");
+  return token;
+}
+
 describe("authRoutes onboarding MFA hardening", () => {
   let db: Database;
   let authService: AuthService;
@@ -29,13 +45,7 @@ describe("authRoutes onboarding MFA hardening", () => {
   });
 
   it("auth setup returns onboarding requirement and onboarding cookie", async () => {
-    const req = new Request("http://localhost/auth/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "test-password-123" }),
-    });
-
-    const response = await handleAuthSetup(req, ctx);
+    const response = await handleAuthSetup(post("/auth/setup", { password }), ctx);
     expect(response.status).toBe(200);
 
     const body = await response.json();
@@ -49,21 +59,16 @@ describe("authRoutes onboarding MFA hardening", () => {
   });
 
   it("adds Secure cookie attribute on HTTPS auth setup responses", async () => {
-    const req = new Request("https://example.com/auth/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "test-password-123" }),
-    });
-
-    const response = await handleAuthSetup(req, ctx);
+    const response = await handleAuthSetup(
+      post("https://example.com/auth/setup", { password }),
+      ctx
+    );
     expect(response.status).toBe(200);
-
-    const setCookie = response.headers.get("Set-Cookie") ?? "";
-    expect(setCookie).toContain("Secure");
+    expect(response.headers.get("Set-Cookie") ?? "").toContain("Secure");
   });
 
   it("auth status reports onboardingPending without mfaSetupRequired when onboarding cookie is absent", async () => {
-    await authService.setupPassword("test-password-123");
+    await authService.setupPassword(password);
     const req = new Request("http://localhost/auth/status");
 
     const response = await handleAuthStatus(req, ctx);
@@ -77,22 +82,9 @@ describe("authRoutes onboarding MFA hardening", () => {
   });
 
   it("auth status reports mfaSetupRequired when onboarding cookie is valid", async () => {
-    const setupReq = new Request("http://localhost/auth/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "test-password-123" }),
-    });
-    const setupResponse = await handleAuthSetup(setupReq, ctx);
-    const setupCookieHeader = setupResponse.headers.get("Set-Cookie") ?? "";
-    const onboardingToken = setupCookieHeader.match(/codepiper_onboarding=([a-f0-9]{64})/)?.[1];
-    if (!onboardingToken) {
-      throw new Error("Expected onboarding token cookie");
-    }
-
+    const setup = await handleAuthSetup(post("/auth/setup", { password }), ctx);
     const req = new Request("http://localhost/auth/status", {
-      headers: {
-        Cookie: `codepiper_onboarding=${onboardingToken}`,
-      },
+      headers: { Cookie: `codepiper_onboarding=${readOnboardingToken(setup)}` },
     });
 
     const response = await handleAuthStatus(req, ctx);
@@ -105,61 +97,31 @@ describe("authRoutes onboarding MFA hardening", () => {
   });
 
   it("mfa verify with onboarding cookie issues session and clears onboarding state", async () => {
-    const setupReq = new Request("http://localhost/auth/setup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "test-password-123" }),
-    });
-    const setupResponse = await handleAuthSetup(setupReq, ctx);
-    const setupCookieHeader = setupResponse.headers.get("Set-Cookie") ?? "";
-    const onboardingToken = setupCookieHeader.match(/codepiper_onboarding=([a-f0-9]{64})/)?.[1];
-    if (!onboardingToken) {
-      throw new Error("Expected onboarding token cookie");
-    }
+    const setup = await handleAuthSetup(post("/auth/setup", { password }), ctx);
+    const cookie = `codepiper_onboarding=${readOnboardingToken(setup)}`;
+    const { secret } = await authService.generateTotpSetup();
+    const totpCode = new OTPAuth.TOTP({ secret }).generate();
 
-    const setup = await authService.generateTotpSetup();
-    const totp = new OTPAuth.TOTP({
-      issuer: "CodePiper",
-      label: "admin",
-      algorithm: "SHA1",
-      digits: 6,
-      period: 30,
-      secret: OTPAuth.Secret.fromBase32(setup.secret),
-    });
-    const validCode = totp.generate();
-
-    const verifyReq = new Request("http://localhost/auth/mfa/verify", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Cookie: `codepiper_onboarding=${onboardingToken}`,
-      },
-      body: JSON.stringify({ totpCode: validCode }),
-    });
-
-    const verifyResponse = await handleMfaVerify(verifyReq, ctx);
-    expect(verifyResponse.status).toBe(200);
-    const verifyBody = await verifyResponse.json();
-    expect(Array.isArray(verifyBody.recoveryCodes)).toBe(true);
-    expect(typeof verifyBody.token).toBe("string");
+    const response = await handleMfaVerify(post("/auth/mfa/verify", { totpCode }, cookie), ctx);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(Array.isArray(body.recoveryCodes)).toBe(true);
+    expect(typeof body.token).toBe("string");
 
     expect(authService.isMfaSetupPending()).toBe(false);
-    expect(authService.validateSession(hashToken(verifyBody.token))).toBe(true);
+    expect(authService.validateSession(hashToken(body.token))).toBe(true);
 
-    const verifySetCookie = verifyResponse.headers.get("Set-Cookie") ?? "";
-    expect(verifySetCookie).toContain("codepiper_session=");
-    expect(verifySetCookie).toContain("codepiper_onboarding=;");
+    const setCookie = response.headers.get("Set-Cookie") ?? "";
+    expect(setCookie).toContain("codepiper_session=");
+    expect(setCookie).toContain("codepiper_onboarding=;");
   });
 
   it("cli reset-password can generate and return a secure password", async () => {
     await authService.resetPassword("initial-password-123");
-    const req = new Request("http://localhost/auth/cli/reset-password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ generate: true }),
-    });
-
-    const response = await handleCliResetPassword(req, ctx);
+    const response = await handleCliResetPassword(
+      post("/auth/cli/reset-password", { generate: true }),
+      ctx
+    );
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.ok).toBe(true);

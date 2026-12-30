@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventBus } from "@codepiper/core";
 import { Database } from "../db/db";
 import { SessionManager } from "../sessions/sessionManager";
@@ -9,17 +10,12 @@ import { createServer, type DaemonServer } from "./server";
 describe("Policy Routes Integration", () => {
   let server: DaemonServer;
   let sessionManager: SessionManager;
+  let tempDir: string;
   let socketPath: string;
 
   beforeEach(async () => {
-    // Use unique paths for each test to avoid conflicts
-    const testId = Math.random().toString(36).substring(7);
-    socketPath = `/tmp/codepiper-policy-${testId}.sock`;
-
-    // Clean up any existing files
-    if (existsSync(socketPath)) {
-      await rm(socketPath);
-    }
+    tempDir = mkdtempSync(join(tmpdir(), "codepiper-policy-"));
+    socketPath = join(tempDir, "test.sock");
 
     const db = new Database(":memory:");
     await db.init();
@@ -31,129 +27,51 @@ describe("Policy Routes Integration", () => {
 
   afterEach(async () => {
     // Stop all sessions before closing server/DB to avoid "closed database" errors
-    if (sessionManager) {
-      await sessionManager.stopAll();
-    }
+    await sessionManager?.stopAll();
     await server.stop();
-
-    // Clean up files
-    if (existsSync(socketPath)) {
-      await rm(socketPath);
-    }
+    rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("should handle GET /policies", async () => {
-    const res = await fetch("http://localhost/policies", {
-      unix: socketPath,
-    });
+  it("lists, creates, reads, updates and deletes a policy over the socket", async () => {
+    const api = async (method: string, path: string, body?: object) => {
+      const response = await fetch(`http://localhost${path}`, {
+        unix: socketPath,
+        method,
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() };
+    };
 
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.policies).toEqual([]);
-  });
+    const empty = await api("GET", "/policies");
+    expect(empty.status).toBe(200);
+    expect(empty.body.policies).toEqual([]);
 
-  it("should handle POST /policies", async () => {
-    const policy = {
+    const created = await api("POST", "/policies", {
       id: "test-policy",
       name: "Test Policy",
       description: "Integration test policy",
       enabled: true,
       priority: 10,
       sessionId: null,
-      rules: [
-        {
-          id: "rule-1",
-          action: "allow",
-          tool: "Read",
-          reason: "Safe operation",
-        },
-      ],
-    };
-
-    const res = await fetch("http://localhost/policies", {
-      unix: socketPath,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(policy),
+      rules: [{ id: "rule-1", action: "allow", tool: "Read", reason: "Safe operation" }],
     });
+    expect(created.status).toBe(201);
+    expect(created.body.policy.id).toBe("test-policy");
+    expect(created.body.policy.name).toBe("Test Policy");
 
-    expect(res.status).toBe(201);
-    const body = await res.json();
-    expect(body.policy.id).toBe("test-policy");
-    expect(body.policy.name).toBe("Test Policy");
-  });
+    const read = await api("GET", "/policies/test-policy");
+    expect(read.status).toBe(200);
+    expect(read.body.policy.id).toBe("test-policy");
 
-  it("should handle GET /policies/:id", async () => {
-    server.db.createPolicy({
-      id: "get-test",
-      name: "Get Test",
-      enabled: true,
-      priority: 0,
-      sessionId: null,
-      rules: [{ id: "rule-1", action: "allow" }],
-    });
+    const change = { name: "Updated Name", priority: 50 };
+    const updated = await api("PUT", "/policies/test-policy", change);
+    expect(updated.status).toBe(200);
+    expect(updated.body.policy.name).toBe("Updated Name");
+    expect(updated.body.policy.priority).toBe(50);
 
-    const res = await fetch("http://localhost/policies/get-test", {
-      unix: socketPath,
-    });
-
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.policy.id).toBe("get-test");
-  });
-
-  it("should handle PUT /policies/:id", async () => {
-    server.db.createPolicy({
-      id: "update-test",
-      name: "Original Name",
-      enabled: true,
-      priority: 0,
-      sessionId: null,
-      rules: [{ id: "rule-1", action: "allow" }],
-    });
-
-    const res = await fetch("http://localhost/policies/update-test", {
-      unix: socketPath,
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "Updated Name", priority: 50 }),
-    });
-
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.policy.name).toBe("Updated Name");
-    expect(body.policy.priority).toBe(50);
-  });
-
-  it("should handle DELETE /policies/:id", async () => {
-    server.db.createPolicy({
-      id: "delete-test",
-      name: "Delete Test",
-      enabled: true,
-      priority: 0,
-      sessionId: null,
-      rules: [{ id: "rule-1", action: "allow" }],
-    });
-
-    const res = await fetch("http://localhost/policies/delete-test", {
-      unix: socketPath,
-      method: "DELETE",
-    });
-
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.success).toBe(true);
-
-    // Verify deletion
-    const policy = server.db.getPolicy("delete-test");
-    expect(policy).toBeUndefined();
-  });
-
-  it("should return 404 for non-existent policy", async () => {
-    const res = await fetch("http://localhost/policies/non-existent", {
-      unix: socketPath,
-    });
-
-    expect(res.status).toBe(404);
+    const deleted = await api("DELETE", "/policies/test-policy");
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.success).toBe(true);
+    expect((await api("GET", "/policies/test-policy")).status).toBe(404);
   });
 });

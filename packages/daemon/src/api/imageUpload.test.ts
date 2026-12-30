@@ -6,117 +6,63 @@ import { handleUploadImage } from "./routes";
 import { validateImageUpload } from "./validation";
 
 describe("validateImageUpload", () => {
-  function makeFormData(file: File): FormData {
-    const fd = new FormData();
-    fd.append("image", file);
-    return fd;
+  function validate(name: string, type: string, data: BlobPart = "x") {
+    const form = new FormData();
+    form.append("image", new File([data], name, { type }));
+    return validateImageUpload(form);
   }
 
-  test("accepts valid PNG image", () => {
-    const file = new File([new Uint8Array(100)], "test.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
+  test.each([
+    ["image/png", "test.png"],
+    ["image/jpeg", "photo.jpg"],
+    ["image/gif", "animation.gif"],
+    ["image/webp", "image.webp"],
+  ])("accepts %s", (type, name) => {
+    const result = validate(name, type);
     expect(result.valid).toBe(true);
     expect(result.file).toBeDefined();
-    expect(result.sanitizedName).toBe("test.png");
-  });
-
-  test("accepts valid JPEG image", () => {
-    const file = new File([new Uint8Array(100)], "photo.jpg", { type: "image/jpeg" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
-    expect(result.sanitizedName).toBe("photo.jpg");
-  });
-
-  test("accepts valid GIF image", () => {
-    const file = new File([new Uint8Array(100)], "animation.gif", { type: "image/gif" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
-  });
-
-  test("accepts valid WebP image", () => {
-    const file = new File([new Uint8Array(100)], "image.webp", { type: "image/webp" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
+    expect(result.sanitizedName).toBe(name);
   });
 
   test("rejects missing image field", () => {
-    const fd = new FormData();
-    const result = validateImageUpload(fd);
+    const result = validateImageUpload(new FormData());
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing required field: image");
   });
 
   test("rejects non-file image field", () => {
-    const fd = new FormData();
-    fd.append("image", "not-a-file");
-    const result = validateImageUpload(fd);
+    const form = new FormData();
+    form.append("image", "not-a-file");
+    const result = validateImageUpload(form);
     expect(result.valid).toBe(false);
     expect(result.error).toContain("Missing required field: image");
   });
 
-  test("rejects empty file", () => {
-    const file = new File([], "empty.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
+  test.each([
+    ["Image file is empty", "empty.png", "image/png", ""],
+    [
+      "Image too large (11.0MB, max 10MB)",
+      "huge.png",
+      "image/png",
+      new Uint8Array(11 * 1024 * 1024),
+    ],
+    ["Invalid image type: application/pdf", "doc.pdf", "application/pdf", "x"],
+    ["Invalid image type: text/plain", "text.txt", "text/plain", "hello"],
+  ])("rejects a file: %s", (error, name, type, data) => {
+    const result = validate(name, type, data);
     expect(result.valid).toBe(false);
-    expect(result.error).toContain("empty");
+    expect(result.error).toContain(error);
   });
 
-  test("rejects oversized file (>10MB)", () => {
-    const bigData = new Uint8Array(11 * 1024 * 1024); // 11MB
-    const file = new File([bigData], "huge.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("too large");
-    expect(result.error).toContain("10MB");
-  });
-
-  test("rejects non-image MIME types", () => {
-    const file = new File([new Uint8Array(100)], "doc.pdf", { type: "application/pdf" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("Invalid image type");
-  });
-
-  test("rejects text/plain MIME type", () => {
-    const file = new File(["hello"], "text.txt", { type: "text/plain" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("Invalid image type");
-  });
-
-  test("sanitizes filename with path traversal", () => {
-    const file = new File([new Uint8Array(100)], "../../etc/passwd.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
+  test.each([
+    ["../../etc/passwd.png", "passwd.png"],
+    ["my file (1)!@#$.png", "my_file__1_____.png"],
+    ["..hidden.png", "hidden.png"],
+    ["C:\\Users\\test\\image.png", "image.png"],
+  ])("cleans the file name %s to %s", (name, cleaned) => {
+    const result = validate(name, "image/png");
     expect(result.valid).toBe(true);
-    expect(result.sanitizedName).toBe("passwd.png");
-    expect(result.sanitizedName).not.toContain("..");
-    expect(result.sanitizedName).not.toContain("/");
-  });
-
-  test("sanitizes filename with special characters", () => {
-    const file = new File([new Uint8Array(100)], "my file (1)!@#$.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
-    expect(result.sanitizedName).not.toContain(" ");
-    expect(result.sanitizedName).not.toContain("!");
-    expect(result.sanitizedName).not.toContain("@");
-    expect(result.sanitizedName).toContain(".png");
-  });
-
-  test("sanitizes filename with leading dots", () => {
-    const file = new File([new Uint8Array(100)], "..hidden.png", { type: "image/png" });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
-    expect(result.sanitizedName).not.toMatch(/^\./);
-  });
-
-  test("handles filename with backslash paths (Windows-style)", () => {
-    const file = new File([new Uint8Array(100)], "C:\\Users\\test\\image.png", {
-      type: "image/png",
-    });
-    const result = validateImageUpload(makeFormData(file));
-    expect(result.valid).toBe(true);
-    expect(result.sanitizedName).toBe("image.png");
+    expect(result.sanitizedName).toBe(cleaned);
   });
 });
 

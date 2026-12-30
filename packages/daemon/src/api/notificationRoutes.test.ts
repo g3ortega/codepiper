@@ -39,55 +39,38 @@ describe("Notification Routes", () => {
     } catch {}
   });
 
-  function fetchSocket(urlPath: string, init?: RequestInit) {
+  function send(method: string, urlPath: string, body?: object) {
     return fetch(`http://localhost${urlPath}`, {
-      ...init,
       unix: socketPath,
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     } as any);
   }
 
   function createSession(sessionId: string, provider: "claude-code" | "codex" = "claude-code") {
-    db.createSession({
-      id: sessionId,
-      provider,
-      cwd: "/tmp",
-      status: "RUNNING",
-    });
+    db.createSession({ id: sessionId, provider, cwd: "/tmp", status: "RUNNING" });
   }
 
   function createNotification(
     sessionId: string,
-    overrides: { eventType?: string; title?: string; readAt?: Date; readSource?: string } = {}
+    { eventType = "session.turn_completed", title = "Claude finished" } = {}
   ) {
     return db.insertSessionNotificationWithStatus({
       sessionId,
       provider: "claude-code",
-      eventType: overrides.eventType ?? "session.turn_completed",
-      title: overrides.title ?? "Claude finished",
+      eventType,
+      title,
       payload: { sessionId },
-      readAt: overrides.readAt,
-      readSource: overrides.readSource,
     }).id;
   }
 
-  function createPushSubscriptionPayload(
-    overrides: {
-      endpoint?: string;
-      p256dh?: string;
-      auth?: string;
-      expirationTime?: number | null;
-    } = {}
-  ) {
-    return {
-      endpoint: overrides.endpoint ?? "https://push.example/endpoint-1",
-      expirationTime:
-        overrides.expirationTime === undefined ? 1_800_000_000_000 : overrides.expirationTime,
-      keys: {
-        p256dh: overrides.p256dh ?? "p256dh-key",
-        auth: overrides.auth ?? "auth-key",
-      },
-    };
-  }
+  const subscriptions = "/notifications/push/subscriptions";
+  const subscription = {
+    endpoint: "https://push.example/endpoint-1",
+    expirationTime: 1_800_000_000_000,
+    keys: { p256dh: "p256dh-key", auth: "auth-key" },
+  };
 
   test("GET /notifications returns notification list with filters", async () => {
     createSession("session-1", "claude-code");
@@ -101,20 +84,16 @@ describe("Notification Routes", () => {
     const id3 = createNotification("session-2", { title: "s2-1" });
     db.markSessionNotificationRead(id2, "click");
 
-    const res = await fetchSocket("/notifications?sessionId=session-1");
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.notifications.map((n: any) => n.id)).toEqual([id2, id1]);
-
-    const unreadRes = await fetchSocket("/notifications?unreadOnly=true");
-    expect(unreadRes.status).toBe(200);
-    const unreadData = await unreadRes.json();
-    expect(unreadData.notifications.map((n: any) => n.id)).toEqual([id3, id1]);
-
-    const beforeRes = await fetchSocket(`/notifications?before=${id3}&limit=2`);
-    expect(beforeRes.status).toBe(200);
-    const beforeData = await beforeRes.json();
-    expect(beforeData.notifications.map((n: any) => n.id)).toEqual([id2, id1]);
+    for (const [query, ids] of [
+      ["sessionId=session-1", [id2, id1]],
+      ["unreadOnly=true", [id3, id1]],
+      [`before=${id3}&limit=2`, [id2, id1]],
+    ] as const) {
+      const res = await send("GET", `/notifications?${query}`);
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.notifications.map((n: any) => n.id)).toEqual(ids);
+    }
   });
 
   test("GET /notifications/counts returns unread totals", async () => {
@@ -126,48 +105,35 @@ describe("Notification Routes", () => {
     createNotification("session-2");
     db.markSessionNotificationRead(readId, "click");
 
-    const res = await fetchSocket("/notifications/counts");
+    const res = await send("GET", "/notifications/counts");
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.counts.totalUnread).toBe(2);
-    expect(data.counts.bySession).toEqual({
-      "session-1": 1,
-      "session-2": 1,
-    });
+    expect(data.counts.bySession).toEqual({ "session-1": 1, "session-2": 1 });
   });
 
   test("GET /notifications/push/status returns daemon push runtime status", async () => {
-    const initial = await fetchSocket("/notifications/push/status");
-    expect(initial.status).toBe(200);
-    const initialData = await initial.json();
-    expect(initialData.status.enabled).toBe(false);
-    expect(initialData.status.configured).toBe(false);
-    expect(initialData.status.publicKey).toBeNull();
-    expect(initialData.status.reasons).toEqual(expect.arrayContaining(["feature_disabled"]));
-
+    const expectDisabled = async () => {
+      const res = await send("GET", "/notifications/push/status");
+      expect(res.status).toBe(200);
+      const { status } = await res.json();
+      expect(status.enabled).toBe(false);
+      expect(status.configured).toBe(false);
+      expect(status.publicKey).toBeNull();
+      expect(status.reasons).toEqual(expect.arrayContaining(["feature_disabled"]));
+    };
+    await expectDisabled();
     db.updateDaemonSettings({
       notificationsEnabled: true,
       systemNotificationsEnabled: true,
     });
-
-    const updated = await fetchSocket("/notifications/push/status");
-    expect(updated.status).toBe(200);
-    const updatedData = await updated.json();
-    expect(updatedData.status.enabled).toBe(false);
-    expect(updatedData.status.configured).toBe(false);
-    expect(updatedData.status.publicKey).toBeNull();
-    expect(updatedData.status.reasons).toEqual(expect.arrayContaining(["feature_disabled"]));
+    await expectDisabled();
   });
 
   test("POST /notifications/push/test returns skipped result when push runtime is unavailable", async () => {
-    const response = await fetchSocket("/notifications/push/test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
+    const response = await send("POST", "/notifications/push/test", {});
     expect(response.status).toBe(200);
-    const data = await response.json();
-    expect(data.result).toEqual({
+    expect((await response.json()).result).toEqual({
       attempted: 0,
       delivered: 0,
       expired: 0,
@@ -190,19 +156,12 @@ describe("Notification Routes", () => {
       countEvents.push(event as Record<string, unknown>);
     });
 
-    const first = await fetchSocket(`/notifications/${notificationId}/read`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ readSource: "click" }),
-    });
+    const path = `/notifications/${notificationId}/read`;
+    const first = await send("POST", path, { readSource: "click" });
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ success: true, changed: true });
 
-    const second = await fetchSocket(`/notifications/${notificationId}/read`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ readSource: "bulk" }),
-    });
+    const second = await send("POST", path, { readSource: "bulk" });
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ success: true, changed: false });
 
@@ -224,16 +183,14 @@ describe("Notification Routes", () => {
     createNotification("session-1");
     createNotification("session-2");
 
-    const scopedRes = await fetchSocket("/notifications/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: "session-1", readSource: "open_session" }),
+    const scopedRes = await send("POST", "/notifications/read", {
+      sessionId: "session-1",
+      readSource: "open_session",
     });
     expect(scopedRes.status).toBe(200);
-    const scopedData = await scopedRes.json();
-    expect(scopedData.updated).toBe(2);
+    expect((await scopedRes.json()).updated).toBe(2);
 
-    const countsRes = await fetchSocket("/notifications/counts");
+    const countsRes = await send("GET", "/notifications/counts");
     expect(countsRes.status).toBe(200);
     const countsData = await countsRes.json();
     expect(countsData.counts.totalUnread).toBe(1);
@@ -242,210 +199,93 @@ describe("Notification Routes", () => {
 
   test("session notification prefs endpoints read and update prefs", async () => {
     createSession("session-1");
+    const prefs = "/sessions/session-1/notifications/prefs";
 
-    const getDefault = await fetchSocket("/sessions/session-1/notifications/prefs");
+    const getDefault = await send("GET", prefs);
     expect(getDefault.status).toBe(200);
     const defaultData = await getDefault.json();
     expect(defaultData.prefs.sessionId).toBe("session-1");
     expect(defaultData.prefs.enabled).toBeNull();
 
-    const putRes = await fetchSocket("/sessions/session-1/notifications/prefs", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: false }),
-    });
+    const putRes = await send("PUT", prefs, { enabled: false });
     expect(putRes.status).toBe(200);
-    const putData = await putRes.json();
-    expect(putData.prefs.enabled).toBe(false);
+    expect((await putRes.json()).prefs.enabled).toBe(false);
 
-    const getUpdated = await fetchSocket("/sessions/session-1/notifications/prefs");
+    const getUpdated = await send("GET", prefs);
     expect(getUpdated.status).toBe(200);
-    const updatedData = await getUpdated.json();
-    expect(updatedData.prefs.enabled).toBe(false);
+    expect((await getUpdated.json()).prefs.enabled).toBe(false);
   });
 
   test("push subscription endpoints upsert, list, and delete subscriptions", async () => {
-    const initialList = await fetchSocket("/notifications/push/subscriptions");
+    const initialList = await send("GET", subscriptions);
     expect(initialList.status).toBe(200);
-    const initialData = await initialList.json();
-    expect(initialData.subscriptions).toEqual([]);
+    expect((await initialList.json()).subscriptions).toEqual([]);
 
-    const putFirst = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(createPushSubscriptionPayload()),
-    });
+    const putFirst = await send("PUT", subscriptions, subscription);
     expect(putFirst.status).toBe(200);
     const putFirstData = await putFirst.json();
     expect(putFirstData.subscription.endpoint).toBe("https://push.example/endpoint-1");
     expect(putFirstData.subscription.expirationTime).toBe(1_800_000_000_000);
 
-    const putUpdate = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        createPushSubscriptionPayload({
-          expirationTime: null,
-        })
-      ),
-    });
+    const putUpdate = await send("PUT", subscriptions, { ...subscription, expirationTime: null });
     expect(putUpdate.status).toBe(200);
-    const putUpdateData = await putUpdate.json();
-    expect(putUpdateData.subscription.expirationTime).toBeNull();
+    expect((await putUpdate.json()).subscription.expirationTime).toBeNull();
 
-    const listAfterUpsert = await fetchSocket("/notifications/push/subscriptions");
+    const listAfterUpsert = await send("GET", subscriptions);
     expect(listAfterUpsert.status).toBe(200);
     const listAfterUpsertData = await listAfterUpsert.json();
     expect(listAfterUpsertData.subscriptions).toHaveLength(1);
     expect(listAfterUpsertData.subscriptions[0].endpoint).toBe("https://push.example/endpoint-1");
     expect(listAfterUpsertData.subscriptions[0].expirationTime).toBeNull();
 
-    const deleteFirst = await fetchSocket("/notifications/push/subscriptions", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint: "https://push.example/endpoint-1" }),
-    });
-    expect(deleteFirst.status).toBe(200);
-    expect(await deleteFirst.json()).toEqual({ success: true, deleted: true });
-
-    const deleteAgain = await fetchSocket("/notifications/push/subscriptions", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint: "https://push.example/endpoint-1" }),
-    });
-    expect(deleteAgain.status).toBe(200);
-    expect(await deleteAgain.json()).toEqual({ success: true, deleted: false });
+    for (const deleted of [true, false]) {
+      const res = await send("DELETE", subscriptions, { endpoint: subscription.endpoint });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true, deleted });
+    }
   });
 
   test("push subscription endpoint validation enforces https with localhost http exception", async () => {
-    const insecureRemote = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        createPushSubscriptionPayload({
-          endpoint: "http://push.example/insecure",
-        })
-      ),
-    });
-    expect(insecureRemote.status).toBe(400);
+    const put = (endpoint: string) => send("PUT", subscriptions, { ...subscription, endpoint });
+    expect((await put("http://push.example/insecure")).status).toBe(400);
 
-    const localhostHttp = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        createPushSubscriptionPayload({
-          endpoint: "http://localhost:8787/dev-push",
-        })
-      ),
-    });
+    const localhostHttp = await put("http://localhost:8787/dev-push");
     expect(localhostHttp.status).toBe(200);
     const localhostData = await localhostHttp.json();
     expect(localhostData.subscription.endpoint).toBe("http://localhost:8787/dev-push");
 
-    const withCredentials = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        createPushSubscriptionPayload({
-          endpoint: "https://user:pass@push.example/endpoint",
-        })
-      ),
-    });
-    expect(withCredentials.status).toBe(400);
+    expect((await put("https://user:pass@push.example/endpoint")).status).toBe(400);
   });
 
   test("returns validation errors for invalid notification queries and payloads", async () => {
     createSession("session-1");
     createNotification("session-1");
 
-    const badUnread = await fetchSocket("/notifications?unreadOnly=1");
-    expect(badUnread.status).toBe(400);
-
-    const badBefore = await fetchSocket("/notifications?before=0");
-    expect(badBefore.status).toBe(400);
-
-    const badLimit = await fetchSocket("/notifications?limit=500");
-    expect(badLimit.status).toBe(400);
-
-    const unknownSession = await fetchSocket("/notifications?sessionId=missing-session");
-    expect(unknownSession.status).toBe(404);
-
-    const badSingleRead = await fetchSocket("/notifications/1/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ readSource: "" }),
-    });
-    expect(badSingleRead.status).toBe(400);
-
-    const tooLongSingleReadSource = await fetchSocket("/notifications/1/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ readSource: "x".repeat(65) }),
-    });
-    expect(tooLongSingleReadSource.status).toBe(400);
-
-    const badBulkRead = await fetchSocket("/notifications/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: "" }),
-    });
-    expect(badBulkRead.status).toBe(400);
-
-    const tooLongBulkReadSource = await fetchSocket("/notifications/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ readSource: "x".repeat(65) }),
-    });
-    expect(tooLongBulkReadSource.status).toBe(400);
-
-    const prefsMissingSession = await fetchSocket("/sessions/missing/notifications/prefs");
-    expect(prefsMissingSession.status).toBe(404);
-
-    const badPrefsUpdate = await fetchSocket("/sessions/session-1/notifications/prefs", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: "yes" }),
-    });
-    expect(badPrefsUpdate.status).toBe(400);
-
-    const badPushKeys = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        endpoint: "https://push.example/endpoint-2",
-        keys: {
-          p256dh: "",
-          auth: "auth-key",
-        },
-      }),
-    });
-    expect(badPushKeys.status).toBe(400);
-
-    const badPushEndpoint = await fetchSocket("/notifications/push/subscriptions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        endpoint: "not-a-valid-url",
-        keys: {
-          p256dh: "p256dh-key",
-          auth: "auth-key",
-        },
-      }),
-    });
-    expect(badPushEndpoint.status).toBe(400);
-
-    const badPushDelete = await fetchSocket("/notifications/push/subscriptions", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint: "" }),
-    });
-    expect(badPushDelete.status).toBe(400);
-
-    const badPushTest = await fetchSocket("/notifications/push/test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: 42 }),
-    });
-    expect(badPushTest.status).toBe(400);
+    const { keys } = subscription;
+    const tooLong = "x".repeat(65);
+    for (const [status, method, path, body] of [
+      [400, "GET", "/notifications?unreadOnly=1"],
+      [400, "GET", "/notifications?before=0"],
+      [400, "GET", "/notifications?limit=500"],
+      [404, "GET", "/notifications?sessionId=missing-session"],
+      [400, "POST", "/notifications/1/read", { readSource: "" }],
+      [400, "POST", "/notifications/1/read", { readSource: tooLong }],
+      [400, "POST", "/notifications/read", { sessionId: "" }],
+      [400, "POST", "/notifications/read", { readSource: tooLong }],
+      [404, "GET", "/sessions/missing/notifications/prefs"],
+      [400, "PUT", "/sessions/session-1/notifications/prefs", { enabled: "yes" }],
+      [
+        400,
+        "PUT",
+        subscriptions,
+        { endpoint: "https://push.example/endpoint-2", keys: { ...keys, p256dh: "" } },
+      ],
+      [400, "PUT", subscriptions, { endpoint: "not-a-valid-url", keys }],
+      [400, "DELETE", subscriptions, { endpoint: "" }],
+      [400, "POST", "/notifications/push/test", { title: 42 }],
+    ] as const) {
+      const response = await send(method, path, body);
+      expect(response.status, `${method} ${path}`).toBe(status);
+    }
   });
 });

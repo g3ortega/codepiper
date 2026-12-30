@@ -23,10 +23,14 @@ describe("Hooks Integration", () => {
   let db: Database;
   let eventBus: EventBus;
 
-  const hookHeaders = () => ({
-    "Content-Type": "application/json",
-    "X-CodePiper-Secret": hookSecret,
-  });
+  function post(event: string, data: object, id = sessionId) {
+    return fetch("http://localhost/hooks/claude", {
+      unix: socketPath,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CodePiper-Secret": hookSecret },
+      body: JSON.stringify({ sessionId: id, event, data }),
+    });
+  }
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codepiper-test-"));
@@ -58,15 +62,7 @@ describe("Hooks Integration", () => {
     if (server) {
       await server.stop();
     }
-
-    try {
-      if (fs.existsSync(socketPath)) {
-        fs.unlinkSync(socketPath);
-      }
-      fs.rmdirSync(tempDir);
-    } catch (_err) {
-      // Ignore cleanup errors
-    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
   describe("SessionStart event", () => {
@@ -102,16 +98,7 @@ describe("Hooks Integration", () => {
         ["clear", "not-an-id", at(picked)],
         ["clear", cleared, at(cleared)],
       ] as const) {
-        const response = await fetch("http://localhost/hooks/claude", {
-          unix: socketPath,
-          method: "POST",
-          headers: hookHeaders(),
-          body: JSON.stringify({
-            sessionId,
-            event: "SessionStart",
-            data: { source, session_id: id, cwd },
-          }),
-        });
+        const response = await post("SessionStart", { source, session_id: id, cwd });
         expect(response.status).toBe(200);
         await response.json();
         const metadata = db.getSession(sessionId)?.metadata;
@@ -122,22 +109,12 @@ describe("Hooks Integration", () => {
     });
 
     test("should handle SessionStart event end-to-end", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "SessionStart",
-          data: {
-            session_id: sessionId,
-            transcript_path: "/tmp/transcripts/test-session-123.jsonl",
-            cwd: "/test/cwd",
-            model: "claude-sonnet-4-5",
-          },
-        }),
+      const response = await post("SessionStart", {
+        session_id: sessionId,
+        transcript_path: "/tmp/transcripts/test-session-123.jsonl",
+        cwd: "/test/cwd",
+        model: "claude-sonnet-4-5",
       });
-
       expect(response.status).toBe(200);
       const result = await response.json();
       expect(result.success).toBe(true);
@@ -157,20 +134,10 @@ describe("Hooks Integration", () => {
 
   describe("Notification event", () => {
     test("should handle permission_prompt notification", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Notification",
-          data: {
-            notification_type: "permission_prompt",
-            message: "Waiting for permission",
-          },
-        }),
+      const response = await post("Notification", {
+        notification_type: "permission_prompt",
+        message: "Waiting for permission",
       });
-
       expect(response.status).toBe(200);
 
       const session = server.db.getSession(sessionId);
@@ -184,25 +151,13 @@ describe("Hooks Integration", () => {
     test("creates session notification for permission_prompt when notifications are enabled", async () => {
       server.db.updateDaemonSettings({
         notificationsEnabled: true,
-        notificationEventDefaults: {
-          "session.permission_required": true,
-        },
+        notificationEventDefaults: { "session.permission_required": true },
       });
 
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Notification",
-          data: {
-            notification_type: "permission_prompt",
-            message: "Waiting for permission",
-          },
-        }),
+      const response = await post("Notification", {
+        notification_type: "permission_prompt",
+        message: "Waiting for permission",
       });
-
       expect(response.status).toBe(200);
 
       const notifications = server.db.listSessionNotifications({ sessionId });
@@ -214,20 +169,10 @@ describe("Hooks Integration", () => {
     });
 
     test("should handle idle_prompt notification", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Notification",
-          data: {
-            notification_type: "idle_prompt",
-            message: "Waiting for input",
-          },
-        }),
+      const response = await post("Notification", {
+        notification_type: "idle_prompt",
+        message: "Waiting for input",
       });
-
       expect(response.status).toBe(200);
 
       const session = server.db.getSession(sessionId);
@@ -245,37 +190,17 @@ describe("Hooks Integration", () => {
         priority: 0,
         sessionId: null,
         rules: [
-          {
-            id: "allow-reads",
-            action: "allow",
-            tool: "Read",
-            reason: "Read operations are safe",
-          },
-          {
-            id: "deny-writes",
-            action: "deny",
-            tool: "Write",
-            reason: "Write operations denied",
-          },
+          { id: "allow-reads", action: "allow", tool: "Read", reason: "Read operations are safe" },
+          { id: "deny-writes", action: "deny", tool: "Write", reason: "Write operations denied" },
         ],
       });
     });
 
     test("should handle read permission request and allow it", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "PermissionRequest",
-          data: {
-            tool_name: "Read",
-            tool_input: { file_path: "/test/cwd/package.json" },
-          },
-        }),
+      const response = await post("PermissionRequest", {
+        tool_name: "Read",
+        tool_input: { file_path: "/test/cwd/package.json" },
       });
-
       expect(response.status).toBe(200);
 
       const decision = await response.json();
@@ -290,20 +215,10 @@ describe("Hooks Integration", () => {
     });
 
     test("should handle write permission request and deny it", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "PermissionRequest",
-          data: {
-            tool_name: "Write",
-            tool_input: { file_path: "/test/cwd/test.txt" },
-          },
-        }),
+      const response = await post("PermissionRequest", {
+        tool_name: "Write",
+        tool_input: { file_path: "/test/cwd/test.txt" },
       });
-
       expect(response.status).toBe(200);
 
       const decision = await response.json();
@@ -319,19 +234,7 @@ describe("Hooks Integration", () => {
 
   describe("Stop event", () => {
     test("should handle Stop event", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
+      const response = await post("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       const events = server.db.getEventsBySessionId(sessionId);
@@ -342,24 +245,10 @@ describe("Hooks Integration", () => {
     test("creates session notification for Stop when notifications are enabled", async () => {
       server.db.updateDaemonSettings({
         notificationsEnabled: true,
-        notificationEventDefaults: {
-          "session.turn_completed": true,
-        },
+        notificationEventDefaults: { "session.turn_completed": true },
       });
 
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
+      const response = await post("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       const notifications = server.db.listSessionNotifications({ sessionId });
@@ -372,9 +261,7 @@ describe("Hooks Integration", () => {
 
       const counts = server.db.getSessionNotificationCounts();
       expect(counts.totalUnread).toBe(1);
-      expect(counts.bySession).toEqual({
-        [sessionId]: 1,
-      });
+      expect(counts.bySession).toEqual({ [sessionId]: 1 });
     });
 
     for (const status of ["STOPPED", "CRASHED"] as const) {
@@ -384,12 +271,7 @@ describe("Hooks Integration", () => {
           notificationEventDefaults: { "session.turn_completed": true },
         });
         server.db.updateSession(sessionId, { status });
-        const response = await fetch("http://localhost/hooks/claude", {
-          unix: socketPath,
-          method: "POST",
-          headers: hookHeaders(),
-          body: JSON.stringify({ sessionId, event: "Stop", data: { reason: "turn_complete" } }),
-        });
+        const response = await post("Stop", { reason: "turn_complete" });
         expect(response.status).toBe(200);
         expect(server.db.getEventsBySessionId(sessionId).map((event) => event.type)).toEqual([
           "Stop",
@@ -402,25 +284,11 @@ describe("Hooks Integration", () => {
     test("skips session notification for Stop when session is muted", async () => {
       server.db.updateDaemonSettings({
         notificationsEnabled: true,
-        notificationEventDefaults: {
-          "session.turn_completed": true,
-        },
+        notificationEventDefaults: { "session.turn_completed": true },
       });
       server.db.setSessionNotificationPrefs(sessionId, false);
 
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Stop",
-          data: {
-            reason: "turn_complete",
-          },
-        }),
-      });
-
+      const response = await post("Stop", { reason: "turn_complete" });
       expect(response.status).toBe(200);
 
       const notifications = server.db.listSessionNotifications({ sessionId });
@@ -440,19 +308,7 @@ describe("Hooks Integration", () => {
         emittedEvent = event;
       });
 
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "SessionStart",
-          data: { session_id: sessionId },
-        }),
-      });
-
-      // Give event bus time to emit
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await post("SessionStart", { session_id: sessionId });
 
       expect(emittedEvent).not.toBeNull();
       expect(emittedEvent.sessionId).toBe(sessionId);
@@ -462,34 +318,14 @@ describe("Hooks Integration", () => {
 
   describe("Error handling", () => {
     test("should return 404 for non-existent session", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId: "non-existent-session",
-          event: "SessionStart",
-          data: {},
-        }),
-      });
-
+      const response = await post("SessionStart", {}, "non-existent-session");
       expect(response.status).toBe(404);
       const error = await response.json();
       expect(error.error).toContain("Session not found");
     });
 
     test("should return 400 for invalid event type", async () => {
-      const response = await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "InvalidEvent",
-          data: {},
-        }),
-      });
-
+      const response = await post("InvalidEvent", {});
       expect(response.status).toBe(400);
       const error = await response.json();
       expect(error.error).toContain("Unknown event type");
@@ -498,52 +334,14 @@ describe("Hooks Integration", () => {
 
   describe("Multiple events flow", () => {
     test("should handle sequence of events correctly", async () => {
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "SessionStart",
-          data: { session_id: sessionId, transcript_path: "/tmp/test.jsonl" },
-        }),
+      await post("SessionStart", { session_id: sessionId, transcript_path: "/tmp/test.jsonl" });
+      await post("PermissionRequest", {
+        tool_name: "Read",
+        tool_input: { file_path: "/test/file.txt" },
       });
 
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "PermissionRequest",
-          data: {
-            tool_name: "Read",
-            tool_input: { file_path: "/test/file.txt" },
-          },
-        }),
-      });
-
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Stop",
-          data: { reason: "turn_complete" },
-        }),
-      });
-
-      await fetch("http://localhost/hooks/claude", {
-        unix: socketPath,
-        method: "POST",
-        headers: hookHeaders(),
-        body: JSON.stringify({
-          sessionId,
-          event: "Notification",
-          data: { notification_type: "idle_prompt" },
-        }),
-      });
+      await post("Stop", { reason: "turn_complete" });
+      await post("Notification", { notification_type: "idle_prompt" });
 
       const events = server.db.getEventsBySessionId(sessionId);
       expect(events.length).toBe(4);

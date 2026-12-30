@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EARLIER_RATES } from "../config/pricing";
-import { Database } from "../db/db";
+import { Database, type InsertTokenUsageParams } from "../db/db";
 import {
   handleActivityTimeline,
   handleAnalyticsOverview,
@@ -15,7 +15,30 @@ describe("Analytics API Routes", () => {
   let ctx: { db: Database };
   let now: number;
 
-  const makeRequest = (path: string) => new Request(`http://localhost${path}`);
+  /** Each test gives the fields that it checks. */
+  const addUsage = (usage: Partial<InsertTokenUsageParams>) =>
+    db.insertTokenUsage({
+      sessionId: "s-claude",
+      model: "claude-sonnet-4",
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      timestamp: new Date(now),
+      ...usage,
+    });
+
+  const addEvent = (
+    sessionId: string,
+    type: string,
+    payload: Record<string, unknown>,
+    timestamp = new Date(now)
+  ) => db.insertEvent({ sessionId, source: "transcript", type, payload, timestamp });
+
+  async function get(handler: typeof handleTokenUsage, query = "") {
+    const response = await handler(new Request(`http://localhost/analytics${query}`), ctx);
+    expect(response.status).toBe(200);
+    return response.json();
+  }
 
   beforeEach(async () => {
     db = new Database(":memory:");
@@ -29,24 +52,12 @@ describe("Analytics API Routes", () => {
     }
     now = stableNow.getTime();
 
-    db.createSession({
-      id: "s-claude",
-      provider: "claude-code",
-      cwd: process.cwd(),
-      status: "RUNNING",
-    });
-    db.createSession({
-      id: "s-codex",
-      provider: "codex",
-      cwd: process.cwd(),
-      status: "NEEDS_INPUT",
-    });
-    db.createSession({
-      id: "s-old",
-      provider: "codex",
-      cwd: process.cwd(),
-      status: "STOPPED",
-    });
+    for (const [id, provider, status] of [
+      ["s-claude", "claude-code", "RUNNING"],
+      ["s-codex", "codex", "NEEDS_INPUT"],
+      ["s-old", "codex", "STOPPED"],
+    ] as const)
+      db.createSession({ id, provider, cwd: process.cwd(), status });
 
     const oldTs = now - 40 * 24 * 60 * 60 * 1000;
     db.db
@@ -56,76 +67,22 @@ describe("Analytics API Routes", () => {
     const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
     const twoDaysAgo = new Date(now - 2 * 24 * 60 * 60 * 1000);
 
-    db.insertEvent({
-      sessionId: "s-claude",
-      source: "transcript",
-      type: "user",
-      payload: { message: { content: "hi" } },
-      timestamp: twoHoursAgo,
-    });
-    db.insertEvent({
-      sessionId: "s-claude",
-      source: "transcript",
-      type: "assistant",
-      payload: { message: { content: "hello" } },
-      timestamp: twoHoursAgo,
-    });
-    db.insertEvent({
-      sessionId: "s-codex",
-      source: "transcript",
-      type: "user",
-      payload: { message: { content: "status?" } },
-      timestamp: twoDaysAgo,
-    });
-    db.insertEvent({
-      sessionId: "s-codex",
-      source: "transcript",
-      type: "assistant",
-      payload: {
-        message: {
-          content: [
-            { type: "text", text: "done" },
-            { type: "tool_use", name: "Read" },
-            { type: "tool_use", name: "Read" },
-          ],
-        },
-      },
-      timestamp: twoDaysAgo,
-    });
-    db.insertEvent({
-      sessionId: "s-codex",
-      source: "transcript",
-      type: "assistant",
-      payload: {
-        message: {
-          content: [
-            { type: "tool_use", name: "Edit" },
-            { type: "tool_use", name: "Read" },
-          ],
-        },
-      },
-      timestamp: twoHoursAgo,
-    });
-
+    const said = (content: unknown) => ({ message: { content } });
+    const call = (name: string) => ({ type: "tool_use", name });
+    const reply = said([{ type: "text", text: "done" }, call("Read"), call("Read")]);
+    addEvent("s-claude", "user", said("hi"), twoHoursAgo);
+    addEvent("s-claude", "assistant", said("hello"), twoHoursAgo);
+    addEvent("s-codex", "user", said("status?"), twoDaysAgo);
+    addEvent("s-codex", "assistant", reply, twoDaysAgo);
+    addEvent("s-codex", "assistant", said([call("Edit"), call("Read")]), twoHoursAgo);
+    addEvent("s-old", "assistant", said([call("Delete")]), new Date(oldTs));
     db.db
       .prepare(
         "INSERT INTO events (session_id, ts, source, type, payload_json) VALUES (?, ?, ?, ?, ?)"
       )
       .run("s-codex", now, "transcript", "assistant", "{bad-json");
-    db.db
-      .prepare(
-        "INSERT INTO events (session_id, ts, source, type, payload_json) VALUES (?, ?, ?, ?, ?)"
-      )
-      .run(
-        "s-old",
-        oldTs,
-        "transcript",
-        "assistant",
-        JSON.stringify({ message: { content: [{ type: "tool_use", name: "Delete" }] } })
-      );
 
-    db.insertTokenUsage({
-      sessionId: "s-claude",
+    addUsage({
       model: "claude-sonnet-4-5",
       promptTokens: 1_000_000,
       completionTokens: 500_000,
@@ -134,23 +91,17 @@ describe("Analytics API Routes", () => {
       totalTokens: 1_850_000,
       timestamp: twoHoursAgo,
     });
-    db.insertTokenUsage({
+    addUsage({
       sessionId: "s-codex",
       model: "claude-opus-4-1",
       promptTokens: 2_000_000,
       completionTokens: 1_000_000,
-      cacheCreationInputTokens: 0,
-      cacheReadInputTokens: 0,
       totalTokens: 3_000_000,
       timestamp: twoDaysAgo,
     });
-    db.insertTokenUsage({
+    addUsage({
       sessionId: "s-old",
-      model: "claude-sonnet-4",
       promptTokens: 9_000_000,
-      completionTokens: 0,
-      cacheCreationInputTokens: 0,
-      cacheReadInputTokens: 0,
       totalTokens: 9_000_000,
       timestamp: new Date(oldTs),
     });
@@ -163,14 +114,7 @@ describe("Analytics API Routes", () => {
   });
 
   test("GET /analytics/overview returns aggregated metrics within selected range", async () => {
-    const response = await handleAnalyticsOverview(
-      makeRequest("/analytics/overview?range=7d"),
-      ctx
-    );
-    expect(response.status).toBe(200);
-
-    const body = await response.json();
-    expect(body).toMatchObject({
+    expect(await get(handleAnalyticsOverview, "?range=7d")).toMatchObject({
       sessionsCount: 2,
       activeSessions: 2,
       totalTokens: 4_850_000,
@@ -185,19 +129,14 @@ describe("Analytics API Routes", () => {
   });
 
   test("unknown models keep their tokens but never inherit another model's rates", async () => {
-    db.insertTokenUsage({
+    addUsage({
       sessionId: "s-codex",
       model: "gpt-future",
       promptTokens: 500,
       completionTokens: 100,
-      cacheCreationInputTokens: 0,
-      cacheReadInputTokens: 0,
       totalTokens: 600,
-      timestamp: new Date(now),
     });
-    const request = makeRequest("/analytics/overview?range=7d");
-    const overview = await (await handleAnalyticsOverview(request, ctx)).json();
-    expect(overview).toMatchObject({
+    expect(await get(handleAnalyticsOverview, "?range=7d")).toMatchObject({
       totalTokens: 4_850_600,
       unpricedModels: 1,
       unpricedTokens: 600,
@@ -206,12 +145,10 @@ describe("Analytics API Routes", () => {
       unpricedRequests: 1,
       pricedRequests: 2,
     });
-    const models = await (
-      await handleTokensByModel(makeRequest("/analytics/tokens-by-model?range=7d"), ctx)
-    ).json();
+    const models = await get(handleTokensByModel, "?range=7d");
     expect(models[2]).toMatchObject({ model: "gpt-future", tokens: 600, costEstimate: null });
     db.db.run("DELETE FROM token_usage WHERE model != 'gpt-future'");
-    expect(await (await handleAnalyticsOverview(request, ctx)).json()).toMatchObject({
+    expect(await get(handleAnalyticsOverview, "?range=7d")).toMatchObject({
       costEstimate: null,
       pricedSubtotal: null,
       unpricedRequests: 1,
@@ -222,38 +159,22 @@ describe("Analytics API Routes", () => {
   test("parallel tool blocks and forked copies count once, with cache duration in the estimate", async () => {
     db.db.run("DELETE FROM token_usage");
     db.db.run("DELETE FROM events");
-    for (const [index, sessionId] of ["s-claude", "s-claude", "s-codex"].entries()) {
-      const eventId = db.insertEvent({
+    for (const [sessionId, cacheCreationInputTokens] of [
+      ["s-claude", 600_000],
+      ["s-claude", 1_000_000],
+      ["s-codex", 1_000_000],
+    ] as const) {
+      addUsage({
         sessionId,
-        timestamp: new Date(now),
-        source: "transcript",
-        type: "assistant",
-        payload: { message: { id: "msg_fork" } },
-      });
-      db.insertTokenUsage({
-        sessionId,
-        eventId,
-        model: "claude-sonnet-4",
-        timestamp: new Date(now),
+        eventId: addEvent(sessionId, "assistant", { message: { id: "msg_fork" } }),
         messageId: "msg_fork",
-        promptTokens: 0,
-        completionTokens: 0,
         cacheWriteHourTokens: 500_000,
-        cacheCreationInputTokens: index === 0 ? 600_000 : 1_000_000,
-        totalTokens: index === 0 ? 600_000 : 1_000_000,
+        cacheCreationInputTokens,
+        totalTokens: cacheCreationInputTokens,
       });
     }
-    db.insertTokenUsage({
-      sessionId: "s-claude",
-      model: "<synthetic>",
-      timestamp: new Date(now),
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-    });
-    const req = makeRequest("/analytics/overview?range=7d");
-    const report = await (await handleAnalyticsOverview(req, ctx)).json();
-    expect(report).toMatchObject({
+    addUsage({ model: "<synthetic>" });
+    expect(await get(handleAnalyticsOverview, "?range=7d")).toMatchObject({
       pricedRequests: 1,
       unpricedRequests: 0,
       totalMessages: 1,
@@ -262,15 +183,13 @@ describe("Analytics API Routes", () => {
       cacheUnspecifiedTokens: 0,
       costEstimate: 4.875,
     });
-    expect(await (await handleTokensByModel(req, ctx)).json()).toHaveLength(1);
-    expect(await (await handleTokenUsage(req, ctx)).json()).toMatchObject([
-      { cacheCreation: 1_000_000 },
-    ]);
-    expect(await (await handleActivityTimeline(req, ctx)).json()).toMatchObject([
+    expect(await get(handleTokensByModel, "?range=7d")).toHaveLength(1);
+    expect(await get(handleTokenUsage, "?range=7d")).toMatchObject([{ cacheCreation: 1_000_000 }]);
+    expect(await get(handleActivityTimeline, "?range=7d")).toMatchObject([
       { total: 1, assistant_messages: 1 },
     ]);
     db.db.run("DELETE FROM sessions WHERE id='s-claude'");
-    expect(await (await handleAnalyticsOverview(req, ctx)).json()).toMatchObject({
+    expect(await get(handleAnalyticsOverview, "?range=7d")).toMatchObject({
       totalTokens: 1_000_000,
       totalMessages: 1,
     });
@@ -279,29 +198,22 @@ describe("Analytics API Routes", () => {
   test("prices each Haiku 5.5 request before merging tiers, with cache tokens in the threshold", async () => {
     db.db.run("DELETE FROM token_usage");
     for (const cached of [10_000, 10_000, 10_001]) {
-      db.insertTokenUsage({
-        sessionId: "s-claude",
+      addUsage({
         model: "claude-haiku-5-5",
         promptTokens: 80_000,
         completionTokens: 10_000,
         cacheCreationInputTokens: 10_000,
         cacheReadInputTokens: cached,
         totalTokens: 100_000 + cached,
-        timestamp: new Date(now),
       });
     }
-    const overview = await (
-      await handleAnalyticsOverview(makeRequest("/analytics/overview"), ctx)
-    ).json();
-    const models = await (
-      await handleTokensByModel(makeRequest("/analytics/tokens-by-model"), ctx)
-    ).json();
     // Two requests at $0.01435 and one at $0.07175005.
-    expect(overview).toMatchObject({
+    expect(await get(handleAnalyticsOverview)).toMatchObject({
       costEstimate: 0.10045,
       pricedRequests: 3,
       unpricedRequests: 0,
     });
+    const models = await get(handleTokensByModel);
     expect(models).toHaveLength(1);
     expect(models[0]).toMatchObject({
       tokens: 330_001,
@@ -312,38 +224,16 @@ describe("Analytics API Routes", () => {
   });
 
   test("GET /analytics/activity-timeline groups transcript activity by date", async () => {
-    const response = await handleActivityTimeline(
-      makeRequest("/analytics/activity-timeline?range=7d"),
-      ctx
-    );
-    expect(response.status).toBe(200);
-
-    const body = (await response.json()) as Array<{
-      date: string;
-      user_messages: number;
-      assistant_messages: number;
-      total: number;
-    }>;
+    const body = await get(handleActivityTimeline, "?range=7d");
     expect(body.length).toBe(2);
     expect(
-      body.every((entry) => entry.total === entry.user_messages + entry.assistant_messages)
+      body.every((entry: any) => entry.total === entry.user_messages + entry.assistant_messages)
     ).toBe(true);
-    expect(body.map((entry) => entry.total)).toEqual([2, 4]);
+    expect(body.map((entry: any) => entry.total)).toEqual([2, 4]);
   });
 
   test("GET /analytics/tokens-by-model computes per-model totals and cost estimate", async () => {
-    const response = await handleTokensByModel(
-      makeRequest("/analytics/tokens-by-model?range=7d"),
-      ctx
-    );
-    expect(response.status).toBe(200);
-
-    const body = (await response.json()) as Array<{
-      model: string;
-      tokens: number;
-      requests: number;
-      costEstimate: number;
-    }>;
+    const body = await get(handleTokensByModel, "?range=7d");
     expect(body).toHaveLength(2);
     expect(body[0]).toMatchObject({
       model: "claude-opus-4-1",
@@ -360,29 +250,14 @@ describe("Analytics API Routes", () => {
   });
 
   test("GET /analytics/token-usage aggregates token metrics by day", async () => {
-    const response = await handleTokenUsage(makeRequest("/analytics/token-usage?range=7d"), ctx);
-    expect(response.status).toBe(200);
-
-    const body = (await response.json()) as Array<{
-      date: string;
-      prompt: number;
-      completion: number;
-      cacheCreation: number;
-      cacheRead: number;
-    }>;
+    const body = await get(handleTokenUsage, "?range=7d");
     expect(body).toHaveLength(2);
-    expect(body.map((entry) => entry.prompt)).toEqual([2_000_000, 1_000_000]);
-    expect(body.map((entry) => entry.completion)).toEqual([1_000_000, 500_000]);
+    expect(body.map((entry: any) => entry.prompt)).toEqual([2_000_000, 1_000_000]);
+    expect(body.map((entry: any) => entry.completion)).toEqual([1_000_000, 500_000]);
   });
 
   test("GET /analytics/sessions-by-provider returns provider distribution in range", async () => {
-    const response = await handleSessionsByProvider(
-      makeRequest("/analytics/sessions-by-provider?range=7d"),
-      ctx
-    );
-    expect(response.status).toBe(200);
-
-    const body = (await response.json()) as Array<{ provider: string; count: number }>;
+    const body = await get(handleSessionsByProvider, "?range=7d");
     expect(body).toHaveLength(2);
     expect(body).toEqual(
       expect.arrayContaining([
@@ -393,11 +268,7 @@ describe("Analytics API Routes", () => {
   });
 
   test("GET /analytics/tool-usage extracts tool_use blocks and ignores malformed payloads", async () => {
-    const response = await handleToolUsage(makeRequest("/analytics/tool-usage?range=7d"), ctx);
-    expect(response.status).toBe(200);
-
-    const body = (await response.json()) as Array<{ tool: string; count: number }>;
-    expect(body).toEqual([
+    expect(await get(handleToolUsage, "?range=7d")).toEqual([
       { tool: "Read", count: 3 },
       { tool: "Edit", count: 1 },
     ]);
@@ -406,26 +277,22 @@ describe("Analytics API Routes", () => {
   test("counts what a person wrote once, without tool results or copies in a second session", async () => {
     db.db.run("DELETE FROM token_usage");
     db.db.run("DELETE FROM events");
-    const add = (sessionId: string, type: string, payload: Record<string, unknown>) =>
-      db.insertEvent({ sessionId, source: "transcript", type, payload, timestamp: new Date(now) });
     const call = { type: "tool_use", id: "toolu_1", name: "Read" };
     for (const sessionId of ["s-claude", "s-codex"]) {
-      add(sessionId, "user", { uuid: "u1", message: { content: "Fix it" } });
-      add(sessionId, "assistant", { uuid: "a1", message: { content: [call] } });
-      add(sessionId, "user", {
+      addEvent(sessionId, "user", { uuid: "u1", message: { content: "Fix it" } });
+      addEvent(sessionId, "assistant", { uuid: "a1", message: { content: [call] } });
+      addEvent(sessionId, "user", {
         uuid: "u2",
         message: { content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] },
       });
-      add(sessionId, "attachment", {
+      addEvent(sessionId, "attachment", {
         uuid: "q1",
         attachment: { type: "queued_command", commandMode: "prompt", prompt: "And the docs" },
       });
     }
     const today = new Date(now).toISOString().slice(0, 10);
-    const activity = await handleActivityTimeline(makeRequest("/analytics/activity-timeline"), ctx);
-    expect(await activity.json()).toMatchObject([{ date: today, user_messages: 2 }]);
-    const tools = await handleToolUsage(makeRequest("/analytics/tool-usage"), ctx);
-    expect(await tools.json()).toEqual([{ tool: "Read", count: 1 }]);
+    expect(await get(handleActivityTimeline)).toMatchObject([{ date: today, user_messages: 2 }]);
+    expect(await get(handleToolUsage)).toEqual([{ tool: "Read", count: 1 }]);
   });
 
   test("a reply counts on the day it was given, not on the day an older build read it", async () => {
@@ -434,29 +301,19 @@ describe("Analytics API Routes", () => {
     const day = 24 * 60 * 60 * 1000;
     for (const age of [0, 3, 40]) {
       const reportedAt = new Date(now - age * day);
-      const eventId = db.insertEvent({
-        sessionId: "s-claude",
-        source: "transcript",
-        type: "assistant",
-        payload: { timestamp: reportedAt.toISOString(), message: { id: `msg_${age}` } },
-        timestamp: new Date(now),
-      });
-      db.insertTokenUsage({
-        sessionId: "s-claude",
-        eventId,
-        model: "claude-sonnet-4",
-        messageId: `msg_${age}`,
+      const messageId = `msg_${age}`;
+      const payload = { timestamp: reportedAt.toISOString(), message: { id: messageId } };
+      addUsage({
+        eventId: addEvent("s-claude", "assistant", payload),
+        messageId,
         promptTokens: 1,
         completionTokens: 1,
         totalTokens: 2,
         reportedAt,
-        timestamp: new Date(now),
       });
     }
-    const overview = await handleAnalyticsOverview(makeRequest("/analytics/overview"), ctx);
-    expect(await overview.json()).toMatchObject({ totalMessages: 2, totalTokens: 4 });
-    const activity = await handleActivityTimeline(makeRequest("/analytics/activity-timeline"), ctx);
-    expect(await activity.json()).toMatchObject(
+    expect(await get(handleAnalyticsOverview)).toMatchObject({ totalMessages: 2, totalTokens: 4 });
+    expect(await get(handleActivityTimeline)).toMatchObject(
       [3, 0].map((age) => ({
         date: new Date(now - age * day).toISOString().slice(0, 10),
         assistant_messages: 1,
@@ -465,10 +322,7 @@ describe("Analytics API Routes", () => {
   });
 
   test("a price change leaves the cost of older usage as it was", async () => {
-    const cost = async () => {
-      const request = makeRequest("/analytics/overview?range=7d");
-      return (await (await handleAnalyticsOverview(request, ctx)).json()).costEstimate;
-    };
+    const cost = async () => (await get(handleAnalyticsOverview, "?range=7d")).costEstimate;
     const today = await cost();
     // Opus 4.1 was used two days ago, and Sonnet 4.5 today.
     const until = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -476,8 +330,7 @@ describe("Analytics API Routes", () => {
     EARLIER_RATES.push({ model: "opus-4.1", until, rates }, { model: "sonnet-4.5", until, rates });
     try {
       expect(await cost()).toBeCloseTo(today - 105 + 3, 6);
-      const models = await handleTokensByModel(makeRequest("/analytics/tokens-by-model"), ctx);
-      expect(await models.json()).toMatchObject([
+      expect(await get(handleTokensByModel)).toMatchObject([
         { model: "claude-opus-4-1", costEstimate: 3 },
         { model: "claude-sonnet-4-5", costEstimate: 10.95 },
       ]);
@@ -487,12 +340,6 @@ describe("Analytics API Routes", () => {
   });
 
   test("invalid range falls back to default 7d behavior", async () => {
-    const response = await handleAnalyticsOverview(
-      makeRequest("/analytics/overview?range=not-valid"),
-      ctx
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body.totalTokens).toBe(4_850_000);
+    expect((await get(handleAnalyticsOverview, "?range=not-valid")).totalTokens).toBe(4_850_000);
   });
 });

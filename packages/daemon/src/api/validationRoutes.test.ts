@@ -53,66 +53,41 @@ describe("Validation API Routes", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test("POST /sessions/validate rejects invalid body and missing cwd", async () => {
-    const invalidJson = await handleValidateSession(
-      new Request("http://localhost/sessions/validate", {
-        method: "POST",
-        body: "{broken",
-      }),
-      ctx
-    );
-    expect(invalidJson.status).toBe(400);
+  /** Text is sent as it is, anything else as JSON. */
+  async function post(handler: typeof handleValidateGit, body: unknown) {
+    const request = new Request("http://localhost/sessions/validate", {
+      method: "POST",
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const response = await handler(request, ctx);
+    return { status: response.status, body: await response.json() };
+  }
 
-    const missingCwd = await handleValidateSession(
-      new Request("http://localhost/sessions/validate", {
-        method: "POST",
-        body: JSON.stringify({}),
-      }),
-      ctx
-    );
-    expect(missingCwd.status).toBe(400);
+  test("POST /sessions/validate rejects invalid body and missing cwd", async () => {
+    expect((await post(handleValidateSession, "{broken")).status).toBe(400);
+    expect((await post(handleValidateSession, {})).status).toBe(400);
   });
 
   test("POST /sessions/validate returns invalid for missing path and non-directory path", async () => {
-    const missingDirPath = path.join(tempDir, "does-not-exist");
-    const missingDirResponse = await handleValidateSession(
-      new Request("http://localhost/sessions/validate", {
-        method: "POST",
-        body: JSON.stringify({ cwd: missingDirPath }),
-      }),
-      ctx
-    );
-    expect(missingDirResponse.status).toBe(200);
-    const missingDirBody = await missingDirResponse.json();
-    expect(missingDirBody.valid).toBe(false);
-    expect(missingDirBody.directoryExists).toBe(false);
+    const missing = await post(handleValidateSession, {
+      cwd: path.join(tempDir, "does-not-exist"),
+    });
+    expect(missing.status).toBe(200);
+    expect(missing.body.valid).toBe(false);
+    expect(missing.body.directoryExists).toBe(false);
 
-    const nonDirectoryResponse = await handleValidateSession(
-      new Request("http://localhost/sessions/validate", {
-        method: "POST",
-        body: JSON.stringify({ cwd: filePath }),
-      }),
-      ctx
-    );
-    expect(nonDirectoryResponse.status).toBe(200);
-    const nonDirectoryBody = await nonDirectoryResponse.json();
-    expect(nonDirectoryBody.valid).toBe(false);
-    expect(nonDirectoryBody.directoryExists).toBe(true);
-    expect(nonDirectoryBody.errors[0]).toContain("not a directory");
+    const file = await post(handleValidateSession, { cwd: filePath });
+    expect(file.status).toBe(200);
+    expect(file.body.valid).toBe(false);
+    expect(file.body.directoryExists).toBe(true);
+    expect(file.body.errors[0]).toContain("not a directory");
   });
 
   test("POST /sessions/validate includes git metadata and warns on uncommitted changes", async () => {
     fs.writeFileSync(path.join(repoDir, "untracked.txt"), "dirty\n");
 
-    const response = await handleValidateSession(
-      new Request("http://localhost/sessions/validate", {
-        method: "POST",
-        body: JSON.stringify({ cwd: repoDir }),
-      }),
-      ctx
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
+    const { status, body } = await post(handleValidateSession, { cwd: repoDir });
+    expect(status).toBe(200);
     expect(body.valid).toBe(true);
     expect(body.isGitRepo).toBe(true);
     expect(body.gitInfo).toBeDefined();
@@ -121,110 +96,66 @@ describe("Validation API Routes", () => {
   });
 
   test("POST /sessions/validate-git enforces required fields", async () => {
-    const missingCwd = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({}),
-      }),
-      ctx
-    );
-    expect(missingCwd.status).toBe(400);
-
-    const missingBranch = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({ cwd: repoDir }),
-      }),
-      ctx
-    );
-    expect(missingBranch.status).toBe(400);
-
-    const missingCreateBranch = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({ cwd: repoDir, branch: "feature-a" }),
-      }),
-      ctx
-    );
-    expect(missingCreateBranch.status).toBe(400);
+    for (const [field, fields] of [
+      ["cwd", {}],
+      ["branch", { cwd: repoDir }],
+      ["createBranch", { cwd: repoDir, branch: "feature-a" }],
+    ] as const) {
+      const { status, body } = await post(handleValidateGit, fields);
+      expect(status).toBe(400);
+      expect(body.error).toBe(`Missing required field: ${field}`);
+    }
   });
 
   test("POST /sessions/validate-git returns invalid for non-repo cwd", async () => {
-    const response = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({
-          cwd: nonRepoDir,
-          branch: "feature-a",
-          createBranch: false,
-        }),
-      }),
-      ctx
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
+    const { status, body } = await post(handleValidateGit, {
+      cwd: nonRepoDir,
+      branch: "feature-a",
+      createBranch: false,
+    });
+    expect(status).toBe(200);
     expect(body.valid).toBe(false);
     expect(body.errors).toEqual(["Not a git repository"]);
   });
 
   test("preflights a single local revision before creation and leaves the checkout untouched", async () => {
     const validate = (overrides: Record<string, unknown>) =>
-      handleValidateGit(
-        new Request("http://localhost/sessions/validate-git", {
-          method: "POST",
-          body: JSON.stringify({
-            cwd: repoDir,
-            branch: "propuesta/cálculo",
-            createBranch: true,
-            ...overrides,
-          }),
-        }),
-        ctx
-      );
+      post(handleValidateGit, {
+        cwd: repoDir,
+        branch: "propuesta/cálculo",
+        createBranch: true,
+        ...overrides,
+      });
     expect((await validate({ keep: 1 })).status).toBe(400);
     expect((await validate({ createBranch: "false" })).status).toBe(400);
     expect((await validate({ createBranch: false, startPoint: "HEAD" })).status).toBe(400);
-    const noBase = await (await validate({ startPoint: "absent" })).json();
+    const noBase = (await validate({ startPoint: "absent" })).body;
     expect(noBase.valid).toBe(false);
     expect(noBase.errors[0]).toContain("local commit");
-    const ok = await (await validate({ startPoint: "feature-a", keep: true })).json();
+    const ok = (await validate({ startPoint: "feature-a", keep: true })).body;
     expect(ok.valid).toBe(true);
     expect(ok.baseCommit).toMatch(/^[0-9a-f]{40,64}$/);
     expect(fs.existsSync(`${repoDir}-worktrees`)).toBe(false);
   });
 
   test("POST /sessions/validate-git validates createBranch and checked-out branch constraints", async () => {
-    const existingBranchWithCreate = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({
-          cwd: repoDir,
-          branch: "feature-a",
-          createBranch: true,
-        }),
-      }),
-      ctx
-    );
-    expect(existingBranchWithCreate.status).toBe(200);
-    const existingBody = await existingBranchWithCreate.json();
-    expect(existingBody.valid).toBe(false);
-    expect(existingBody.errors[0]).toContain("Branch already exists");
+    const existing = await post(handleValidateGit, {
+      cwd: repoDir,
+      branch: "feature-a",
+      createBranch: true,
+    });
+    expect(existing.status).toBe(200);
+    expect(existing.body.valid).toBe(false);
+    expect(existing.body.errors[0]).toContain("Branch already exists");
 
-    const checkedOutBranch = await handleValidateGit(
-      new Request("http://localhost/sessions/validate-git", {
-        method: "POST",
-        body: JSON.stringify({
-          cwd: repoDir,
-          branch: "main",
-          createBranch: false,
-        }),
-      }),
-      ctx
-    );
-    expect(checkedOutBranch.status).toBe(200);
-    const checkedOutBody = await checkedOutBranch.json();
-    expect(checkedOutBody.valid).toBe(false);
-    expect(checkedOutBody.branchCheckedOut).toBe(true);
-    expect(checkedOutBody.errors.join(" ")).toContain("already checked out");
+    const checkedOut = await post(handleValidateGit, {
+      cwd: repoDir,
+      branch: "main",
+      createBranch: false,
+    });
+    expect(checkedOut.status).toBe(200);
+    expect(checkedOut.body.valid).toBe(false);
+    expect(checkedOut.body.branchCheckedOut).toBe(true);
+    expect(checkedOut.body.errors.join(" ")).toContain("already checked out");
   });
 });
