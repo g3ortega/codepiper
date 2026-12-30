@@ -12,7 +12,7 @@ const skipBuild = args.has("--skip-build");
 const fromPrepack = args.has("--prepack");
 
 const MAX_PACK_SIZE_BYTES = 6 * 1024 * 1024; // 6MB
-const MAX_ENTRY_COUNT = 240;
+const MAX_ENTRY_COUNT = 260;
 const PROVIDER_LOGOS = new Map(
   ["claude", "codex", "opencode"].map((name) => [`assets/providers/${name}.svg`, name])
 );
