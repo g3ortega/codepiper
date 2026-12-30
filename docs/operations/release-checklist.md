@@ -13,7 +13,7 @@ The [Release workflow](../../.github/workflows/release.yml) builds a new archive
 - [ ] Change the version in [`package.json`](../../package.json) and complete the [changelog](../../CHANGELOG.md). Leave the npm version in the install instructions until the release is on npm.
 - [ ] If the database or history cleanup changed, link the [backup steps](production-deployment.md#back-up-before-an-upgrade) from the release notes. The next release also drops the unused `event_bus_messages`, `event_bus_pending` and `event_bus_consumers` tables, whatever the cleanup settings are.
 - [ ] Check that the `npm-publish` environment has an `NPM_TOKEN` that can publish `codepiper`.
-- [ ] Check that `main` requires a pull request with one approval, an up-to-date branch and the `quality` check, and does not allow force pushes.
+- [ ] Check that `main` requires a pull request with one approval, an up-to-date branch and the `code`, `dashboard`, `site` and `package` checks, and does not allow force pushes.
 
 ## Test locally
 
@@ -42,7 +42,7 @@ Then test the archive itself and keep it.
 
 ## Release
 
-- [ ] Wait for [CI](../../.github/workflows/ci.yml) on the commit: `quality`, `security`, and the compatibility jobs for Linux x64, Linux arm64 and Apple Silicon.
+- [ ] Wait for [CI](../../.github/workflows/ci.yml) on the commit: `code`, `dashboard`, `site`, `package`, `security`, and the compatibility jobs for Linux x64, Linux arm64 and Apple Silicon.
 - [ ] Run **Actions → Release** without publishing. Download `npm-package` and check it.
 - [ ] For a GitHub release, push the tag `v` plus the version.
 - [ ] For npm, run **Release** again with `publish_to_npm=true` and the dist-tag you want.

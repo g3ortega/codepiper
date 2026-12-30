@@ -19,38 +19,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  code:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.22.1"
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Ensure tmux is installed
-        run: |
-          if ! command -v tmux >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y tmux
-          fi
+      - name: Set up
+        uses: ./.github/actions/setup
 
       - name: Format check
         run: bun run format:check
 
       - name: Lint
         run: bun run lint
+
+      - name: Web lint
+        run: bun run --cwd packages/web lint
 
       - name: Typecheck
         run: bun run typecheck
@@ -79,19 +65,47 @@ jobs:
       - name: Verify onboarding in a disposable home
         run: bun run test:onboarding-smoke
 
-      - name: Web lint
-        run: bun run --cwd packages/web lint
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          chromium: "true"
 
       - name: Build web
         run: bun run build:web
 
       - name: Test dashboard in Chromium
-        run: |
-          ./node_modules/.bin/playwright install --with-deps chromium
-          bun run --cwd packages/web test:e2e
+        run: bun run --cwd packages/web test:e2e
 
       - name: Check the built dashboard against a disposable daemon
         run: bun run test:dashboard-smoke
+
+      - name: Keep the browser traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces-dashboard
+          path: packages/*/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          chromium: "true"
 
       - name: Test site
         run: bun run --cwd packages/site test
@@ -105,8 +119,41 @@ jobs:
       - name: Test built documentation in Chromium
         run: bun run --cwd packages/site test:e2e
 
+      - name: Keep the browser traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces-site
+          path: packages/*/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+
+      - name: Build web
+        run: bun run build:web
+
       - name: Test the installed CLI, four-worktree run and dashboard
         run: bun run pack:smoke:full
+
+      - name: Keep the browser traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces-package
+          path: packages/*/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   security:
     runs-on: ubuntu-latest
@@ -115,18 +162,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.22.1"
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Set up
+        uses: ./.github/actions/setup
 
       - name: Dependency vulnerability scan
         run: bun run security:deps
@@ -148,24 +185,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.22.1"
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
+      - name: Set up
+        uses: ./.github/actions/setup
 
       - name: Platform info
         run: |
           uname -s
           uname -m
           bun --version
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
 
       - name: Typecheck smoke
         run: bun run typecheck
